@@ -822,6 +822,18 @@ impl App {
 
     #[inline(never)]
     pub(super) fn handle_key_inner(&mut self, key: KeyEvent) -> Result<()> {
+        self.handle_key_inner_with(key, false, 0)
+    }
+
+    /// The key router proper. `bypass_vim_remap` skips the Vim remap layer so
+    /// a flushed prefix or a non-recursive mapping target replays through the
+    /// ordinary route; `remap_depth` bounds `recursive: true` expansions.
+    fn handle_key_inner_with(
+        &mut self,
+        key: KeyEvent,
+        bypass_vim_remap: bool,
+        remap_depth: usize,
+    ) -> Result<()> {
         // A message card owns every key while open, even over a peek popup,
         // an armed shortcut capture/conflict prompt, or a Cmd+K leader.
         if self.message_card.is_some() {
@@ -867,6 +879,11 @@ impl App {
             }
         }
         if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
+            return Ok(());
+        }
+        // Interactive `:s///c`: every key answers the y/n/a/q/l prompt.
+        if self.vim_substitute_confirm.is_some() {
+            self.handle_vim_substitute_confirm_key(key);
             return Ok(());
         }
         // Keyboard Shortcuts editor (#612): the next key is the new chord.
@@ -1262,22 +1279,93 @@ impl App {
         // Replay feeds keys back through `handle_key`, so it is re-entrant by
         // construction — `replaying` keeps a replayed key from being recorded
         // into the macro that is producing it.
+        // Vim-aware user mappings (keybindings.json rows with a Vim `when`,
+        // `"vim"` / `vim.remap` targets, and config.json's per-mode mapping
+        // lists) run before every built-in chord: an explicit normal-mode
+        // mapping for Ctrl+D, or a leader sequence, must not be stolen by the
+        // editor's own shortcut.
+        if !bypass_vim_remap
+            && remap_depth < crate::vim_remap::MAX_REMAP_DEPTH
+            && let Some(mode) = self.vim_input_context()
+        {
+            // A prefix buffered in a different editor (or before a tab/pane
+            // change) is dropped, never replayed into the new buffer.
+            if self.vim_remap.has_pending() && self.vim_remap_editor != self.vim_editor_identity() {
+                self.vim_remap.clear_pending();
+                self.vim_remap_editor = None;
+            }
+            match self.vim_remap.feed(mode, key) {
+                crate::vim_remap::RemapFeed::Unmapped => {}
+                crate::vim_remap::RemapFeed::Buffered => {
+                    self.vim_remap_editor = self.vim_editor_identity();
+                    return Ok(());
+                }
+                crate::vim_remap::RemapFeed::Apply(target) => {
+                    self.vim_remap_editor = None;
+                    self.apply_vim_remap_target(target, remap_depth);
+                    return Ok(());
+                }
+                crate::vim_remap::RemapFeed::Flush(keys) => {
+                    self.vim_remap_editor = None;
+                    for (idx, flushed) in keys.into_iter().enumerate() {
+                        // Only the failed prefix's first key must bypass remap;
+                        // subsequent keys re-enter the remap trie so sequences
+                        // like `jjk` (with `jk -> <Esc>`) still trigger.
+                        let _ = self.handle_key_inner_with(flushed, idx == 0, remap_depth);
+                    }
+                    return Ok(());
+                }
+                crate::vim_remap::RemapFeed::CandidateThenReplay { target, tail } => {
+                    self.vim_remap_editor = None;
+                    self.apply_vim_remap_target(target, remap_depth);
+                    for flushed in tail {
+                        let _ = self.handle_key_inner_with(flushed, false, remap_depth);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         // User keybindings (keybindings.json) win over the built-in chords, but
         // only when the terminal is not focused (its raw control keys must pass
         // through) and the chord carries a real modifier or is a function key
         // (so plain typing and bare Enter/Tab/Esc keep their contextual meaning).
-        // A row with `when` fires only while that pane has focus (#1436); an
-        // unscoped row fires wherever the terminal does not.
+        // A row with `when` fires only while that pane has focus (#1436) or
+        // the `when` expression holds; an unscoped row fires wherever the
+        // terminal does not.
         if self.focus != Pane::Terminal
             && !self.keymap.is_empty()
             && is_rebindable_chord(key)
-            && let Some(cmd) = match self.key_context() {
-                Some(ctx) => self.keymap.command_in(key, ctx),
-                None => self.keymap.command_for(key),
-            }
+            && let Some(cmd) = self
+                .keymap
+                .command_for_context(key, &self.key_context_full())
         {
             self.run_command(cmd);
             return Ok(());
+        }
+        // Vim's own Ctrl keys (`vim.handle_keys`, defaulting to the standard
+        // Vim set: Ctrl+D/U/F/B/W/V/O/I/T/A/X/R/E/Y/]/6/^/[ ...) claim the
+        // chord ahead of croft's built-in shortcuts while a modal Vim mode is
+        // active. Insert typing, command-line and search keep their ordinary
+        // route; the Vim state machine consumes what reaches the editor.
+        if let Some(mode) = self.vim_input_context()
+            && !matches!(
+                mode,
+                crate::vim_remap::RemapMode::Insert
+                    | crate::vim_remap::RemapMode::Command
+                    | crate::vim_remap::RemapMode::Search
+            )
+            && (self.vim_handle_key_owned(key) || self.vim.is_pending_window())
+        {
+            if self.editor_collab_blocked() {
+                return Ok(());
+            }
+            self.sync_symbol_views();
+            if self.vim_feed_editor_key(key) {
+                self.sync_symbol_views();
+                self.editor.clamp_to_symbol_view();
+                self.poke_cursor();
+                return Ok(());
+            }
         }
         // Ctrl+Shift+PageUp / PageDown: View: Move Editor Left / Right
         // (#1565), VS Code's Linux and Windows chords. Ahead of the editor's
@@ -1713,29 +1801,8 @@ impl App {
                 SidebarView::CodeQL => self.handle_codeql_key(key),
             },
             Pane::Editor => {
-                // A shared file is read-only until its bootstrap snapshot
-                // lands (a keystroke now would race the owner's canonical
-                // text). One gate at the dispatch covers every editor edit
-                // path; the window is the bootstrap round-trip.
-                if let Some(session) = self.collab.session.as_ref()
-                    && let Some(file) = self
-                        .editor
-                        .path
-                        .as_ref()
-                        .and_then(|p| collab_file_key(&self.tree.root, p))
-                {
-                    if session.is_bootstrapping(&file) {
-                        self.status = format!("{file}: joining the shared session, one moment");
-                        return Ok(());
-                    }
-                    // Same gate for a not-yet-attached pane of a LIVE file
-                    // (a fresh split or reopen holding stale disk text): a
-                    // keystroke absorbed now would be silently wiped when
-                    // the attach pass seeds the pane one tick later.
-                    if session.is_live(&file) && self.editor.collab_doc_gen == 0 {
-                        self.status = format!("{file}: syncing this pane, one moment");
-                        return Ok(());
-                    }
+                if self.editor_collab_blocked() {
+                    return Ok(());
                 }
                 // Settle edits that landed since the last pass first (an
                 // LSP rename or quick fix applied to the file's tab): with
@@ -3105,6 +3172,240 @@ impl App {
             _ => None,
         }
     }
+
+    /// Whether the active editor tab is a shared collab file still waiting
+    /// for its bootstrap/sync snapshot, so edits must be held back.
+    pub(super) fn editor_collab_blocked(&mut self) -> bool {
+        if let Some(session) = self.collab.session.as_ref()
+            && let Some(file) = self
+                .editor
+                .path
+                .as_ref()
+                .and_then(|p| collab_file_key(&self.tree.root, p))
+        {
+            if session.is_bootstrapping(&file) {
+                self.status = format!("{file}: joining the shared session, one moment");
+                return true;
+            }
+            if session.is_live(&file) && self.editor.collab_doc_gen == 0 {
+                self.status = format!("{file}: syncing this pane, one moment");
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether modal editing currently owns the text editor pane. Non-text
+    /// views (diff, sheets, hex, previews, logs, comment boxes...) and open
+    /// overlays/modals keep their own key handlers, so Vim mappings never
+    /// fire over them.
+    pub(super) fn vim_text_editor_active(&self) -> bool {
+        self.focus == Pane::Editor
+            && self.vim.enabled
+            && self.prompt.is_none()
+            && self.pending_local_open.is_none()
+            && self.pending_discard.is_none()
+            && self.pending_revert_hunk.is_none()
+            && self.context_menu.is_none()
+            && self.scrub.view.is_none()
+            && self.completion.popup.is_none()
+            && self.editor_find.is_none()
+            && self.editor.diff.is_none()
+            && self.editor.sheet.is_none()
+            && self.editor.hex.is_none()
+            && self.editor.archive.is_none()
+            && self.editor.pr_review.is_none()
+            && self.editor.fleet.is_none()
+            && self.editor.sarif.is_none()
+            && self.editor.log.is_none()
+            && self.editor.image.is_none()
+            && self.editor.markdown_preview.is_none()
+            && self.editor.comment_focus.is_none()
+    }
+
+    /// The remap bucket for the current Vim state. Replace shares Insert;
+    /// Operator-Pending is a Normal state with an armed operator.
+    pub(super) fn vim_remap_mode(&self) -> crate::vim_remap::RemapMode {
+        use crate::vim::VimMode;
+        use crate::vim_remap::RemapMode;
+        if self.vim.mode() == VimMode::Normal && self.vim.has_pending_operator() {
+            return RemapMode::OperatorPending;
+        }
+        match self.vim.mode() {
+            VimMode::Normal => RemapMode::Normal,
+            VimMode::Insert | VimMode::Replace => RemapMode::Insert,
+            VimMode::Visual => RemapMode::Visual,
+            VimMode::VisualLine => RemapMode::VisualLine,
+            VimMode::VisualBlock => RemapMode::VisualBlock,
+            VimMode::Command => RemapMode::Command,
+            VimMode::Search => RemapMode::Search,
+        }
+    }
+
+    /// The active Vim remap bucket when Vim owns the editor keys, else `None`.
+    pub(super) fn vim_input_context(&self) -> Option<crate::vim_remap::RemapMode> {
+        self.vim_text_editor_active().then(|| self.vim_remap_mode())
+    }
+
+    /// The full focus + Vim context a `when` expression evaluates against.
+    pub(super) fn key_context_full(&self) -> crate::keymap::KeyContext {
+        let focus = self.key_context();
+        let vim_active = self.vim_text_editor_active();
+        crate::keymap::KeyContext {
+            focus,
+            vim_active,
+            vim_mode: if vim_active {
+                self.vim_remap_mode()
+            } else {
+                crate::vim_remap::RemapMode::Normal
+            },
+        }
+    }
+
+    /// Whether `key` belongs to Vim under `vim.handle_keys`: explicit
+    /// overrides first, then the standard conflicting Ctrl defaults.
+    pub(super) fn vim_handle_key_owned(&self, key: KeyEvent) -> bool {
+        let chord = crate::keymap::Chord::from_event(key);
+        if let Some(&owned) = self.vim_handle_keys.get(&chord) {
+            return owned;
+        }
+        default_vim_owns_ctrl(key)
+    }
+
+    /// Execute a matched remap target: Vim key sequences replay through the
+    /// key router (skipping remap unless `recursive`), and croft commands run
+    /// through `run_command`.
+    pub(super) fn apply_vim_remap_target(
+        &mut self,
+        target: crate::vim_remap::RemapTarget,
+        depth: usize,
+    ) {
+        use crate::vim_remap::RemapStep;
+        let next_depth = depth.saturating_add(1);
+        for step in target.steps() {
+            match step {
+                RemapStep::Command(cmd) => self.run_command(cmd),
+                RemapStep::VimKeys { keys, recursive } => {
+                    let bypass = !recursive;
+                    for key in keys {
+                        let _ = self.handle_key_inner_with(key, bypass, next_depth);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve a pending Vim remap prefix once `timeoutlen` elapses: apply
+    /// its candidate mapping if one matched, else replay the raw keys.
+    pub(super) fn expire_vim_remap(&mut self, now: std::time::Instant) -> bool {
+        if self.vim_remap.has_pending() {
+            // Left the editor (or moved to another tab/split): drop the
+            // buffered prefix instead of flushing it somewhere else.
+            if self.vim_input_context().is_none()
+                || self.vim_remap_editor != self.vim_editor_identity()
+            {
+                self.vim_remap.clear_pending();
+                self.vim_remap_editor = None;
+                return true;
+            }
+        }
+        let timeout = std::time::Duration::from_millis(self.applied_settings.vim.timeoutlen.max(1));
+        let Some(outcome) = self.vim_remap.tick(now, timeout) else {
+            return false;
+        };
+        self.vim_remap_editor = None;
+        match outcome {
+            crate::vim_remap::RemapFeed::Flush(keys) => {
+                for (idx, key) in keys.into_iter().enumerate() {
+                    let _ = self.handle_key_inner_with(key, idx == 0, 0);
+                }
+            }
+            crate::vim_remap::RemapFeed::CandidateThenReplay { target, tail } => {
+                self.apply_vim_remap_target(target, 0);
+                for key in tail {
+                    let _ = self.handle_key_inner_with(key, false, 0);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Rebuild the Vim remap engine and `handle_keys` table from the active
+    /// keymap and `vim` prefs. Called at startup, on settings reload and on
+    /// keybindings reload.
+    pub(super) fn rebuild_vim_remap(&mut self) {
+        let leader = self.applied_settings.vim.leader.clone();
+        let (engine, warnings) = self
+            .keymap
+            .compile_vim_remap(&leader, &self.applied_settings.vim);
+        self.vim_remap = engine;
+        let mut owned = std::collections::HashMap::new();
+        for (name, &value) in &self.applied_settings.vim.handle_keys {
+            if let Some(key) = parse_single_key_setting(name, &leader) {
+                owned.insert(crate::keymap::Chord::from_event(key), value);
+            }
+        }
+        self.vim_handle_keys = owned;
+        if !cfg!(test) {
+            for warning in warnings {
+                crate::output::push("Keybindings", crate::output::OutputLevel::Warn, &warning);
+            }
+        }
+    }
+}
+
+/// Parse one `vim.handle_keys` key name: Vim notation (`<C-d>`) or a chord
+/// spelling (`ctrl+d`).
+fn parse_single_key_setting(name: &str, leader: &str) -> Option<KeyEvent> {
+    let trimmed = name.trim();
+    if !trimmed.is_empty()
+        && !trimmed.contains('<')
+        && trimmed.contains('+')
+        && let Some(chord) = crate::keymap::Chord::parse(trimmed)
+    {
+        return Some(chord.to_key_event());
+    }
+    let keys = crate::vim_remap::parse_vim_keys(name, leader).ok()?;
+    (keys.len() == 1).then(|| keys[0])
+}
+
+/// Default `vim.handle_keys` policy: the standard Vim Ctrl chords belong to
+/// Vim in Normal/Visual/Operator-Pending modes, while clipboard, Quick Open
+/// and Cmd+K leader keys (Ctrl+C, Ctrl+P, Ctrl+K) stay with croft unless the
+/// user explicitly overrides them.
+pub(super) fn default_vim_owns_ctrl(key: KeyEvent) -> bool {
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+    let ctrl_only = key.modifiers == KeyModifiers::CONTROL
+        || (matches!(c, '^' | '6')
+            && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT));
+    if !ctrl_only {
+        return false;
+    }
+    matches!(
+        c.to_ascii_lowercase(),
+        'r' | 'a'
+            | 'x'
+            | 'd'
+            | 'u'
+            | 'f'
+            | 'b'
+            | 'e'
+            | 'y'
+            | 'g'
+            | 'l'
+            | 'v'
+            | ']'
+            | 't'
+            | 'o'
+            | 'i'
+            | 'w'
+            | '6'
+            | '^'
+            | '['
+    )
 }
 
 /// Which mouse region a binding's `when` context refers to, or `None` when
@@ -3231,10 +3532,15 @@ pub(super) fn quoted_titles(cmds: &[crate::widgets::command_palette::Command]) -
 /// can never shadow plain text entry. Intentionally not named `is_*_key`: it is
 /// a gate, not a shortcut the F1 overlay documents.
 pub(super) fn is_rebindable_chord(key: KeyEvent) -> bool {
-    matches!(key.code, KeyCode::F(_))
-        || key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+    // Navigation keys are never plain text input, so binding them (or
+    // rebinding them to another command) cannot shadow typing. Vim-specific
+    // bare-letter sequences are gated separately by `KeyWhen`.
+    matches!(
+        key.code,
+        KeyCode::F(_) | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+    ) || key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
 }
 
 /// Whether a key should keep an active snippet tab-stop session alive: plain

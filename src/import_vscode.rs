@@ -284,6 +284,7 @@ pub fn croft_keys_for(vscode_key: &str) -> Option<&'static [&'static str]> {
     match vscode_key {
         "files.autoSave" => Some(&["auto_save", "auto_save_on_focus_change"]),
         "workbench.colorTheme" => Some(&["theme"]),
+        key if key.starts_with("vim.") => Some(&["vim"]),
         _ => SETTINGS
             .iter()
             .find(|m| m.vscode == vscode_key)
@@ -642,6 +643,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("cursorColumnSelectDown", "column_select_down"),
     ("cursorColumnSelectLeft", "column_select_left"),
     ("cursorColumnSelectRight", "column_select_right"),
+    ("cursorPageUp", "page_up"),
+    ("cursorPageDown", "page_down"),
+    ("cursorPageUpSelect", "page_up_select"),
+    ("cursorPageDownSelect", "page_down_select"),
     ("cursorColumnSelectPageUp", "column_select_page_up"),
     ("cursorColumnSelectPageDown", "column_select_page_down"),
     (
@@ -903,6 +908,24 @@ pub fn map_settings(
     let mut unmapped: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     for (key, value) in obj {
+        if let Some(name) = key.strip_prefix("vim.") {
+            match map_vim_setting(name, value, &mut warnings) {
+                VimSettingMapping::Unknown => {}
+                VimSettingMapping::Invalid => {
+                    unmapped.push(format!("{key} (unrecognised value: {value})"));
+                    continue;
+                }
+                VimSettingMapping::Mapped(field, converted) => {
+                    let vim = settings
+                        .entry(String::from("vim"))
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Value::Object(vim) = vim {
+                        vim.insert(field.to_string(), converted);
+                    }
+                    continue;
+                }
+            }
+        }
         if let Some(ids) = language_block_ids(key) {
             // `"[typescript]": { "editor.defaultFormatter": … }`, also as
             // `"[javascript][typescript]"` (#1499): the formatter each
@@ -999,6 +1022,169 @@ pub fn map_settings(
     (settings, unmapped, warnings)
 }
 
+/// How one VS Code `vim.*` setting maps onto croft's `config.json` `vim`
+/// object.
+enum VimSettingMapping {
+    /// Not a VSCodeVim setting croft understands.
+    Unknown,
+    /// A known setting whose JSON shape is not what croft expects.
+    Invalid,
+    /// The field name inside croft's `"vim"` object and its converted value.
+    Mapped(&'static str, Value),
+}
+
+/// The croft field a VSCodeVim mode-mapping list lands in.
+fn vim_bindings_field(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "normalModeKeyBindings" => "normal_mode_key_bindings",
+        "normalModeKeyBindingsNonRecursive" => "normal_mode_key_bindings_non_recursive",
+        "insertModeKeyBindings" => "insert_mode_key_bindings",
+        "insertModeKeyBindingsNonRecursive" => "insert_mode_key_bindings_non_recursive",
+        "visualModeKeyBindings" => "visual_mode_key_bindings",
+        "visualModeKeyBindingsNonRecursive" => "visual_mode_key_bindings_non_recursive",
+        "operatorPendingModeKeyBindings" => "operator_pending_mode_key_bindings",
+        "operatorPendingModeKeyBindingsNonRecursive" => {
+            "operator_pending_mode_key_bindings_non_recursive"
+        }
+        _ => return None,
+    })
+}
+
+/// Convert one `vim.*` VSCodeVim setting into the field and value croft's
+/// `vim` prefs object holds.
+fn map_vim_setting(name: &str, value: &Value, warnings: &mut Vec<String>) -> VimSettingMapping {
+    match name {
+        "leader" => match value.as_str() {
+            Some(leader) => VimSettingMapping::Mapped("leader", Value::from(leader)),
+            None => VimSettingMapping::Invalid,
+        },
+        "ignorecase" => match value.as_bool() {
+            Some(on) => VimSettingMapping::Mapped("ignorecase", Value::from(on)),
+            None => VimSettingMapping::Invalid,
+        },
+        "smartcase" => match value.as_bool() {
+            Some(on) => VimSettingMapping::Mapped("smartcase", Value::from(on)),
+            None => VimSettingMapping::Invalid,
+        },
+        "useSystemClipboard" => match value.as_bool() {
+            Some(on) => VimSettingMapping::Mapped("use_system_clipboard", Value::from(on)),
+            None => VimSettingMapping::Invalid,
+        },
+        "timeout" => match value.as_u64() {
+            Some(ms) if ms > 0 => VimSettingMapping::Mapped("timeoutlen", Value::from(ms)),
+            _ => VimSettingMapping::Invalid,
+        },
+        "handleKeys" => {
+            let Some(obj) = value.as_object() else {
+                return VimSettingMapping::Invalid;
+            };
+            let mut kept = Map::new();
+            for (key, owned) in obj {
+                match owned.as_bool() {
+                    Some(owned) => {
+                        kept.insert(key.clone(), Value::from(owned));
+                    }
+                    None => warnings.push(format!(
+                        "vim.handleKeys {key}: expected true or false, ignored"
+                    )),
+                }
+            }
+            VimSettingMapping::Mapped("handle_keys", Value::Object(kept))
+        }
+        _ => {
+            let Some(field) = vim_bindings_field(name) else {
+                return VimSettingMapping::Unknown;
+            };
+            let Some(rows) = value.as_array() else {
+                return VimSettingMapping::Invalid;
+            };
+            VimSettingMapping::Mapped(field, convert_vim_bindings(name, rows, warnings))
+        }
+    }
+}
+
+/// Convert a VSCodeVim `vim.*ModeKeyBindings*` list into croft's
+/// `{ before, after, commands }` rows, translating VSCode command ids and
+/// dropping rows/commands croft has no equivalent for.
+fn convert_vim_bindings(name: &str, rows: &[Value], warnings: &mut Vec<String>) -> Value {
+    let mut out = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let label = format!("vim.{name}[{idx}]");
+        let Some(obj) = row.as_object() else {
+            warnings.push(format!("{label}: expected an object; skipped"));
+            continue;
+        };
+        let before = vim_key_items(obj.get("before"), &format!("{label} before"), warnings);
+        if before.is_empty() {
+            warnings.push(format!("{label}: empty \"before\"; skipped"));
+            continue;
+        }
+        let after = vim_key_items(obj.get("after"), &format!("{label} after"), warnings);
+        let mut commands = Vec::new();
+        if let Some(raw) = obj.get("commands") {
+            match raw.as_array() {
+                Some(items) => {
+                    for item in items {
+                        let id = match item {
+                            Value::String(s) => s.as_str(),
+                            Value::Object(o) => {
+                                o.get("command").and_then(Value::as_str).unwrap_or("")
+                            }
+                            _ => "",
+                        };
+                        if id.is_empty() {
+                            warnings.push(format!("{label}: a command entry has no id; ignored"));
+                            continue;
+                        }
+                        match COMMANDS.iter().find(|(vs, _)| *vs == id) {
+                            Some((_, croft)) => commands.push(Value::from(*croft)),
+                            None => warnings.push(format!(
+                                "{label}: command \"{id}\" has no croft equivalent; dropped"
+                            )),
+                        }
+                    }
+                }
+                None => warnings.push(format!("{label}: \"commands\" must be an array; ignored")),
+            }
+        }
+        if after.is_empty() && commands.is_empty() {
+            warnings.push(format!(
+                "{label}: no \"after\" keys or mapped commands; skipped"
+            ));
+            continue;
+        }
+        let mut entry = Map::new();
+        entry.insert(String::from("before"), Value::Array(before));
+        if !after.is_empty() {
+            entry.insert(String::from("after"), Value::Array(after));
+        }
+        if !commands.is_empty() {
+            entry.insert(String::from("commands"), Value::Array(commands));
+        }
+        out.push(Value::Object(entry));
+    }
+    Value::Array(out)
+}
+
+/// The string entries of a VSCodeVim key list (`before`/`after`).
+fn vim_key_items(value: Option<&Value>, label: &str, warnings: &mut Vec<String>) -> Vec<Value> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        warnings.push(format!("{label}: expected an array of keys; ignored"));
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match item.as_str() {
+            Some(key) => out.push(Value::from(key)),
+            None => warnings.push(format!("{label}: a non-string key was ignored")),
+        }
+    }
+    out
+}
+
 /// The language ids of a VS Code language block key (#1440): `[python]` is
 /// `python`, `[javascript][typescript]` both. `None` for any other key.
 fn language_block_ids(key: &str) -> Option<Vec<String>> {
@@ -1062,6 +1248,30 @@ fn map_language_block(
             }
         }
     }
+}
+
+/// Add imported `vim` fields to the `vim` object a config.json already has,
+/// one field at a time: a field the config already holds is kept and
+/// reported, like a top-level one. True when any was added.
+fn merge_vim_prefs(
+    current: &mut Map<String, Value>,
+    imported: &Map<String, Value>,
+    conflicts: &mut Vec<String>,
+) -> bool {
+    let mut changed = false;
+    for (key, value) in imported {
+        match current.get(key) {
+            Some(kept) if kept != value => conflicts.push(format!(
+                "config.json vim.{key}: kept {kept}, VS Code had {value}"
+            )),
+            Some(_) => {}
+            None => {
+                current.insert(key.clone(), value.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// Add imported `languages` blocks to the ones a config.json already has
@@ -1582,6 +1792,13 @@ pub fn apply_into_dirs(
                         (existing.get_mut(key), value)
                 {
                     changed |= merge_languages(current, imported, &mut report.conflicts);
+                    continue;
+                }
+                if key == "vim"
+                    && let (Some(Value::Object(current)), Value::Object(imported)) =
+                        (existing.get_mut(key), value)
+                {
+                    changed |= merge_vim_prefs(current, imported, &mut report.conflicts);
                     continue;
                 }
                 if let Some(current) = existing.get(key) {
@@ -3348,5 +3565,127 @@ mod tests {
             vec![(String::from("ctrl+s"), String::from("save_file"), None)]
         );
         assert_eq!(report.snippets["Test"]["scope"], json!("rust"));
+    }
+
+    /// VSCodeVim's `vim.leader`, `vim.handleKeys` and per-mode mapping lists
+    /// import into croft's `vim` prefs object, translating command ids and
+    /// reporting unknown settings/commands.
+    #[test]
+    fn vscodevim_settings_map_leader_handlekeys_and_bindings() {
+        let obj = json!({
+            "vim.leader": "<Space>",
+            "vim.ignorecase": true,
+            "vim.smartcase": true,
+            "vim.useSystemClipboard": false,
+            "vim.timeout": 400,
+            "vim.handleKeys": { "<C-d>": false, "<C-w>": true, "<C-z>": "nope" },
+            "vim.normalModeKeyBindings": [
+                { "before": ["<leader>", "w"], "commands": ["workbench.action.files.save"] },
+                { "before": ["j", "k"], "after": ["<Esc>"] }
+            ],
+            "vim.insertModeKeyBindingsNonRecursive": [
+                { "before": ["jj"], "after": ["<Esc>"] }
+            ],
+            "vim.visualModeKeyBindings": [
+                {
+                    "before": ["Q"],
+                    "commands": [
+                        "editor.action.formatSelection",
+                        "no.such.command",
+                        { "command": "editor.action.commentLine" }
+                    ]
+                }
+            ],
+            "vim.operatorPendingModeKeyBindings": [
+                { "before": ["q"], "after": [] }
+            ],
+            "vim.someUnknownFlag": true
+        });
+        let (mapped, unmapped, warnings) = map_settings(obj.as_object().unwrap());
+        let vim = mapped["vim"].as_object().expect("vim object mapped");
+        assert_eq!(vim["leader"], json!("<Space>"));
+        assert_eq!(vim["ignorecase"], json!(true));
+        assert_eq!(vim["smartcase"], json!(true));
+        assert_eq!(vim["use_system_clipboard"], json!(false));
+        assert_eq!(vim["timeoutlen"], json!(400));
+        assert_eq!(vim["handle_keys"], json!({ "<C-d>": false, "<C-w>": true }));
+        assert_eq!(
+            vim["normal_mode_key_bindings"],
+            json!([
+                { "before": ["<leader>", "w"], "commands": ["save_file"] },
+                { "before": ["j", "k"], "after": ["<Esc>"] }
+            ])
+        );
+        assert_eq!(
+            vim["insert_mode_key_bindings_non_recursive"],
+            json!([{ "before": ["jj"], "after": ["<Esc>"] }])
+        );
+        assert_eq!(
+            vim["visual_mode_key_bindings"],
+            json!([{
+                "before": ["Q"],
+                "commands": ["format_selection", "toggle_line_comment"]
+            }])
+        );
+        assert_eq!(vim["operator_pending_mode_key_bindings"], json!([]));
+        assert!(unmapped.contains(&String::from("vim.someUnknownFlag")));
+        assert!(
+            !unmapped
+                .iter()
+                .any(|k| k.starts_with("vim.leader") || k.starts_with("vim.handleKeys")),
+            "{unmapped:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("no.such.command")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("vim.handleKeys <C-z>")),
+            "{warnings:?}"
+        );
+    }
+
+    /// Imported Vim prefs merge into an existing `config.json`'s `vim`
+    /// object field by field: existing fields win and are reported, missing
+    /// ones are added, and a second apply writes nothing.
+    #[test]
+    fn apply_merges_vim_settings_without_overwriting_existing_fields() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"vim": {"leader": "\\", "timeoutlen": 700}}"#,
+        )
+        .unwrap();
+        let mut report = Report::default();
+        report.settings.insert(
+            String::from("vim"),
+            json!({
+                "leader": "<Space>",
+                "normal_mode_key_bindings": [
+                    { "before": ["<leader>", "w"], "commands": ["save_file"] }
+                ]
+            }),
+        );
+        apply_into(dir.path(), &mut report).expect("apply runs");
+        let doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["vim"]["leader"], "\\");
+        assert_eq!(doc["vim"]["timeoutlen"], 700);
+        assert_eq!(
+            doc["vim"]["normal_mode_key_bindings"][0]["commands"],
+            json!(["save_file"])
+        );
+        assert!(
+            report
+                .conflicts
+                .iter()
+                .any(|c| c.contains("config.json vim.leader")),
+            "{:?}",
+            report.conflicts
+        );
+
+        let written = apply_into(dir.path(), &mut report).expect("second apply runs");
+        assert!(written.is_empty(), "second apply wrote {written:?}");
     }
 }

@@ -9,6 +9,8 @@ use super::*;
 pub enum CaseTransform {
     Upper,
     Lower,
+    /// Vim's `~`: swap the case of each character individually.
+    Toggle,
     Title,
     /// `user_name` (#1573).
     Snake,
@@ -99,6 +101,18 @@ impl Editor {
             let new = match kind {
                 CaseTransform::Upper => text.to_uppercase(),
                 CaseTransform::Lower => text.to_lowercase(),
+                CaseTransform::Toggle => text
+                    .chars()
+                    .map(|c| {
+                        if c.is_lowercase() {
+                            c.to_uppercase().collect::<String>()
+                        } else if c.is_uppercase() {
+                            c.to_lowercase().collect::<String>()
+                        } else {
+                            c.to_string()
+                        }
+                    })
+                    .collect(),
                 CaseTransform::Title => title_case(&text),
                 CaseTransform::Snake
                 | CaseTransform::Camel

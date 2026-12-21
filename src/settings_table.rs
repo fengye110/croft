@@ -136,6 +136,10 @@ pub static SETTINGS: &[Setting] = &[
     workspace("disable_save_before_debug"),
     workspace("quick_open_preview"),
     user("vim_mode"),
+    // The `vim` object holds the Vim-mode engine settings (`leader`,
+    // `timeoutlen`, `ignorecase`, `smartcase`, `handle_keys` and the
+    // VSCodeVim-style mode mappings). It is user-config only.
+    user("vim"),
     user("multi_cursor_persist"),
     workspace("render_whitespace").values(Values::OneOf(&["selection", "all", "none"])),
     workspace("rulers"),

@@ -1313,6 +1313,7 @@ impl App {
         }
         let (map, _) = crate::keymap::Keymap::load_with_warnings(&self.keybindings_file);
         self.keymap = map;
+        self.rebuild_vim_remap();
         self.snippets = load_all_snippets(self.roots.iter());
         let shown = name
             .as_deref()
@@ -1444,6 +1445,7 @@ impl App {
         }
         let (map, _) = crate::keymap::Keymap::load_with_warnings(&path);
         self.keymap = map;
+        self.rebuild_vim_remap();
         self.status = if previous.is_empty() {
             format!("{chord} now runs \u{201c}{}\u{201d}", cmd.title())
         } else {
@@ -1535,6 +1537,7 @@ impl App {
             // OUTPUT a second time.
             let (map, warns) = crate::keymap::Keymap::load_with_warnings(path);
             self.keymap = map;
+            self.rebuild_vim_remap();
             // Refused rows used to vanish, which makes a mistyped binding
             // feel like croft is broken. Same treatment the settings loader
             // gives its warnings: OUTPUT for the detail, a status summary so
@@ -1950,6 +1953,9 @@ impl App {
         self.set_host_accents(&p.host_accents);
         let old = std::mem::replace(&mut self.applied_settings, p.clone());
         self.apply_changed_startup_settings(&old, p);
+        // Leader, timeoutlen, handle_keys and per-mode mapping lists may all
+        // have moved: recompile the Vim remap layer against the new prefs.
+        self.rebuild_vim_remap();
     }
 
     /// The settings a reload applied only at the next start before #2907,

@@ -57,6 +57,10 @@ impl Chord {
                 KeyCode::Char(c.to_ascii_lowercase())
             }
             KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+            KeyCode::BackTab => {
+                m |= KeyModifiers::SHIFT;
+                KeyCode::Tab
+            }
             other => other,
         };
         Self { code, mods: m }
@@ -65,6 +69,31 @@ impl Chord {
     /// Build the chord an incoming event represents.
     pub fn from_event(key: KeyEvent) -> Self {
         Self::normalize(key.code, key.modifiers)
+    }
+
+    /// Build a key event that normalizes back to this chord. A plain shifted
+    /// ASCII letter is re-expressed as its uppercase glyph without the SHIFT
+    /// bit (matching how crossterm delivers typed capitals); when combined
+    /// with Ctrl/Alt/Super, SHIFT is kept so shortcuts checking
+    /// `modifiers.contains(SHIFT)` still match. Plain `Shift+Tab` is emitted
+    /// as `BackTab`.
+    pub fn to_key_event(self) -> KeyEvent {
+        match self.code {
+            KeyCode::Char(c)
+                if self.mods == KeyModifiers::SHIFT && c.is_ascii_alphabetic() =>
+            {
+                KeyEvent::new(KeyCode::Char(c.to_ascii_uppercase()), KeyModifiers::NONE)
+            }
+            KeyCode::Char(c)
+                if self.mods.contains(KeyModifiers::SHIFT) && c.is_ascii_alphabetic() =>
+            {
+                KeyEvent::new(KeyCode::Char(c.to_ascii_uppercase()), self.mods)
+            }
+            KeyCode::Tab if self.mods == KeyModifiers::SHIFT => {
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
+            }
+            other => KeyEvent::new(other, self.mods),
+        }
     }
 
     /// The iTerm2 `GlobalKeyMap` forwarder for this chord as `(key, csi_u_hex)`,
@@ -559,25 +588,369 @@ impl MouseContext {
     }
 }
 
+/// One boolean atom in a keybinding's `when` expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenAtom {
+    Editor,
+    FileTree,
+    Vim,
+    VimNormal,
+    VimInsert,
+    VimVisual,
+    VimVisualLine,
+    VimVisualBlock,
+    VimAnyVisual,
+    VimOperatorPending,
+    VimCommand,
+    VimSearch,
+}
+
+impl WhenAtom {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "editor" => Self::Editor,
+            "file_tree" => Self::FileTree,
+            "vim" => Self::Vim,
+            "vim_normal" => Self::VimNormal,
+            "vim_insert" => Self::VimInsert,
+            "vim_visual" => Self::VimVisual,
+            "vim_visual_line" => Self::VimVisualLine,
+            "vim_visual_block" => Self::VimVisualBlock,
+            "vim_any_visual" => Self::VimAnyVisual,
+            "vim_operator_pending" => Self::VimOperatorPending,
+            "vim_command" => Self::VimCommand,
+            "vim_search" => Self::VimSearch,
+            _ => return None,
+        })
+    }
+
+    fn is_vim(self) -> bool {
+        !matches!(self, WhenAtom::Editor | WhenAtom::FileTree)
+    }
+}
+
+/// A parsed keybinding `when` expression: atoms joined by `!`, `&&` and `||`,
+/// with parentheses for grouping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyWhen {
+    Atom(WhenAtom),
+    Not(Box<KeyWhen>),
+    And(Box<KeyWhen>, Box<KeyWhen>),
+    Or(Box<KeyWhen>, Box<KeyWhen>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhenParseError {
+    Empty,
+    UnknownAtom(String),
+    Syntax(String),
+}
+
+impl std::fmt::Display for WhenParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WhenParseError::Empty => write!(f, "empty expression"),
+            WhenParseError::UnknownAtom(name) => write!(f, "unknown atom `{name}`"),
+            WhenParseError::Syntax(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WhenToken {
+    Atom(WhenAtom),
+    Not,
+    And,
+    Or,
+    LParen,
+    RParen,
+}
+
+fn tokenize_when(input: &str) -> Result<Vec<WhenToken>, WhenParseError> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        match c {
+            '!' => {
+                tokens.push(WhenToken::Not);
+                i += 1;
+            }
+            '(' => {
+                tokens.push(WhenToken::LParen);
+                i += 1;
+            }
+            ')' => {
+                tokens.push(WhenToken::RParen);
+                i += 1;
+            }
+            '&' if chars.get(i + 1) == Some(&'&') => {
+                tokens.push(WhenToken::And);
+                i += 2;
+            }
+            '|' if chars.get(i + 1) == Some(&'|') => {
+                tokens.push(WhenToken::Or);
+                i += 2;
+            }
+            _ if c.is_ascii_alphanumeric() || c == '_' => {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let name: String = chars[start..i].iter().collect();
+                match WhenAtom::parse(&name) {
+                    Some(atom) => tokens.push(WhenToken::Atom(atom)),
+                    None => return Err(WhenParseError::UnknownAtom(name)),
+                }
+            }
+            other => {
+                return Err(WhenParseError::Syntax(format!(
+                    "unexpected `{other}` in `when` expression"
+                )));
+            }
+        }
+    }
+    if tokens.is_empty() {
+        return Err(WhenParseError::Empty);
+    }
+    Ok(tokens)
+}
+
+struct WhenParser<'a> {
+    tokens: &'a [WhenToken],
+    pos: usize,
+}
+
+impl<'a> WhenParser<'a> {
+    fn parse_or(&mut self) -> Result<KeyWhen, WhenParseError> {
+        let mut left = self.parse_and()?;
+        while matches!(self.tokens.get(self.pos), Some(WhenToken::Or)) {
+            self.pos += 1;
+            let right = self.parse_and()?;
+            left = KeyWhen::Or(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_and(&mut self) -> Result<KeyWhen, WhenParseError> {
+        let mut left = self.parse_unary()?;
+        while matches!(self.tokens.get(self.pos), Some(WhenToken::And)) {
+            self.pos += 1;
+            let right = self.parse_unary()?;
+            left = KeyWhen::And(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<KeyWhen, WhenParseError> {
+        if matches!(self.tokens.get(self.pos), Some(WhenToken::Not)) {
+            self.pos += 1;
+            let inner = self.parse_unary()?;
+            return Ok(KeyWhen::Not(Box::new(inner)));
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<KeyWhen, WhenParseError> {
+        match self.tokens.get(self.pos) {
+            Some(WhenToken::Atom(atom)) => {
+                self.pos += 1;
+                Ok(KeyWhen::Atom(*atom))
+            }
+            Some(WhenToken::LParen) => {
+                self.pos += 1;
+                let inner = self.parse_or()?;
+                if !matches!(self.tokens.get(self.pos), Some(WhenToken::RParen)) {
+                    return Err(WhenParseError::Syntax(String::from(
+                        "missing `)` in `when` expression",
+                    )));
+                }
+                self.pos += 1;
+                Ok(inner)
+            }
+            Some(_) => Err(WhenParseError::Syntax(String::from(
+                "expected a `when` atom",
+            ))),
+            None => Err(WhenParseError::Syntax(String::from(
+                "unexpected end of `when` expression",
+            ))),
+        }
+    }
+}
+
+impl KeyWhen {
+    pub fn parse(input: &str) -> Result<Self, WhenParseError> {
+        let tokens = tokenize_when(input)?;
+        let mut parser = WhenParser {
+            tokens: &tokens,
+            pos: 0,
+        };
+        let expr = parser.parse_or()?;
+        if parser.pos < tokens.len() {
+            return Err(WhenParseError::Syntax(String::from(
+                "unexpected trailing tokens in `when` expression",
+            )));
+        }
+        Ok(expr)
+    }
+
+    /// True when the expression mentions any Vim mode/focus atom; such rules
+    /// belong to the Vim remap layer rather than the plain chord table.
+    pub fn has_vim_atom(&self) -> bool {
+        match self {
+            KeyWhen::Atom(atom) => atom.is_vim(),
+            KeyWhen::Not(inner) => inner.has_vim_atom(),
+            KeyWhen::And(a, b) | KeyWhen::Or(a, b) => a.has_vim_atom() || b.has_vim_atom(),
+        }
+    }
+
+    /// `Some(ctx)` only for the single-atom legacy scopes (`editor` or
+    /// `file_tree`), which keep using the fast scoped chord table.
+    pub fn simple_focus(&self) -> Option<MouseContext> {
+        match self {
+            KeyWhen::Atom(WhenAtom::Editor) => Some(MouseContext::Editor),
+            KeyWhen::Atom(WhenAtom::FileTree) => Some(MouseContext::FileTree),
+            _ => None,
+        }
+    }
+
+    pub fn eval(&self, ctx: &KeyContext) -> bool {
+        match self {
+            KeyWhen::Atom(atom) => match atom {
+                WhenAtom::Editor => ctx.focus == Some(MouseContext::Editor),
+                WhenAtom::FileTree => ctx.focus == Some(MouseContext::FileTree),
+                WhenAtom::Vim => ctx.vim_active,
+                WhenAtom::VimNormal => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::Normal
+                }
+                WhenAtom::VimInsert => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::Insert
+                }
+                WhenAtom::VimVisual => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::Visual
+                }
+                WhenAtom::VimVisualLine => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::VisualLine
+                }
+                WhenAtom::VimVisualBlock => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::VisualBlock
+                }
+                WhenAtom::VimAnyVisual => {
+                    ctx.vim_active
+                        && matches!(
+                            ctx.vim_mode,
+                            crate::vim_remap::RemapMode::Visual
+                                | crate::vim_remap::RemapMode::VisualLine
+                                | crate::vim_remap::RemapMode::VisualBlock
+                        )
+                }
+                WhenAtom::VimOperatorPending => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::OperatorPending
+                }
+                WhenAtom::VimCommand => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::Command
+                }
+                WhenAtom::VimSearch => {
+                    ctx.vim_active && ctx.vim_mode == crate::vim_remap::RemapMode::Search
+                }
+            },
+            KeyWhen::Not(inner) => !inner.eval(ctx),
+            KeyWhen::And(a, b) => a.eval(ctx) && b.eval(ctx),
+            KeyWhen::Or(a, b) => a.eval(ctx) || b.eval(ctx),
+        }
+    }
+}
+
+/// Runtime state a `when` expression is evaluated against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyContext {
+    /// Focused pane, matching the existing scoped-key context.
+    pub focus: Option<MouseContext>,
+    /// Vim modal editing is on and the editor holds the keyboard.
+    pub vim_active: bool,
+    /// Current Vim remap bucket; meaningful only while `vim_active`.
+    pub vim_mode: crate::vim_remap::RemapMode,
+}
+
+impl KeyContext {
+    pub fn plain(focus: Option<MouseContext>) -> Self {
+        Self {
+            focus,
+            vim_active: false,
+            vim_mode: crate::vim_remap::RemapMode::Normal,
+        }
+    }
+
+    /// The context used to statically expand a `when` expression across Vim
+    /// remap buckets: the editor has focus and Vim is active in `mode`.
+    pub fn for_vim_mode(mode: crate::vim_remap::RemapMode) -> Self {
+        Self {
+            focus: Some(MouseContext::Editor),
+            vim_active: true,
+            vim_mode: mode,
+        }
+    }
+}
+
+/// A compiled `keybindings.json` row targeting Vim key sequences, a command,
+/// or both. Keys stay in their source spelling until [`Keymap::compile_vim_remap`]
+/// resolves `<leader>` against the user's configured leader.
+#[derive(Debug, Clone)]
+pub struct VimBindingSpec {
+    pub key: String,
+    pub when: Option<KeyWhen>,
+    pub recursive: bool,
+    pub vim: Option<String>,
+    pub after: Vec<String>,
+    pub commands: Vec<Command>,
+}
+
+/// A single chord gated by a full boolean `when` expression.
+#[derive(Debug, Clone)]
+struct KeyWhenRule {
+    chord: Chord,
+    when: KeyWhen,
+    command: Command,
+}
+
 /// One `{ "key": ..., "command": ... }` row as written on disk. `when` scopes
-/// a mouse binding to a region, and a key chord to the focused pane (#1436).
+/// a mouse binding to a region, and a key chord to the focused pane (#1436)
+/// or a Vim mode/context expression.
 #[derive(Debug, Deserialize)]
 struct Binding {
     key: String,
-    command: String,
+    #[serde(default)]
+    command: Option<String>,
     #[serde(default)]
     when: Option<String>,
+    #[serde(default)]
+    vim: Option<String>,
+    #[serde(default)]
+    recursive: bool,
+    #[serde(default)]
+    args: Option<serde_json::Value>,
 }
 
-/// The resolved user keymap: a chord table into [`Command`], plus a separate
-/// mouse-gesture table keyed by gesture AND context, since one gesture can be
-/// bound differently per region.
+/// The resolved user keymap: a chord table into [`Command`], a separate
+/// mouse-gesture table keyed by gesture AND context, plus the Vim-aware rules
+/// that compile into the [`crate::vim_remap::VimRemapEngine`].
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     bindings: HashMap<Chord, Command>,
-    /// Chords with a `when`: they fire only while that pane has focus.
+    /// Chords with a simple `when`: they fire only while that pane has focus.
     scoped: HashMap<(Chord, MouseContext), Command>,
+    /// Chords gated by a compound `when` expression (evaluated last match
+    /// wins, in file order).
+    when_rules: Vec<KeyWhenRule>,
     mouse: HashMap<(Gesture, MouseContext), Command>,
+    /// Rows that belong to the Vim remap layer (mode mappings, leader
+    /// sequences, `vim.remap`).
+    vim_rules: Vec<VimBindingSpec>,
 }
 
 impl Keymap {
@@ -664,14 +1037,22 @@ impl Keymap {
         let mut key_sources: HashMap<(Chord, Option<MouseContext>), String> = HashMap::new();
         let mut scoped: HashMap<(Chord, MouseContext), Command> = HashMap::new();
         let mut mouse_sources: HashMap<(Gesture, MouseContext), String> = HashMap::new();
+        let mut when_rules: Vec<KeyWhenRule> = Vec::new();
+        let mut when_sources: HashMap<(Chord, String), String> = HashMap::new();
+        let mut vim_rules: Vec<VimBindingSpec> = Vec::new();
         for row in rows {
-            let Some(cmd) = Command::from_id(&row.command) else {
-                warnings.push(format!(
-                    "{}: unknown command id \"{}\"",
-                    row.key, row.command
-                ));
-                continue;
+            let is_vim_remap = row.command.as_deref() == Some("vim.remap");
+            let single_command = match row.command.as_deref() {
+                None | Some("vim.remap") => None,
+                Some(id) => match Command::from_id(id) {
+                    Some(cmd) => Some(cmd),
+                    None => {
+                        warnings.push(format!("{}: unknown command id \"{}\"", row.key, id));
+                        continue;
+                    }
+                },
             };
+            let cmd_text = row.command.clone().unwrap_or_default();
             // A gesture spelling wins over a chord spelling: `Gesture::parse`
             // only accepts the seven gesture names, so nothing a chord could
             // legitimately spell is captured here.
@@ -680,6 +1061,13 @@ impl Keymap {
                     warnings.push(w);
                 }
                 let Some(gesture) = gesture else {
+                    continue;
+                };
+                let Some(cmd) = single_command else {
+                    warnings.push(format!(
+                        "{}: mouse gesture requires a \"command\" target; the row was skipped",
+                        row.key
+                    ));
                     continue;
                 };
                 let ctx = match row.when.as_deref() {
@@ -719,59 +1107,180 @@ impl Keymap {
                 }
                 // Same convention as the key path: the later row wins, and the
                 // discarded one is named rather than vanishing.
-                if let Some(previous) = mouse_sources.insert((gesture, ctx), row.command.clone()) {
+                if let Some(previous) = mouse_sources.insert((gesture, ctx), cmd_text.clone()) {
                     warnings.push(format!(
                         "`{}` is bound more than once; the later row (`{}`) wins and the earlier one (`{}`) was discarded",
-                        row.key, row.command, previous
+                        row.key, cmd_text, previous
                     ));
                 }
                 mouse.insert((gesture, ctx), cmd);
                 continue;
             }
+            let when_expr = match row.when.as_deref() {
+                None => None,
+                Some(w) => match KeyWhen::parse(w) {
+                    Ok(expr) => Some(expr),
+                    Err(WhenParseError::UnknownAtom(name))
+                        if name.eq_ignore_ascii_case("terminal")
+                            || name.eq_ignore_ascii_case("tab_strip") =>
+                    {
+                        warnings.push(format!(
+                            "{}: \"when\": \"{w}\" never applies to a key chord (only \"editor\" and \"file_tree\" do); the row binding \"{}\" was skipped",
+                            row.key, cmd_text
+                        ));
+                        continue;
+                    }
+                    Err(WhenParseError::UnknownAtom(name)) => {
+                        warnings.push(format!("{}: unknown \"when\" context \"{name}\"", row.key));
+                        continue;
+                    }
+                    Err(e) => {
+                        warnings.push(format!(
+                            "{}: invalid \"when\" expression \"{w}\": {e}",
+                            row.key
+                        ));
+                        continue;
+                    }
+                },
+            };
+            let has_vim_target = row.vim.is_some() || is_vim_remap;
+            let has_vim_when = when_expr.as_ref().is_some_and(KeyWhen::has_vim_atom);
+            if has_vim_target || has_vim_when {
+                if has_vim_target {
+                    let (vim, after, commands) = if is_vim_remap {
+                        let Some(args) = row.args.as_ref().and_then(|a| a.as_object()) else {
+                            warnings.push(format!(
+                                "{}: vim.remap needs an \"args\" object with \"after\" keys or \"commands\"; the row was skipped",
+                                row.key
+                            ));
+                            continue;
+                        };
+                        match parse_vim_remap_args(args) {
+                            Ok((after, commands)) => (None, after, commands),
+                            Err(e) => {
+                                warnings.push(format!("{}: {e}; the row was skipped", row.key));
+                                continue;
+                            }
+                        }
+                    } else {
+                        let mut commands = Vec::new();
+                        if let Some(cmd) = single_command {
+                            commands.push(cmd);
+                        }
+                        (row.vim.clone(), Vec::new(), commands)
+                    };
+                    vim_rules.push(VimBindingSpec {
+                        key: row.key,
+                        when: when_expr,
+                        recursive: row.recursive,
+                        vim,
+                        after,
+                        commands,
+                    });
+                    continue;
+                }
+                let Some(cmd) = single_command else {
+                    warnings.push(format!(
+                        "{}: a Vim `when` row needs \"vim\" or \"command\" target; the row was skipped",
+                        row.key
+                    ));
+                    continue;
+                };
+                let expr = when_expr.expect("has_vim_when implies Some");
+                let matches_vim = crate::vim_remap::RemapMode::ALL
+                    .iter()
+                    .any(|&mode| expr.eval(&KeyContext::for_vim_mode(mode)));
+                let matches_non_vim = [
+                    KeyContext::plain(Some(MouseContext::Editor)),
+                    KeyContext::plain(Some(MouseContext::FileTree)),
+                    KeyContext::plain(None),
+                ]
+                .iter()
+                .any(|ctx| expr.eval(ctx));
+                if matches_non_vim {
+                    if let Some(chord) = Chord::parse(&row.key) {
+                        when_rules.push(KeyWhenRule {
+                            chord,
+                            when: expr.clone(),
+                            command: cmd,
+                        });
+                    } else if !matches_vim {
+                        warnings.push(format!(
+                            "{}: not a key chord or mouse gesture; the row binding \"{}\" was skipped",
+                            row.key, cmd_text
+                        ));
+                        continue;
+                    }
+                }
+                if matches_vim || !matches_non_vim {
+                    vim_rules.push(VimBindingSpec {
+                        key: row.key,
+                        when: Some(expr),
+                        recursive: row.recursive,
+                        vim: None,
+                        after: Vec::new(),
+                        commands: vec![cmd],
+                    });
+                }
+                continue;
+            }
+            let Some(cmd) = single_command else {
+                warnings.push(format!(
+                    "{}: missing \"command\" or \"vim\" target; the row was skipped",
+                    row.key
+                ));
+                continue;
+            };
             match Chord::parse(&row.key) {
                 Some(chord) => {
-                    // A chord's `when` is a focused pane (#1436). Once
-                    // ignored, so a row scoped to the editor fired from the
-                    // Explorer too. The terminal and the tab strip are
-                    // refused rather than accepted: the terminal's keys pass
-                    // through raw to the shell, and the tab strip never
-                    // holds focus, so either scope would bind nothing.
-                    let ctx = match row.when.as_deref() {
-                        None => None,
-                        Some(w) => match MouseContext::parse(w) {
-                            Some(c @ (MouseContext::Editor | MouseContext::FileTree)) => Some(c),
-                            Some(_) => {
-                                warnings.push(format!(
-                                    "{}: \"when\": \"{w}\" never applies to a key chord (only \"editor\" and \"file_tree\" do); the row binding \"{}\" was skipped",
-                                    row.key, row.command
-                                ));
-                                continue;
-                            }
-                            None => {
-                                warnings
-                                    .push(format!("{}: unknown \"when\" context \"{w}\"", row.key));
-                                continue;
-                            }
-                        },
-                    };
-                    if let Some(previous) = key_sources.insert((chord, ctx), row.command.clone()) {
-                        warnings.push(format!(
-                            "`{}` is bound more than once; the later row (`{}`) wins and the earlier one (`{}`) was discarded",
-                            row.key, row.command, previous
-                        ));
-                    }
-                    match ctx {
+                    match when_expr {
                         None => {
+                            if let Some(previous) =
+                                key_sources.insert((chord, None), cmd_text.clone())
+                            {
+                                warnings.push(format!(
+                                    "`{}` is bound more than once; the later row (`{}`) wins and the earlier one (`{}`) was discarded",
+                                    row.key, cmd_text, previous
+                                ));
+                            }
                             bindings.insert(chord, cmd);
                         }
-                        Some(ctx) => {
-                            scoped.insert((chord, ctx), cmd);
+                        // A simple focused-pane scope keeps the fast table (#1436);
+                        // compound expressions are evaluated against the live
+                        // `KeyContext` in `command_for_context`.
+                        Some(expr) => {
+                            if let Some(ctx) = expr.simple_focus() {
+                                if let Some(previous) =
+                                    key_sources.insert((chord, Some(ctx)), cmd_text.clone())
+                                {
+                                    warnings.push(format!(
+                                        "`{}` is bound more than once; the later row (`{}`) wins and the earlier one (`{}`) was discarded",
+                                        row.key, cmd_text, previous
+                                    ));
+                                }
+                                scoped.insert((chord, ctx), cmd);
+                            } else {
+                                let raw_when = row.when.clone().unwrap_or_default();
+                                if let Some(previous) =
+                                    when_sources.insert((chord, raw_when), cmd_text.clone())
+                                {
+                                    warnings.push(format!(
+                                        "`{}` is bound more than once for the same `when`; the later row (`{}`) wins and the earlier one (`{}`) was discarded",
+                                        row.key, cmd_text, previous
+                                    ));
+                                }
+                                when_rules.push(KeyWhenRule {
+                                    chord,
+                                    when: expr,
+                                    command: cmd,
+                                });
+                            }
                         }
                     }
                 }
                 None => warnings.push(format!(
                     "{}: not a key chord or mouse gesture; the row binding \"{}\" was skipped",
-                    row.key, row.command
+                    row.key, cmd_text
                 )),
             }
         }
@@ -779,7 +1288,9 @@ impl Keymap {
             Self {
                 bindings,
                 scoped,
+                when_rules,
                 mouse,
+                vim_rules,
             },
             warnings,
         )
@@ -827,7 +1338,7 @@ impl Keymap {
     /// [`Self::has_mouse_bindings`], because the key path's caller uses this
     /// to skip its lookup and must not be affected by mouse rows.
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.scoped.is_empty()
+        self.bindings.is_empty() && self.scoped.is_empty() && self.when_rules.is_empty()
     }
 
     /// Every bound chord, for the terminal-setup pass that installs forwarders.
@@ -836,6 +1347,11 @@ impl Keymap {
         for (chord, _) in self.scoped.keys() {
             if !chords.contains(chord) {
                 chords.push(*chord);
+            }
+        }
+        for rule in &self.when_rules {
+            if !chords.contains(&rule.chord) {
+                chords.push(rule.chord);
             }
         }
         chords
@@ -858,6 +1374,228 @@ impl Keymap {
             .get(&(chord, ctx))
             .or_else(|| self.bindings.get(&chord))
             .copied()
+    }
+
+    /// The command a live key event is bound to in the full focus + Vim
+    /// context. Compound `when` rules are checked in reverse file order (the
+    /// later row wins), then the simple focused-pane table, then unscoped
+    /// bindings.
+    pub fn command_for_context(&self, key: KeyEvent, ctx: &KeyContext) -> Option<Command> {
+        let chord = Chord::from_event(key);
+        if let Some(rule) = self
+            .when_rules
+            .iter()
+            .rev()
+            .find(|rule| rule.chord == chord && rule.when.eval(ctx))
+        {
+            return Some(rule.command);
+        }
+        match ctx.focus {
+            Some(focus) => self.command_in(key, focus),
+            None => self.command_for(key),
+        }
+    }
+
+    /// Whether any compound-`when` key rules exist (test/inspection helper).
+    #[cfg(test)]
+    pub fn has_when_rules(&self) -> bool {
+        !self.when_rules.is_empty()
+    }
+
+    /// Compile `config.json`'s `vim.*_mode_key_bindings*` and the Vim-aware
+    /// `keybindings.json` rows into one [`crate::vim_remap::VimRemapEngine`].
+    /// Config mappings are inserted first so `keybindings.json` overrides a
+    /// same-mode, same-sequence mapping.
+    pub fn compile_vim_remap(
+        &self,
+        leader: &str,
+        vim: &crate::prefs::VimPrefs,
+    ) -> (crate::vim_remap::VimRemapEngine, Vec<String>) {
+        use crate::prefs::VimModeKeyBinding;
+        use crate::vim_remap::{
+            RemapMode, RemapStep, VimRemapEngine, parse_binding_sequence, parse_vim_keys,
+        };
+        let mut engine = VimRemapEngine::new();
+        let mut warnings = Vec::new();
+        let visual = [
+            RemapMode::Visual,
+            RemapMode::VisualLine,
+            RemapMode::VisualBlock,
+        ];
+        let groups: [(&str, &[RemapMode], bool, &[VimModeKeyBinding]); 8] = [
+            (
+                "normal_mode_key_bindings",
+                &[RemapMode::Normal],
+                true,
+                &vim.normal_mode_key_bindings,
+            ),
+            (
+                "normal_mode_key_bindings_non_recursive",
+                &[RemapMode::Normal],
+                false,
+                &vim.normal_mode_key_bindings_non_recursive,
+            ),
+            (
+                "insert_mode_key_bindings",
+                &[RemapMode::Insert],
+                true,
+                &vim.insert_mode_key_bindings,
+            ),
+            (
+                "insert_mode_key_bindings_non_recursive",
+                &[RemapMode::Insert],
+                false,
+                &vim.insert_mode_key_bindings_non_recursive,
+            ),
+            (
+                "visual_mode_key_bindings",
+                &visual,
+                true,
+                &vim.visual_mode_key_bindings,
+            ),
+            (
+                "visual_mode_key_bindings_non_recursive",
+                &visual,
+                false,
+                &vim.visual_mode_key_bindings_non_recursive,
+            ),
+            (
+                "operator_pending_mode_key_bindings",
+                &[RemapMode::OperatorPending],
+                true,
+                &vim.operator_pending_mode_key_bindings,
+            ),
+            (
+                "operator_pending_mode_key_bindings_non_recursive",
+                &[RemapMode::OperatorPending],
+                false,
+                &vim.operator_pending_mode_key_bindings_non_recursive,
+            ),
+        ];
+        for (section, modes, recursive, list) in groups {
+            for (idx, row) in list.iter().enumerate() {
+                let label = format!("vim.{section}[{idx}]");
+                if row.before.is_empty() {
+                    warnings.push(format!("{label}: empty \"before\"; the row was skipped"));
+                    continue;
+                }
+                let keys = match parse_key_items(&row.before, leader) {
+                    Ok(keys) if !keys.is_empty() => keys,
+                    Ok(_) => {
+                        warnings.push(format!(
+                            "{label}: \"before\" parsed to no keys; the row was skipped"
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        warnings.push(format!("{label}: {e}; the row was skipped"));
+                        continue;
+                    }
+                };
+                let after = match parse_key_items(&row.after, leader) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        warnings.push(format!("{label}: {e}; the row was skipped"));
+                        continue;
+                    }
+                };
+                let mut steps = Vec::new();
+                if !after.is_empty() {
+                    steps.push(RemapStep::VimKeys {
+                        keys: after,
+                        recursive,
+                    });
+                }
+                for id in &row.commands {
+                    match Command::from_id(id) {
+                        Some(cmd) => steps.push(RemapStep::Command(cmd)),
+                        None => warnings
+                            .push(format!("{label}: unknown command id \"{id}\" was ignored")),
+                    }
+                }
+                if steps.is_empty() {
+                    warnings.push(format!(
+                        "{label}: neither \"after\" keys nor known \"commands\"; the row was skipped"
+                    ));
+                    continue;
+                }
+                let target = target_from_steps(steps);
+                for &mode in modes {
+                    engine.insert(mode, &keys, target.clone());
+                }
+            }
+        }
+        for spec in &self.vim_rules {
+            let keys = match parse_binding_sequence(&spec.key, leader) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    warnings.push(format!("{}: {e}; the row was skipped", spec.key));
+                    continue;
+                }
+            };
+            let mut steps = Vec::new();
+            if let Some(raw) = spec.vim.as_deref() {
+                match parse_vim_keys(raw, leader) {
+                    Ok(keys) if !keys.is_empty() => steps.push(RemapStep::VimKeys {
+                        keys,
+                        recursive: spec.recursive,
+                    }),
+                    Ok(_) => {
+                        warnings.push(format!(
+                            "{}: empty \"vim\" target; the row was skipped",
+                            spec.key
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        warnings.push(format!("{}: {e}; the row was skipped", spec.key));
+                        continue;
+                    }
+                }
+            }
+            if !spec.after.is_empty() {
+                match parse_key_items(&spec.after, leader) {
+                    Ok(keys) if !keys.is_empty() => steps.push(RemapStep::VimKeys {
+                        keys,
+                        recursive: spec.recursive,
+                    }),
+                    Ok(_) => {}
+                    Err(e) => {
+                        warnings.push(format!("{}: {e}; the row was skipped", spec.key));
+                        continue;
+                    }
+                }
+            }
+            for &cmd in &spec.commands {
+                steps.push(RemapStep::Command(cmd));
+            }
+            if steps.is_empty() {
+                warnings.push(format!(
+                    "{}: empty Vim remap target; the row was skipped",
+                    spec.key
+                ));
+                continue;
+            }
+            let target = target_from_steps(steps);
+            let mut matched_any = false;
+            for mode in RemapMode::ALL {
+                let matches = match &spec.when {
+                    None => true,
+                    Some(when) => when.eval(&KeyContext::for_vim_mode(mode)),
+                };
+                if matches {
+                    matched_any = true;
+                    engine.insert(mode, &keys, target.clone());
+                }
+            }
+            if !matched_any {
+                warnings.push(format!(
+                    "{}: \"when\" never matches a Vim mode; the row was skipped",
+                    spec.key
+                ));
+            }
+        }
+        (engine, warnings)
     }
 
     /// Whether a user binding gives `cmd`'s built-in chord to another
@@ -892,6 +1630,92 @@ impl Keymap {
                 .min()
         })
     }
+}
+
+fn target_from_steps(mut steps: Vec<crate::vim_remap::RemapStep>) -> crate::vim_remap::RemapTarget {
+    use crate::vim_remap::{RemapStep, RemapTarget};
+    if steps.len() == 1 {
+        match steps.pop().expect("one step") {
+            RemapStep::Command(cmd) => RemapTarget::Command(cmd),
+            RemapStep::VimKeys { keys, recursive } => RemapTarget::VimKeys { keys, recursive },
+        }
+    } else {
+        RemapTarget::Mixed { steps }
+    }
+}
+
+/// Parse `vim.remap`'s `args` object: `after` key-notation entries and/or
+/// `commands` (strings or `{ "command": "..." }` objects).
+fn parse_vim_remap_args(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(Vec<String>, Vec<Command>), String> {
+    let mut after = Vec::new();
+    if let Some(value) = args.get("after") {
+        let Some(items) = value.as_array() else {
+            return Err(String::from(
+                "\"args.after\" must be an array of key notation strings",
+            ));
+        };
+        for item in items {
+            let key = item
+                .as_str()
+                .or_else(|| item.get("key").and_then(|v| v.as_str()));
+            let Some(key) = key else {
+                return Err(String::from(
+                    "\"args.after\" entries must be key notation strings",
+                ));
+            };
+            after.push(key.to_string());
+        }
+    }
+    let mut commands = Vec::new();
+    if let Some(value) = args.get("commands") {
+        let Some(items) = value.as_array() else {
+            return Err(String::from("\"args.commands\" must be an array"));
+        };
+        for item in items {
+            let id = item
+                .as_str()
+                .or_else(|| item.get("command").and_then(|v| v.as_str()));
+            let Some(id) = id else {
+                return Err(String::from(
+                    "\"args.commands\" entries must be command id strings",
+                ));
+            };
+            let Some(cmd) = Command::from_id(id) else {
+                return Err(format!("unknown command id \"{id}\""));
+            };
+            commands.push(cmd);
+        }
+    }
+    if after.is_empty() && commands.is_empty() {
+        return Err(String::from(
+            "\"args\" has neither \"after\" keys nor \"commands\"",
+        ));
+    }
+    Ok((after, commands))
+}
+
+/// Parse an array of key-notation entries (`["<leader>", "w"]`,
+/// `["<C-d>", "zz"]`, `["ctrl+d"]`) into one key stream. Each entry uses Vim
+/// notation, except that a classic chord spelling (`ctrl+d`, `shift+left`)
+/// is also accepted as one key.
+fn parse_key_items(items: &[String], leader: &str) -> Result<Vec<KeyEvent>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        let looks_like_chord = !trimmed.is_empty()
+            && trimmed.chars().count() > 1
+            && trimmed.contains('+')
+            && !trimmed.contains('<');
+        if looks_like_chord && let Some(chord) = Chord::parse(trimmed) {
+            out.push(chord.to_key_event());
+            continue;
+        }
+        let keys = crate::vim_remap::parse_vim_keys(item, leader)?;
+        out.extend(keys);
+    }
+    Ok(out)
 }
 
 /// `keybindings.json` with `command` bound to `chord` (#612): the command's
@@ -1516,5 +2340,388 @@ mod tests {
 
         let broken = "[{\"key\":\"ctrl+a\" \"command\":\"save_file\"}]\n";
         assert_eq!(rebind_text(Some(broken), "close_tab", "ctrl+w"), None);
+    }
+
+    fn vk(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn feed_apply(
+        engine: &mut crate::vim_remap::VimRemapEngine,
+        mode: crate::vim_remap::RemapMode,
+        keys: &[KeyEvent],
+    ) -> crate::vim_remap::RemapTarget {
+        use crate::vim_remap::RemapFeed;
+        let mut result = None;
+        for (i, &key) in keys.iter().enumerate() {
+            let feed = engine.feed(mode, key);
+            if i + 1 == keys.len() {
+                match feed {
+                    RemapFeed::Apply(target) => result = Some(target),
+                    other => panic!("expected Apply, got {other:?}"),
+                }
+            } else {
+                assert_eq!(feed, RemapFeed::Buffered, "prefix key {i}");
+            }
+        }
+        result.expect("a target")
+    }
+
+    #[test]
+    fn when_expression_parses_evaluates_and_has_precedence() {
+        use crate::vim_remap::RemapMode;
+        let expr = KeyWhen::parse("vim_normal || vim_any_visual && !editor").unwrap();
+        assert_eq!(
+            expr,
+            KeyWhen::Or(
+                Box::new(KeyWhen::Atom(WhenAtom::VimNormal)),
+                Box::new(KeyWhen::And(
+                    Box::new(KeyWhen::Atom(WhenAtom::VimAnyVisual)),
+                    Box::new(KeyWhen::Not(Box::new(KeyWhen::Atom(WhenAtom::Editor)))),
+                )),
+            )
+        );
+        let normal = KeyContext::for_vim_mode(RemapMode::Normal);
+        let insert = KeyContext::for_vim_mode(RemapMode::Insert);
+        let visual_line = KeyContext::for_vim_mode(RemapMode::VisualLine);
+        assert!(expr.eval(&normal), "|| binds looser than &&");
+        assert!(!expr.eval(&insert));
+        assert!(
+            !expr.eval(&visual_line),
+            "the visual branch is negated by !editor"
+        );
+        assert!(expr.has_vim_atom());
+
+        let grouped = KeyWhen::parse("vim_normal || (vim_any_visual && editor)").unwrap();
+        assert!(grouped.eval(&normal));
+        assert!(grouped.eval(&visual_line));
+        assert!(!grouped.eval(&insert));
+
+        // Every mode atom matches only its own bucket; Insert covers Replace;
+        // `vim` is active across them all.
+        for (text, mode) in [
+            ("vim_insert", RemapMode::Insert),
+            ("vim_visual", RemapMode::Visual),
+            ("vim_visual_line", RemapMode::VisualLine),
+            ("vim_visual_block", RemapMode::VisualBlock),
+            ("vim_operator_pending", RemapMode::OperatorPending),
+            ("vim_command", RemapMode::Command),
+            ("vim_search", RemapMode::Search),
+            ("vim_any_visual", RemapMode::VisualBlock),
+        ] {
+            let when = KeyWhen::parse(text).unwrap();
+            assert!(when.eval(&KeyContext::for_vim_mode(mode)), "{text}");
+            let other = RemapMode::ALL
+                .into_iter()
+                .find(|m| !when.eval(&KeyContext::for_vim_mode(*m)));
+            assert!(other.is_some(), "{text} must not match every mode");
+        }
+        assert!(
+            KeyWhen::parse("vim")
+                .unwrap()
+                .eval(&KeyContext::for_vim_mode(RemapMode::Search))
+        );
+
+        assert_eq!(
+            KeyWhen::parse("editor").unwrap().simple_focus(),
+            Some(MouseContext::Editor)
+        );
+        assert_eq!(
+            KeyWhen::parse("file_tree").unwrap().simple_focus(),
+            Some(MouseContext::FileTree)
+        );
+        assert!(
+            KeyWhen::parse("editor && file_tree")
+                .unwrap()
+                .simple_focus()
+                .is_none()
+        );
+        assert!(
+            !KeyWhen::parse("editor && file_tree")
+                .unwrap()
+                .has_vim_atom()
+        );
+        assert!(matches!(
+            KeyWhen::parse("terminal"),
+            Err(WhenParseError::UnknownAtom(_))
+        ));
+        assert!(KeyWhen::parse("vim_normal &&").is_err());
+        assert!(KeyWhen::parse("(vim_normal").is_err());
+        assert!(KeyWhen::parse("").is_err());
+    }
+
+    #[test]
+    fn vim_keybindings_compile_modes_leader_commands_and_vim_remap() {
+        use crate::prefs::VimPrefs;
+        use crate::vim_remap::{RemapMode, RemapStep, RemapTarget};
+        let map = Keymap::from_json(
+            r#"[
+                {"key": "H", "vim": "^", "when": "vim_normal"},
+                {"key": "L", "vim": "$", "when": "vim_normal || vim_any_visual"},
+                {"key": "<leader> w", "command": "save_file", "when": "vim_normal"},
+                {"key": "<leader> s", "vim": "<Esc>", "command": "save_file", "when": "vim_insert"},
+                {"key": "j k", "vim": "<Esc>", "when": "vim_insert"},
+                {"key": "Q", "vim": "H", "recursive": true, "when": "vim_normal"},
+                {"key": "ctrl+j", "command": "vim.remap", "args": {"after": ["5", "j"]}, "when": "vim_normal"},
+                {"key": "ctrl+u", "command": "half_page_up", "when": "vim_normal || vim_visual"}
+            ]"#,
+        );
+        let vim = VimPrefs::default();
+        let (mut engine, warnings) = map.compile_vim_remap("\\", &vim);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // H -> ^ applies immediately in Normal and only there.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[vk('H')]),
+            RemapTarget::VimKeys {
+                keys: vec![vk('^')],
+                recursive: false,
+            }
+        );
+        assert_eq!(engine.feed(RemapMode::Insert, vk('H')), {
+            use crate::vim_remap::RemapFeed;
+            RemapFeed::Unmapped
+        });
+
+        // L applies in Normal and every Visual bucket.
+        for mode in [
+            RemapMode::Normal,
+            RemapMode::Visual,
+            RemapMode::VisualLine,
+            RemapMode::VisualBlock,
+        ] {
+            assert_eq!(
+                feed_apply(&mut engine, mode, &[vk('L')]),
+                RemapTarget::VimKeys {
+                    keys: vec![vk('$')],
+                    recursive: false,
+                },
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            engine.feed(RemapMode::OperatorPending, vk('L')),
+            crate::vim_remap::RemapFeed::Unmapped
+        );
+
+        // <leader> w expands the default backslash leader to SaveFile.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[vk('\\'), vk('w')]),
+            RemapTarget::Command(Command::SaveFile)
+        );
+
+        // A row with both `vim` and `command` is a Mixed target, keys first.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Insert, &[vk('\\'), vk('s')]),
+            RemapTarget::Mixed {
+                steps: vec![
+                    RemapStep::VimKeys {
+                        keys: vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)],
+                        recursive: false,
+                    },
+                    RemapStep::Command(Command::SaveFile),
+                ],
+            }
+        );
+
+        // Multi-key Insert mapping and recursive flag.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Insert, &[vk('j'), vk('k')]),
+            RemapTarget::VimKeys {
+                keys: vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)],
+                recursive: false,
+            }
+        );
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[vk('Q')]),
+            RemapTarget::VimKeys {
+                keys: vec![vk('H')],
+                recursive: true,
+            }
+        );
+
+        // vim.remap's `after` array parses character entries as keys.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[chord_event("ctrl+j")]),
+            RemapTarget::VimKeys {
+                keys: vec![vk('5'), vk('j')],
+                recursive: false,
+            }
+        );
+
+        // A `when`-gated croft Command lands in the listed mode buckets.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[chord_event("ctrl+u")]),
+            RemapTarget::Command(Command::HalfPageUp)
+        );
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Visual, &[chord_event("ctrl+u")]),
+            RemapTarget::Command(Command::HalfPageUp)
+        );
+        assert_eq!(
+            engine.feed(RemapMode::VisualLine, chord_event("ctrl+u")),
+            crate::vim_remap::RemapFeed::Unmapped
+        );
+    }
+
+    #[test]
+    fn vim_config_mode_bindings_compile_and_keybindings_win() {
+        use crate::prefs::{VimModeKeyBinding, VimPrefs};
+        use crate::vim_remap::{RemapMode, RemapTarget};
+        let vim = VimPrefs {
+            normal_mode_key_bindings: vec![VimModeKeyBinding {
+                before: vec![String::from("H")],
+                after: vec![String::from("^")],
+                commands: Vec::new(),
+            }],
+            normal_mode_key_bindings_non_recursive: vec![VimModeKeyBinding {
+                before: vec![String::from("<leader>"), String::from("w")],
+                after: Vec::new(),
+                commands: vec![String::from("save_file")],
+            }],
+            insert_mode_key_bindings_non_recursive: vec![VimModeKeyBinding {
+                before: vec![String::from("j"), String::from("k")],
+                after: vec![String::from("<Esc>")],
+                commands: Vec::new(),
+            }],
+            visual_mode_key_bindings: vec![VimModeKeyBinding {
+                before: vec![String::from("ctrl+d")],
+                after: vec![String::from("<C-d>")],
+                commands: Vec::new(),
+                ..Default::default()
+            }],
+            ..VimPrefs::default()
+        };
+        // keybindings.json's H overrides config's H mapping (later wins).
+        let map = Keymap::from_json(r#"[{"key": "H", "vim": "h", "when": "vim_normal"}]"#);
+        let (mut engine, warnings) = map.compile_vim_remap(" ", &vim);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[vk('H')]),
+            RemapTarget::VimKeys {
+                keys: vec![vk('h')],
+                recursive: false,
+            }
+        );
+        // Config leader is the configured space, not the default backslash.
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Normal, &[vk(' '), vk('w')]),
+            RemapTarget::Command(Command::SaveFile)
+        );
+        assert_eq!(
+            feed_apply(&mut engine, RemapMode::Insert, &[vk('j'), vk('k')]),
+            RemapTarget::VimKeys {
+                keys: vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)],
+                recursive: false,
+            }
+        );
+        // Visual mappings expand across all three visual buckets and the
+        // plain (recursive) list marks its keys recursive.
+        assert_eq!(
+            feed_apply(
+                &mut engine,
+                RemapMode::VisualBlock,
+                &[chord_event("ctrl+d")]
+            ),
+            RemapTarget::VimKeys {
+                keys: vec![KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)],
+                recursive: true,
+            }
+        );
+    }
+
+    #[test]
+    fn compound_when_rules_use_live_context_and_reject_bad_vim_rows() {
+        let (map, warnings) = Keymap::resolve(
+            r#"[
+                {"key": "f6", "command": "save_file", "when": "editor && !file_tree"},
+                {"key": "f7", "command": "toggle_word_wrap", "when": "!file_tree"},
+                {"key": "f8", "command": "save_file", "when": "vim_normal || vim_any_visual"},
+                {"key": "H", "vim": "<Bogus>", "when": "vim_normal"},
+                {"key": "z", "vim": "x", "when": "file_tree"}
+            ]"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(map.has_when_rules());
+        assert!(!map.is_empty());
+        let editor = KeyContext::plain(Some(MouseContext::Editor));
+        let tree = KeyContext::plain(Some(MouseContext::FileTree));
+        let none = KeyContext::plain(None);
+        assert_eq!(
+            map.command_for_context(ev(KeyCode::F(6), KeyModifiers::NONE), &editor),
+            Some(Command::SaveFile)
+        );
+        assert_eq!(
+            map.command_for_context(ev(KeyCode::F(6), KeyModifiers::NONE), &tree),
+            None
+        );
+        assert_eq!(
+            map.command_for_context(ev(KeyCode::F(7), KeyModifiers::NONE), &tree),
+            None
+        );
+        assert_eq!(
+            map.command_for_context(ev(KeyCode::F(7), KeyModifiers::NONE), &none),
+            Some(Command::ToggleWordWrap)
+        );
+        // Vim-gated rows are not part of the ordinary chord table.
+        assert_eq!(
+            map.command_for_context(ev(KeyCode::F(8), KeyModifiers::NONE), &editor),
+            None
+        );
+
+        // Compile-time validation reports bad key notation and modes that can
+        // never match.
+        let (_, compile_warnings) = map.compile_vim_remap("\\", &crate::prefs::VimPrefs::default());
+        assert_eq!(compile_warnings.len(), 2, "{compile_warnings:?}");
+        assert!(
+            compile_warnings[0].contains("H") && compile_warnings[0].contains("Bogus"),
+            "{compile_warnings:?}"
+        );
+        assert!(
+            compile_warnings[1].contains("z") && compile_warnings[1].contains("never matches"),
+            "{compile_warnings:?}"
+        );
+
+        // Negated/mixed Vim `when` expressions (`editor && !vim`, `file_tree || vim_normal`)
+        // route to `when_rules` for non-Vim contexts without false compile warnings.
+        let (mixed, mixed_resolve_warnings) = Keymap::resolve(
+            r#"[
+                {"key": "f6", "command": "save_file", "when": "editor && !vim"},
+                {"key": "f7", "command": "quick_open", "when": "file_tree || vim_normal"}
+            ]"#,
+        );
+        assert!(mixed_resolve_warnings.is_empty(), "{mixed_resolve_warnings:?}");
+        assert_eq!(
+            mixed.command_for_context(ev(KeyCode::F(6), KeyModifiers::NONE), &editor),
+            Some(Command::SaveFile)
+        );
+        assert_eq!(
+            mixed.command_for_context(
+                ev(KeyCode::F(6), KeyModifiers::NONE),
+                &KeyContext::for_vim_mode(crate::vim_remap::RemapMode::Normal)
+            ),
+            None
+        );
+        assert_eq!(
+            mixed.command_for_context(ev(KeyCode::F(7), KeyModifiers::NONE), &tree),
+            Some(Command::QuickOpen)
+        );
+        assert!(mixed.chords().contains(&Chord::parse("f6").unwrap()));
+        let (mut mixed_engine, mixed_compile_warnings) =
+            mixed.compile_vim_remap("\\", &crate::prefs::VimPrefs::default());
+        assert!(
+            mixed_compile_warnings.is_empty(),
+            "editor && !vim must not emit a bogus Vim compile warning: {mixed_compile_warnings:?}"
+        );
+        assert_eq!(
+            mixed_engine.feed(
+                crate::vim_remap::RemapMode::Normal,
+                ev(KeyCode::F(7), KeyModifiers::NONE)
+            ),
+            crate::vim_remap::RemapFeed::Apply(crate::vim_remap::RemapTarget::Command(
+                Command::QuickOpen
+            ))
+        );
     }
 }

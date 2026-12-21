@@ -564,6 +564,349 @@ impl Editor {
         self.ensure_cursor_col_visible();
     }
 
+    /// Vim `r{char}` with a count: replace `count` grapheme clusters
+    /// starting at `(row, col)` with `ch`. Refuses the whole change (false)
+    /// when fewer clusters remain on the line than requested.
+    pub fn vim_replace_chars(&mut self, row: usize, col: usize, count: usize, ch: char) -> bool {
+        let Some(line) = self.lines.get(row) else {
+            return false;
+        };
+        let len = line.chars().count();
+        let count = count.max(1);
+        let mut end = col;
+        for _ in 0..count {
+            let next = self.next_grapheme_col_at(row, end);
+            if next <= end || next > len {
+                return false;
+            }
+            end = next;
+        }
+        self.push_undo(EditKind::Replace);
+        let fill: String = std::iter::repeat(ch).take(count).collect();
+        self.replace_char_range((row, col), (row, end), &fill);
+        self.clear_selection();
+        self.cursor_row = row;
+        self.cursor_col = col + count - 1;
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+        true
+    }
+
+    /// Vim `~`: swap the case of `count` grapheme clusters from `(row, col)`
+    /// and leave the caret on the last changed character (clamped at line end).
+    pub fn vim_toggle_case(&mut self, row: usize, col: usize, count: usize) {
+        let Some(line) = self.lines.get(row) else {
+            return;
+        };
+        let chars: Vec<char> = line.chars().collect();
+        let len = chars.len();
+        if len == 0 || col >= len {
+            return;
+        }
+        let count = count.max(1);
+        let mut end = col;
+        for _ in 0..count {
+            let next = self.next_grapheme_col_at(row, end);
+            if next <= end {
+                break;
+            }
+            end = next;
+        }
+        let text: String = chars[col..end].iter().collect();
+        let new: String = text
+            .chars()
+            .map(|c| {
+                if c.is_lowercase() {
+                    c.to_uppercase().collect::<String>()
+                } else if c.is_uppercase() {
+                    c.to_lowercase().collect::<String>()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
+        self.push_undo(EditKind::TransformCase);
+        self.replace_char_range((row, col), (row, end), &new);
+        self.clear_selection();
+        self.cursor_row = row;
+        let new_len = self.line_char_len(row);
+        self.cursor_col =
+            (col + new.chars().count().saturating_sub(1)).min(new_len.saturating_sub(1));
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+    }
+
+    /// Vim `cc` / `{count}cc`: replace `count` whole lines starting at
+    /// `start_row` with a single empty line keeping the first line's
+    /// indentation, returning the removed text (ending in a newline) for
+    /// the clipboard.
+    pub fn vim_change_lines(&mut self, start_row: usize, count: usize) -> String {
+        self.pin_on_edit();
+        if self.lines.is_empty() {
+            return String::new();
+        }
+        self.push_undo(EditKind::DeleteLines);
+        self.clear_selection();
+        let start = start_row.min(self.lines.len() - 1);
+        let n = count.max(1);
+        let end = (start + n).min(self.lines.len()).max(start + 1);
+        let yanked = self.lines_slice_text(start, end - start);
+        let indent: String = self.lines[start]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let indent_len = indent.chars().count();
+        self.lines.splice(start..end, std::iter::once(indent));
+        self.cursor_row = start;
+        self.cursor_col = indent_len;
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+        yanked
+    }
+
+    /// Visual `r{char}`: replace every non-newline character in the char
+    /// range `start..end` with `ch`.
+    pub fn vim_replace_range_with(&mut self, start: (usize, usize), end: (usize, usize), ch: char) {
+        if start >= end {
+            return;
+        }
+        let last_row = self.lines.len().saturating_sub(1);
+        let sr = start.0.min(last_row);
+        let er = end.0.min(last_row);
+        self.pin_on_edit();
+        self.push_undo(EditKind::Replace);
+        for row in sr..=er {
+            let len = self.line_char_len(row);
+            let from = if row == sr { start.1.min(len) } else { 0 };
+            let to = if row == er { end.1.min(len) } else { len };
+            if from >= to {
+                continue;
+            }
+            let fill: String = std::iter::repeat(ch).take(to - from).collect();
+            let bf = self.byte_index(row, from);
+            let bt = self.byte_index(row, to);
+            self.lines[row].replace_range(bf..bt, &fill);
+        }
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+    }
+
+    /// Vim Visual Block: the rectangle between inclusive columns `left..=right`
+    /// over rows `top..=bottom`, one row per `\n`-joined line, clamped to each
+    /// line's own length.
+    pub fn vim_block_text(&self, top: usize, bottom: usize, left: usize, right: usize) -> String {
+        let last = self.lines.len().saturating_sub(1);
+        let top = top.min(last);
+        let bottom = bottom.min(last).max(top);
+        let mut rows = Vec::with_capacity(bottom - top + 1);
+        for r in top..=bottom {
+            let chars: Vec<char> = self.lines[r].chars().collect();
+            let s = left.min(chars.len());
+            let e = (right + 1).min(chars.len());
+            rows.push(chars[s..e].iter().collect::<String>());
+        }
+        rows.join("\n")
+    }
+
+    /// Vim Visual Block `d`/`c`: remove the rectangle from every row in
+    /// `top..=bottom`, returning the removed text as a blockwise register
+    /// value. Rows stay in place; short lines clamp to their end.
+    pub fn vim_block_delete(
+        &mut self,
+        top: usize,
+        bottom: usize,
+        left: usize,
+        right: usize,
+    ) -> String {
+        if self.lines.is_empty() {
+            return String::new();
+        }
+        let last = self.lines.len() - 1;
+        let top = top.min(last);
+        let bottom = bottom.min(last).max(top);
+        let mut removed = Vec::with_capacity(bottom - top + 1);
+        let mut any = false;
+        for r in top..=bottom {
+            let chars: Vec<char> = self.lines[r].chars().collect();
+            let s = left.min(chars.len());
+            let e = (right + 1).min(chars.len());
+            any |= s < e;
+            removed.push(chars[s..e].iter().collect::<String>());
+        }
+        if !any {
+            return removed.join("\n");
+        }
+        self.pin_on_edit();
+        self.push_undo(EditKind::DeleteSelection);
+        self.clear_selection();
+        for r in top..=bottom {
+            let len = self.line_char_len(r);
+            let s = left.min(len);
+            let e = (right + 1).min(len);
+            if s < e {
+                let bf = self.byte_index(r, s);
+                let bt = self.byte_index(r, e);
+                self.lines[r].replace_range(bf..bt, "");
+            }
+        }
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        removed.join("\n")
+    }
+
+    /// Vim Visual Block `r{char}`: fill the rectangle with `ch`, keeping each
+    /// row's length (short rows clamp to their end).
+    pub fn vim_block_replace(
+        &mut self,
+        top: usize,
+        bottom: usize,
+        left: usize,
+        right: usize,
+        ch: char,
+    ) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let last = self.lines.len() - 1;
+        let top = top.min(last);
+        let bottom = bottom.min(last).max(top);
+        let mut any = false;
+        for r in top..=bottom {
+            let len = self.line_char_len(r);
+            any |= left.min(len) < (right + 1).min(len);
+        }
+        if !any {
+            return;
+        }
+        self.pin_on_edit();
+        self.push_undo(EditKind::Replace);
+        self.clear_selection();
+        for r in top..=bottom {
+            let len = self.line_char_len(r);
+            let s = left.min(len);
+            let e = (right + 1).min(len);
+            if s < e {
+                let fill: String = std::iter::repeat_n(ch, e - s).collect();
+                let bf = self.byte_index(r, s);
+                let bt = self.byte_index(r, e);
+                self.lines[r].replace_range(bf..bt, &fill);
+            }
+        }
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+    }
+
+    /// Vim Blockwise put: insert each `\n`-split row of `block` at character
+    /// column `col`, starting on `top`. Short lines are padded with spaces so
+    /// the block stays aligned; rows past the end of the buffer are appended.
+    pub fn vim_block_put(&mut self, top: usize, col: usize, block: &str) {
+        let rows: Vec<&str> = block.split('\n').collect();
+        if rows.is_empty() {
+            return;
+        }
+        self.pin_on_edit();
+        self.push_undo(EditKind::Paste);
+        self.clear_selection();
+        self.collapse_carets();
+        for (i, row_text) in rows.iter().enumerate() {
+            let r = top + i;
+            if r >= self.lines.len() {
+                self.lines.push(format!("{}{row_text}", " ".repeat(col)));
+            } else {
+                let len = self.line_char_len(r);
+                if len < col {
+                    self.lines[r].push_str(&" ".repeat(col - len));
+                }
+                let at = self.byte_index(r, col);
+                self.lines[r].insert_str(at, row_text);
+            }
+        }
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+    }
+
+    /// Replace whole rows with new text in one undo step (`:s`). A replacement
+    /// containing `\n` splits its row. Edits apply bottom-up so earlier splits
+    /// don't shift the rows still to be replaced. Returns whether anything
+    /// changed.
+    pub fn vim_replace_rows(&mut self, edits: &[(usize, String)]) -> bool {
+        if self.lines.is_empty() {
+            return false;
+        }
+        let mut sorted: Vec<(usize, String)> = edits.to_vec();
+        sorted.sort_by_key(|(row, _)| *row);
+        sorted.dedup_by_key(|(row, _)| *row);
+        let changed: Vec<(usize, String)> = sorted
+            .into_iter()
+            .filter(|(row, text)| *row < self.lines.len() && self.lines[*row] != *text)
+            .collect();
+        if changed.is_empty() {
+            return false;
+        }
+        self.pin_on_edit();
+        self.push_undo(EditKind::Replace);
+        self.clear_selection();
+        for (row, text) in changed.into_iter().rev() {
+            if text.contains('\n') {
+                let pieces: Vec<String> = text.split('\n').map(String::from).collect();
+                self.lines.splice(row..=row, pieces);
+            } else {
+                self.lines[row] = text;
+            }
+        }
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+        true
+    }
+
+    /// Vim's `J` / `gJ`: join lines `start..=end` into `start`. `with_space`
+    /// inserts a single space at each boundary unless the left side already
+    /// ends in whitespace or the right side is empty; `gJ` joins verbatim.
+    /// The caret lands on the first join point.
+    pub fn vim_join_rows(&mut self, start: usize, end: usize, with_space: bool) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let start = start.min(self.lines.len() - 1);
+        let end = end.min(self.lines.len() - 1);
+        if end <= start {
+            return;
+        }
+        self.pin_on_edit();
+        self.push_undo(EditKind::JoinLines);
+        let mut result = self.lines[start].clone();
+        let join_col = result.chars().count();
+        for row in start + 1..=end {
+            if with_space {
+                let piece = self.lines[row].trim_start();
+                if !result.is_empty()
+                    && !result.ends_with(char::is_whitespace)
+                    && !piece.is_empty()
+                {
+                    result.push(' ');
+                }
+                result.push_str(piece);
+            } else {
+                result.push_str(&self.lines[row]);
+            }
+        }
+        let join_col = join_col.min(result.chars().count());
+        self.lines.splice(start..=end, std::iter::once(result));
+        self.clear_selection();
+        self.cursor_row = start;
+        self.cursor_col = join_col;
+        self.mark_buffer_changed();
+        self.recompute_highlights();
+        self.ensure_cursor_col_visible();
+    }
+
     /// VS Code "Sort Lines Ascending/Descending": sort the selected lines
     /// using a locale-style collation key (case- and diacritic-folded primary
     /// order, then diacritics, then lowercase-before-uppercase, then raw text),

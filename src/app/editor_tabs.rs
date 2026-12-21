@@ -399,11 +399,13 @@ impl App {
         let group = self.editor_group_identity();
         let result = gesture(self);
         if let Some(left) = left
-            && self.nav.changes() == changes
             && self.editor_group_identity() == group
             && self.editor.path.as_ref() != Some(&left.path)
         {
-            self.nav.record(left);
+            self.vim_alternate_path = Some(left.path.clone());
+            if self.nav.changes() == changes {
+                self.nav.record(left);
+            }
         }
         #[cfg(test)]
         self.assert_one_view_per_tab();

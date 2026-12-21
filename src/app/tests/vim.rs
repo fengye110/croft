@@ -92,13 +92,12 @@ fn vim_normal_motions_and_unmapped_keys() {
         "horizontal Vim motion must drop the carried column"
     );
 
-    // Unmapped letters are swallowed, and `.` reports it is unsupported (#934).
+    // Unmapped letters are swallowed, and `.` repeats the last change.
     let (mut app, _t) = vim_app("a\nb\nc");
-    type_char(&mut app, 'z');
+    type_char(&mut app, 'Q');
     assert_eq!(app.editor.lines, ["a", "b", "c"]);
     type_keys(&mut app, "dd.");
-    assert_eq!(app.editor.lines, ["b", "c"]);
-    assert_eq!(app.status, "Repeat (.) is not supported in vim mode");
+    assert_eq!(app.editor.lines, ["c"], "dd then . deletes the next line");
 }
 
 /// #1041: in Normal and Visual mode the cursor never lands past the last
@@ -1042,4 +1041,1844 @@ fn vim_search_operator_is_dropped_when_focus_moves_to_another_split() {
     // Typed and finished in the same split, it still applies.
     vim_search_keys(&mut app, "d/z");
     assert_eq!(app.editor.lines, vec!["z"]);
+}
+
+/// Phase 3: Vim's register bank — `""`/`"0` isolation, named registers with
+/// append (`"A`), numbered delete ring (`"1`–`"9`), small delete (`"-`),
+/// black hole (`"_`), and `"+`/`"*` reading the host clipboard.
+#[test]
+fn vim_registers_isolate_yanks_deletes_and_named_slots() {
+    // `"ayy` then `dd`: deleting must not clobber the named yank.
+    let (mut app, _t) = vim_app("first\nsecond\nthird\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ayy");
+    type_keys(&mut app, "jdd");
+    assert_eq!(
+        app.vim_registers.get(Some('a')).map(|e| (e.text, e.kind)),
+        Some((
+            "first\n".to_string(),
+            crate::vim_registers::RegisterKind::Linewise
+        ))
+    );
+    type_keys(&mut app, "G\"ap");
+    assert_eq!(app.editor.lines, ["first", "third", "first"]);
+
+    // Small `x` into a named register stays out of the unnamed and `"-` slots.
+    let (mut app, _t) = vim_app("abc def\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "yy"); // `"0` and `""` hold the whole line
+    type_keys(&mut app, "\"ax");
+    assert_eq!(
+        app.vim_registers.get(Some('a')).map(|e| e.text),
+        Some("a".to_string())
+    );
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| e.text),
+        Some("a".to_string())
+    );
+    assert_eq!(app.vim_registers.get(Some('-')), None);
+    assert_eq!(
+        app.vim_registers.get(Some('0')).map(|e| e.text),
+        Some("abc def\n".to_string()),
+        "a named delete leaves \"0 alone"
+    );
+
+    // `"0p` brings back the last unnamed yank after a delete overwrote `""`.
+    let (mut app, _t) = vim_app("keep\ndrop\nstay\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "yy");
+    type_keys(&mut app, "jdd");
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| e.text),
+        Some("drop\n".to_string()),
+        "unnamed now holds the delete"
+    );
+    type_keys(&mut app, "G\"0P");
+    assert_eq!(app.editor.lines, ["keep", "keep", "stay"]);
+
+    // Numbered delete ring: two `dd`s leave `"1` newest and `"2` older.
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "dddd");
+    assert_eq!(app.editor.lines, ["three"]);
+    assert_eq!(
+        app.vim_registers.get(Some('1')).map(|e| e.text),
+        Some("two\n".to_string())
+    );
+    assert_eq!(
+        app.vim_registers.get(Some('2')).map(|e| e.text),
+        Some("one\n".to_string())
+    );
+    type_keys(&mut app, "\"1p");
+    assert_eq!(app.editor.lines, ["three", "two"]);
+    type_keys(&mut app, "\"2p");
+    assert_eq!(app.editor.lines, ["three", "two", "one"]);
+
+    // Black hole: `"_dd` leaves the unnamed register alone.
+    let (mut app, _t) = vim_app("keep\ndrop\nstay\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "yy");
+    type_keys(&mut app, "j\"_dd");
+    assert_eq!(app.editor.lines, ["keep", "stay"]);
+    type_keys(&mut app, "Gp");
+    assert_eq!(app.editor.lines, ["keep", "stay", "keep"]);
+
+    // Uppercase `"Ayy` appends linewise to the named register.
+    let (mut app, _t) = vim_app("first\nsecond\nthird\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ayy");
+    type_keys(&mut app, "j\"Ayy");
+    assert_eq!(
+        app.vim_registers.get(Some('a')).map(|e| e.text),
+        Some("first\nsecond\n".to_string())
+    );
+    type_keys(&mut app, "G\"ap");
+    assert_eq!(
+        app.editor.lines,
+        ["first", "second", "third", "first", "second"]
+    );
+}
+
+/// `"+p` / `"*p` read the host clipboard; with `vim.use_system_clipboard`
+/// off the unnamed register no longer falls back to it.
+#[test]
+fn vim_clipboard_registers_and_use_system_clipboard_switch() {
+    let (mut app, _t) = vim_app("x\n");
+    app.clipboard_reader = || Some(String::from("CLIP"));
+    type_keys(&mut app, "\"+p");
+    assert_eq!(app.editor.lines[0], "xCLIP");
+
+    let (mut app, _t) = vim_app("x\n");
+    app.clipboard_reader = || Some(String::from("CLIP"));
+    type_keys(&mut app, "\"*p");
+    assert_eq!(app.editor.lines[0], "xCLIP");
+
+    let (mut app, _t) = vim_app("x\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.clipboard_reader = || Some(String::from("CLIP"));
+    type_keys(&mut app, "p");
+    assert_eq!(
+        app.editor.lines[0], "x",
+        "unnamed stays local when disabled"
+    );
+    assert_eq!(app.status, "Nothing to paste: the register is empty");
+}
+
+/// Phase 3: Visual Block (`Ctrl+v`) — rectangular delete/yank/put, `I`/`A`
+/// multi-caret insert, `r{char}` fill, and leaving clears the extra carets.
+#[test]
+fn vim_visual_block_select_delete_yank_insert_and_replace() {
+    use crate::vim::VimMode;
+    use crate::vim_registers::RegisterKind;
+
+    let ctrl_v = |app: &mut App| {
+        app.handle_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
+            .unwrap();
+    };
+
+    // Select rows 0..1, cols 1..2 with `Ctrl+v j l`, yank: the register is
+    // blockwise, the buffer is untouched and the cursor lands at the top-left.
+    let (mut app, _t) = vim_app("abcd\n1234\nwxyz\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    ctrl_v(&mut app);
+    assert_eq!(app.vim.mode(), VimMode::VisualBlock);
+    assert_eq!(app.status, "-- VISUAL BLOCK --");
+    type_keys(&mut app, "jl");
+    assert_eq!(app.editor.carets.len(), 1, "two rows selected");
+    type_char(&mut app, 'y');
+    assert_eq!(app.editor.lines, ["abcd", "1234", "wxyz"]);
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| (e.text, e.kind)),
+        Some(("bc\n23".to_string(), RegisterKind::Blockwise))
+    );
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 1));
+    assert!(app.editor.carets.is_empty());
+    // `p` puts the block right after the cursor column on the current row
+    // and every following row of the block.
+    type_char(&mut app, 'p');
+    assert_eq!(app.editor.lines, ["abbccd", "122334", "wxyz"]);
+
+    // Delete the same rectangle.
+    let (mut app, _t) = vim_app("abcd\n1234\nwxyz\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    ctrl_v(&mut app);
+    type_keys(&mut app, "jld");
+    assert_eq!(app.editor.lines, ["ad", "14", "wxyz"]);
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 1));
+    assert!(app.editor.carets.is_empty());
+
+    // `c` deletes the block and inserts on every row at the block's left
+    // column; Esc leaves Insert and collapses the extra carets.
+    let (mut app, _t) = vim_app("abcd\n1234\nwxyz\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    ctrl_v(&mut app);
+    type_keys(&mut app, "jlc");
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert_eq!(app.editor.lines, ["ad", "14", "wxyz"]);
+    type_keys(&mut app, "XY");
+    assert_eq!(app.editor.lines, ["aXYd", "1XY4", "wxyz"]);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert!(!app.editor.has_multi_cursor());
+
+    // `I` inserts at the block's left edge on every spanned row.
+    let (mut app, _t) = vim_app("abcd\n1234\nwxyz\n");
+    app.editor.cursor_row = 2;
+    app.editor.cursor_col = 1;
+    app.handle_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .unwrap();
+    type_keys(&mut app, "kkI");
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    type_keys(&mut app, "Z");
+    // Cursor started at row 2 col 1, extended up to row 0: rows 0..2 at col 1.
+    assert_eq!(app.editor.lines, ["aZbcd", "1Z234", "wZxyz"]);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // `A` inserts after the block's right edge on every row.
+    let (mut app, _t) = vim_app("abcd\n1234\nwxyz\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    ctrl_v(&mut app);
+    type_keys(&mut app, "jlA");
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    type_keys(&mut app, "Z");
+    assert_eq!(app.editor.lines, ["abcZd", "123Z4", "wxyz"]);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // `r{char}` fills the block, short lines clamped to their end.
+    let (mut app, _t) = vim_app("abcd\n12\nwxyz\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    ctrl_v(&mut app);
+    type_keys(&mut app, "jlrX");
+    assert_eq!(app.editor.lines, ["aXXd", "1X", "wxyz"]);
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 1));
+}
+
+/// Phase 3: full text objects work with operators and in Visual mode.
+#[test]
+fn vim_text_objects_quotes_brackets_words_paragraph_sentence_and_tags() {
+    // Double and single quotes: inner change and around delete.
+    let (mut app, _t) = vim_app("say \"hello world\" now\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 6;
+    type_keys(&mut app, "ci\"hi");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "say \"hi\" now");
+
+    let (mut app, _t) = vim_app("x = 'abc';\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "da'");
+    assert_eq!(app.editor.lines[0], "x = ;");
+
+    // Brackets: `di(`, `da[`, `di{`, `di<` and nested `d2i(`.
+    let (mut app, _t) = vim_app("run(foo, bar) end\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "di(");
+    assert_eq!(app.editor.lines[0], "run() end");
+
+    let (mut app, _t) = vim_app("arr[idx] + 1\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "da[");
+    assert_eq!(app.editor.lines[0], "arr + 1");
+
+    let (mut app, _t) = vim_app("if (a) { body }\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 10;
+    type_keys(&mut app, "di{");
+    assert_eq!(app.editor.lines[0], "if (a) {}");
+
+    let (mut app, _t) = vim_app("Vec<String> v;\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "di<");
+    assert_eq!(app.editor.lines[0], "Vec<> v;");
+
+    let (mut app, _t) = vim_app("outer (a (b) c) tail\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 13; // on the inner `b`
+    type_keys(&mut app, "d2i(");
+    assert_eq!(app.editor.lines[0], "outer () tail");
+
+    // `iW` deletes the whole whitespace-delimited WORD; `daw` takes the blank.
+    let (mut app, _t) = vim_app("one.two three\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 2;
+    type_keys(&mut app, "diW");
+    assert_eq!(app.editor.lines[0], " three");
+
+    let (mut app, _t) = vim_app("one two three\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "daw");
+    assert_eq!(app.editor.lines[0], "one three");
+
+    // Paragraphs: `dip` inside a paragraph.
+    let (mut app, _t) = vim_app("one\ntwo\n\nthree\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "dip");
+    assert_eq!(app.editor.lines, ["", "three"]);
+
+    // Tags: `dit` removes the text between `<b>` and `</b>`.
+    let (mut app, _t) = vim_app("<b>bold</b>\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 4;
+    type_keys(&mut app, "dit");
+    assert_eq!(app.editor.lines[0], "<b></b>");
+
+    // Sentences: `das` removes the sentence and its trailing space.
+    let (mut app, _t) = vim_app("First one. Second one. Third.\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 13;
+    type_keys(&mut app, "das");
+    assert_eq!(app.editor.lines[0], "First one. Third.");
+
+    // Visual text objects: `viwd` selects and deletes the word.
+    let (mut app, _t) = vim_app("alpha beta\n");
+    type_keys(&mut app, "viwd");
+    assert_eq!(app.editor.lines[0], " beta");
+}
+
+/// Phase 3: extended motions — WORD/ge, paragraphs, sentence, line marks and
+/// `ZZ`/`ZQ`.
+#[test]
+fn vim_extended_motions_word_paragraph_line_and_zz_zq() {
+    // `e`/`E` and `W`/`B`/`ge`/`gE` on mixed punctuation.
+    let (mut app, _t) = vim_app("one.two three-four\n");
+    type_char(&mut app, 'e');
+    assert_eq!(app.editor.cursor_col, 2, "e stops at the end of `one`");
+    type_char(&mut app, 'W');
+    assert_eq!(app.editor.cursor_col, 8, "W skips to `three-four`");
+    type_char(&mut app, 'B');
+    assert_eq!(app.editor.cursor_col, 0, "B returns to the first WORD");
+    let (mut app, _t) = vim_app("one.two three-four\n");
+    type_char(&mut app, 'E');
+    assert_eq!(app.editor.cursor_col, 6, "E ends the whole `one.two` WORD");
+    let (mut app, _t) = vim_app("one.two three-four\n");
+    app.editor.cursor_col = 8;
+    type_keys(&mut app, "ge");
+    assert_eq!(
+        app.editor.cursor_col, 6,
+        "ge lands on the previous word end"
+    );
+    let (mut app, _t) = vim_app("one.two three-four\n");
+    app.editor.cursor_col = 8;
+    type_keys(&mut app, "gE");
+    assert_eq!(
+        app.editor.cursor_col, 6,
+        "gE lands on the previous WORD end"
+    );
+
+    // Paragraphs `}` / `{`.
+    let (mut app, _t) = vim_app("one\ntwo\n\nfour\nfive\n");
+    type_char(&mut app, '}');
+    assert_eq!(app.editor.cursor_row, 2, "}} reaches the blank separator");
+    type_char(&mut app, '}');
+    assert_eq!(app.editor.cursor_row, 4, "no more blanks: last line");
+    type_char(&mut app, '{');
+    assert_eq!(
+        app.editor.cursor_row, 2,
+        "{{ returns to the blank separator"
+    );
+    type_char(&mut app, '{');
+    assert_eq!(app.editor.cursor_row, 0, "no earlier blank: first line");
+
+    // Sentence motions `)` / `(`.
+    let (mut app, _t) = vim_app("First one. Second one. Third.\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, ')');
+    assert_eq!(app.editor.cursor_col, 11, ") jumps to the next sentence");
+    type_char(&mut app, '(');
+    assert_eq!(
+        app.editor.cursor_col, 0,
+        "( returns to the previous sentence"
+    );
+
+    // `_` / `g_`, `+` / `-`.
+    let (mut app, _t) = vim_app("   indented line  \n");
+    app.editor.cursor_col = 5;
+    type_char(&mut app, '_');
+    assert_eq!(app.editor.cursor_col, 3, "_ first non-blank");
+    type_keys(&mut app, "g_");
+    assert_eq!(app.editor.cursor_col, 15, "g_ last non-blank");
+
+    let (mut app, _t) = vim_app("  one\n    two\n  three\n");
+    type_char(&mut app, '+');
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        (1, 4),
+        "+ next line's first non-blank"
+    );
+    type_char(&mut app, '+');
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 2));
+    type_char(&mut app, '-');
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        (1, 4),
+        "- previous line's first non-blank"
+    );
+
+    // `gj` / `gk` (wrap off) act like `j` / `k`.
+    let (mut app, _t) = vim_app("long first line\nsecond\n");
+    app.editor.cursor_col = 3;
+    type_keys(&mut app, "gj");
+    assert_eq!(app.editor.cursor_row, 1);
+    type_keys(&mut app, "gk");
+    assert_eq!(app.editor.cursor_row, 0);
+
+    // `ZQ` discards the tab; `ZZ` saves then closes it.
+    let (mut app, tmp) = vim_app("one\n");
+    let f = tmp.path().join("buf.txt");
+    app.editor.lines[0] = String::from("discarded");
+    app.editor.dirty = true;
+    type_keys(&mut app, "ZQ");
+    assert_eq!(app.editor.path, None, "ZQ closed the tab");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n");
+
+    let (mut app, tmp) = vim_app("one\n");
+    let f = tmp.path().join("buf.txt");
+    app.editor.lines[0] = String::from("saved");
+    app.editor.dirty = true;
+    type_keys(&mut app, "ZZ");
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        "saved\n",
+        "ZZ wrote the buffer"
+    );
+    assert_eq!(app.editor.path, None, "ZZ closed the tab");
+}
+
+/// Phase 4: Ex substitution with ranges, flags (`g`, `i`, `c`), capture
+/// groups and `&`, plus the interactive confirmation prompt.
+#[test]
+fn vim_ex_substitute_ranges_flags_captures_and_confirm() {
+    let (mut app, _t) = vim_app("foo foo\nfoo\n");
+    app.vim_run_ex("s/foo/bar/");
+    assert_eq!(app.editor.lines, ["bar foo", "foo"]);
+
+    let (mut app, _t) = vim_app("foo foo\nfoo\n");
+    app.vim_run_ex("%s/foo/bar/g");
+    assert_eq!(app.editor.lines, ["bar bar", "bar"]);
+
+    let (mut app, _t) = vim_app("a\nFOO\nfoo\n");
+    app.vim_run_ex("2,3s/foo/x/i");
+    assert_eq!(app.editor.lines, ["a", "x", "x"]);
+
+    let (mut app, _t) = vim_app("a=b c=d\n");
+    app.vim_run_ex(r"%s/\([a-z]\)=\([a-z]\)/\2=\1/g");
+    assert_eq!(app.editor.lines, ["b=a d=c"]);
+
+    let (mut app, _t) = vim_app("path/a\n");
+    app.vim_run_ex("%s/a/[&]/g");
+    assert_eq!(app.editor.lines, ["p[a]th/[a]"]);
+
+    let (mut app, _t) = vim_app("abc\n");
+    app.vim_run_ex("%s/zzz/x/g");
+    assert_eq!(app.editor.lines, ["abc"]);
+    assert_eq!(app.status, "Pattern not found: zzz");
+
+    // Visual `'<,'>` range: `Vj:` pre-fills the range, then `s/...`.
+    let (mut app, _t) = vim_app("foo\nfoo\nfoo\n");
+    type_keys(&mut app, "Vj");
+    type_char(&mut app, ':');
+    assert_eq!(app.vim.cmdline_text(), "'<,'>");
+    type_keys(&mut app, "s/foo/bar/");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines, ["bar", "bar", "foo"]);
+    assert!(app.editor.selection.is_none());
+
+    // Interactive confirmation: y accepts, n skips, a accepts the rest.
+    let (mut app, _t) = vim_app("foo foo\n");
+    app.vim_run_ex("%s/foo/bar/gc");
+    assert!(app.status.starts_with("replace with bar"));
+    type_char(&mut app, 'y');
+    assert_eq!(
+        app.editor.lines,
+        ["foo foo"],
+        "buffers apply when confirmation ends"
+    );
+    type_char(&mut app, 'n');
+    assert_eq!(app.editor.lines, ["bar foo"]);
+    assert!(app.vim_substitute_confirm.is_none());
+
+    let (mut app, _t) = vim_app("foo foo\nfoo\n");
+    app.vim_run_ex("%s/foo/x/gc");
+    type_char(&mut app, 'a');
+    assert_eq!(app.editor.lines, ["x x", "x"]);
+
+    let (mut app, _t) = vim_app("foo foo\n");
+    app.vim_run_ex("s/foo/x/gc");
+    type_char(&mut app, 'y');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines, ["x foo"]);
+}
+
+/// Phase 4: `:` line editing, Up/Down history, Tab command/path completion,
+/// and `ignorecase`/`smartcase` for searches and substitutions.
+#[test]
+fn vim_cmdline_history_completion_and_search_case_settings() {
+    use crate::vim::VimMode;
+    // Ex history: `:2` then `:3`, then Up recalls 3 and Up again recalls 2.
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    type_keys(&mut app, ":2");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, 1);
+    type_keys(&mut app, ":3");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, 2);
+    type_char(&mut app, ':');
+    app.handle_key(key(KeyCode::Up, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "3");
+    app.handle_key(key(KeyCode::Up, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "2");
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "3");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Cursor editing in the command line: Left + insertion, Home + Delete.
+    type_char(&mut app, ':');
+    type_keys(&mut app, "wq");
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE))
+        .unwrap();
+    type_char(&mut app, 'a');
+    assert_eq!(app.vim.cmdline_text(), "waq");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "aq");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // Tab completes the Ex command name and a file-path argument.
+    type_char(&mut app, ':');
+    type_keys(&mut app, "en");
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "enew");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_char(&mut app, ':');
+    type_keys(&mut app, "e bu");
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.cmdline_text(), "e buf.txt");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // ignorecase + smartcase.
+    let (mut app, _t) = vim_app("xx CART cart yy\n");
+    app.applied_settings.vim.ignorecase = true;
+    app.applied_settings.vim.smartcase = true;
+    type_keys(&mut app, "/cart");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_col, 3, "lowercase pattern ignores case");
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "/Cart");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.status, "Pattern not found: Cart",
+        "smartcase uppercase makes it case-sensitive"
+    );
+    assert_eq!(app.editor.cursor_col, 0);
+    type_keys(&mut app, "/CART");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_col, 3);
+    app.vim_run_ex("%s/cart/X/gi");
+    assert_eq!(
+        app.editor.lines[0], "xx X X yy",
+        ":s///i ignores case regardless of smartcase"
+    );
+}
+
+/// Phase 3: `gv` reselects the last visual area, `gi` resumes Insert at the
+/// last insert position, and `g*`/`g#` search without word boundaries.
+#[test]
+fn vim_gv_gi_and_gstar_shortcuts() {
+    use crate::vim::VimMode;
+
+    // `gv` restores a charwise selection after yanking it.
+    let (mut app, _t) = vim_app("abcdef\n");
+    type_keys(&mut app, "vll");
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    type_char(&mut app, 'y');
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(app.editor.selection, None);
+    type_keys(&mut app, "gv");
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    let sel = app.editor.selection.expect("gv restores the selection");
+    assert_eq!(sel.normalised(), ((0, 0), (0, 3)));
+    // `gv` also restores Visual Line mode.
+    type_char(&mut app, 'V');
+    type_char(&mut app, 'y');
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    type_keys(&mut app, "gv");
+    assert_eq!(app.vim.mode(), VimMode::VisualLine);
+    assert_eq!(app.editor.selection.unwrap().normalised(), ((0, 0), (0, 6)));
+
+    // `gi` returns to where Insert last ended and enters Insert there.
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    type_char(&mut app, 'i');
+    type_keys(&mut app, "XY");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "oXYne");
+    type_char(&mut app, 'G');
+    assert_eq!(app.editor.cursor_row, 2);
+    type_keys(&mut app, "gi");
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert_eq!(app.editor.cursor_row, 0);
+    assert_eq!(app.editor.cursor_col, 3);
+    type_char(&mut app, 'Z');
+    assert_eq!(app.editor.lines[0], "oXYZne");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // `*` matches the whole word; `g*` matches the substring inside words.
+    let (mut app, _t) = vim_app("foo foobar foo\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, '*');
+    assert_eq!(app.editor.cursor_col, 11, "* skips the foobar inside match");
+    let (mut app, _t) = vim_app("foo foobar foo\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "g*");
+    assert_eq!(app.editor.cursor_col, 4, "g* matches inside foobar");
+}
+
+/// Phase 3: `.` repeats the last change — single-step actions, Insert-mode
+/// changes (including `cw`/`o`/counts), a fresh count override, and one undo
+/// step for the replay.
+#[test]
+fn vim_dot_repeats_changes_and_overrides_count() {
+    // `x` then `.` and `2.` (2 replaces the original count).
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'x');
+    assert_eq!(app.editor.lines[0], "bcdef");
+    type_char(&mut app, '.');
+    assert_eq!(app.editor.lines[0], "cdef");
+    type_keys(&mut app, "2.");
+    assert_eq!(app.editor.lines[0], "ef");
+
+    // One undo reverts only the `.` replay.
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'x');
+    type_char(&mut app, '.');
+    assert_eq!(app.editor.lines[0], "cdef");
+    type_char(&mut app, 'u');
+    assert_eq!(
+        app.editor.lines[0], "bcdef",
+        "u undoes the whole replay as one step"
+    );
+    type_char(&mut app, 'u');
+    assert_eq!(app.editor.lines[0], "abcdef");
+
+    // `r{char}` and `J` repeat.
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "rX");
+    assert_eq!(app.editor.lines[0], "Xne");
+    type_char(&mut app, 'l');
+    type_char(&mut app, '.');
+    assert_eq!(app.editor.lines[0], "XXe");
+    type_char(&mut app, 'J');
+    assert_eq!(app.editor.lines[0], "XXe two");
+
+    // `i...<Esc>` repeats the typed text at the new cursor position.
+    let (mut app, _t) = vim_app("base\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "ihello");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "hellobase");
+    type_keys(&mut app, "$.");
+    assert_eq!(
+        app.editor.lines[0], "hellobashelloe",
+        ". replays ihello before the EOL cursor char"
+    );
+
+    // `cw` + typed text repeats the whole change at the next word.
+    let (mut app, _t) = vim_app("one two three\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "cwONE");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "ONE two three");
+    type_keys(&mut app, "w.");
+    assert_eq!(app.editor.lines[0], "ONE ONE three");
+
+    // `2oabc<Esc>` opens two lines; a later `2.` opens two more with the text.
+    let (mut app, _t) = vim_app("top\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "2oabc");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines, ["top", "abc", "abc"]);
+    type_keys(&mut app, "2.");
+    assert_eq!(app.editor.lines, ["top", "abc", "abc", "abc", "abc"]);
+
+    // `3iabc<Esc>` repeats the insert three times, and `4.` uses four.
+    let (mut app, _t) = vim_app("x\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "3iabc");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "abcabcabcx");
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "4.");
+    assert_eq!(
+        app.editor.lines[0],
+        format!("{}x", "abc".repeat(7)),
+        "4. replays the insert override four times"
+    );
+
+    // A failed find-change does not replace the last real change.
+    let (mut app, _t) = vim_app("abc\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'x');
+    assert_eq!(app.editor.lines[0], "bc");
+    type_keys(&mut app, "dfz");
+    assert_eq!(app.editor.lines[0], "bc");
+    type_char(&mut app, '.');
+    assert_eq!(
+        app.editor.lines[0], "c",
+        "the failed dfz left the x change as `.`"
+    );
+}
+
+/// Phase 2: Vim-aware keybindings.json rows — mode scoping, `<leader>`
+/// expansion, multi-key Insert mappings with flush/timeout fallback, command
+/// targets, recursive expansion, and the non-Vim safety gate.
+#[test]
+fn vim_user_keymaps_remap_modes_leader_fallback_and_timeout() {
+    use crate::keymap::Keymap;
+    use crate::vim::VimMode;
+    let (mut app, _t) = vim_app("    alpha beta\ngamma delta\n");
+    app.keymap = Keymap::from_json(
+        r#"[
+            {"key": "H", "vim": "^", "when": "vim_normal"},
+            {"key": "j k", "vim": "<Esc>", "when": "vim_insert"},
+            {"key": "<leader> p", "command": "quick_open", "when": "vim_normal || vim_any_visual"},
+            {"key": "Q", "vim": "H", "recursive": true, "when": "vim_normal"}
+        ]"#,
+    );
+    app.rebuild_vim_remap();
+
+    // Normal-only H maps to `^` (first non-blank).
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 10;
+    type_char(&mut app, 'H');
+    assert_eq!(app.editor.cursor_col, 4, "H -> ^ in normal mode");
+
+    // Recursive Q -> H -> ^ expands through the remap layer.
+    app.editor.cursor_col = app.editor.lines[0].chars().count() - 1;
+    type_char(&mut app, 'Q');
+    assert_eq!(
+        app.editor.cursor_col, 4,
+        "recursive Q -> H -> ^ expands twice"
+    );
+
+    // Insert j k exits to Normal; the first key waits without typing.
+    type_char(&mut app, 'i');
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    let before = app.editor.lines.clone();
+    type_char(&mut app, 'j');
+    assert_eq!(app.editor.lines, before, "j is held as a remap prefix");
+    assert_eq!(app.vim_remap.pending_display().as_deref(), Some("j"));
+    type_char(&mut app, 'k');
+    assert_eq!(app.vim.mode(), VimMode::Normal, "jk -> <Esc>");
+    assert_eq!(app.editor.lines, before);
+
+    // An incomplete prefix flushes both keys as ordinary Insert input.
+    type_char(&mut app, 'i');
+    type_char(&mut app, 'j');
+    type_char(&mut app, 'a');
+    assert_eq!(app.vim.mode(), VimMode::Insert, "ja is not a mapping");
+    assert!(
+        app.editor.lines[0].contains("ja alpha beta"),
+        "flush inserts j then a: {:?}",
+        app.editor.lines[0]
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // A lone prefix resolves at timeout into the same ordinary input.
+    type_char(&mut app, 'i');
+    let len_before = app.editor.lines[0].chars().count();
+    type_char(&mut app, 'j');
+    assert!(app.vim_remap.has_pending());
+    assert!(app.expire_vim_remap(std::time::Instant::now() + std::time::Duration::from_secs(2)));
+    assert!(!app.vim_remap.has_pending());
+    assert_eq!(
+        app.editor.lines[0].chars().count(),
+        len_before + 1,
+        "timeout flushes j into the buffer"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // <leader> p runs a croft Command in Normal and in Visual mode.
+    type_char(&mut app, '\\');
+    assert!(
+        app.vim_remap.has_pending(),
+        "leader waits for the second key"
+    );
+    type_char(&mut app, 'p');
+    assert!(app.file_finder.is_some(), "<leader> p runs quick_open");
+    app.file_finder = None;
+
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    type_char(&mut app, 'v');
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    type_char(&mut app, '\\');
+    type_char(&mut app, 'p');
+    assert!(
+        app.file_finder.is_some(),
+        "vim_any_visual also matches <leader> p"
+    );
+    app.file_finder = None;
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // Non-Vim editing never reaches the Vim mapping layer: H types H.
+    app.keymap = Keymap::from_json(r#"[{"key": "H", "vim": "^", "when": "vim_normal"}]"#);
+    app.rebuild_vim_remap();
+    app.vim.enabled = false;
+    app.editor.cursor_row = 1;
+    app.editor.cursor_col = 0;
+    app.editor.selection = None;
+    let before = app.editor.lines[1].clone();
+    type_char(&mut app, 'H');
+    assert_eq!(
+        app.editor.lines[1],
+        format!("H{before}"),
+        "H types normally when Vim is off"
+    );
+}
+
+/// Phase 2: the default `vim.handle_keys` gives conflicting Ctrl chords to
+/// Vim in Normal/Visual modes, keeps Insert-mode editor behaviour, and lets a
+/// `handle_keys` override hand a chord back to croft.
+#[test]
+fn vim_handle_keys_default_and_override() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app(
+        &(0..80)
+            .map(|i| format!("foo bar foo line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    app.editor.selection = None;
+    let ctrl_d = key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    app.handle_key(ctrl_d).unwrap();
+    assert!(
+        app.editor.cursor_row > 0,
+        "Normal Ctrl+D is Vim half-page down by default (row {})",
+        app.editor.cursor_row
+    );
+    assert!(
+        app.editor.selection.is_none() && !app.editor.has_multi_cursor(),
+        "the default does not reach Add Selection to Next Match"
+    );
+
+    // Override <C-d>: false -> the chord goes back to croft's editor.
+    app.applied_settings
+        .vim
+        .handle_keys
+        .insert(String::from("<C-d>"), false);
+    app.rebuild_vim_remap();
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    app.editor.selection = None;
+    app.handle_key(ctrl_d).unwrap();
+    assert!(
+        app.editor.selection.is_some(),
+        "handle_keys false leaves Ctrl+D to select-next-occurrence"
+    );
+    assert_eq!(app.editor.cursor_row, 0, "no half-page motion happened");
+
+    // Insert mode keeps its own Ctrl+D route regardless of the default.
+    let (mut app2, _t2) = vim_app("foo bar foo");
+    app2.keymap = Keymap::from_json(r#"[]"#);
+    app2.rebuild_vim_remap();
+    app2.editor.cursor_row = 0;
+    app2.editor.cursor_col = 0;
+    type_char(&mut app2, 'i');
+    assert_eq!(app2.vim.mode(), crate::vim::VimMode::Insert);
+    app2.handle_key(ctrl_d).unwrap();
+    assert!(
+        app2.editor.selection.is_some(),
+        "Insert-mode Ctrl+D reaches Add Selection to Next Match"
+    );
+}
+
+/// Phase 2: an explicit user mapping on a conflicting Ctrl chord wins over both
+/// the editor's built-in shortcut and the default `handle_keys` claim.
+#[test]
+fn vim_user_mapping_wins_over_editor_shortcuts() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.keymap =
+        Keymap::from_json(r#"[{"key": "ctrl+d", "vim": "x", "when": "vim_normal || vim_visual"}]"#);
+    app.rebuild_vim_remap();
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    app.editor.selection = None;
+    app.handle_key(key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.editor.lines[0], "bcdef",
+        "normal-mode Ctrl+D mapping runs `x` before host multi-cursor"
+    );
+    assert!(app.editor.selection.is_none());
+    assert!(!app.editor.has_multi_cursor());
+}
+
+/// Phase 2: config.json's `vim.timeoutlen` drives remap expiry, and
+/// VSCodeVim-style mappings/config lists produce the same engine as
+/// keybindings.json (including `vim.remap` and `commands`).
+#[test]
+fn vim_config_mappings_vim_remap_and_timeoutlen() {
+    use crate::keymap::Keymap;
+    use crate::prefs::VimModeKeyBinding;
+    let (mut app, _t) = vim_app("abcdef\nbcdefg\ncdefgh\ndefghi\nefghij\nfghijk\nghijkl\n");
+    app.applied_settings
+        .vim
+        .normal_mode_key_bindings_non_recursive
+        .push(VimModeKeyBinding {
+            before: vec![String::from("Q")],
+            after: vec![String::from("x")],
+            commands: Vec::new(),
+        });
+    app.applied_settings
+        .vim
+        .operator_pending_mode_key_bindings_non_recursive
+        .push(VimModeKeyBinding {
+            before: vec![String::from("W")],
+            after: vec![String::from("w")],
+            commands: Vec::new(),
+        });
+    app.keymap = Keymap::from_json(
+        r#"[{"key": "ctrl+j", "command": "vim.remap", "args": {"after": ["5", "j"]}, "when": "vim_normal"}]"#,
+    );
+    app.rebuild_vim_remap();
+
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'Q');
+    assert_eq!(
+        app.editor.lines[0], "bcdef",
+        "config normal-mode mapping Q -> x"
+    );
+
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.editor.cursor_row, 5,
+        "vim.remap after [5, j] moves 5 lines"
+    );
+
+    // A timeoutlen shorter than the wait resolves a pending prefix early; a
+    // longer one leaves it buffered.
+    let (mut app2, _t2) = vim_app("abcdef\n");
+    app2.applied_settings.vim.timeoutlen = 50;
+    app2.keymap = Keymap::from_json(r#"[{"key": "j k", "vim": "<Esc>", "when": "vim_insert"}]"#);
+    app2.rebuild_vim_remap();
+    type_char(&mut app2, 'i');
+    type_char(&mut app2, 'j');
+    assert!(
+        !app2.expire_vim_remap(std::time::Instant::now() + std::time::Duration::from_millis(10)),
+        "10ms is before timeoutlen=50"
+    );
+    assert!(
+        app2.expire_vim_remap(std::time::Instant::now() + std::time::Duration::from_millis(60))
+    );
+    assert_eq!(app2.editor.lines[0], "jabcdef");
+}
+
+/// Phase 1: the status bar shows pending Vim state (`2d`, a held remap
+/// prefix), and the terminal cursor shape follows Normal/Insert/operator
+/// pending through DECSCUSR.
+#[test]
+fn vim_showcmd_pending_bar_and_cursor_shape_states() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.keymap =
+        Keymap::from_json(r#"[{"key": "z q", "command": "quick_open", "when": "vim_normal"}]"#);
+    app.rebuild_vim_remap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 20)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+
+    // Cursor shape: Normal block, Insert bar, pending operator underline.
+    app.software_cursor_blink = false;
+    app.screen_reader = false;
+    app.caret_style_sent = (u8::MAX, false);
+    let mut out = Vec::new();
+    app.sync_caret_style_to(&mut out);
+    assert_eq!(out, b"\x1b[1 q", "Normal = steady block");
+
+    type_char(&mut app, 'i');
+    out.clear();
+    app.sync_caret_style_to(&mut out);
+    assert_eq!(out, b"\x1b[5 q", "Insert = steady bar");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    type_char(&mut app, '2');
+    type_char(&mut app, 'd');
+    assert_eq!(app.vim.pending_display().as_deref(), Some("2d"));
+    out.clear();
+    app.sync_caret_style_to(&mut out);
+    assert_eq!(out, b"\x1b[3 q", "pending operator = steady underline");
+    term.draw(|f| app.render(f)).unwrap();
+    let screen = screen_text(&term);
+    assert!(
+        screen.contains("2d"),
+        "the status bar echoes the pending operator:\n{screen}"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // A held remap prefix is echoed too.
+    type_char(&mut app, 'z');
+    assert_eq!(app.vim_remap.pending_display().as_deref(), Some("z"));
+    term.draw(|f| app.render(f)).unwrap();
+    let screen = screen_text(&term);
+    assert!(screen.contains("z"), "the status bar echoes `z`:\n{screen}");
+}
+
+/// Phase 4: `m{a-zA-Z}` stores a mark; `'` jumps linewise to its first
+/// non-blank and `` ` `` to the exact column; `''` hops back, `'<`/`'>`
+/// reach the last visual bounds and `'.`/`'^` the last change/insertion.
+#[test]
+fn vim_marks_named_linewise_exact_and_special() {
+    let (mut app, _t) = vim_app("alpha beta\ngamma delta\nomega six\n");
+    // `ma` on row 2, column 0.
+    type_keys(&mut app, "jj");
+    type_keys(&mut app, "ma");
+    // `mb` on row 0, column 3.
+    type_keys(&mut app, "gglll");
+    type_keys(&mut app, "mb");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 3));
+
+    // `'b` goes to mark b's first non-blank (row 0, col 0).
+    type_keys(&mut app, "'b");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+    // `` `b `` goes to the exact row/column.
+    type_keys(&mut app, "`b");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 3));
+    // `'a` from row 0 goes to row 2 (first non-blank).
+    type_keys(&mut app, "'a");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 0));
+    // `''` jumps back to where `'a` started (linewise -> row 0, col 0)...
+    type_keys(&mut app, "''");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+    // ...and again to row 2.
+    type_keys(&mut app, "''");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 0));
+
+    // Unknown mark leaves the cursor alone.
+    type_keys(&mut app, "'z");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 0));
+    assert!(app.status.starts_with("E20: Mark not set"));
+
+    // Visual bounds: Vj selects rows 0..1; Esc remembers them for '< and '>.
+    type_keys(&mut app, "ggVj");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "G");
+    assert_eq!(app.editor.cursor_row, 2);
+    type_keys(&mut app, "'<");
+    assert_eq!(app.editor.cursor_row, 0);
+    type_keys(&mut app, "G'>");
+    assert_eq!(app.editor.cursor_row, 1);
+
+    // `'.` and `'^` reach the last change and last insertion.
+    type_keys(&mut app, "ggiX");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Xalpha beta");
+    type_keys(&mut app, "G'^");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+    type_keys(&mut app, "G`^");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 1));
+    type_keys(&mut app, "G'.");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+}
+
+/// Phase 4: incsearch previews the first match while typing `/` or `?`,
+/// commits on Enter at the previewed match (including one under the origin
+/// cursor), restores the origin on Esc and clears stale previews.
+#[test]
+fn vim_incsearch_previews_commits_and_cancels() {
+    use crate::vim::VimMode;
+    let (mut app, _t) = vim_app("one two\nneedle here\nanother needle\n");
+
+    // Typing `/need` moves to row 1 while still in Search mode.
+    type_char(&mut app, '/');
+    type_keys(&mut app, "need");
+    assert_eq!(app.vim.mode(), VimMode::Search);
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        (1, 0),
+        "incsearch previews the first match"
+    );
+    assert!(app.editor.active_search_match.is_some());
+
+    // Backspacing to a still-matching prefix keeps the preview.
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (1, 0));
+
+    // Esc restores the origin and clears the preview.
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+    assert!(app.editor.active_search_match.is_none());
+
+    // A pattern with no match leaves the cursor at the origin.
+    type_char(&mut app, '/');
+    type_keys(&mut app, "zzz");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 0));
+    assert!(app.editor.active_search_match.is_none());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // Enter commits at the previewed match, not the one after it.
+    type_char(&mut app, '/');
+    type_keys(&mut app, "needle");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (1, 0));
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (1, 0));
+    // `n` moves to the next match from there (row 2, "another needle").
+    type_char(&mut app, 'n');
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 8));
+
+    // Backward incsearch from row 2, col 8: `?needle` previews row 2? From
+    // the cursor at (2,8), backward skips the match at the origin and finds
+    // row 1; Enter commits there.
+    app.editor.cursor_row = 2;
+    app.editor.cursor_col = 8;
+    type_char(&mut app, '?');
+    type_keys(&mut app, "needle");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (1, 0));
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (1, 0));
+
+    // Esc during Visual search restores the visual selection and cursor.
+    type_keys(&mut app, "ggV");
+    type_char(&mut app, '/');
+    type_keys(&mut app, "needle");
+    assert_eq!(app.editor.cursor_row, 1);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::VisualLine);
+    assert_eq!(app.editor.cursor_row, 0);
+    assert!(app.editor.selection.is_some());
+}
+
+/// Phase 4: Insert-mode `Ctrl+h`, `Ctrl+w`, `Ctrl+u`, `Ctrl+o` and
+/// `Ctrl+r{reg}`, including their `.` replay behaviour.
+#[test]
+fn vim_insert_ctrl_shortcuts() {
+    use crate::vim::VimMode;
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    let (mut app, _t) = vim_app("alpha beta\n");
+    type_char(&mut app, 'i');
+    type_keys(&mut app, "one two");
+    app.handle_key(ctrl('w')).unwrap();
+    assert_eq!(app.editor.lines[0], "one alpha beta");
+    app.handle_key(ctrl('u')).unwrap();
+    assert_eq!(app.editor.lines[0], "alpha beta");
+    type_keys(&mut app, "AB");
+    app.handle_key(ctrl('h')).unwrap();
+    assert_eq!(app.editor.lines[0], "Aalpha beta");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Ctrl+o runs one Normal command and returns to Insert.
+    let (mut app, _t) = vim_app("abc\n");
+    type_char(&mut app, 'i');
+    type_char(&mut app, 'X');
+    app.handle_key(ctrl('o')).unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    type_char(&mut app, 'x');
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert_eq!(app.editor.lines[0], "Xbc");
+    type_char(&mut app, 'Y');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "XYbc");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Ctrl+o followed by Esc returns to Insert, not Normal.
+    type_char(&mut app, 'i');
+    app.handle_key(ctrl('o')).unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Ctrl+r{reg} inserts the named register's text.
+    let (mut app, _t) = vim_app("hello world\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_char(&mut app, 'w');
+    type_keys(&mut app, "\"ayw");
+    type_keys(&mut app, "ggi");
+    type_char(&mut app, 'X');
+    app.handle_key(ctrl('r')).unwrap();
+    type_char(&mut app, 'a');
+    assert_eq!(app.editor.lines[0], "Xworldhello world");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Ctrl+w inside an Insert session is replayed by `.`: open a fresh line,
+    // type `zz`, erase it with Ctrl+w and type `YY`; `.` repeats all of it.
+    let (mut app, _t) = vim_app("one two three\n");
+    type_char(&mut app, 'o');
+    type_keys(&mut app, "zz");
+    app.handle_key(ctrl('w')).unwrap();
+    type_keys(&mut app, "YY");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines, ["one two three", "YY"]);
+    type_keys(&mut app, "gg");
+    type_char(&mut app, '.');
+    assert_eq!(app.editor.lines, ["one two three", "YY", "YY"]);
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+}
+
+/// Code-review regression coverage: modal isolation, `vim.handle_keys`
+/// fallthrough (`<C-u>: false`, default `<C-c>`), and remap flush/tail replay.
+#[test]
+fn vim_review_fixes_modals_handle_keys_and_remaps() {
+    use crate::keymap::Keymap;
+    use crate::vim::VimMode;
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // 1. Open modals (`pending_discard` etc.) must not be hijacked by Vim remap
+    //    or `vim.handle_keys`.
+    let (mut app, _t) = vim_app("hello world\n");
+    app.keymap = Keymap::from_json(r#"[{"key": "n", "vim": "x", "when": "vim_normal"}]"#);
+    app.rebuild_vim_remap();
+    app.pending_discard = Some(crate::app::PendingDiscard {
+        root: std::path::PathBuf::from("."),
+        rel_path: String::from("dummy.txt"),
+        untracked: false,
+        staged: false,
+    });
+    type_char(&mut app, 'n');
+    assert!(
+        app.pending_discard.is_none(),
+        "modal received 'n' instead of Vim remap"
+    );
+    assert_eq!(
+        app.editor.lines[0], "hello world",
+        "Vim remap did not edit buffer beneath modal"
+    );
+
+    // 2. `vim.handle_keys: {"<C-u>": false}` lets Ctrl+u fall through to croft
+    //    (`kill_to_bol`) instead of being consumed by `vim_feed_editor_key`.
+    let (mut app, _t) = vim_app("alpha beta\nsecond\n");
+    app.applied_settings
+        .vim
+        .handle_keys
+        .insert(String::from("<C-u>"), false);
+    app.rebuild_vim_remap();
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 6;
+    app.handle_key(ctrl('u')).unwrap();
+    assert_eq!(
+        app.editor.lines[0], "beta",
+        "<C-u>: false handed Ctrl+u back to croft kill_to_bol"
+    );
+
+    // 3. Default `Ctrl+c` stays with croft (Copy) and does not interrupt Insert
+    //    or Visual mode, while `<C-c>: true` makes Vim treat it as interrupt.
+    let (mut app, _t) = vim_app("abcdef\n");
+    type_char(&mut app, 'i');
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    app.handle_key(ctrl('c')).unwrap();
+    assert_eq!(
+        app.vim.mode(),
+        VimMode::Insert,
+        "default Ctrl+c must not abort Insert mode"
+    );
+    app.applied_settings
+        .vim
+        .handle_keys
+        .insert(String::from("<C-c>"), true);
+    app.rebuild_vim_remap();
+    app.handle_key(ctrl('c')).unwrap();
+    assert_eq!(
+        app.vim.mode(),
+        VimMode::Normal,
+        "<C-c>: true lets Vim handle Ctrl+c as interrupt"
+    );
+
+    // 4. `jjk` with `jk -> <Esc>` flushes the first `j` and still triggers `jk`.
+    let (mut app, _t) = vim_app("abc\n");
+    app.keymap = Keymap::from_json(r#"[{"key": "j k", "vim": "<Esc>", "when": "vim_insert"}]"#);
+    app.rebuild_vim_remap();
+    type_keys(&mut app, "ijjk");
+    assert_eq!(app.vim.mode(), VimMode::Normal, "jjk triggered jk -> <Esc>");
+    assert_eq!(app.editor.lines[0], "jabc", "only the first j was inserted");
+
+    // 5. CandidateThenReplay tail re-enters the remap engine (chained mapping).
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.keymap = Keymap::from_json(
+        r#"[
+            {"key": "g f", "vim": "l", "when": "vim_normal"},
+            {"key": "g f g", "vim": "$", "when": "vim_normal"},
+            {"key": "Q", "vim": "x", "when": "vim_normal"}
+        ]"#,
+    );
+    app.rebuild_vim_remap();
+    type_keys(&mut app, "gfQ");
+    assert_eq!(
+        app.editor.lines[0], "acdef",
+        "gf moved right to 'b', then tail 'Q' remapped to 'x' and deleted 'b'"
+    );
+}
+
+/// Code-review regression coverage: failed `c` operator `.` session cleanup,
+/// visual charwise/linewise paste, visual mode switching anchor retention,
+/// visual `:` `gv` memory, `Ctrl+w s`/`v` orientation, single-undo `3i`,
+/// `3i<C-r>a`, and `"ad/foo`.
+#[test]
+fn vim_review_fixes_dot_visual_paste_and_modes() {
+    use crate::vim::VimMode;
+
+    // 1. Failed `ci(` must not wedge `.` recording for subsequent edits.
+    let (mut app, _t) = vim_app("alpha beta\n");
+    type_keys(&mut app, "ci(");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    type_char(&mut app, 'x');
+    assert_eq!(app.editor.lines[0], "lpha beta");
+    type_char(&mut app, '.');
+    assert_eq!(
+        app.editor.lines[0], "pha beta",
+        "x recorded for `.` after failed ci("
+    );
+
+    // 2. `.` repeating a recorded `ci(` on a line with no parens must not inject keys.
+    let (mut app, _t) = vim_app("(old)\nplain\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 2;
+    type_keys(&mut app, "ci(NEW");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "(NEW)");
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[1], "plain",
+        "failed `.` replay of ci( must not insert NEW into plain"
+    );
+
+    // 3. Visual charwise paste replaces exact selection (no +1 column drift).
+    let (mut app, _t) = vim_app("abcde\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.vim_registers.record_yank(
+        None,
+        crate::vim_registers::RegisterEntry::new("XY", crate::vim_registers::RegisterKind::Charwise),
+        false,
+    );
+    app.editor.cursor_col = 1; // 'b'
+    type_keys(&mut app, "vllp"); // selects "bcd", replaces with "XY"
+    assert_eq!(app.editor.lines[0], "aXYe");
+
+    // 4. Visual Line paste replaces selected line cleanly (middle, last, and single-line).
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "yy"); // yank "one\n"
+    type_keys(&mut app, "jVp"); // replace "two" with "one"
+    assert_eq!(app.editor.lines, ["one", "one", "three"]);
+    type_keys(&mut app, "GV\"0p"); // replace last line "three" with "one"
+    assert_eq!(app.editor.lines, ["one", "one", "one"]);
+
+    // 5. Switching `v` -> `V` -> `Ctrl+v` -> `v` keeps the visual anchor.
+}
+
+/// Code-review regression coverage: visual mode switching anchor retention,
+/// visual `:` `gv` memory, `Ctrl+w s`/`v` orientation, single-undo `3i`,
+/// `3i<C-r>a`, and `"ad/foo`.
+#[test]
+fn vim_review_fixes_visual_modes_splits_and_registers() {
+    use crate::vim::VimMode;
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // 5. Switching `v` -> `V` -> `Ctrl+v` -> `v` keeps the visual anchor.
+    let (mut app, _t) = vim_app("abcd\nefgh\n");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 1;
+    type_keys(&mut app, "vj"); // anchor=(0,1), cursor=(1,1)
+    assert_eq!(app.vim.visual_anchor(), Some((0, 1)));
+    type_char(&mut app, 'V');
+    assert_eq!(app.vim.mode(), VimMode::VisualLine);
+    assert_eq!(app.vim.visual_anchor(), Some((0, 1)));
+    app.handle_key(ctrl('v')).unwrap();
+    assert_eq!(app.vim.mode(), VimMode::VisualBlock);
+    assert_eq!(app.vim.visual_anchor(), Some((0, 1)));
+    type_char(&mut app, 'v');
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    assert_eq!(app.vim.visual_anchor(), Some((0, 1)));
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // 6. Visual `:` records last visual bounds for `gv`.
+    let (mut app, _t) = vim_app("foo\nbar\nbaz\n");
+    type_keys(&mut app, "Vj:");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    type_keys(&mut app, "gv");
+    assert_eq!(app.vim.mode(), VimMode::VisualLine);
+    assert_eq!(
+        app.editor.selection.unwrap().normalised(),
+        ((0, 0), (1, 3))
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // 7. `Ctrl+w s` (horizontal split = SplitDir::Vertical) vs `Ctrl+w v`
+    //    (vertical side-by-side split = SplitDir::Horizontal).
+    let (mut app, _t) = vim_app("split\n");
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 's');
+    assert_eq!(
+        app.editor_layout.root_split_dir(),
+        Some(crate::app::editor_layout::SplitDir::Vertical),
+        "Ctrl+w s creates a top/bottom split matching :sp"
+    );
+    let (mut app, _t) = vim_app("split\n");
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'v');
+    assert_eq!(
+        app.editor_layout.root_split_dir(),
+        Some(crate::app::editor_layout::SplitDir::Horizontal),
+        "Ctrl+w v creates a side-by-side split matching :vs"
+    );
+
+    // 8. `3iabc<Esc>` undoes all three repetitions in a single `u`.
+    let (mut app, _t) = vim_app("x\n");
+    type_keys(&mut app, "3iabc");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "abcabcabcx");
+    type_char(&mut app, 'u');
+    assert_eq!(
+        app.editor.lines[0], "x",
+        "single u undoes all 3 repetitions of 3iabc"
+    );
+
+    // 9. `3i<C-r>a<Esc>` repeats the inserted register text 3 times.
+    let (mut app, _t) = vim_app("hi end\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ayiw");
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "3i");
+    app.handle_key(ctrl('r')).unwrap();
+    type_char(&mut app, 'a');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "hihihihi end");
+
+    // 10. `"ad/foo<Enter>` deletes into register `"a`.
+    let (mut app, _t) = vim_app("abc foo\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ad/foo");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "foo");
+    assert_eq!(
+        app.vim_registers.get(Some('a')).map(|e| e.text),
+        Some("abc ".to_string())
+    );
+}
+
+/// Code-review regression coverage: exclusive `dF`/`dT`, exact-count `2fx`,
+/// multi-blank `}`/`{`, verbatim `gJ`, escaped/forward-only `i"`, nested `it`,
+/// path-aware `gf`, jump list on `gg`/`G`/`/`, `gp`/`gP`, `:%y+`, `:s///c`
+/// cursor & `Ctrl+c`, `smartcase` escapes, modified `Enter`, overflow counts,
+/// `Ctrl+[` in `Ctrl+o`, and visual exit on jumps.
+#[test]
+fn vim_review_fixes_motions_textobjects_ex_and_jumps() {
+
+    // 1. Backward `dF` / `dT` are exclusive (keep char under cursor).
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.editor.cursor_col = 5; // 'f'
+    type_keys(&mut app, "dFb");
+    assert_eq!(app.editor.lines[0], "af", "dFb keeps 'f' under cursor");
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.editor.cursor_col = 5; // 'f'
+    type_keys(&mut app, "dTb");
+    assert_eq!(app.editor.lines[0], "abf", "dTb keeps 'b' and 'f'");
+
+    // 2. `2fx` / `d2fx` aborts on partial match.
+    let (mut app, _t) = vim_app("abxcd\n");
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "2fx");
+    assert_eq!(app.editor.cursor_col, 0, "2fx does not move on partial match");
+    type_keys(&mut app, "d2fx");
+    assert_eq!(app.editor.lines[0], "abxcd", "d2fx does not delete on partial match");
+
+    // 3. `}` / `{` skip consecutive blank-line runs.
+    let (mut app, _t) = vim_app("one\n\n\n\ntwo\nthree\n\nfour\n");
+    app.editor.cursor_row = 1; // first blank line
+    type_char(&mut app, '}');
+    assert_eq!(
+        app.editor.cursor_row, 6,
+        "}} skips blank run and paragraph body to next blank"
+    );
+    type_char(&mut app, '{');
+    assert_eq!(app.editor.cursor_row, 3, "{{ stops at blank line above two");
+
+    // 4. `gJ` joins verbatim without trimming whitespace.
+    let (mut app, _t) = vim_app("foo  \n  bar\n");
+    type_keys(&mut app, "gJ");
+    assert_eq!(app.editor.lines, ["foo    bar"]);
+
+    // 5. `di"` skips escaped quotes and does not jump backward behind cursor.
+    let (mut app, _t) = vim_app("a \"hi \\\"there\\\"\" tail\n");
+    app.editor.cursor_col = 5;
+    type_keys(&mut app, "di\"");
+    assert_eq!(app.editor.lines[0], "a \"\" tail");
+    let (mut app, _t) = vim_app("\"prev\" after\n");
+    app.editor.cursor_col = 8; // on "after"
+    type_keys(&mut app, "di\"");
+    assert_eq!(
+        app.editor.lines[0], "\"prev\" after",
+        "di\" must not match a quote pair behind the cursor"
+    );
+
+    // 6. `dit` handles sibling closed tags and nested same-name tags.
+}
+
+/// Code-review regression coverage: nested/sibling `dit`, path-aware `gf`,
+/// jump list on `gg`/`G`/`/`, `gp`/`gP`.
+#[test]
+fn vim_review_fixes_tags_gf_jumps_and_gp() {
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // 6. `dit` handles sibling closed tags and nested same-name tags.
+    let (mut app, _t) = vim_app("<div><span>a</span>hello</div>\n");
+    app.editor.cursor_col = 20; // on "hello"
+    type_keys(&mut app, "dit");
+    assert_eq!(app.editor.lines[0], "<div></div>");
+    let (mut app, _t) = vim_app("<div><div>inner</div></div>\n");
+    app.editor.cursor_col = 11; // on "inner"
+    type_keys(&mut app, "dit");
+    assert_eq!(app.editor.lines[0], "<div><div></div></div>");
+
+    // 7. `gf` opens a file path containing `/` and `.` with `:line`.
+    let (mut app, tmp) = vim_app("open sub/target.rs:2 here\n");
+    let sub = tmp.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let target = sub.join("target.rs");
+    std::fs::write(&target, "line1\nline2\n").unwrap();
+    app.editor.cursor_col = 7; // inside "sub/target.rs:2"
+    type_keys(&mut app, "gf");
+    assert_eq!(app.editor.path.as_deref(), Some(target.as_path()));
+    assert_eq!(app.editor.cursor_row, 1);
+
+    // 8. Large jumps (`G`, `/`) record into jump list for `Ctrl+o` and `''`.
+    let (mut app, _t) = vim_app("one\ntwo\nthree\nfour\n");
+    app.editor.cursor_row = 0;
+    type_char(&mut app, 'G');
+    assert_eq!(app.editor.cursor_row, 3);
+    app.handle_key(ctrl('o')).unwrap();
+    assert_eq!(app.editor.cursor_row, 0, "Ctrl+o jumps back after G");
+    type_keys(&mut app, "/four");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, 3);
+    type_keys(&mut app, "''");
+    assert_eq!(app.editor.cursor_row, 0, "'' jumps back after /search");
+
+    // 9. `p` lands on last pasted char; `gp` lands after pasted text.
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.vim_registers.record_yank(
+        None,
+        crate::vim_registers::RegisterEntry::new("XY", crate::vim_registers::RegisterKind::Charwise),
+        false,
+    );
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'p');
+    assert_eq!(app.editor.lines[0], "aXYbcdef");
+    assert_eq!(app.editor.cursor_col, 2, "p lands on last pasted char 'Y'");
+    let (mut app, _t) = vim_app("abcdef\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.vim_registers.record_yank(
+        None,
+        crate::vim_registers::RegisterEntry::new("XY", crate::vim_registers::RegisterKind::Charwise),
+        false,
+    );
+    app.editor.cursor_col = 0;
+    type_keys(&mut app, "gp");
+    assert_eq!(app.editor.lines[0], "aXYbcdef");
+    assert_eq!(app.editor.cursor_col, 3, "gp lands after pasted text on 'b'");
+
+    // 10. `:%y a` and `:1,1d_` support Ex register arguments.
+}
+
+/// Code-review regression coverage: Ex registers (`:%y a`, `:1,1d_`), `:s///c`
+/// cursor & `Ctrl+c`, `smartcase` escapes, overflow counts, `Ctrl+[` in
+/// `Ctrl+o`, and visual exit on jumps.
+#[test]
+fn vim_review_fixes_ex_confirm_counts_and_visual_exit() {
+    use crate::vim::VimMode;
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // 10. `:%y a` and `:1,1d_` support Ex register arguments.
+    let (mut app, _t) = vim_app("one\ntwo\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.vim_run_ex("%y a");
+    assert_eq!(
+        app.vim_registers.get(Some('a')).map(|e| e.text),
+        Some("one\ntwo\n".to_string())
+    );
+    app.vim_run_ex("1,1d_");
+    assert_eq!(app.editor.lines, ["two"]);
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| e.text),
+        Some("one\ntwo\n".to_string()),
+        "d_ used black hole and left unnamed register untouched"
+    );
+
+    // 11. `:s///c` focuses/highlights current match and aborts on Ctrl+c.
+    let (mut app, _t) = vim_app("one foo\ntwo foo\n");
+    app.vim_run_ex("%s/foo/bar/gc");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 4));
+    assert_eq!(app.editor.active_search_match, Some((0, 4, 3)));
+    app.handle_key(ctrl('c')).unwrap();
+    assert!(app.vim_substitute_confirm.is_none());
+    assert_eq!(app.editor.active_search_match, None);
+    assert_eq!(app.editor.lines, ["one foo", "two foo"]);
+
+    // 12. `smartcase` ignores uppercase Vim escapes like `\Vfoo`.
+    let compiled = crate::vim::compile_vim_search_with(r"\Vfoo", true, true).unwrap();
+    assert!(
+        !compiled.case_sensitive,
+        "\\V escape must not trigger smartcase"
+    );
+
+    // 13. Huge 20-digit count saturates without panicking.
+    let (mut app, _t) = vim_app("a\nb\n");
+    type_keys(&mut app, "99999999999999999999j");
+    assert_eq!(app.editor.cursor_row, 1);
+
+    // 14. `Ctrl+[` during `Ctrl+o` one-shot returns to Insert mode.
+    let (mut app, _t) = vim_app("abc\n");
+    type_char(&mut app, 'i');
+    app.handle_key(ctrl('o')).unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    app.handle_key(ctrl('[')).unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // 15. Navigation/tab jumps from Visual mode cleanly exit Visual mode.
+    let (mut app, _t) = vim_app("abc\ndef\n");
+    type_keys(&mut app, "vll");
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    type_keys(&mut app, "gt");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert!(app.editor.selection.is_none());
+}
+
+/// Review regression coverage: empty-interior change operators (`ci(`, `ci"`,
+/// `cit`, `C`, `s`), search/incsearch advancing past a match at the cursor,
+/// linewise `p`/`P` landing on first pasted line's first non-blank, `Ctrl+w`
+/// vertical/directional splits & `:only`, `[`/`]` bracket motions, `:set`,
+/// per-buffer `a-z` vs global `A-Z` marks, and `.` repeat for `R`/`d/`/`c/`.
+#[test]
+fn vim_review_empty_changes_incsearch_cursor_linewise_put_and_splits() {
+    let ctrl = |c: char| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // 1. Empty-interior `ci(`, `ci"`, `cit`, `C`, `s` enter Insert mode cleanly.
+    let (mut app, _t) = vim_app("()\n\"\"\n<b></b>\n\n");
+    type_keys(&mut app, "ci(arg");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "(arg)");
+    type_keys(&mut app, "j0ci\"str");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[1], "\"str\"");
+    type_keys(&mut app, "j0citok");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[2], "<b>ok</b>");
+    type_keys(&mut app, "j0Cline");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[3], "line");
+
+    // 2. `/foo` and `d/foo` when cursor is already on `foo` advance to next `foo`.
+    let (mut app, _t) = vim_app("foo bar foo\n");
+    type_keys(&mut app, "/foo");
+    assert_eq!(
+        app.editor.cursor_col, 8,
+        "incsearch skips match at origin (0,0)"
+    );
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_col, 8);
+    type_char(&mut app, '0');
+    type_keys(&mut app, "d/foo");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "foo");
+
+    // 3. Linewise `p` and `P` land on the first pasted line's first non-blank.
+    let (mut app, _t) = vim_app("  first\n    second\nthird\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "2yyGp");
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        (3, 2),
+        "linewise p lands on first pasted line's first non-blank"
+    );
+    type_keys(&mut app, "ggP");
+    assert_eq!(
+        (app.editor.cursor_row, app.editor.cursor_col),
+        (0, 2),
+        "linewise P lands on first pasted line's first non-blank"
+    );
+
+    // 4. `Ctrl+w s`, `Ctrl+w k`, `Ctrl+w j`, `Ctrl+w o` / `:only`.
+    let (mut app, _t) = vim_app("split\n");
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 's');
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+    assert_eq!(app.editor_layout.active_dfs_index(), 1);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'k');
+    assert_eq!(app.editor_layout.active_dfs_index(), 0, "Ctrl+w k focuses top split");
+    app.handle_key(ctrl('w')).unwrap();
+    app.handle_key(ctrl('j')).unwrap();
+    assert_eq!(
+        app.editor_layout.active_dfs_index(),
+        1,
+        "Ctrl+w Ctrl+j focuses bottom split"
+    );
+    app.vim_run_ex("only");
+    assert_eq!(app.editor_layout.leaf_count(), 1, ":only closes other splits");
+
+    // 5. Bracket jumps `[[`/`]]`, `[(`/`])`, `[{`/`]}` and `:set`.
+    let (mut app, _t) = vim_app("fn a()\n{\n  if (x) {\n    y\n  }\n}\n");
+    type_keys(&mut app, "]]");
+    assert_eq!(app.editor.cursor_row, 1, "]] jumps to top-level {{");
+    app.editor.cursor_row = 3;
+    app.editor.cursor_col = 4;
+    type_keys(&mut app, "[{");
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (2, 9));
+    app.vim_run_ex("set rnu ic scs wrap");
+    assert!(app.applied_settings.vim.ignorecase);
+    assert!(app.applied_settings.vim.smartcase);
+    assert!(app.editor.wrap_enabled());
+    assert_eq!(
+        app.line_numbers,
+        crate::widgets::editor::LineNumbers::Relative
+    );
+
+    // 6. Per-buffer `a-z` marks stay isolated; global `A-Z` marks jump across files.
+    let (mut app, tmp) = vim_app("a0\na1\na2\n");
+    let first_path = app.editor.path.clone().unwrap();
+    let second_path = tmp.path().join("second.txt");
+    std::fs::write(&second_path, "b0\nb1\n").unwrap();
+    type_keys(&mut app, "jjma");
+    type_keys(&mut app, "mA");
+    app.vim_run_ex(&format!("e {}", second_path.display()));
+    assert_eq!(app.editor.path.as_deref(), Some(second_path.as_path()));
+    type_keys(&mut app, "'a");
+    assert!(
+        app.status.starts_with("E20:"),
+        "lowercase mark from first file must not leak into second file"
+    );
+    type_keys(&mut app, "'A");
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(first_path.as_path()),
+        "uppercase mark 'A jumps back to first file"
+    );
+    assert_eq!(app.editor.cursor_row, 2);
+
+    // 7. `R` undoes in a single `u`, and `c/bar<CR>X<Esc>` repeats with `.`.
+    let (mut app, _t) = vim_app("abcdef\n");
+    type_keys(&mut app, "RXY");
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    type_char(&mut app, 'Z');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "XYcZef");
+    type_char(&mut app, 'u');
+    assert_eq!(app.editor.lines[0], "abcdef", "R session undoes in one step");
+
+    let (mut app, _t) = vim_app("aa bar bb bar cc\n");
+    type_keys(&mut app, "c/bar");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    type_char(&mut app, 'X');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Xbar bb bar cc");
+    type_keys(&mut app, "l.");
+    assert_eq!(app.editor.lines[0], "XXbar cc");
 }

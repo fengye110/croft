@@ -1501,6 +1501,37 @@ struct RunningStatus {
     started: std::time::Instant,
 }
 
+/// How an Insert-mode change repeats on `.`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VimRepeatInsert {
+    /// Replay the typed keys `count` times in place (`i`/`a`/`I`/`A`/`R`).
+    Keys,
+    /// Each repetition opens a fresh line below (`o`/`O` with a count).
+    Lines,
+    /// The count only belongs to the entry operator (`cw`/`cc`/`ciw`).
+    Once,
+}
+
+/// An Insert/Replace change recorded from its entry command through the
+/// typed keys, so `.` can replay the whole change as one undo step.
+#[derive(Clone)]
+pub(super) struct VimInsertChange {
+    pub enter: Vec<crate::vim::VimAction>,
+    pub keys: Vec<crossterm::event::KeyEvent>,
+    pub replace: bool,
+    pub repeat: VimRepeatInsert,
+    pub count: usize,
+}
+
+/// The last completed modifying Vim change, replayed by `.`.
+#[derive(Clone)]
+pub(super) enum RecordedVimChange {
+    /// A self-contained change action (`x`, `dd`, `dw`, `p`, `r`, `J`, ...).
+    Action(crate::vim::VimAction),
+    /// A change entered through Insert/Replace mode (`i`, `cw`, `o`, `R`, ...).
+    Insert(VimInsertChange),
+}
+
 pub struct App {
     pub tree: FileTree,
     pub search: SearchPanel,
@@ -2116,10 +2147,10 @@ pub struct App {
     /// Overwrite (Replace) mode, toggled by the Insert key. One switch for the
     /// whole app, as in VS Code: it follows you from tab to tab.
     overwrite_mode: bool,
-    /// Whether the terminal's caret was last set to the overwrite block, so
-    /// the style escape is sent only when the wanted shape changes.
-    /// The caret style last sent to the terminal: (block, blinking).
-    caret_style_sent: (bool, bool),
+    /// The caret shape last sent to the terminal: (shape, blinking), where
+    /// shape is 0 = bar, 1 = block, 2 = underline. The escape is sent only
+    /// when the wanted shape changes.
+    caret_style_sent: (u8, bool),
     editor_click: ClickTracker,
     tree_click: ClickTracker,
     terminal_click: ClickTracker,
@@ -3004,6 +3035,53 @@ pub struct App {
     /// Whether the active visual selection is linewise (`V`), so the pending
     /// visual operator deletes/yanks whole lines.
     vim_visual_line: bool,
+    /// Whether the active visual selection is blockwise (`Ctrl+v`).
+    vim_visual_block: bool,
+    /// Inclusive Visual Block rectangle anchor/head, saved independently of
+    /// the editor selection (the Vim machine clears its own anchor before the
+    /// operator action runs).
+    vim_block_anchor: Option<(usize, usize)>,
+    vim_block_head: Option<(usize, usize)>,
+    /// True while a Visual Block `c`/`I`/`A` multi-caret Insert is open, so
+    /// leaving Insert collapses the extra carets.
+    vim_block_insert: bool,
+    /// Where Insert mode was last left, resumed by `gi`.
+    vim_last_insert_pos: Option<(usize, usize)>,
+    /// Global file marks (`m{A-Z}`) pointing to a buffer and row/column.
+    vim_marks: std::collections::HashMap<char, editor_input::VimMarkLoc>,
+    /// Per-buffer marks (`m{a-z}`) keyed by `(path, untitled_id, mark)`.
+    vim_local_marks:
+        std::collections::HashMap<(Option<PathBuf>, Option<usize>, char), (usize, usize)>,
+    /// Position left by the last mark jump, reached by `''` / `` `` ``.
+    vim_last_jump: Option<(usize, usize)>,
+    /// Where the last change landed, reached by `'.`.
+    vim_last_change_pos: Option<(usize, usize)>,
+    /// Where the active `/` / `?` search started, for incsearch preview and
+    /// restoring the cursor on Esc.
+    vim_incsearch_origin: Option<editor_input::VimIncSearchOrigin>,
+    /// Interactive `:s///c` confirmation; while set, keys answer its prompt.
+    vim_substitute_confirm: Option<editor_input::VimSubstituteConfirm>,
+    /// File path most recently left by an editor tab switch, used by Vim's
+    /// `Ctrl+^` / `Ctrl+6` alternate-file command.
+    vim_alternate_path: Option<PathBuf>,
+    /// Vim-aware user mappings compiled from `keybindings.json` and
+    /// `config.json`'s `vim` block (multi-key trie, timeout, recursion).
+    vim_remap: crate::vim_remap::VimRemapEngine,
+    /// Compiled `vim.handle_keys` overrides: a chord owns to Vim or croft.
+    vim_handle_keys: std::collections::HashMap<crate::keymap::Chord, bool>,
+    /// The editor the buffered Vim remap prefix was typed in; leaving it
+    /// drops the prefix instead of flushing it into another buffer.
+    vim_remap_editor: Option<editor_input::VimCommandEditor>,
+    /// Last completed modifying Vim change, replayed by `.`.
+    vim_last_change: Option<RecordedVimChange>,
+    /// The Insert/Replace session currently collecting keys for `.`.
+    vim_insert_session: Option<VimInsertChange>,
+    /// True while `.` replays a change, suppressing new change recording.
+    vim_replaying_change: bool,
+    /// Vim register bank (`""`, `"0`, `"-`, `"1`–`"9`, `"a`–`"z`, `"+`/`"*`).
+    vim_registers: crate::vim_registers::VimRegisters,
+    /// Register chosen by a `"{reg}` prefix for the action being applied.
+    vim_current_register: Option<char>,
     shortcuts_modal: Option<crate::widgets::shortcuts::ShortcutsModal>,
     /// The Settings editor (#612).
     settings_editor: Option<crate::widgets::settings_editor::SettingsEditor>,
@@ -4214,7 +4292,7 @@ impl App {
             git,
             cursor_blink: CursorBlink::new(),
             overwrite_mode: false,
-            caret_style_sent: (false, false),
+            caret_style_sent: (0, false),
             editor_click: ClickTracker::default(),
             tree_click: ClickTracker::default(),
             terminal_click: ClickTracker::default(),
@@ -4436,6 +4514,26 @@ impl App {
             vim: crate::vim::VimState::new(),
             vim_last_find: None,
             vim_visual_line: false,
+            vim_visual_block: false,
+            vim_block_anchor: None,
+            vim_block_head: None,
+            vim_block_insert: false,
+            vim_last_insert_pos: None,
+            vim_marks: std::collections::HashMap::new(),
+            vim_local_marks: std::collections::HashMap::new(),
+            vim_last_jump: None,
+            vim_last_change_pos: None,
+            vim_incsearch_origin: None,
+            vim_substitute_confirm: None,
+            vim_alternate_path: None,
+            vim_remap: crate::vim_remap::VimRemapEngine::new(),
+            vim_handle_keys: std::collections::HashMap::new(),
+            vim_remap_editor: None,
+            vim_last_change: None,
+            vim_insert_session: None,
+            vim_replaying_change: false,
+            vim_registers: crate::vim_registers::VimRegisters::new(),
+            vim_current_register: None,
             shortcuts_modal: None,
             settings_editor: None,
             status_hits: StatusHitAreas::default(),
@@ -6182,6 +6280,13 @@ impl App {
                 .unwrap_or(now);
             deadline = Some(deadline.map_or(backup, |at| at.min(backup)));
         }
+        // A half-typed Vim mapping must resolve at `timeoutlen`: wake then so
+        // the pending prefix either applies its shorter candidate or flushes
+        // to ordinary input without waiting for the next key.
+        if let Some(since) = self.vim_remap.pending_since() {
+            let due = since + Duration::from_millis(self.applied_settings.vim.timeoutlen.max(1));
+            deadline = Some(deadline.map_or(due, |at| at.min(due)));
+        }
         let remaining = deadline.map_or(Duration::MAX, |at| at.saturating_duration_since(now));
         let fast = Duration::from_millis(64);
         #[cfg(not(test))]
@@ -6762,7 +6867,7 @@ fn main_loop(
                             let _ = out.flush();
                             // The re-assert set the steady bar; resend the
                             // overwrite block on the next draw if wanted.
-                            app.caret_style_sent = (false, false);
+                            app.caret_style_sent = (0, false);
                         }
                     }
                     _ => {}

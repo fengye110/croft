@@ -132,6 +132,56 @@ Everything else — `disabled_extensions`, `mcp_consented`, `disable_remote_offe
 allowlisted — is ignored from workspace layers with a visible warning.
 Extending the allowlist is a deliberate review decision, not a default.
 
+## Vim mode configuration
+
+`vim_mode` turns on the built-in modal editor (`docs/KEYBINDINGS.md` has the
+keys). Its engine lives in the top-level `vim` object of the user config
+(`config.json` / `config.local.json`); workspace layers cannot set it.
+
+```json
+{
+  "vim_mode": true,
+  "vim": {
+    "leader": "\\",
+    "timeoutlen": 500,
+    "use_system_clipboard": true,
+    "ignorecase": false,
+    "smartcase": false,
+    "handle_keys": { "<C-d>": true },
+    "normal_mode_key_bindings": [
+      { "before": ["<leader>", "w"], "commands": ["save_file"] }
+    ]
+  }
+}
+```
+
+- `leader` (default `\`) expands `<leader>` in mappings; `timeoutlen` is the
+  millisecond wait for multi-key mappings to resolve.
+- `use_system_clipboard` lets the unnamed register and `"+`/`"*` mirror the
+  host clipboard (`false` keeps the Vim registers local).
+- `ignorecase` and `smartcase` apply to `/`/`?` searches and `:s`; an
+  explicit `\c`/`\C` in the pattern always wins, and the `i` substitution
+  flag ignores case even when `smartcase` is on.
+- `handle_keys` decides conflicting `Ctrl` chords: `true` gives the chord to
+  Vim, `false` leaves it to croft. Keys may be written in Vim notation
+  (`"<C-d>"`) or as chords (`"ctrl+d"`).
+- The eight mapping lists are `normal_mode_key_bindings`,
+  `normal_mode_key_bindings_non_recursive`, `insert_mode_key_bindings`,
+  `insert_mode_key_bindings_non_recursive`, `visual_mode_key_bindings`,
+  `visual_mode_key_bindings_non_recursive`,
+  `operator_pending_mode_key_bindings` and
+  `operator_pending_mode_key_bindings_non_recursive`. Each row has `before`
+  and `after` key lists and/or croft `commands`; the non-recursive lists are
+  `noremap`, the others map recursively.
+
+`croft import-vscode` turns `vim_mode` on when the VSCodeVim extension is
+installed and imports `vim.leader`, `vim.ignorecase`, `vim.smartcase`,
+`vim.handleKeys` and all `vim.*ModeKeyBindings*` lists into the `vim` object.
+VS Code command ids in `commands` are translated to croft command ids;
+commands and settings without a croft equivalent are reported rather than
+guessed. An existing `vim` object is merged field by field: fields already in
+`config.json` are kept and reported as conflicts.
+
 ## The `.vscode/settings.json` subset
 
 When present, croft maps the keys below and nothing more (broad VS Code

@@ -2,6 +2,7 @@
 //! tools, viewers) and Show Memory Usage.
 
 use super::*;
+use crate::app::editor_input::PageCommand;
 use crate::widgets::picker_rows::{PickerMouse, answer_mouse};
 
 impl App {
@@ -1003,6 +1004,27 @@ impl App {
             Cmd::MoveLineDown => self.editor.move_lines_down(),
             Cmd::CopyLineUp => self.editor.duplicate_lines_up(),
             Cmd::CopyLineDown => self.editor.duplicate_lines_down(),
+            Cmd::PageUp => self.run_page_command(PageCommand::PageUp, false),
+            Cmd::PageDown => self.run_page_command(PageCommand::PageDown, false),
+            Cmd::PageUpSelect => self.run_page_command(PageCommand::PageUp, true),
+            Cmd::PageDownSelect => self.run_page_command(PageCommand::PageDown, true),
+            Cmd::HalfPageUp => self.run_page_command(PageCommand::HalfPageUp, false),
+            Cmd::HalfPageDown => self.run_page_command(PageCommand::HalfPageDown, false),
+            Cmd::ScrollLineUp => self.run_page_command(PageCommand::ScrollLineUp, false),
+            Cmd::ScrollLineDown => self.run_page_command(PageCommand::ScrollLineDown, false),
+            Cmd::RevealCursorCenter => self.run_page_command(PageCommand::RevealCenter, false),
+            Cmd::RevealCursorTop => self.run_page_command(PageCommand::RevealTop, false),
+            Cmd::RevealCursorBottom => self.run_page_command(PageCommand::RevealBottom, false),
+            Cmd::IndentLines => {
+                if self.editor_is_text() {
+                    self.editor.indent_lines();
+                }
+            }
+            Cmd::DedentLines => {
+                if self.editor_is_text() {
+                    self.editor.dedent_lines();
+                }
+            }
             Cmd::ToggleLineComment => {
                 if !self.editor.toggle_line_comment() && !self.editor.has_line_comment_syntax() {
                     self.status = String::from("Toggle Line Comment: no comment for this language");
@@ -1576,6 +1598,8 @@ impl App {
             Cmd::NavigateForward => self.nav_forward(),
             Cmd::GoToLastEditLocation => self.goto_last_edit_location(),
             Cmd::ToggleVimMode => self.toggle_vim_mode(),
+            Cmd::VimEnterNormalMode => self.vim_enter_normal_mode_command(),
+            Cmd::VimClearSearchHighlight => self.vim_clear_search_highlight_command(),
             Cmd::MacroStartStopRecording if self.macro_replaying => {}
             Cmd::MacroStartStopRecording => {
                 if self.macro_recording.is_some() {

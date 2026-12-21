@@ -415,6 +415,7 @@ fn tick_timers_and_installs(app: &mut App) -> bool {
     let voice_changed = app.drain_voice();
     let zen_hint_changed = app.expire_zen_hint(std::time::Instant::now());
     let cmd_k_changed = app.expire_cmd_k(std::time::Instant::now());
+    let vim_remap_changed = app.expire_vim_remap(std::time::Instant::now());
     let screencast_changed = app.screencast.expire(std::time::Instant::now());
     let zoxide_changed =
         app.poll_zoxide_install() | app.poll_zoxide_paths() | app.poll_zoxide_path_check();
@@ -449,6 +450,7 @@ fn tick_timers_and_installs(app: &mut App) -> bool {
     voice_changed
         || zen_hint_changed
         || cmd_k_changed
+        || vim_remap_changed
         || screencast_changed
         || zoxide_changed
         || path_picker_changed

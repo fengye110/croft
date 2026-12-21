@@ -1082,6 +1082,49 @@ impl Editor {
         self.box_anchor = None;
     }
 
+    /// Vim Visual Block (`Ctrl+v`): highlight the inclusive rectangle from
+    /// `anchor` to `head` with one selection per spanned row, clamped to each
+    /// line's length. The primary cursor stays on the `head` row at the head
+    /// column (clamped to the line) so Vim's motion bookkeeping keeps its
+    /// column across moves.
+    pub fn vim_block_select(&mut self, anchor: (usize, usize), head: (usize, usize)) {
+        self.multi_typing = None;
+        self.multi_vertical_goals.clear();
+        self.column_box = None;
+        self.box_anchor = None;
+        if self.lines.is_empty() {
+            self.carets.clear();
+            self.selection = None;
+            return;
+        }
+        let last = self.lines.len() - 1;
+        let ar = anchor.0.min(last);
+        let hr = head.0.min(last);
+        let (r0, r1) = (ar.min(hr), ar.max(hr));
+        let (c0, c1) = (anchor.1.min(head.1), anchor.1.max(head.1));
+        self.carets.clear();
+        self.selection = None;
+        for r in r0..=r1 {
+            let len = self.line_char_len(r);
+            let s = c0.min(len);
+            let e = (c1 + 1).min(len);
+            let sel = EditorSelection {
+                anchor: (r, s),
+                head: (r, e),
+            };
+            if r == hr {
+                self.cursor_row = r;
+                self.cursor_col = head.1.min(len.saturating_sub(1));
+                if e > s {
+                    self.selection = Some(sel);
+                }
+            } else {
+                self.carets.push(sel);
+            }
+        }
+        self.ensure_cursor_col_visible();
+    }
+
     /// Grow the column (box) selection from the keyboard (#1560), VS
     /// Code's Ctrl+Shift+Alt+arrows: move its head `rows` rows and `cols`
     /// columns, then rebuild one selection per spanned row, as the

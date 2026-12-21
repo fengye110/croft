@@ -812,31 +812,51 @@ A mode pill (`NORMAL` blue, `INSERT` green, `VISUAL` purple) and the active `:`/
 
 | Keys | Action |
 |------|--------|
-| `i` `a` `I` `A` `o` `O` | Enter Insert mode (at cursor, after, first non-blank, end of line, open below, open above) |
+| `i` `a` `I` `A` `o` `O` | Enter Insert mode (at cursor, after, first non-blank, end of line, open below, open above); `{n}` repeats the insertion |
 | `Esc` | Leave Insert/Visual; clear a pending operator or count |
+| Insert: `Ctrl`+`h` / `Ctrl`+`w` / `Ctrl`+`u` | Delete the character before the caret, the word before it, or back to the line start |
+| Insert: `Ctrl`+`r` `{reg}` | Insert a register's text (`Ctrl`+`r` then `a`, `"`, `+`, `"0`, …) |
+| Insert: `Ctrl`+`o` `{command}` | Run one Normal command and return to Insert (`Esc` also returns to Insert) |
+| Insert: `Ctrl`+`v` `{char}` | Insert the next character literally |
 | `h` `j` `k` `l`, arrows | Move by one cell |
-| `w` `b` `e` | Word forward / back / end |
-| `0` `^` `$` | Line start / first non-blank / line end |
-| `gg` `G` `{n}G` | File start / file end / absolute line |
+| `w` `b` `e`, `W` `B` `E`, `ge` `gE` | Word forward / back / end (small and WORD variants) |
+| `0` `^` `$` `g_` | Line start / first non-blank / line end / last non-blank |
+| `gg` `G` `{n}G` `{n}%` `{n}\|` | File start / file end / absolute line / percentage / column |
 | `f`/`t`/`F`/`T` `{char}`, `;` `,` | Find char on the line, repeat / repeat-reversed |
+| `{` `}` `(` `)` | Paragraph / sentence motions |
+| `H` `M` `L` | Top / middle / bottom of the visible screen |
+| `gj` `gk` `+` `-` `Enter` | Display-line down/up and first non-blank line moves |
 | `{n}` prefix | Count for the next motion or operator (`3j`, `2dw`, `5G`) |
-| `x` | Delete `{count}` chars under the cursor |
-| `d` `y` `c` + motion / text object | Delete / yank / change over a motion (`dw`, `d$`, `dfx`) or text object (`diw`, `ciw`, `daw`). `cw` on a word keeps the space after it |
-| `dd` `yy` `cc` | Linewise delete / yank / change |
-| `p` `P` | Paste after / before |
-| `u` | Undo. A change and everything typed before its `Esc` undo as one step |
-| `Ctrl`+`r` | Redo |
-| `v` `V` | Charwise / linewise Visual; a motion extends, `d` `y` `c` operate |
-| `/` `?` then `Enter`, `n` `N` | Search forward / back, jump to next / previous match |
+| `x` `X` `r` `R` `~` | Delete chars / replace one char / Replace mode / toggle case |
+| `d` `y` `c` + motion, text object, or `dd` `yy` `cc` | Delete / yank / change over a motion or object (`dw`, `d$`, `dfx`, `diw`, `ciw`, `daw`, `di"`, `da(`, `dip`, `dit`). `cw` on a word keeps the space after it |
+| `>` `<` / `gu` `gU` `g~` / `gc` | Indent / case / comment operators (`>>`, `<<`, `gcc`, `gUiw`, …) |
+| `p` `P` | Paste after / before (linewise, charwise and blockwise registers) |
+| `"{reg}` prefix | Choose a register: `""`, `"0`, `"-`, `"1`–`"9`, `"a`–`"z`, `"A`–`"Z` (append), `"+`/`"*` (system clipboard), `"_` (black hole) |
+| `u` `Ctrl`+`r` | Undo / redo (`{n}u`, `{n}Ctrl`+`r`). A change and everything typed before its `Esc` undo as one step |
+| `.` | Repeat the last change; `{n}.` overrides its count |
+| `v` `V` `Ctrl`+`v` | Charwise / linewise / blockwise Visual; a motion extends, `d` `y` `c` `I` `A` `r` `p` `>` `<` `gu` `gU` `g~` `gc` operate |
+| `m` `{a-zA-Z}`, `'` `{mark}` / `` ` `` `{mark}` | Set a mark; jump to its line (first non-blank) or exact row/column. Special marks: `''` last jump, `'.` last change, `'^` last insertion, `'<`/`'>` last visual start/end |
+| `gv` `gi` | Reselect the last visual area / resume Insert at the last insertion point |
+| `/` `?` then `Enter`, `n` `N`, `*` `#`, `g*` `g#` | Incremental search forward / back, jump to next / previous match, or search the word under the caret (with or without word boundaries) |
+| `:s` `:%s` `:'<,'>s` `/pat/repl/[g][i][c]` | Substitute over the current line, whole buffer, visual range or `{n},{m}` range; `g` all matches on a line, `i` ignore case, `c` confirm each match (`y` `n` `a` `l` `q`) |
 | `:w` `:q` `:wq` `:x` `:q!` `:qa`, `:{n}` | Write, close tab, write-and-close, quit-all, or jump to line n. `:q` and `:qa` ask about unsaved changes; `:q!` and `:qa!` discard them without asking |
+| `:` / `/` / `?` line editing | `Left`/`Right`/`Home`/`End`/`Delete`, `Ctrl`+`w`/`u`/`a`/`e`, `Up`/`Down` history; `Tab` completes Ex command names and file paths on the `:` line |
+| `q` `{reg}` … `q`, `@` `{reg}` / `@@` | Record a macro and replay it (`{n}@a` repeats it) |
+| `Ctrl`+`d/u/f/b/e/y` | Half-page, full-page and single-line scrolling |
+| `zz` `zt` `zb`, `Ctrl`+`l`, `Ctrl`+`g` | Centre/top/bottom the caret, clear search highlight, show file/line/percent |
+| `gd` `gr` `gx` `gf`, `K`, `Ctrl`+`]`, `Ctrl`+`t`, `Ctrl`+`o`/`Ctrl`+`i`, `ZZ` `ZQ` | Definition / references / link / file under caret, hover docs, jumps, save-and-close, discard-and-close |
 
 * The toggle works with no file open, and the next launch starts in the mode you left.
 
 * `u`: `cw`…, `ciw`…, `cc`…, `o`…, `i`… each undo as one step.
 
+* `/` and `?` preview the first match while you type; `Esc` restores the caret and clears the preview.
+
 * `:wq` whose write did not land asks about unsaved changes, as `Cmd+W` and `Ctrl+q` do.
 
-Not supported: `.` (repeat the last change) and `>>` / `<<` (indent). Pressing them says so in the status bar.
+* `vim.leader`, `vim.timeoutlen`, `vim.handle_keys`, `vim.ignorecase`, `vim.smartcase` and VSCodeVim-style `*_mode_key_bindings*` lists are configured in the `vim` object of `config.json` (see `docs/SETTINGS.md`). `keybindings.json` rules with `vim`/`when` (`vim_normal`, `vim_insert`, …) map multi-key sequences; `croft import-vscode` imports VSCodeVim's `vim.*` settings.
+
+Ex commands and editing features not listed here are not supported; an unknown Normal-mode character is swallowed without editing the buffer.
 
 When vim mode is on it supersedes the always-on `Cmd`+`d` `d` / `Cmd`+`g` `g` chords; turn it off to get those back.
 

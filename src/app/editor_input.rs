@@ -12,6 +12,21 @@ pub(super) enum VimOp {
     Y,
 }
 
+/// The scrolling and viewport commands shared by the command palette,
+/// `keybindings.json` and Vim's scrolling motions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageCommand {
+    PageUp,
+    PageDown,
+    HalfPageUp,
+    HalfPageDown,
+    ScrollLineUp,
+    ScrollLineDown,
+    RevealCenter,
+    RevealTop,
+    RevealBottom,
+}
+
 impl EditorVimChord {
     pub(super) fn reset(&mut self) {
         self.op = VimOp::None;
@@ -261,10 +276,32 @@ impl App {
     /// shortcut, so it can fire from any pane. Turning it off also dismisses
     /// any lingering `/` `?` search-match highlights, since the modal layer is
     /// the only place that clears them.
+    /// Clear transient modal editing state (pending remaps, Insert/Replace
+    /// recording, Visual Block carets, incsearch preview, `:s///c` prompt).
+    fn vim_clear_transient_state(&mut self, clear_selection: bool) {
+        self.vim_remap.clear_pending();
+        self.vim_remap_editor = None;
+        self.vim_insert_session = None;
+        self.vim_incsearch_origin = None;
+        self.vim_substitute_confirm = None;
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.vim_block_anchor = None;
+        self.vim_block_head = None;
+        self.vim_block_insert = false;
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.editor.collapse_carets();
+        if clear_selection {
+            self.editor.clear_selection();
+        }
+    }
+
     pub(super) fn toggle_vim_mode(&mut self) {
         // The Vim modal layer is a bundled, toggleable extension: when disabled
         // in the Extensions panel, Cmd+E is inert (and any active session is
         // force-ended so a disable can't strand the editor in modal mode).
+        self.vim_clear_transient_state(true);
         if !self.is_extension_enabled("vim") {
             if self.vim.enabled {
                 self.vim.toggle();
@@ -280,6 +317,7 @@ impl App {
             self.vim_clamp_normal_col();
             self.status = String::from("vim mode on");
         } else {
+            self.editor.active_search_match = None;
             self.editor
                 .set_search_highlight(None, crate::search::SearchOpts::default());
             self.status = String::from("vim mode off");
@@ -306,11 +344,13 @@ impl App {
         self.vim_mode_pref = want;
         let on = want && self.is_extension_enabled("vim");
         if on != self.vim.enabled {
+            self.vim_clear_transient_state(true);
             self.vim.toggle();
             self.end_vim_undo_groups();
             if on {
                 self.vim_clamp_normal_col();
             } else {
+                self.editor.active_search_match = None;
                 self.editor
                     .set_search_highlight(None, crate::search::SearchOpts::default());
             }
@@ -356,6 +396,40 @@ impl App {
         if self.editor_find.is_some() {
             self.handle_editor_find_key(key);
             return;
+        }
+        // Capture the literal Insert/Replace keystrokes of the active change
+        // so `.` can replay the whole edit later, skipping keys while the
+        // completion popup is up (if a key dismisses the popup and falls
+        // through to the buffer, we record it right below).
+        let had_completion_popup = self.completion.popup.is_some();
+        if !had_completion_popup {
+            self.record_vim_insert_key(key);
+        }
+        // The Vim command/search lines and Insert-mode editing chords own
+        // their keys ahead of every host shortcut below (Ctrl+W would
+        // otherwise close the tab, Ctrl+U kill the line, Home/End move).
+        if self.vim.enabled {
+            let cmdline = matches!(
+                self.vim.mode(),
+                crate::vim::VimMode::Command | crate::vim::VimMode::Search
+            );
+            let early = (cmdline
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SUPER))
+                || (self.vim.mode() == crate::vim::VimMode::Insert
+                    && key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::SHIFT)
+                    && matches!(key.code, KeyCode::Char(c) if matches!(c.to_ascii_lowercase(), 'h' | 'w' | 'u' | 'r' | 'o'))
+                    && self
+                        .vim_handle_keys
+                        .get(&crate::keymap::Chord::from_event(key))
+                        != Some(&false));
+            if early && self.vim_feed_editor_key(key) {
+                return;
+            }
         }
         // F7 / Shift+F7 in a buffer with merge conflicts: jump between the
         // blocks, the same chord the diff view uses for its hunks (VS Code's
@@ -504,6 +578,9 @@ impl App {
         // and falls through so the character lands in the buffer.
         if self.handle_completion_popup_key(key) {
             return;
+        }
+        if had_completion_popup && self.completion.popup.is_none() {
+            self.record_vim_insert_key(key);
         }
         // A snippet tab-stop session survives only plain typing, Backspace, and
         // Tab (which advances it). Any other key ends the session so Tab returns
@@ -910,7 +987,22 @@ impl App {
         // single-cursor handling (e.g. an arrow moves just the primary).
         // With `multi_cursor_persist` on, movement and Enter act on every
         // caret instead; Esc and a mouse click still collapse.
-        if self.editor.has_multi_cursor() {
+        //
+        // Vim's modal modes own every key (Visual Block keeps carets as its
+        // highlight selection), and Vim Insert owns Esc so it closes Insert
+        // and then collapses the block carets in `ExitInsert`.
+        let vim_modal = self.vim.enabled
+            && matches!(
+                self.vim.mode(),
+                crate::vim::VimMode::Normal
+                    | crate::vim::VimMode::Visual
+                    | crate::vim::VimMode::VisualLine
+                    | crate::vim::VimMode::VisualBlock
+            );
+        let vim_insert_esc = self.vim.enabled
+            && self.vim.mode() == crate::vim::VimMode::Insert
+            && key.code == KeyCode::Esc;
+        if self.editor.has_multi_cursor() && !vim_modal && !vim_insert_esc {
             // Vim Normal and Visual modes own their keys (Enter included), so
             // the preference never reaches into them.
             if self.multi_cursor_persist
@@ -1014,14 +1106,8 @@ impl App {
         // or any Cmd/Ctrl shortcut in Normal mode) and falls through to the
         // editor's normal handling below.
         if self.vim.enabled {
-            match self.vim.on_key(key) {
-                crate::vim::VimKeyResult::Consumed(actions) => {
-                    for action in actions {
-                        self.apply_vim_action(action);
-                    }
-                    return;
-                }
-                crate::vim::VimKeyResult::PassThrough => {}
+            if self.vim_feed_editor_key(key) {
+                return;
             }
         } else if self.handle_editor_vim_chord(key) {
             return;
@@ -1189,6 +1275,15 @@ impl App {
             return;
         }
         if is_motion && shift {
+            if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                let cmd = if key.code == KeyCode::PageUp {
+                    PageCommand::PageUp
+                } else {
+                    PageCommand::PageDown
+                };
+                self.run_page_command(cmd, true);
+                return;
+            }
             if self.editor.selection.is_none() {
                 self.editor.start_selection_at_cursor();
             }
@@ -1203,8 +1298,6 @@ impl App {
                 KeyCode::End if cmd => self.editor.cursor_bottom(),
                 KeyCode::Home => self.editor.home_key(),
                 KeyCode::End => self.editor.end_key(),
-                KeyCode::PageUp => self.editor.page_up_one_screen(),
-                KeyCode::PageDown => self.editor.page_down_one_screen(),
                 _ => {}
             }
             self.editor.extend_selection_to_cursor();
@@ -1224,8 +1317,8 @@ impl App {
             KeyCode::Right if word => self.editor.move_word_right(),
             KeyCode::Left => self.editor.move_left(),
             KeyCode::Right => self.editor.move_right(),
-            KeyCode::PageUp => self.editor.page_up_one_screen(),
-            KeyCode::PageDown => self.editor.page_down_one_screen(),
+            KeyCode::PageUp => self.run_page_command(PageCommand::PageUp, false),
+            KeyCode::PageDown => self.run_page_command(PageCommand::PageDown, false),
             KeyCode::Home if cmd => self.editor.cursor_top(),
             KeyCode::End if cmd => self.editor.cursor_bottom(),
             KeyCode::Home => self.editor.home_key(),
@@ -1275,6 +1368,193 @@ impl App {
         // sideways too; only ←/→ pulled the view along, so End on a wide
         // line or typing past the edge left the caret off-screen (#1215).
         self.editor.ensure_cursor_col_visible();
+    }
+
+    /// Run one of the scrolling / viewport commands (the palette's
+    /// `page_up` family and Vim's `Ctrl+d`/`Ctrl+f`/`zz` motions). Routing
+    /// every entry point through this method keeps the hard-coded keys, the
+    /// command palette, `keybindings.json` and Vim mappings in lock-step.
+    pub(super) fn run_page_command(&mut self, cmd: PageCommand, select: bool) {
+        use crate::widgets::editor::CaretMotion;
+        let key = KeyEvent::new(
+            match cmd {
+                PageCommand::PageUp
+                | PageCommand::HalfPageUp
+                | PageCommand::ScrollLineUp
+                | PageCommand::RevealTop => KeyCode::PageUp,
+                _ => KeyCode::PageDown,
+            },
+            if select {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            },
+        );
+        if self.focus != Pane::Editor {
+            self.dispatch_panel_page(key);
+            return;
+        }
+        // Non-text editor tabs keep their own navigation: dispatch to the
+        // same handler their PageUp/PageDown key uses.
+        if self.editor.markdown_preview.is_some() {
+            let page = self.editor.text_rows().max(1) as i32;
+            let delta = match cmd {
+                PageCommand::PageUp
+                | PageCommand::HalfPageUp
+                | PageCommand::ScrollLineUp
+                | PageCommand::RevealTop => -page,
+                _ => page,
+            };
+            self.editor.scroll_markdown_preview(delta);
+            return;
+        }
+        if self.editor.diff.is_some() {
+            self.handle_diff_key(key);
+            return;
+        }
+        if self.editor.sheet.is_some() {
+            self.handle_sheet_key(key);
+            return;
+        }
+        if self.editor.hex.is_some() {
+            self.handle_hex_key(key);
+            return;
+        }
+        if self.editor.archive.is_some() {
+            self.handle_archive_key(key);
+            return;
+        }
+        if self.editor.pr_review.is_some() {
+            self.handle_pr_review_key(key);
+            return;
+        }
+        if self.editor.fleet.is_some() {
+            self.handle_fleet_key(key);
+            return;
+        }
+        if self.editor.sarif.is_some() {
+            self.handle_sarif_key(key);
+            self.refresh_sarif_preview();
+            return;
+        }
+        if self.editor.log.is_some() && self.handle_log_key(key) {
+            return;
+        }
+        if self.editor.image.is_some() {
+            let delta = if key.code == KeyCode::PageUp { -1 } else { 1 };
+            self.step_pdf_page(delta);
+            return;
+        }
+        if !self.editor_is_text() {
+            return;
+        }
+        let vim_modal = self.vim.enabled
+            && matches!(
+                self.vim.mode(),
+                crate::vim::VimMode::Normal
+                    | crate::vim::VimMode::Visual
+                    | crate::vim::VimMode::VisualLine
+                    | crate::vim::VimMode::VisualBlock
+            );
+        let extend = select && !self.vim.enabled;
+        if self.multi_cursor_persist
+            && self.editor.has_multi_cursor()
+            && !vim_modal
+            && matches!(cmd, PageCommand::PageUp | PageCommand::PageDown)
+        {
+            let motion = if cmd == PageCommand::PageUp {
+                CaretMotion::PageUp
+            } else {
+                CaretMotion::PageDown
+            };
+            self.editor.multi_move(motion, extend);
+            self.vim_after_view_command();
+            return;
+        }
+        if extend && self.editor.selection.is_none() {
+            self.editor.start_selection_at_cursor();
+        }
+        match cmd {
+            PageCommand::PageUp => self.editor.page_up_one_screen(),
+            PageCommand::PageDown => self.editor.page_down_one_screen(),
+            PageCommand::HalfPageUp => self.editor.half_page_up(),
+            PageCommand::HalfPageDown => self.editor.half_page_down(),
+            PageCommand::ScrollLineUp => self.editor.scroll_up(1),
+            PageCommand::ScrollLineDown => self.editor.scroll_down(1),
+            PageCommand::RevealCenter => self.editor.reveal_cursor_center(),
+            PageCommand::RevealTop => self.editor.reveal_cursor_top(),
+            PageCommand::RevealBottom => self.editor.reveal_cursor_bottom(),
+        }
+        if extend {
+            self.editor.extend_selection_to_cursor();
+        }
+        self.editor.ensure_cursor_col_visible();
+        self.vim_after_view_command();
+    }
+
+    /// Split the panel-focused page keys to the same handlers the dedicated
+    /// keys use, without re-entering the key router (and its user keymap).
+    fn dispatch_panel_page(&mut self, key: KeyEvent) {
+        match self.focus {
+            Pane::Tree => match self.sidebar_view {
+                SidebarView::Explorer => self.handle_tree_key(key),
+                SidebarView::Search => self.handle_search_key(key),
+                SidebarView::SourceControl => self.handle_source_control_key(key),
+                SidebarView::Remote => self.handle_remote_key(key),
+                SidebarView::RunDebug => self.handle_run_debug_key(key),
+                SidebarView::Extensions => self.handle_extensions_key(key),
+                SidebarView::Testing => self.handle_testing_key(key),
+                SidebarView::CodeQL => self.handle_codeql_key(key),
+            },
+            Pane::Terminal => match self.bottom_panel_tab {
+                BottomPanelTab::Problems => self.handle_problems_key(key),
+                BottomPanelTab::Output => self.handle_output_key(key),
+                BottomPanelTab::Ports => self.handle_ports_key(key),
+                BottomPanelTab::Captures => self.handle_captures_key(key),
+                BottomPanelTab::Terminal => self.handle_terminal_key(key),
+            },
+            _ => {}
+        }
+    }
+
+    /// Restore Vim's Normal/Visual invariants after a viewport or caret move
+    /// done through a shared command (`page_down`, `half_page_down`, ...).
+    fn vim_after_view_command(&mut self) {
+        if !self.vim.enabled {
+            return;
+        }
+        match self.vim.mode() {
+            crate::vim::VimMode::Visual
+            | crate::vim::VimMode::VisualLine
+            | crate::vim::VimMode::VisualBlock => {
+                self.vim_clamp_normal_col();
+                self.vim_sync_visual_selection();
+            }
+            crate::vim::VimMode::Normal => self.vim_clamp_normal_col(),
+            _ => {}
+        }
+    }
+
+    /// `Vim: Enter Normal Mode` (`vim_enter_normal_mode`): leave Insert /
+    /// Visual / Command / Search from the command palette or a keybinding.
+    pub(super) fn vim_enter_normal_mode_command(&mut self) {
+        if !self.vim.enabled {
+            self.status = String::from("Vim mode is off");
+            return;
+        }
+        self.vim_clear_transient_state(true);
+        self.vim.force_normal();
+        self.end_vim_undo_groups();
+        self.vim_clamp_normal_col();
+        self.status.clear();
+    }
+
+    /// `Vim: Clear Search Highlight` (`vim_clear_search_highlight`): `:noh`.
+    pub(super) fn vim_clear_search_highlight_command(&mut self) {
+        self.editor.active_search_match = None;
+        self.editor
+            .set_search_highlight(None, crate::search::SearchOpts::default());
+        self.status = String::from("Search highlight cleared");
     }
 
     /// Vim-style chord layer for the editor: `cmd+gg` jumps to top, `cmd+G`
@@ -1418,63 +1698,174 @@ impl App {
     /// Apply one resolved vim intent to the editor. The vim state machine has
     /// already advanced its own mode; this only mutates the buffer/cursor.
     pub(super) fn apply_vim_action(&mut self, action: crate::vim::VimAction) {
-        use crate::vim::{Motion, Op, Target, VimAction};
+        use crate::vim::{Motion, Op, VimAction};
+        // A `"{reg}` wrapper does not change which inner action drives the
+        // undo group or the `.` recording.
+        let inner = vim_inner_action(&action);
         // A change runs from the command that enters Insert to the next vim
         // command, the `Esc` that leaves it: the operator's delete, the line
         // `o` opens and the typed text undo as one step, as in Vim (#934).
-        if matches!(action, VimAction::Move(Motion::Up | Motion::Down, _)) {
+        // A `Ctrl+o` one-shot command runs inside the open Insert group.
+        if matches!(inner, VimAction::OneShot(_) | VimAction::RepeatInsert { .. }) {
+            // Keep the enclosing Insert undo group open so `Ctrl+o` one-shots
+            // and `{count}i`/`{count}o` repetitions undo as one step.
+        } else if matches!(inner, VimAction::Move(Motion::Up | Motion::Down, _)) {
             self.end_vim_undo_groups_keeping_goal();
         } else {
             self.end_vim_undo_groups();
         }
         if matches!(
-            action,
+            inner,
             VimAction::Insert(_)
+                | VimAction::InsertCounted(..)
+                | VimAction::EnterReplace
+                | VimAction::ResumeInsert
                 | VimAction::Operate { op: Op::Change, .. }
                 | VimAction::VisualOperate(Op::Change)
+                | VimAction::VisualInsert { .. }
+                | VimAction::Search {
+                    op: Some(Op::Change),
+                    ..
+                }
+                | VimAction::SearchWord {
+                    op: Some(Op::Change),
+                    ..
+                }
         ) {
             self.editor.begin_undo_group();
         }
+        let before_seq = self.editor.edit_seq;
+        let recorded = action.clone();
+        let started_session = self.note_vim_action_start(&recorded);
+        self.apply_vim_action_body(action);
+        self.note_vim_action_end(&recorded);
+        // If a change operator failed to match (e.g. `ci(` with no parens or
+        // `cfz` with no `z`), we never entered Insert mode: discard the
+        // session and close its undo group so `.` recording is not wedged.
+        if started_session
+            && !matches!(
+                self.vim.mode(),
+                crate::vim::VimMode::Insert | crate::vim::VimMode::Replace
+            )
+        {
+            self.vim_insert_session = None;
+            self.end_vim_undo_groups();
+        }
+        if self.editor.edit_seq != before_seq {
+            self.note_vim_change_committed(&recorded);
+        }
+    }
+
+    /// The action side of [`Self::apply_vim_action`], without the undo-group
+    /// prelude or `.` recording; `.` replay drives this directly inside one
+    /// undo group.
+    fn apply_vim_action_body(&mut self, action: crate::vim::VimAction) {
+        use crate::vim::{Target, VimAction};
         match action {
+            VimAction::Register { reg, action } => {
+                let previous = self.vim_current_register.replace(reg);
+                self.apply_vim_action_body(*action);
+                self.vim_current_register = previous;
+            }
             VimAction::Move(motion, count) => {
                 self.vim_apply_motion(motion, count);
                 self.vim_sync_visual_selection();
             }
             VimAction::Operate { op, target, count } => match target {
                 Target::Lines => self.vim_operate_lines(op, self.editor.cursor_row, count),
-                Target::Object(obj) => self.vim_operate_textobject(op, obj),
+                Target::Object(obj) => self.vim_operate_textobject(op, obj, count),
                 Target::Motion(m) => self.vim_operate_motion(op, m, count),
             },
-            VimAction::DeleteChar(count) => self.vim_delete_chars(count),
-            VimAction::Insert(at) => self.vim_enter_insert(at),
-            VimAction::Paste(at, count) => self.vim_paste(at, count),
-            VimAction::Undo => {
-                self.status = if self.editor.undo() {
-                    String::from("Undo")
-                } else {
-                    String::from("Nothing to undo")
-                };
-                // The step an operator opened holds the selection it acted
-                // on; Normal mode shows none, and `x` must not delete it.
-                self.editor.clear_selection();
-                self.vim_clamp_normal_col();
+            VimAction::CaseOperate {
+                kind,
+                target,
+                count,
+            } => self.vim_operate_case(kind, target, count),
+            VimAction::CommentOperate { target, count } => {
+                self.vim_operate_comment(target, count);
             }
-            VimAction::Redo => {
-                self.status = if self.editor.redo() {
-                    String::from("Redo")
+            VimAction::IndentOperate {
+                dedent,
+                target,
+                count,
+            } => self.vim_operate_indent(dedent, target, count),
+            VimAction::VisualIndent { dedent, count } => self.vim_visual_indent(dedent, count),
+            VimAction::VisualCase(kind) => self.vim_visual_case(kind),
+            VimAction::VisualComment => self.vim_visual_comment(),
+            VimAction::VisualTextObject { obj, count } => self.vim_visual_textobject(obj, count),
+            VimAction::VisualSwapEnds => self.vim_visual_swap_ends(),
+            VimAction::VisualPaste(at) => self.vim_visual_paste(at),
+            VimAction::VisualInsert { at_end } => self.vim_visual_insert(at_end),
+            VimAction::VisualReplaceChar(ch) => self.vim_visual_replace_char(ch),
+            VimAction::DeleteChar(count) => self.vim_delete_chars(count),
+            VimAction::ReplaceChar(ch, count) => self.vim_replace_char(ch, count),
+            VimAction::ToggleCase(count) => self.vim_toggle_case(count),
+            VimAction::JoinLines { count, with_space } => self.vim_join_lines(count, with_space),
+            VimAction::Insert(at) => self.vim_enter_insert(at),
+            VimAction::InsertCounted(at, count) => self.vim_enter_insert_counted(at, count),
+            VimAction::InsertLiteral(c) => self.vim_insert_literal(c),
+            VimAction::InsertBackspace => self.editor.backspace(),
+            VimAction::InsertDeleteWordLeft => self.editor.delete_word_left(),
+            VimAction::InsertDeleteToLineStart => self.editor.delete_to_line_start(),
+            VimAction::InsertRegister(reg) => self.vim_insert_register(reg),
+            VimAction::OneShot(actions) => self.vim_one_shot(actions),
+            VimAction::SetMark(mark) => self.vim_set_mark(mark),
+            VimAction::JumpMark { mark, linewise } => self.vim_jump_mark(mark, linewise),
+            VimAction::EnterReplace => self.vim_enter_replace(),
+            VimAction::ExitReplace => {
+                self.vim_last_insert_pos = Some((self.editor.cursor_row, self.editor.cursor_col));
+                self.vim_last_change_pos = self.vim_last_insert_pos;
+                self.vim_exit_replace();
+            }
+            VimAction::RepeatInsert {
+                keys,
+                times,
+                newline,
+                above,
+            } => self.vim_repeat_insert(&keys, times, newline, above),
+            VimAction::Paste(at, count) => self.vim_paste(at, count),
+            VimAction::PasteCursorAfter(at, count) => self.vim_paste_inner(at, count, true),
+            VimAction::ReselectVisual {
+                anchor,
+                cursor,
+                line,
+                block,
+            } => self.vim_reselect_visual(anchor, cursor, line, block),
+            VimAction::ResumeInsert => self.vim_resume_insert(),
+            VimAction::ShowHover => self.show_hover_at_caret(),
+            VimAction::CompleteCmdline => self.vim_complete_cmdline(),
+            VimAction::Repeat(count) => self.vim_repeat_last_change(count),
+            VimAction::Undo => self.vim_undo_count(1),
+            VimAction::Redo => self.vim_redo_count(1),
+            VimAction::UndoCount(n) => self.vim_undo_count(n),
+            VimAction::RedoCount(n) => self.vim_redo_count(n),
+            VimAction::BumpNumber(delta) => {
+                if self.editor.bump_number(delta) {
+                    self.status = format!("{delta:+}");
                 } else {
-                    String::from("Nothing to redo")
-                };
-                self.editor.clear_selection();
-                self.vim_clamp_normal_col();
+                    self.status = String::from("No number under cursor");
+                }
             }
             VimAction::EnterVisual { line } => {
                 self.editor.break_undo_coalescing();
+                if self.vim_block_anchor.is_some() {
+                    self.editor.collapse_carets();
+                    self.vim_block_anchor = None;
+                    self.vim_block_head = None;
+                }
                 self.vim_visual_line = line;
-                self.vim
-                    .set_visual_anchor(self.editor.cursor_row, self.editor.cursor_col);
+                self.vim_visual_block =
+                    !line && self.vim.mode() == crate::vim::VimMode::VisualBlock;
+                // Keep the existing anchor when switching between charwise,
+                // linewise, and block Visual modes (`v` <-> `V` <-> `Ctrl+v`).
+                if self.vim.visual_anchor().is_none() {
+                    self.vim
+                        .set_visual_anchor(self.editor.cursor_row, self.editor.cursor_col);
+                }
                 self.vim_sync_visual_selection();
-                self.status = String::from(if line {
+                self.status = String::from(if self.vim_visual_block {
+                    "-- VISUAL BLOCK --"
+                } else if line {
                     "-- VISUAL LINE --"
                 } else {
                     "-- VISUAL --"
@@ -1482,11 +1873,22 @@ impl App {
             }
             VimAction::ExitVisual => {
                 self.editor.clear_selection();
+                self.editor.collapse_carets();
                 self.vim_visual_line = false;
+                self.vim_visual_block = false;
+                self.vim_block_anchor = None;
+                self.vim_block_head = None;
                 self.status.clear();
             }
             VimAction::VisualOperate(op) => self.vim_visual_operate(op),
             VimAction::ExitInsert => {
+                if self.vim_block_insert {
+                    self.vim_block_insert = false;
+                    self.editor.collapse_carets();
+                    self.editor.clear_selection();
+                }
+                self.vim_last_insert_pos = Some((self.editor.cursor_row, self.editor.cursor_col));
+                self.vim_last_change_pos = self.vim_last_insert_pos;
                 if self.editor.cursor_col > 0 {
                     self.editor.cursor_col = self
                         .editor
@@ -1502,9 +1904,68 @@ impl App {
                 count,
                 op,
             } => self.vim_search(dir, &pattern, count, op),
+            VimAction::SearchWord {
+                dir,
+                whole,
+                count,
+                op,
+            } => self.vim_search_word(dir, whole, count, op),
+            VimAction::Page(motion) => self.vim_page(motion),
+            VimAction::ClearSearchHighlight => self.vim_clear_search_highlight_command(),
+            VimAction::ShowInfo => self.vim_show_info(),
+            VimAction::GoToDefinition => self.request_definition_at_cursor(),
+            VimAction::GoToReferences => self.request_references_at_cursor(),
+            VimAction::OpenLink => self.vim_open_link(),
+            VimAction::OpenFileUnderCursor { force } => {
+                self.vim_open_file_under_cursor(force);
+            }
+            VimAction::NextTab => self.vim_next_tab(),
+            VimAction::PrevTab => self.vim_prev_tab(),
+            VimAction::GotoTab(n) => self.vim_goto_tab(n),
+            VimAction::NavBack => self.nav_back(),
+            VimAction::NavForward => self.nav_forward(),
+            VimAction::SaveAndClose => {
+                self.save();
+                self.request_close_tab(self.editor.active_index());
+            }
+            VimAction::DiscardAndClose => {
+                self.close_tab_now(self.editor.active_index());
+            }
+            VimAction::FocusGroupLeft => {
+                self.vim_focus_group_dir(crate::app::editor_layout::Dir::Left);
+            }
+            VimAction::FocusGroupRight => {
+                self.vim_focus_group_dir(crate::app::editor_layout::Dir::Right);
+            }
+            VimAction::FocusGroupUp => {
+                self.vim_focus_group_dir(crate::app::editor_layout::Dir::Up);
+            }
+            VimAction::FocusGroupDown => {
+                self.vim_focus_group_dir(crate::app::editor_layout::Dir::Down);
+            }
+            VimAction::FocusNextGroup => self.vim_cycle_group(true),
+            VimAction::FocusPrevGroup => self.vim_cycle_group(false),
+            VimAction::CloseOtherGroups => self.vim_close_other_groups(false),
+            VimAction::SplitEditor => {
+                self.split_editor_dir(crate::app::editor_layout::SplitDir::Vertical, true);
+            }
+            VimAction::VsplitEditor => self.split_editor(),
+            VimAction::CloseCurrentTab => {
+                self.request_close_tab(self.editor.active_index());
+            }
+            VimAction::AlternateFile => self.vim_alternate_file(),
+            VimAction::NextDiagnostic => self.go_to_problem(true),
+            VimAction::PrevDiagnostic => self.go_to_problem(false),
+            VimAction::NextChange => self.jump_editor_change(true),
+            VimAction::PrevChange => self.jump_editor_change(false),
+            VimAction::Fold(action) => self.vim_fold(action),
             VimAction::ClearPending => {
                 self.editor.clear_selection();
+                self.editor.collapse_carets();
                 self.vim_visual_line = false;
+                self.vim_visual_block = false;
+                self.vim_block_anchor = None;
+                self.vim_block_head = None;
             }
             // `q{a-z}` starts, a bare `q` stops. The vim machine reports the
             // gesture; the recording itself lives on App so a macro recorded
@@ -1525,10 +1986,308 @@ impl App {
                 Some(r) => self.replay_macro_register(r, count),
                 None => self.replay_last_macro(count),
             },
-            VimAction::Unsupported(what) => {
-                self.status = format!("{what} is not supported in vim mode");
+        }
+    }
+
+    /// Start `.` recording for an action: Insert/Replace entry actions open a
+    /// session whose keys are collected until the matching exit action.
+    /// Returns true when a new Insert/Replace session was opened.
+    fn note_vim_action_start(&mut self, action: &crate::vim::VimAction) -> bool {
+        use crate::vim::{Op, VimAction};
+        if self.vim_replaying_change {
+            return false;
+        }
+        // Keep the original (possibly `Register`-wrapped) action in the
+        // session so `.` replays the register choice too.
+        let enter_action = action.clone();
+        let session = match vim_inner_action(action) {
+            VimAction::Insert(at) => Some(VimInsertChange {
+                enter: vec![enter_action],
+                keys: Vec::new(),
+                replace: false,
+                repeat: vim_repeat_insert_kind(*at),
+                count: 1,
+            }),
+            VimAction::InsertCounted(at, n) => Some(VimInsertChange {
+                enter: vec![enter_action],
+                keys: Vec::new(),
+                replace: false,
+                repeat: vim_repeat_insert_kind(*at),
+                count: (*n).max(1),
+            }),
+            VimAction::Operate {
+                op: Op::Change,
+                count,
+                ..
+            }
+            | VimAction::Search {
+                op: Some(Op::Change),
+                count,
+                ..
+            }
+            | VimAction::SearchWord {
+                op: Some(Op::Change),
+                count,
+                ..
+            } => Some(VimInsertChange {
+                enter: vec![enter_action],
+                keys: Vec::new(),
+                replace: false,
+                repeat: VimRepeatInsert::Once,
+                count: (*count).max(1),
+            }),
+            VimAction::ResumeInsert => Some(VimInsertChange {
+                enter: vec![VimAction::Insert(crate::vim::InsertAt::Cursor)],
+                keys: Vec::new(),
+                replace: false,
+                repeat: VimRepeatInsert::Keys,
+                count: 1,
+            }),
+            VimAction::EnterReplace => Some(VimInsertChange {
+                enter: vec![enter_action],
+                keys: Vec::new(),
+                replace: true,
+                repeat: VimRepeatInsert::Keys,
+                count: 1,
+            }),
+            _ => None,
+        };
+        if let Some(session) = session {
+            self.vim_insert_session = Some(session);
+            return true;
+        }
+        false
+    }
+
+    /// Close an Insert/Replace session on its exit action and promote it to
+    /// the last change when anything was really edited (or a line opened).
+    fn note_vim_action_end(&mut self, action: &crate::vim::VimAction) {
+        use crate::vim::VimAction;
+        if self.vim_replaying_change {
+            return;
+        }
+        match vim_inner_action(action) {
+            VimAction::ExitInsert => {
+                if let Some(session) = self.vim_insert_session.take()
+                    && !session.replace
+                    && vim_insert_change_promotes(&session)
+                {
+                    self.vim_last_change = Some(RecordedVimChange::Insert(session));
+                }
+            }
+            VimAction::ExitReplace => {
+                if let Some(session) = self.vim_insert_session.take()
+                    && session.replace
+                    && !session.keys.is_empty()
+                {
+                    self.vim_last_change = Some(RecordedVimChange::Insert(session));
+                }
+            }
+            VimAction::InsertLiteral(c) => self.record_vim_insert_literal(*c),
+            _ => {}
+        }
+    }
+
+    /// A single-step change is remembered only when it truly edited the
+    /// buffer (a failed `dfz` or an empty yank leaves `.` alone).
+    fn note_vim_change_committed(&mut self, action: &crate::vim::VimAction) {
+        use crate::vim::VimAction;
+        if self.vim_replaying_change || self.vim_insert_session.is_some() {
+            return;
+        }
+        let inner = vim_inner_action(action);
+        let is_change = matches!(
+            inner,
+            VimAction::DeleteChar(_)
+                | VimAction::ReplaceChar(..)
+                | VimAction::ToggleCase(_)
+                | VimAction::JoinLines { .. }
+                | VimAction::Paste(..)
+                | VimAction::PasteCursorAfter(..)
+                | VimAction::BumpNumber(_)
+                | VimAction::Operate {
+                    op: crate::vim::Op::Delete,
+                    ..
+                }
+                | VimAction::Search {
+                    op: Some(crate::vim::Op::Delete),
+                    ..
+                }
+                | VimAction::SearchWord {
+                    op: Some(crate::vim::Op::Delete),
+                    ..
+                }
+                | VimAction::CaseOperate { .. }
+                | VimAction::CommentOperate { .. }
+                | VimAction::IndentOperate { .. }
+        );
+        if is_change {
+            self.vim_last_change = Some(RecordedVimChange::Action(action.clone()));
+            self.vim_last_change_pos = Some((self.editor.cursor_row, self.editor.cursor_col));
+        }
+    }
+
+    /// Append one Insert/Replace keystroke to the active `.` recording.
+    fn record_vim_insert_key(&mut self, key: KeyEvent) {
+        if self.vim_replaying_change || self.vim.is_pending_insert_register() {
+            return;
+        }
+        let Some(session) = self.vim_insert_session.as_mut() else {
+            return;
+        };
+        if !matches!(
+            self.vim.mode(),
+            crate::vim::VimMode::Insert | crate::vim::VimMode::Replace
+        ) {
+            return;
+        }
+        // The Insert-mode editing chords (`Ctrl+h`/`w`/`u`) are consumed by
+        // the Vim machine, so replay them from the session as chords too.
+        let editing_ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('h' | 'w' | 'u'));
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && !editing_ctrl
+        {
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::SHIFT) && !matches!(key.code, KeyCode::Char(_)) {
+            return;
+        }
+        if !matches!(
+            key.code,
+            KeyCode::Char(_)
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::Enter
+                | KeyCode::Tab
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+        ) {
+            return;
+        }
+        session.keys.push(key);
+    }
+
+    /// `Ctrl+v{char}` in Insert mode: the literal character usually arrived as
+    /// an ordinary key and is already recorded; append it only when it was
+    /// filtered out (a control character).
+    fn record_vim_insert_literal(&mut self, c: char) {
+        if self.vim_replaying_change {
+            return;
+        }
+        let Some(session) = self.vim_insert_session.as_mut() else {
+            return;
+        };
+        let key = if c == '\n' {
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        } else {
+            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+        };
+        if session.keys.last() != Some(&key) {
+            session.keys.push(key);
+        }
+    }
+
+    /// `.` — replay the last completed change at the cursor, wrapped in one
+    /// undo group (and never overwriting the recorded change itself).
+    fn vim_repeat_last_change(&mut self, new_count: Option<usize>) {
+        use crate::vim::VimAction;
+        let Some(recorded) = self.vim_last_change.clone() else {
+            self.status = String::from("No change to repeat");
+            return;
+        };
+        self.vim_replaying_change = true;
+        self.end_vim_undo_groups();
+        self.editor.begin_undo_group();
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        match recorded {
+            RecordedVimChange::Action(action) => {
+                let action = new_count
+                    .and_then(|n| vim_action_with_count(&action, n))
+                    .unwrap_or(action);
+                self.apply_vim_action_body(action);
+            }
+            RecordedVimChange::Insert(session) => {
+                let count = new_count.unwrap_or(session.count).max(1);
+                let is_change_op = session.enter.iter().any(|a| {
+                    matches!(
+                        vim_inner_action(a),
+                        VimAction::Operate {
+                            op: crate::vim::Op::Change,
+                            ..
+                        } | VimAction::Search {
+                            op: Some(crate::vim::Op::Change),
+                            ..
+                        } | VimAction::SearchWord {
+                            op: Some(crate::vim::Op::Change),
+                            ..
+                        }
+                    )
+                });
+                self.vim.force_normal();
+                for entry in &session.enter {
+                    let entry = match new_count {
+                        Some(n) => vim_action_with_count(entry, n).unwrap_or_else(|| entry.clone()),
+                        None => entry.clone(),
+                    };
+                    self.apply_vim_action_body(entry);
+                }
+                // If a change operator (`ci(`, `cfz`, ...) failed to match at
+                // the new cursor position, it never entered Insert mode: abort
+                // replay so typed keys are not injected into the buffer.
+                if is_change_op
+                    && !matches!(
+                        self.vim.mode(),
+                        crate::vim::VimMode::Insert | crate::vim::VimMode::Replace
+                    )
+                {
+                    self.vim.force_normal();
+                    self.editor.overwrite = false;
+                    self.overwrite_mode = false;
+                    self.editor.clear_selection();
+                    self.status.clear();
+                } else {
+                    self.editor.overwrite = session.replace;
+                    let times = if session.repeat == VimRepeatInsert::Once {
+                        1
+                    } else {
+                        count
+                    };
+                    for i in 0..times {
+                        if session.repeat == VimRepeatInsert::Lines && i > 0 {
+                            let row = self.editor.cursor_row;
+                            self.editor.cursor_col = self.vim_line_len(row);
+                            self.editor.open_line_below();
+                        }
+                        for key in &session.keys {
+                            self.vim_replay_editor_key(*key, session.replace);
+                        }
+                    }
+                    if session.replace {
+                        self.apply_vim_action_body(VimAction::ExitReplace);
+                    } else {
+                        self.apply_vim_action_body(VimAction::ExitInsert);
+                    }
+                    self.vim.force_normal();
+                    self.editor.overwrite = false;
+                    self.overwrite_mode = false;
+                    self.editor.clear_selection();
+                    self.status.clear();
+                }
             }
         }
+        self.vim_replaying_change = false;
+        self.end_vim_undo_groups();
+        self.vim_clamp_normal_col();
+        self.editor.ensure_cursor_col_visible();
     }
 
     pub(super) fn vim_line_len(&self, row: usize) -> usize {
@@ -1573,6 +2332,38 @@ impl App {
     ) {
         use crate::vim::Motion;
         let n = count.max(1);
+        // Visual Block keeps a virtual column: a short row must not shrink
+        // the block, and the head column may sit past a row's last character.
+        let block_visual = self.vim_visual_block
+            && self.vim.mode() == crate::vim::VimMode::VisualBlock
+            && !for_operator;
+        if block_visual && let Some((_, col)) = self.vim_block_head {
+            self.editor.cursor_col = col;
+        }
+        let is_jump_motion = !for_operator
+            && matches!(
+                motion,
+                Motion::FileStart
+                    | Motion::FileEnd
+                    | Motion::GotoLine(_)
+                    | Motion::BufferPercent(_)
+                    | Motion::MatchingBracket
+                    | Motion::ParagraphForward
+                    | Motion::ParagraphBackward
+                    | Motion::SentenceForward
+                    | Motion::SentenceBackward
+                    | Motion::ViewportTop
+                    | Motion::ViewportMiddle
+                    | Motion::ViewportBottom
+                    | Motion::SectionForward
+                    | Motion::SectionBackward
+                    | Motion::UnmatchedParenForward
+                    | Motion::UnmatchedParenBackward
+                    | Motion::UnmatchedBraceForward
+                    | Motion::UnmatchedBraceBackward
+            );
+        let jump_origin = is_jump_motion
+            .then(|| ((self.editor.cursor_row, self.editor.cursor_col), self.current_nav_loc()));
         match motion {
             Motion::Left => {
                 let row = self.editor.cursor_row;
@@ -1584,10 +2375,15 @@ impl App {
                 // In Normal/Visual mode `l` stops on the last grapheme
                 // cluster, never past it (#1041). Under an operator (`dl`,
                 // `d50l`), the exclusive range must reach `len` so the last
-                // grapheme can be deleted.
+                // grapheme can be deleted. Visual Block may move onto the
+                // column just past the end of a short line.
                 let row = self.editor.cursor_row;
-                let limit = if for_operator {
-                    self.vim_line_len(row)
+                let len = self.vim_line_len(row);
+                if block_visual {
+                    self.editor.cursor_col = self.editor.cursor_col.min(len);
+                }
+                let limit = if for_operator || block_visual {
+                    len
                 } else {
                     self.vim_max_normal_col(row)
                 };
@@ -1596,28 +2392,137 @@ impl App {
                         .next_grapheme_col_n_at(row, self.editor.cursor_col, n, limit);
             }
             Motion::Up => {
+                let virtual_col = self.editor.cursor_col;
                 for _ in 0..n {
-                    self.editor.move_up();
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.move_logical_up();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+                if block_visual {
+                    self.editor.cursor_col = virtual_col;
                 }
             }
             Motion::Down => {
+                let virtual_col = self.editor.cursor_col;
                 for _ in 0..n {
-                    self.editor.move_down();
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.move_logical_down();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+                if block_visual {
+                    self.editor.cursor_col = virtual_col;
                 }
             }
             Motion::WordForward => {
                 for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
                     self.vim_word_forward();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
                 }
             }
             Motion::WordBackward => {
                 for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
                     self.vim_word_backward();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
                 }
             }
             Motion::WordEnd => {
                 for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
                     self.vim_word_end();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::WordForwardBig => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_word_forward_big();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::WordBackwardBig => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_word_backward_big();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::WordEndBig => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_word_end_big();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::WordEndBackward => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_word_end_backward(false);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::WordEndBackwardBig => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_word_end_backward(true);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::ParagraphForward => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_paragraph(true);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::ParagraphBackward => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_paragraph(false);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::SentenceForward => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_sentence(true);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::SentenceBackward => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.vim_sentence(false);
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
                 }
             }
             Motion::LineStart => self.editor.cursor_col = 0,
@@ -1629,7 +2534,7 @@ impl App {
                 // one rather than spinning on it for the rest of the count.
                 for _ in 1..n {
                     let before = (self.editor.cursor_row, self.editor.cursor_col);
-                    self.editor.move_down();
+                    self.editor.move_logical_down();
                     if (self.editor.cursor_row, self.editor.cursor_col) == before {
                         break;
                     }
@@ -1642,9 +2547,18 @@ impl App {
                     self.editor.set_vertical_goal(usize::MAX);
                 }
             }
-            Motion::FileStart => self.editor.goto_top(),
-            Motion::FileEnd => self.editor.goto_bottom(),
-            Motion::GotoLine(line) => self.editor.goto_line(line),
+            Motion::FileStart => {
+                self.editor.goto_top();
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
+            Motion::FileEnd => {
+                self.editor.goto_bottom();
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
+            Motion::GotoLine(line) => {
+                self.editor.goto_line(line);
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
             Motion::Find(kind, ch) => {
                 self.vim_last_find = Some((kind, ch));
                 self.vim_find_char(kind, ch, n);
@@ -1659,42 +2573,256 @@ impl App {
                     self.vim_find_char(reverse_find(kind), ch, n);
                 }
             }
+            Motion::DownFirstNonBlank => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.move_logical_down();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                    self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+                }
+            }
+            Motion::UpFirstNonBlank => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.move_logical_up();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                    self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+                }
+            }
+            Motion::RightWrap => {
+                for _ in 0..n {
+                    let row = self.editor.cursor_row;
+                    let len = self.vim_line_len(row);
+                    let next = self
+                        .editor
+                        .next_grapheme_col_at(row, self.editor.cursor_col);
+                    if next < len {
+                        self.editor.cursor_col = next;
+                    } else if row + 1 < self.editor.lines.len() {
+                        self.editor.cursor_row = row + 1;
+                        self.editor.cursor_col = 0;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            Motion::ViewportTop | Motion::ViewportMiddle | Motion::ViewportBottom => {
+                let total = self.editor.lines.len();
+                if total == 0 {
+                    return;
+                }
+                let last = total - 1;
+                let top = self.editor.scroll.min(last);
+                let page = self.editor.page_size().max(1);
+                let bottom = (top + page.saturating_sub(1)).min(last);
+                let target = match motion {
+                    Motion::ViewportTop => (top + n - 1).min(bottom),
+                    Motion::ViewportBottom => bottom.saturating_sub(n - 1).max(top),
+                    Motion::ViewportMiddle => (top + bottom) / 2,
+                    _ => unreachable!(),
+                };
+                self.editor.cursor_row = target;
+                self.editor.cursor_col = self.vim_first_non_blank(target);
+            }
+            Motion::LineUnderline => {
+                for _ in 1..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.move_logical_down();
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
+            Motion::LastNonBlank => {
+                let row = self.editor.cursor_row;
+                if let Some(line) = self.editor.lines.get(row) {
+                    let chars: Vec<char> = line.chars().collect();
+                    let mut col = chars.len();
+                    while col > 0 && chars[col - 1].is_whitespace() {
+                        col -= 1;
+                    }
+                    self.editor.cursor_col =
+                        col.saturating_sub(1).min(self.vim_max_normal_col(row));
+                }
+            }
+            Motion::MatchingBracket => {
+                self.editor.jump_to_matching_bracket();
+            }
+            Motion::BufferPercent(pct) => {
+                let total = self.editor.lines.len().max(1);
+                let line = ((total * pct).div_ceil(100)).clamp(1, total);
+                self.editor.goto_line(line);
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
+            Motion::GotoColumn(col) => {
+                let row = self.editor.cursor_row;
+                let limit = if for_operator {
+                    self.vim_line_len(row)
+                } else {
+                    self.vim_max_normal_col(row)
+                };
+                self.editor.cursor_col = col.saturating_sub(1).min(limit);
+            }
+            Motion::VisualDown => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    if self.editor.wrap_enabled() {
+                        self.editor.move_down();
+                    } else {
+                        self.editor.move_logical_down();
+                    }
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::VisualUp => {
+                for _ in 0..n {
+                    let before = (self.editor.cursor_row, self.editor.cursor_col);
+                    if self.editor.wrap_enabled() {
+                        self.editor.move_up();
+                    } else {
+                        self.editor.move_logical_up();
+                    }
+                    if (self.editor.cursor_row, self.editor.cursor_col) == before {
+                        break;
+                    }
+                }
+            }
+            Motion::SectionForward => {
+                for _ in 0..n {
+                    if !self.vim_section_jump(true) {
+                        break;
+                    }
+                }
+            }
+            Motion::SectionBackward => {
+                for _ in 0..n {
+                    if !self.vim_section_jump(false) {
+                        break;
+                    }
+                }
+            }
+            Motion::UnmatchedParenForward => {
+                for _ in 0..n {
+                    if !self.vim_unmatched_delimiter_jump('(', ')', true) {
+                        break;
+                    }
+                }
+            }
+            Motion::UnmatchedParenBackward => {
+                for _ in 0..n {
+                    if !self.vim_unmatched_delimiter_jump('(', ')', false) {
+                        break;
+                    }
+                }
+            }
+            Motion::UnmatchedBraceForward => {
+                for _ in 0..n {
+                    if !self.vim_unmatched_delimiter_jump('{', '}', true) {
+                        break;
+                    }
+                }
+            }
+            Motion::UnmatchedBraceBackward => {
+                for _ in 0..n {
+                    if !self.vim_unmatched_delimiter_jump('{', '}', false) {
+                        break;
+                    }
+                }
+            }
         }
-        if !for_operator {
+        if !for_operator && !block_visual {
             self.vim_clamp_normal_col();
+        }
+        if let Some((from_pos, from_loc)) = jump_origin
+            && (self.editor.cursor_row, self.editor.cursor_col) != from_pos
+        {
+            if let Some(loc) = from_loc {
+                self.nav.record(loc);
+            }
+            self.vim_last_jump = Some(from_pos);
         }
         self.editor.ensure_cursor_col_visible();
     }
 
-    pub(super) fn vim_find_char(&mut self, kind: crate::vim::FindKind, ch: char, count: usize) {
+    /// `f`/`t`/`F`/`T`: move within the current line, returning whether the
+    /// cursor actually moved. A forward `t`/backward `T` whose target is
+    /// immediately adjacent skips it and finds the next occurrence, so a
+    /// repeated `;` keeps moving instead of sticking.
+    pub(super) fn vim_find_char(
+        &mut self,
+        kind: crate::vim::FindKind,
+        ch: char,
+        count: usize,
+    ) -> bool {
         use crate::vim::FindKind;
         let row = self.editor.cursor_row;
         let Some(line) = self.editor.lines.get(row) else {
-            return;
+            return false;
         };
         let chars: Vec<char> = line.chars().collect();
-        let mut col = self.editor.cursor_col;
+        let start_col = self.editor.cursor_col;
+        let mut col = start_col;
         for _ in 0..count.max(1) {
             match kind {
                 FindKind::CharForward => match (col + 1..chars.len()).find(|&i| chars[i] == ch) {
                     Some(idx) => col = idx,
-                    None => return,
+                    None => return false,
                 },
-                FindKind::TillForward => match (col + 1..chars.len()).find(|&i| chars[i] == ch) {
-                    Some(idx) if idx > 0 => col = idx - 1,
-                    _ => return,
-                },
+                FindKind::TillForward => {
+                    let mut from = col + 1;
+                    let mut found = None;
+                    while from < chars.len() {
+                        match (from..chars.len()).find(|&i| chars[i] == ch) {
+                            Some(idx) if idx == col + 1 => {
+                                from = idx + 1;
+                            }
+                            Some(idx) => {
+                                found = Some(idx - 1);
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
+                    match found {
+                        Some(idx) => col = idx,
+                        None => return false,
+                    }
+                }
                 FindKind::CharBackward => match (0..col).rev().find(|&i| chars[i] == ch) {
                     Some(idx) => col = idx,
-                    None => return,
+                    None => return false,
                 },
-                FindKind::TillBackward => match (0..col).rev().find(|&i| chars[i] == ch) {
-                    Some(idx) => col = idx + 1,
-                    None => return,
-                },
+                FindKind::TillBackward => {
+                    let mut from = col;
+                    let mut found = None;
+                    while from > 0 {
+                        match (0..from).rev().find(|&i| chars[i] == ch) {
+                            Some(idx) if idx + 1 == col => {
+                                from = idx;
+                            }
+                            Some(idx) => {
+                                found = Some(idx + 1);
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
+                    match found {
+                        Some(idx) => col = idx,
+                        None => return false,
+                    }
+                }
             }
         }
         self.editor.cursor_col = col;
+        col != start_col
     }
 
     /// Character class for vim word motions: 0 = blank (or past line end),
@@ -1706,6 +2834,15 @@ impl App {
             Some(c) if c.is_whitespace() => 0,
             Some(c) if c.is_alphanumeric() || c == '_' => 1,
             Some(_) => 2,
+        }
+    }
+
+    /// WORD class: any non-whitespace run is one class (for `W`/`B`/`E`).
+    pub(super) fn vim_big_class_at(&self, row: usize, col: usize) -> u8 {
+        match self.editor.lines.get(row).and_then(|l| l.chars().nth(col)) {
+            None => 0,
+            Some(c) if c.is_whitespace() => 0,
+            Some(_) => 1,
         }
     }
 
@@ -1729,16 +2866,40 @@ impl App {
         }
     }
 
+    fn vim_word_class(&self, row: usize, col: usize, big: bool) -> u8 {
+        if big {
+            self.vim_big_class_at(row, col)
+        } else {
+            self.vim_class_at(row, col)
+        }
+    }
+
     pub(super) fn vim_word_forward(&mut self) {
+        self.vim_word_forward_with(false);
+    }
+
+    pub(super) fn vim_word_forward_big(&mut self) {
+        self.vim_word_forward_with(true);
+    }
+
+    /// `w`/`W`: move to the start of the next word. Empty lines are landing
+    /// spots of their own, so a blank line between paragraphs stops the
+    /// motion instead of being skipped over.
+    fn vim_word_forward_with(&mut self, big: bool) {
         let mut row = self.editor.cursor_row;
         let mut col = self.editor.cursor_col;
-        let start = self.vim_class_at(row, col);
+        let start_pos = (row, col);
+        let start = self.vim_word_class(row, col, big);
         if start != 0 {
-            while self.vim_class_at(row, col) == start {
+            loop {
                 match self.vim_next_pos(row, col) {
                     Some((r, c)) => {
+                        let class = self.vim_word_class(r, c, big);
                         row = r;
                         col = c;
+                        if class != start {
+                            break;
+                        }
                     }
                     None => {
                         self.editor.cursor_row = row;
@@ -1748,9 +2909,20 @@ impl App {
                 }
             }
         }
-        while self.vim_class_at(row, col) == 0 {
+        loop {
+            if self.vim_word_class(row, col, big) != 0 {
+                break;
+            }
+            if self.vim_line_len(row) == 0 && (row, col) != start_pos {
+                break;
+            }
             match self.vim_next_pos(row, col) {
                 Some((r, c)) => {
+                    if self.vim_line_len(r) == 0 && c == 0 && (r, c) != start_pos {
+                        row = r;
+                        col = c;
+                        break;
+                    }
                     row = r;
                     col = c;
                 }
@@ -1762,6 +2934,16 @@ impl App {
     }
 
     pub(super) fn vim_word_backward(&mut self) {
+        self.vim_word_backward_with(false);
+    }
+
+    pub(super) fn vim_word_backward_big(&mut self) {
+        self.vim_word_backward_with(true);
+    }
+
+    /// `b`/`B`: move to the start of the previous word, stopping on an
+    /// empty line when one lies between.
+    fn vim_word_backward_with(&mut self, big: bool) {
         let mut row = self.editor.cursor_row;
         let mut col = self.editor.cursor_col;
         let Some((r, c)) = self.vim_prev_pos(row, col) else {
@@ -1769,22 +2951,38 @@ impl App {
         };
         row = r;
         col = c;
-        while self.vim_class_at(row, col) == 0 {
+        loop {
+            if self.vim_line_len(row) == 0 {
+                self.editor.cursor_row = row;
+                self.editor.cursor_col = 0;
+                return;
+            }
+            if self.vim_word_class(row, col, big) != 0 {
+                break;
+            }
             match self.vim_prev_pos(row, col) {
-                Some((r, c)) => {
-                    row = r;
-                    col = c;
+                Some((pr, pc)) => {
+                    if self.vim_line_len(pr) == 0 {
+                        self.editor.cursor_row = pr;
+                        self.editor.cursor_col = 0;
+                        return;
+                    }
+                    row = pr;
+                    col = pc;
                 }
                 None => {
-                    self.editor.cursor_row = row;
-                    self.editor.cursor_col = col;
+                    self.editor.cursor_row = 0;
+                    self.editor.cursor_col = 0;
                     return;
                 }
             }
         }
-        let class = self.vim_class_at(row, col);
+        let class = self.vim_word_class(row, col, big);
         while let Some((pr, pc)) = self.vim_prev_pos(row, col) {
-            if self.vim_class_at(pr, pc) != class {
+            if self.vim_line_len(pr) == 0 && pc == 0 {
+                break;
+            }
+            if self.vim_word_class(pr, pc, big) != class {
                 break;
             }
             row = pr;
@@ -1795,6 +2993,14 @@ impl App {
     }
 
     pub(super) fn vim_word_end(&mut self) {
+        self.vim_word_end_with(false);
+    }
+
+    pub(super) fn vim_word_end_big(&mut self) {
+        self.vim_word_end_with(true);
+    }
+
+    fn vim_word_end_with(&mut self, big: bool) {
         let mut row = self.editor.cursor_row;
         let mut col = self.editor.cursor_col;
         let Some((r, c)) = self.vim_next_pos(row, col) else {
@@ -1802,7 +3008,7 @@ impl App {
         };
         row = r;
         col = c;
-        while self.vim_class_at(row, col) == 0 {
+        while self.vim_word_class(row, col, big) == 0 {
             match self.vim_next_pos(row, col) {
                 Some((r, c)) => {
                     row = r;
@@ -1815,9 +3021,9 @@ impl App {
                 }
             }
         }
-        let class = self.vim_class_at(row, col);
+        let class = self.vim_word_class(row, col, big);
         while let Some((nr, nc)) = self.vim_next_pos(row, col) {
-            if self.vim_class_at(nr, nc) != class {
+            if self.vim_word_class(nr, nc, big) != class {
                 break;
             }
             row = nr;
@@ -1827,14 +3033,263 @@ impl App {
         self.editor.cursor_col = col;
     }
 
-    /// Where `{count}cw` from a non-blank ends: `e` `count` times, except
-    /// that on a word's last char the first `e` stays put, so `cw` there
-    /// changes that char rather than running to the next word's end.
+    /// Like [`Self::vim_prev_pos`], but when it steps back to the end of the
+    /// previous line it lands on that line's last real character rather than
+    /// one past it.
+    fn vim_prev_pos_real(&self, row: usize, col: usize) -> Option<(usize, usize)> {
+        let (r, c) = self.vim_prev_pos(row, col)?;
+        let len = self.vim_line_len(r);
+        let c = if len == 0 { 0 } else { c.min(len - 1) };
+        Some((r, c))
+    }
+
+    /// `ge`/`gE`: backward to the end of the previous word. Inside a word
+    /// the caret first retreats to that word's start, then steps back to the
+    /// last character of the word before; on whitespace it just skips back
+    /// to the previous word's end.
+    pub(super) fn vim_word_end_backward(&mut self, big: bool) {
+        let mut row = self.editor.cursor_row;
+        let mut col = self.editor.cursor_col;
+        if self.vim_word_class(row, col, big) != 0 {
+            let class = self.vim_word_class(row, col, big);
+            while let Some((pr, pc)) = self.vim_prev_pos_real(row, col) {
+                if self.vim_word_class(pr, pc, big) != class {
+                    break;
+                }
+                row = pr;
+                col = pc;
+            }
+        }
+        let Some((r, c)) = self.vim_prev_pos_real(row, col) else {
+            return;
+        };
+        row = r;
+        col = c;
+        loop {
+            if self.vim_line_len(row) == 0 {
+                // Empty lines are skipped by `ge`; keep walking back.
+                let Some((pr, pc)) = self.vim_prev_pos_real(row, col) else {
+                    return;
+                };
+                row = pr;
+                col = pc;
+                continue;
+            }
+            if self.vim_word_class(row, col, big) != 0 {
+                break;
+            }
+            match self.vim_prev_pos_real(row, col) {
+                Some((pr, pc)) => {
+                    row = pr;
+                    col = pc;
+                }
+                None => {
+                    self.editor.cursor_row = 0;
+                    self.editor.cursor_col = 0;
+                    return;
+                }
+            }
+        }
+        self.editor.cursor_row = row;
+        self.editor.cursor_col = col.min(self.vim_max_normal_col(row));
+    }
+
+    /// `}` / `{`: move to the next / previous paragraph boundary.
+    ///
+    /// A boundary is a blank separator line, or the last character of the
+    /// buffer when there is no blank line ahead (Vim's EOF landing). From
+    /// inside a paragraph the next blank line is the boundary; from a blank
+    /// line the rest of that blank block is skipped before crossing the
+    /// following/preceding paragraph. Mirrors Vim's `}`/`{` incl. counts.
+    pub(super) fn vim_paragraph(&mut self, forward: bool) {
+        let total = self.editor.lines.len();
+        if total == 0 {
+            return;
+        }
+        let row = self.editor.cursor_row;
+        let is_blank = |r: usize| {
+            self.editor
+                .lines
+                .get(r)
+                .is_some_and(|l| l.trim().is_empty())
+        };
+        if forward {
+            let mut r = row + 1;
+            // A caret already on a blank separator skips the rest of its
+            // blank block; from inside a paragraph the very next blank line
+            // is the boundary.
+            if is_blank(row) {
+                while r < total && is_blank(r) {
+                    r += 1;
+                }
+            }
+            while r < total && !is_blank(r) {
+                r += 1;
+            }
+            if r < total {
+                self.editor.cursor_row = r;
+                self.editor.cursor_col = 0;
+            } else {
+                // No blank line ahead: Vim lands on the buffer's last char.
+                let last = total - 1;
+                self.editor.cursor_row = last;
+                self.editor.cursor_col = self.vim_max_normal_col(last);
+            }
+        } else {
+            if row == 0 {
+                self.editor.cursor_row = 0;
+                self.editor.cursor_col = 0;
+                return;
+            }
+            let mut r = row - 1;
+            // From a blank line, skip the rest of its blank block upward
+            // before looking for the previous blank separator.
+            if is_blank(row) {
+                while r > 0 && is_blank(r) {
+                    r -= 1;
+                }
+            }
+            while r > 0 && !is_blank(r) {
+                r -= 1;
+            }
+            self.editor.cursor_row = r;
+            self.editor.cursor_col = 0;
+        }
+    }
+
+    /// Ordered sentence boundaries used by `(` / `)` (and Vim's sentence
+    /// motions): each paragraph's first non-blank, the next non-blank after a
+    /// sentence-ending punctuation (`.!?` followed by optional closing
+    /// quotes/brackets and whitespace), the start of each interior blank
+    /// separator block, and the buffer's last character (EOF landing).
+    fn vim_sentence_bounds(&self) -> Vec<(usize, usize)> {
+        let lines = &self.editor.lines;
+        let total = lines.len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let is_blank = |r: usize| lines.get(r).is_some_and(|l| l.trim().is_empty());
+        let first_non_blank = |r: usize| -> Option<usize> {
+            let line = lines.get(r)?;
+            let col = line.chars().take_while(|c| c.is_whitespace()).count();
+            (col < line.chars().count()).then_some(col)
+        };
+        let mut bounds: Vec<(usize, usize)> = Vec::new();
+        // Paragraph starts and interior blank separator blocks.
+        let mut row = 0;
+        let mut saw_text = false;
+        while row < total {
+            if is_blank(row) {
+                let block_start = row;
+                while row < total && is_blank(row) {
+                    row += 1;
+                }
+                if saw_text && row < total {
+                    bounds.push((block_start, 0));
+                }
+                continue;
+            }
+            if let Some(col) = first_non_blank(row)
+                && (!saw_text || is_blank(row - 1))
+            {
+                bounds.push((row, col));
+            }
+            saw_text = true;
+            row += 1;
+        }
+        // Flatten for sentence-end scanning across line breaks.
+        let mut flat: Vec<(usize, usize, char)> = Vec::new();
+        for (r, line) in lines.iter().enumerate() {
+            for (c, ch) in line.chars().enumerate() {
+                flat.push((r, c, ch));
+            }
+            flat.push((r, line.chars().count(), '\n'));
+        }
+        let is_end = |ch: char| matches!(ch, '.' | '!' | '?');
+        let is_closer = |ch: char| matches!(ch, ')' | ']' | '"' | '\'');
+        let mut i = 0;
+        while i < flat.len() {
+            if !is_end(flat[i].2) {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < flat.len() && is_closer(flat[j].2) {
+                j += 1;
+            }
+            // A sentence end must be followed by whitespace (a dot inside a
+            // word, e.g. `alpha.beta`, does not end a sentence).
+            if !flat.get(j).is_none_or(|&(_, _, ch)| ch.is_whitespace()) {
+                i += 1;
+                continue;
+            }
+            while j < flat.len() && flat[j].2.is_whitespace() {
+                j += 1;
+            }
+            if j < flat.len() {
+                bounds.push((flat[j].0, flat[j].1));
+            }
+            i += 1;
+        }
+        // EOF boundary: the last character of the buffer (a blank trailing
+        // line is a boundary at column 0).
+        let last_row = total - 1;
+        let last_col = lines
+            .get(last_row)
+            .map(|l| l.chars().count().saturating_sub(1))
+            .unwrap_or(0);
+        bounds.push((last_row, last_col));
+        bounds.sort_unstable();
+        bounds.dedup();
+        bounds
+    }
+
+    /// `)` / `(`: jump to the start of the next / previous sentence.
+    ///
+    /// `)` takes the next boundary after the caret; `(` takes the previous
+    /// boundary (so a caret inside a sentence lands on that sentence's head,
+    /// and one already on a head steps back to the previous sentence, blank
+    /// separator or paragraph start, as in Vim).
+    pub(super) fn vim_sentence(&mut self, forward: bool) {
+        let total = self.editor.lines.len();
+        if total == 0 {
+            return;
+        }
+        let cur = (self.editor.cursor_row, self.editor.cursor_col);
+        let bounds = self.vim_sentence_bounds();
+        let target = if forward {
+            bounds.into_iter().find(|&p| p > cur)
+        } else {
+            bounds.into_iter().rev().find(|&p| p < cur)
+        };
+        if let Some((row, col)) = target {
+            let row = row.min(total - 1);
+            self.editor.cursor_row = row;
+            self.editor.cursor_col = col.min(self.vim_max_normal_col(row));
+        }
+    }
+
+    /// Where `{count}cw`/`cW` from a non-blank ends: `e`/`E` `count` times,
+    /// except that on a word's last char the first one stays put, so `cw`
+    /// there changes that char rather than running to the next word's end.
     pub(super) fn vim_change_word_end(&mut self, count: usize) {
+        self.vim_change_word_end_with(false, count);
+    }
+
+    pub(super) fn vim_change_word_end_big(&mut self, count: usize) {
+        self.vim_change_word_end_with(true, count);
+    }
+
+    fn vim_change_word_end_with(&mut self, big: bool, count: usize) {
         let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
-        let at_word_end = self.vim_class_at(row, col + 1) != self.vim_class_at(row, col);
+        let at_word_end =
+            self.vim_word_class(row, col + 1, big) != self.vim_word_class(row, col, big);
         for _ in usize::from(at_word_end)..count.max(1) {
-            self.vim_word_end();
+            if big {
+                self.vim_word_end_big();
+            } else {
+                self.vim_word_end();
+            }
         }
     }
 
@@ -1853,22 +3308,63 @@ impl App {
         match op {
             Op::Delete => {
                 let text = self.editor.delete_lines(n);
-                let landing = self.copy_where_pasted(&text);
-                self.status = format!("Deleted {n} line(s){}", landing.note());
+                let landing = self.vim_store_register(
+                    op,
+                    &text,
+                    crate::vim_registers::RegisterKind::Linewise,
+                );
+                if let Some(line) = self.editor.lines.get(self.editor.cursor_row) {
+                    let _ = line;
+                    self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+                }
+                self.vim_clamp_normal_col();
+                let note = landing.map(|l| l.note()).unwrap_or("");
+                self.status = format!("Deleted {n} line(s){note}");
             }
             Op::Yank => {
                 let text = self.editor.yank_lines(n);
-                let landing = self.copy_where_pasted(&text);
-                self.status = format!("Yanked {n} line(s){}", landing.note());
+                let landing = self.vim_store_register(
+                    op,
+                    &text,
+                    crate::vim_registers::RegisterKind::Linewise,
+                );
+                let note = landing.map(|l| l.note()).unwrap_or("");
+                self.status = format!("Yanked {n} line(s){note}");
             }
             Op::Change => {
-                let text = self.editor.delete_lines(n);
-                self.copy_where_pasted(&text);
-                self.editor.open_line_above();
+                // `cc` / `{count}cc` keeps the line (and the first line's
+                // indentation) in place, even on the file's last line.
+                let text = self.editor.vim_change_lines(first, n);
+                self.vim_store_register(op, &text, crate::vim_registers::RegisterKind::Linewise);
                 self.vim.enter_insert_mode();
                 self.status = String::from("-- INSERT --");
             }
         }
+    }
+
+    /// Store text captured by a Vim yank/delete in the chosen register (the
+    /// unnamed register unless a `"{reg}` prefix picked one), mirroring to
+    /// the host clipboard when `vim.use_system_clipboard` is on or the
+    /// register is `"+`/`"*`. Returns where the copy landed for status notes.
+    pub(super) fn vim_store_register(
+        &mut self,
+        op: crate::vim::Op,
+        text: &str,
+        kind: crate::vim_registers::RegisterKind,
+    ) -> Option<CopyLanding> {
+        if text.is_empty() {
+            return None;
+        }
+        let entry = crate::vim_registers::RegisterEntry::new(text, kind);
+        let reg = self.vim_current_register;
+        let mirror = self.applied_settings.vim.use_system_clipboard;
+        let sync = match op {
+            crate::vim::Op::Yank => self.vim_registers.record_yank(reg, entry, mirror),
+            crate::vim::Op::Delete | crate::vim::Op::Change => {
+                self.vim_registers.record_delete(reg, entry, mirror)
+            }
+        }?;
+        Some(self.copy_where_pasted(&sync.text))
     }
 
     pub(super) fn vim_operate_motion(
@@ -1877,6 +3373,7 @@ impl App {
         motion: crate::vim::Motion,
         count: usize,
     ) {
+        use crate::vim::{Motion, Op};
         if vim_motion_is_linewise(motion) {
             let (first, last) = self.vim_line_range_for_motion(motion, count);
             self.vim_operate_lines(op, first, last + 1 - first);
@@ -1885,53 +3382,199 @@ impl App {
         let start = (self.editor.cursor_row, self.editor.cursor_col);
         // `cw` on a word changes up to its end and keeps the blank after it
         // (Vim's `:help cw`, #934); on a blank it is `dw`'s span.
-        let change_word = op == crate::vim::Op::Change
-            && motion == crate::vim::Motion::WordForward
-            && self.vim_class_at(start.0, start.1) != 0;
+        let big_word = motion == Motion::WordForwardBig;
+        let change_word = op == Op::Change
+            && matches!(motion, Motion::WordForward | Motion::WordForwardBig)
+            && self.vim_word_class(start.0, start.1, big_word) != 0;
         if change_word {
-            self.vim_change_word_end(count);
+            if big_word {
+                self.vim_change_word_end_big(count);
+            } else {
+                self.vim_change_word_end(count);
+            }
         } else {
-            self.vim_apply_motion_inner(motion, count, true);
+            // `f`/`t`/`F`/`T` and their `;`/`,` repeats cancel the operator
+            // when they find nothing instead of deleting the caret's char.
+            match motion {
+                Motion::Find(kind, ch) => {
+                    self.vim_last_find = Some((kind, ch));
+                    if !self.vim_find_char(kind, ch, count) {
+                        return;
+                    }
+                }
+                Motion::RepeatFind => {
+                    let Some((kind, ch)) = self.vim_last_find else {
+                        return;
+                    };
+                    if !self.vim_find_char(kind, ch, count) {
+                        return;
+                    }
+                }
+                Motion::RepeatFindRev => {
+                    let Some((kind, ch)) = self.vim_last_find else {
+                        return;
+                    };
+                    if !self.vim_find_char(reverse_find(kind), ch, count) {
+                        return;
+                    }
+                }
+                _ => self.vim_apply_motion_inner(motion, count, true),
+            }
         }
         let end = (self.editor.cursor_row, self.editor.cursor_col);
+        let span = if change_word {
+            if start <= end {
+                let head = (end.0, self.editor.next_grapheme_col_at(end.0, end.1));
+                Some(VimSpan::Chars { start, end: head })
+            } else {
+                Some(VimSpan::Chars {
+                    start: end,
+                    end: start,
+                })
+            }
+        } else {
+            self.vim_char_span_for_motion(motion, start, end)
+        };
+        let Some(VimSpan::Chars {
+            start: lo,
+            end: head,
+        }) = span
+        else {
+            self.editor.cursor_row = start.0;
+            self.editor.cursor_col = start.1;
+            if op == Op::Change {
+                self.editor.clear_selection();
+                self.vim.enter_insert_mode();
+                self.status = String::from("-- INSERT --");
+            } else {
+                self.vim_clamp_normal_col();
+            }
+            return;
+        };
+        if lo >= head {
+            self.editor.cursor_row = start.0;
+            self.editor.cursor_col = start.1;
+            if op == Op::Change {
+                self.editor.clear_selection();
+                self.vim.enter_insert_mode();
+                self.status = String::from("-- INSERT --");
+            }
+            return;
+        }
+        self.editor.selection = Some(crate::widgets::editor::EditorSelection { anchor: lo, head });
+        self.vim_apply_operator_to_selection(op, lo);
+    }
+
+    /// Compute the half-open character range a motion covers when used as an
+    /// operator target, applying Vim's inclusive/exclusive rules and the
+    /// special `dw`/`dW` line-end trim.
+    fn vim_char_span_for_motion(
+        &self,
+        motion: crate::vim::Motion,
+        start: (usize, usize),
+        mut end: (usize, usize),
+    ) -> Option<VimSpan> {
+        use crate::vim::Motion;
+        if matches!(motion, Motion::WordForward | Motion::WordForwardBig)
+            && start < end
+            && end.1 == 0
+            && end.0 > start.0
+        {
+            end = (end.0 - 1, self.vim_line_len(end.0 - 1));
+        }
         let (lo, hi) = if start <= end {
             (start, end)
         } else {
             (end, start)
         };
-        // Forward-inclusive motions (f/t/e/$) cover the grapheme cluster they land on.
-        let head = if start <= end && (change_word || vim_motion_is_forward_inclusive(motion)) {
-            (hi.0, self.editor.next_grapheme_col_at(hi.0, hi.1))
+        let inclusive = match motion {
+            Motion::Find(kind, _) => matches!(
+                kind,
+                crate::vim::FindKind::CharForward | crate::vim::FindKind::TillForward
+            ),
+            Motion::RepeatFind => self.vim_last_find.is_some_and(|(kind, _)| {
+                matches!(
+                    kind,
+                    crate::vim::FindKind::CharForward | crate::vim::FindKind::TillForward
+                )
+            }),
+            Motion::RepeatFindRev => self.vim_last_find.is_some_and(|(kind, _)| {
+                matches!(
+                    kind,
+                    crate::vim::FindKind::CharBackward | crate::vim::FindKind::TillBackward
+                )
+            }),
+            Motion::MatchingBracket => true,
+            m => vim_motion_is_forward_inclusive(m),
+        };
+        if lo == hi {
+            // An inclusive motion that stays put (e.g. `d$` already at the
+            // line end, `de` on a word's last char) still covers the
+            // character under the caret.
+            if inclusive
+                && !matches!(
+                    motion,
+                    Motion::Find(..) | Motion::RepeatFind | Motion::RepeatFindRev
+                )
+            {
+                let next = self.editor.next_grapheme_col_at(lo.0, lo.1);
+                if next > lo.1 {
+                    return Some(VimSpan::Chars {
+                        start: lo,
+                        end: (lo.0, next),
+                    });
+                }
+            }
+            return None;
+        }
+        let head = if inclusive && hi.1 < self.vim_line_len(hi.0) {
+            let next = self.editor.next_grapheme_col_at(hi.0, hi.1);
+            (hi.0, next.max(hi.1))
         } else {
             hi
         };
-        self.editor.selection = Some(crate::widgets::editor::EditorSelection { anchor: lo, head });
-        self.vim_apply_operator_to_selection(op, lo);
+        Some(VimSpan::Chars {
+            start: lo,
+            end: head,
+        })
     }
 
     pub(super) fn vim_operate_textobject(
         &mut self,
         op: crate::vim::Op,
         obj: crate::vim::TextObject,
+        count: usize,
     ) {
-        use crate::vim::TextObject;
-        let row = self.editor.cursor_row;
-        let Some((start, mut end)) = self.editor.word_at(row, self.editor.cursor_col) else {
+        let Some(span) = self.vim_text_object_span(obj, count) else {
             return;
         };
-        if obj == TextObject::AWord
-            && let Some(line) = self.editor.lines.get(row)
-        {
-            let chars: Vec<char> = line.chars().collect();
-            while end < chars.len() && chars[end].is_whitespace() {
-                end += 1;
+        match span {
+            VimSpan::Lines { first, last } => {
+                self.vim_operate_lines(op, first, last + 1 - first);
+            }
+            VimSpan::Chars { start, end: head } => {
+                if start > head {
+                    return;
+                }
+                if start == head {
+                    self.editor.clear_selection();
+                    self.editor.cursor_row = start.0;
+                    self.editor.cursor_col = start.1;
+                    if op == crate::vim::Op::Change {
+                        self.vim.enter_insert_mode();
+                        self.status = String::from("-- INSERT --");
+                    } else {
+                        self.vim_clamp_normal_col();
+                    }
+                    return;
+                }
+                self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+                    anchor: start,
+                    head,
+                });
+                self.vim_apply_operator_to_selection(op, start);
             }
         }
-        self.editor.selection = Some(crate::widgets::editor::EditorSelection {
-            anchor: (row, start),
-            head: (row, end),
-        });
-        self.vim_apply_operator_to_selection(op, (row, start));
     }
 
     /// Delete / yank / change whatever the editor selection currently spans,
@@ -1952,7 +3595,7 @@ impl App {
             });
         }
         let text = self.editor.selection_text();
-        self.copy_where_pasted(&text);
+        self.vim_store_register(op, &text, crate::vim_registers::RegisterKind::Charwise);
         match op {
             Op::Yank => {
                 self.editor.clear_selection();
@@ -1992,18 +3635,36 @@ impl App {
         let row = self.editor.cursor_row;
         let last = self.editor.lines.len().saturating_sub(1);
         let n = count.max(1);
+        let ordered = |target: usize| {
+            if target >= row {
+                (row, target)
+            } else {
+                (target, row)
+            }
+        };
         match motion {
-            Motion::Down => (row, (row + n).min(last)),
-            Motion::Up => (row.saturating_sub(n), row),
+            Motion::Down | Motion::DownFirstNonBlank => (row, (row + n).min(last)),
+            Motion::Up | Motion::UpFirstNonBlank => (row.saturating_sub(n), row),
             Motion::FileStart => (0, row),
             Motion::FileEnd => (row, last),
-            Motion::GotoLine(line) => {
-                let target = line.saturating_sub(1).min(last);
-                if target >= row {
-                    (row, target)
-                } else {
-                    (target, row)
-                }
+            Motion::GotoLine(line) => ordered(line.saturating_sub(1).min(last)),
+            Motion::LineUnderline => (row, (row + n.saturating_sub(1)).min(last)),
+            Motion::BufferPercent(pct) => {
+                let total = self.editor.lines.len().max(1);
+                let line = ((total * pct).div_ceil(100)).clamp(1, total);
+                ordered(line.saturating_sub(1).min(last))
+            }
+            Motion::ViewportTop | Motion::ViewportMiddle | Motion::ViewportBottom => {
+                let top = self.editor.scroll.min(last);
+                let page = self.editor.page_size().max(1);
+                let bottom = (top + page.saturating_sub(1)).min(last);
+                let target = match motion {
+                    Motion::ViewportTop => (top + n - 1).min(bottom),
+                    Motion::ViewportBottom => bottom.saturating_sub(n - 1).max(top),
+                    Motion::ViewportMiddle => (top + bottom) / 2,
+                    _ => unreachable!(),
+                };
+                ordered(target)
             }
             _ => (row, row),
         }
@@ -2023,7 +3684,11 @@ impl App {
             .next_grapheme_col_n_at(row, col, count.max(1), chars.len());
         if col < end {
             let deleted: String = chars[col..end].iter().collect();
-            self.copy_where_pasted(&deleted);
+            self.vim_store_register(
+                crate::vim::Op::Delete,
+                &deleted,
+                crate::vim_registers::RegisterKind::Charwise,
+            );
             // The measured span goes in one edit: removing it a cluster at a
             // time re-segments what is left, so what goes could differ from
             // what was copied.
@@ -2035,6 +3700,10 @@ impl App {
     pub(super) fn vim_enter_insert(&mut self, at: crate::vim::InsertAt) {
         use crate::vim::InsertAt;
         let row = self.editor.cursor_row;
+        // Inserting is never overwrite typing: `R` exits through ExitReplace,
+        // but a leftover overwrite flag must not leak into `i`/`a`/`o`.
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
         match at {
             InsertAt::Cursor => {}
             InsertAt::After => {
@@ -2050,55 +3719,691 @@ impl App {
         self.status = String::from("-- INSERT --");
     }
 
-    pub(super) fn vim_paste(&mut self, at: crate::vim::PasteAt, count: usize) {
-        use crate::vim::PasteAt;
-        let Some(text) = self.clipboard_text() else {
-            self.status = String::from("Nothing to paste: the clipboard can't be read");
-            return;
+    pub(super) fn vim_enter_insert_counted(&mut self, at: crate::vim::InsertAt, count: usize) {
+        self.vim_enter_insert(at);
+        if count > 1 {
+            self.status = format!("-- INSERT ({count}) --");
+        }
+    }
+
+    /// `Ctrl+v{char}` in Insert mode: insert the character literally,
+    /// without auto-closing pairs or other insert-mode expansion.
+    pub(super) fn vim_insert_literal(&mut self, c: char) {
+        if c == '\n' {
+            self.editor.insert_newline();
+        } else {
+            self.editor.insert_str(&c.to_string());
+        }
+    }
+
+    /// Route one key through the Vim state machine and apply any resulting
+    /// actions, maintaining the incsearch preview around `/` / `?` lines.
+    /// Returns true when Vim consumed the key.
+    pub(super) fn vim_feed_editor_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl_char = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            && matches!(key.code, KeyCode::Char(_));
+        if ctrl_char {
+            let mode = self.vim.mode();
+            let modal = matches!(
+                mode,
+                crate::vim::VimMode::Normal
+                    | crate::vim::VimMode::Visual
+                    | crate::vim::VimMode::VisualLine
+                    | crate::vim::VimMode::VisualBlock
+            );
+            if modal && !self.vim_handle_key_owned(key) && !self.vim.is_pending_window() {
+                return false;
+            }
+            if matches!(
+                mode,
+                crate::vim::VimMode::Insert | crate::vim::VimMode::Replace
+            ) {
+                let chord = crate::keymap::Chord::from_event(key);
+                if self.vim_handle_keys.get(&chord) == Some(&false) {
+                    return false;
+                }
+                if matches!(key.code, KeyCode::Char('c' | 'C'))
+                    && !key.modifiers.contains(KeyModifiers::SHIFT)
+                    && !self.vim_handle_key_owned(key)
+                {
+                    return false;
+                }
+            }
+        }
+        let was_search = self.vim.mode() == crate::vim::VimMode::Search;
+        match self.vim.on_key(key) {
+            crate::vim::VimKeyResult::Consumed(actions) => {
+                let now_search = self.vim.mode() == crate::vim::VimMode::Search;
+                if now_search && !was_search {
+                    self.vim_incsearch_begin();
+                }
+                if was_search && now_search {
+                    self.vim_incsearch_preview();
+                } else if was_search
+                    && !now_search
+                    && !actions
+                        .iter()
+                        .any(|a| matches!(vim_inner_action(a), crate::vim::VimAction::Search { .. }))
+                {
+                    self.vim_incsearch_revert(true);
+                }
+                for action in actions {
+                    self.apply_vim_action(action);
+                }
+                true
+            }
+            crate::vim::VimKeyResult::PassThrough => false,
+        }
+    }
+
+    /// Insert-mode `Ctrl+r{reg}`: paste a register's text literally at the
+    /// caret. Recorded into the `.` session and `{count}i` replay buffer.
+    fn vim_insert_register(&mut self, reg: char) {
+        let entry = match self.vim_register_for_paste(Some(reg)) {
+            Ok(entry) => entry,
+            Err(message) => {
+                self.status = String::from(message);
+                return;
+            }
         };
-        if text.is_empty() {
-            self.status = String::from("Nothing to paste: the clipboard is empty");
+        self.record_vim_insert_text(&entry.text);
+        self.vim.record_insert_text(&entry.text);
+        self.vim_insert_text(&entry.text);
+    }
+
+    /// Insert `text` at the caret, splitting on `\n` into separate lines.
+    fn vim_insert_text(&mut self, text: &str) {
+        let mut first = true;
+        for part in text.split('\n') {
+            if !first {
+                self.editor.insert_newline();
+            }
+            if !part.is_empty() {
+                self.editor.insert_str(part);
+            }
+            first = false;
+        }
+    }
+
+    /// Append `text` to the active `.` Insert session as typed keys (for
+    /// `Ctrl+r{reg}`, whose text must survive a `.` replay).
+    fn record_vim_insert_text(&mut self, text: &str) {
+        if self.vim_replaying_change {
             return;
         }
-        let n = count.max(1);
-        if let Some(body) = text.strip_suffix('\n') {
-            // Linewise paste: the yank ended on a newline, so it lands on
-            // fresh lines rather than inside the current one.
-            let block = std::iter::repeat_n(body, n).collect::<Vec<_>>().join("\n");
-            match at {
-                PasteAt::After => {
-                    self.editor.cursor_col = self.vim_line_len(self.editor.cursor_row);
-                    self.editor.insert_str(&format!("\n{block}"));
-                }
-                PasteAt::Before => {
-                    self.editor.cursor_col = 0;
-                    self.editor.insert_str(&format!("{block}\n"));
-                }
-            }
+        let Some(session) = self.vim_insert_session.as_mut() else {
+            return;
+        };
+        for c in text.chars() {
+            let key = if c == '\n' {
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+            } else {
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+            };
+            session.keys.push(key);
+        }
+    }
+
+    /// Run the one Normal command accepted after Insert-mode `Ctrl+o`, then
+    /// return to Insert mode with the caret where the command left it.
+    fn vim_one_shot(&mut self, actions: Vec<crate::vim::VimAction>) {
+        for action in actions {
+            self.apply_vim_action_body(action);
+        }
+        self.vim.enter_insert_mode();
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.status = String::from("-- INSERT --");
+    }
+
+    /// `m{a-zA-Z}` — store a per-buffer mark (`a-z`) or global file mark (`A-Z`).
+    fn vim_set_mark(&mut self, mark: char) {
+        let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
+        if mark.is_ascii_uppercase() {
+            self.vim_marks.insert(
+                mark,
+                VimMarkLoc {
+                    path: self.editor.path.clone(),
+                    untitled: self.editor.untitled,
+                    row,
+                    col,
+                },
+            );
         } else {
-            let block = text.repeat(n);
-            // After the whole cluster under the cursor, so `$p` on a line
-            // ending in `e` + combining accent never splits the pair.
-            if at == PasteAt::After {
-                self.editor.cursor_col = self
-                    .editor
-                    .next_grapheme_col_at(self.editor.cursor_row, self.editor.cursor_col);
+            self.vim_local_marks.insert(
+                (self.editor.path.clone(), self.editor.untitled, mark),
+                (row, col),
+            );
+        }
+        self.status = format!("Mark {mark} set");
+    }
+
+    /// `'{mark}` / `` `{mark} `` — jump to a mark. `linewise` lands on the
+    /// mark row's first non-blank; otherwise the exact row and column. Global
+    /// `A-Z` marks also switch to the mark's file when needed.
+    fn vim_jump_mark(&mut self, mark: char, linewise: bool) {
+        let target_pos = if mark.is_ascii_uppercase() {
+            let Some(loc) = self.vim_marks.get(&mark).cloned() else {
+                self.status = format!("E20: Mark not set: {mark}");
+                return;
+            };
+            let same_buf = loc.path == self.editor.path
+                && (loc.path.is_some() || loc.untitled == self.editor.untitled);
+            if !same_buf {
+                if let Some(path) = loc.path.as_deref() {
+                    let from_loc = self.current_nav_loc();
+                    if let Some(idx) = self.editor.find_tab_with_path(path) {
+                        self.editor.select(idx);
+                        self.sync_open_file_poll_mtime();
+                        self.focus_pane(Pane::Editor);
+                    } else if let Err(e) = self.editor.open_pinned(path) {
+                        self.status = format!("Open failed: {e}");
+                        return;
+                    } else {
+                        self.sync_open_file_poll_mtime();
+                        self.focus_pane(Pane::Editor);
+                    }
+                    if let Some(loc) = from_loc {
+                        self.nav.record(loc);
+                    }
+                } else {
+                    self.status = format!("E20: Mark not set: {mark}");
+                    return;
+                }
             }
-            self.editor.insert_str(&block);
+            Some((loc.row, loc.col))
+        } else {
+            match mark {
+                '\'' => self.vim_last_jump,
+                '.' => self.vim_last_change_pos.or(self.vim_last_insert_pos),
+                '^' => self.vim_last_insert_pos,
+                '<' => self.vim.last_visual_bounds().map(|(start, _)| start),
+                '>' => self.vim.last_visual_bounds().map(|(_, end)| end),
+                c => self
+                    .vim_local_marks
+                    .get(&(self.editor.path.clone(), self.editor.untitled, c))
+                    .copied(),
+            }
+        };
+        let Some((row, col)) = target_pos else {
+            self.status = format!("E20: Mark not set: {mark}");
+            return;
+        };
+        let last_row = self.editor.lines.len().saturating_sub(1);
+        let row = row.min(last_row);
+        let col = if linewise {
+            self.vim_first_non_blank(row)
+        } else {
+            col.min(self.vim_max_normal_col(row))
+        };
+        let from = (self.editor.cursor_row, self.editor.cursor_col);
+        if let Some(loc) = self.current_nav_loc() {
+            self.nav.record(loc);
+        }
+        self.vim_last_jump = Some(from);
+        self.editor.cursor_row = row;
+        self.editor.cursor_col = col;
+        if !matches!(
+            self.vim.mode(),
+            crate::vim::VimMode::Visual
+                | crate::vim::VimMode::VisualLine
+                | crate::vim::VimMode::VisualBlock
+        ) {
+            self.editor.clear_selection();
+        }
+        self.editor.ensure_cursor_col_visible();
+        self.vim_sync_visual_selection();
+        self.status.clear();
+    }
+
+    /// Begin recording where a `/` / `?` search started so incsearch can
+    /// preview from there and Esc can restore the cursor.
+    fn vim_incsearch_begin(&mut self) {
+        if self.vim_incsearch_origin.is_some() {
+            return;
+        }
+        self.vim_incsearch_origin = Some(VimIncSearchOrigin {
+            row: self.editor.cursor_row,
+            col: self.editor.cursor_col,
+            visual_cursor: self.vim.visual_cursor(),
+            selection: self.editor.selection.map(|s| (s.anchor, s.head)),
+        });
+    }
+
+    fn vim_incsearch_apply_origin(&mut self, origin: VimIncSearchOrigin) {
+        let last_row = self.editor.lines.len().saturating_sub(1);
+        self.editor.cursor_row = origin.row.min(last_row);
+        self.editor.cursor_col = origin.col;
+        self.editor.selection = origin
+            .selection
+            .map(|(anchor, head)| crate::widgets::editor::EditorSelection { anchor, head });
+        if let Some((row, col)) = origin.visual_cursor {
+            self.vim.set_visual_cursor(row, col);
+        }
+        self.editor.ensure_cursor_col_visible();
+    }
+
+    fn vim_incsearch_clear_highlight(&mut self) {
+        self.editor.active_search_match = None;
+        self.editor
+            .set_search_highlight(None, crate::search::SearchOpts::default());
+    }
+
+    /// Drop the recorded search origin, restoring the cursor/selection. With
+    /// `clear_highlight`, also clear the previewed highlight (Esc/cancel).
+    fn vim_incsearch_revert(&mut self, clear_highlight: bool) {
+        if let Some(origin) = self.vim_incsearch_origin.take() {
+            self.vim_incsearch_apply_origin(origin);
+            if clear_highlight {
+                self.vim_incsearch_clear_highlight();
+            }
+        }
+    }
+
+    /// Preview the current `/` / `?` line (incsearch): move to the first
+    /// match from the recorded origin and paint it, or restore the origin
+    /// when the line is empty / invalid / matches nothing.
+    fn vim_incsearch_preview(&mut self) {
+        if self.vim_incsearch_origin.is_none() {
+            self.vim_incsearch_begin();
+        }
+        let Some(origin) = self.vim_incsearch_origin else {
+            return;
+        };
+        let Some((dir, pattern)) = self.vim.search_input() else {
+            return;
+        };
+        let pattern = pattern.to_string();
+        if pattern.is_empty() {
+            self.vim_incsearch_apply_origin(origin);
+            self.vim_incsearch_clear_highlight();
+            return;
+        }
+        let compiled = match self.vim_compile_pattern(&pattern, false) {
+            Ok(compiled) => compiled,
+            Err(_) => {
+                self.vim_incsearch_apply_origin(origin);
+                self.vim_incsearch_clear_highlight();
+                return;
+            }
+        };
+        let opts = crate::search::SearchOpts {
+            case_sensitive: compiled.case_sensitive,
+            whole_word: false,
+            use_regex: true,
+            preserve_case: false,
+        };
+        self.editor
+            .set_search_highlight(Some(compiled.regex_source), opts);
+        match crate::vim::find_vim_match(
+            &self.editor.lines,
+            &compiled.regex,
+            dir,
+            (origin.row, origin.col),
+            1,
+        ) {
+            Some((row, col, match_len)) => {
+                let last_row = self.editor.lines.len().saturating_sub(1);
+                self.editor.cursor_row = row.min(last_row);
+                self.editor.cursor_col = col;
+                self.editor.ensure_cursor_col_visible();
+                self.vim_sync_visual_selection();
+                self.editor.active_search_match = Some((row, col, match_len));
+                self.status = match dir {
+                    crate::vim::SearchDir::Forward => format!("/{pattern}"),
+                    crate::vim::SearchDir::Backward => format!("?{pattern}"),
+                };
+            }
+            None => {
+                self.vim_incsearch_apply_origin(origin);
+                self.vim_incsearch_clear_highlight();
+                self.status = format!("Pattern not found: {pattern}");
+            }
+        }
+    }
+
+    pub(super) fn vim_enter_replace(&mut self) {
+        self.overwrite_mode = true;
+        self.editor.overwrite = true;
+        self.editor.break_undo_coalescing();
+        self.status = String::from("-- REPLACE --");
+    }
+
+    pub(super) fn vim_exit_replace(&mut self) {
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.vim_clamp_normal_col();
+        self.status.clear();
+    }
+
+    /// Replay the recorded Insert-mode keys `times` more times, as Vim's
+    /// `{count}i` / `{count}a` / `{count}o` / `{count}O` do on leaving
+    /// Insert. Linewise repetitions (`o`/`O`) open a fresh line below the
+    /// current one for every extra repetition, so all inserted lines sit
+    /// together without changing their order.
+    pub(super) fn vim_repeat_insert(
+        &mut self,
+        keys: &[KeyEvent],
+        times: usize,
+        newline: bool,
+        _above: bool,
+    ) {
+        if times == 0 {
+            return;
+        }
+        // Runs inside the enclosing Insert undo group so `{count}i`/`{count}o`
+        // undoes all repetitions in a single `u`.
+        for _ in 0..times {
+            if newline {
+                let row = self.editor.cursor_row;
+                self.editor.cursor_col = self.vim_line_len(row);
+                self.editor.open_line_below();
+            }
+            for key in keys {
+                self.vim_replay_editor_key(*key, false);
+            }
+        }
+        self.vim_clamp_normal_col();
+        self.editor.ensure_cursor_col_visible();
+    }
+
+    /// Apply one recorded Insert-mode key directly to the editor buffer.
+    fn vim_replay_editor_key(&mut self, key: KeyEvent, overwrite: bool) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            && let KeyCode::Char(c) = key.code
+        {
+            match c.to_ascii_lowercase() {
+                'h' => self.editor.backspace(),
+                'w' => self.editor.delete_word_left(),
+                'u' => self.editor.delete_to_line_start(),
+                _ => {}
+            }
+            return;
+        }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return;
+        }
+        match key.code {
+            KeyCode::Char(c) => {
+                self.editor.overwrite = overwrite;
+                self.editor.insert_char(c);
+            }
+            KeyCode::Backspace => self.editor.backspace(),
+            KeyCode::Delete => self.editor.delete_forward(),
+            KeyCode::Enter => self.editor.insert_newline(),
+            KeyCode::Tab => self.editor.insert_str("\t"),
+            KeyCode::Left => self.editor.move_left(),
+            KeyCode::Right => self.editor.move_right(),
+            KeyCode::Up => self.editor.arrow_up(),
+            KeyCode::Down => self.editor.arrow_down(),
+            KeyCode::Home => self.editor.home_key(),
+            KeyCode::End => self.editor.end_key(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn vim_undo_count(&mut self, count: usize) {
+        let n = count.max(1);
+        let mut done = 0;
+        for _ in 0..n {
+            if self.editor.undo() {
+                done += 1;
+            } else {
+                break;
+            }
+        }
+        self.status = if done == 0 {
+            String::from("Nothing to undo")
+        } else if n == 1 {
+            String::from("Undo")
+        } else {
+            format!("Undo {done}×")
+        };
+        // The step an operator opened holds the selection it acted on;
+        // Normal mode shows none, and `x` must not delete it.
+        self.editor.clear_selection();
+        self.vim_clamp_normal_col();
+    }
+
+    pub(super) fn vim_redo_count(&mut self, count: usize) {
+        let n = count.max(1);
+        let mut done = 0;
+        for _ in 0..n {
+            if self.editor.redo() {
+                done += 1;
+            } else {
+                break;
+            }
+        }
+        self.status = if done == 0 {
+            String::from("Nothing to redo")
+        } else if n == 1 {
+            String::from("Redo")
+        } else {
+            format!("Redo {done}×")
+        };
+        self.editor.clear_selection();
+        self.vim_clamp_normal_col();
+    }
+
+    /// `r{char}` in Normal mode: replace `count` characters under the caret,
+    /// refusing the whole change when fewer characters remain.
+    pub(super) fn vim_replace_char(&mut self, ch: char, count: usize) {
+        let row = self.editor.cursor_row;
+        let col = self.editor.cursor_col;
+        if !self.editor.vim_replace_chars(row, col, count, ch) {
+            self.status = String::from("Not enough characters");
+        }
+        self.vim_clamp_normal_col();
+    }
+
+    /// `~` in Normal mode: swap the case of `count` characters and advance
+    /// the caret over them.
+    pub(super) fn vim_toggle_case(&mut self, count: usize) {
+        let row = self.editor.cursor_row;
+        let col = self.editor.cursor_col;
+        self.editor.vim_toggle_case(row, col, count);
+        self.vim_clamp_normal_col();
+    }
+
+    /// `J` / `gJ`: join `count` lines (minimum two) starting at the caret.
+    pub(super) fn vim_join_lines(&mut self, count: usize, with_space: bool) {
+        let row = self.editor.cursor_row;
+        let last = self.editor.lines.len().saturating_sub(1);
+        let n = count.max(2);
+        let end = (row + n - 1).min(last);
+        self.editor.vim_join_rows(row, end, with_space);
+        self.vim_clamp_normal_col();
+    }
+
+    /// Read the register selected by `reg` (the unnamed register when `None`)
+    /// for a paste. `"+`/`"*` and, with `vim.use_system_clipboard`, the
+    /// unnamed register sync with the host clipboard while preserving the
+    /// locally captured `RegisterKind` when the text is the same.
+    fn vim_register_for_paste(
+        &self,
+        reg: Option<char>,
+    ) -> Result<crate::vim_registers::RegisterEntry, &'static str> {
+        use crate::vim_registers::RegisterEntry;
+        match reg {
+            Some('_') => Err("Nothing to paste: the register is empty"),
+            Some('+') | Some('*') => {
+                let cached = self
+                    .vim_registers
+                    .get(Some('+'))
+                    .or_else(|| self.vim_registers.get(Some('*')));
+                match self.clipboard_text() {
+                    Some(text) if !text.is_empty() => Ok(match cached {
+                        Some(local) if local.text == text => local,
+                        _ => RegisterEntry::from_external(text),
+                    }),
+                    Some(_) => Err("Nothing to paste: the clipboard is empty"),
+                    None => cached.ok_or("Nothing to paste: the clipboard can't be read"),
+                }
+            }
+            _ => {
+                let local = self.vim_registers.get(reg);
+                let uses_clipboard = self.applied_settings.vim.use_system_clipboard
+                    && matches!(reg, None | Some('"'));
+                if !uses_clipboard {
+                    return local.ok_or("Nothing to paste: the register is empty");
+                }
+                match self.clipboard_text() {
+                    Some(text) if !text.is_empty() => Ok(match local {
+                        Some(local) if local.text == text => local,
+                        _ => RegisterEntry::from_external(text),
+                    }),
+                    Some(_) => local.ok_or("Nothing to paste: the clipboard is empty"),
+                    None => local.ok_or("Nothing to paste: the clipboard can't be read"),
+                }
+            }
+        }
+    }
+
+    pub(super) fn vim_paste(&mut self, at: crate::vim::PasteAt, count: usize) {
+        self.vim_paste_inner(at, count, false);
+    }
+
+    fn vim_paste_inner(&mut self, at: crate::vim::PasteAt, count: usize, cursor_after: bool) {
+        use crate::vim::PasteAt;
+        use crate::vim_registers::RegisterKind;
+        let reg = self.vim_current_register;
+        let entry = match self.vim_register_for_paste(reg) {
+            Ok(entry) => entry,
+            Err(message) => {
+                self.status = String::from(message);
+                return;
+            }
+        };
+        let n = count.max(1);
+        match entry.kind {
+            RegisterKind::Linewise => {
+                // Linewise paste: the yank ended on a newline, so it lands
+                // on fresh lines rather than inside the current one.
+                let body = entry.text.strip_suffix('\n').unwrap_or(&entry.text);
+                let block = std::iter::repeat_n(body, n).collect::<Vec<_>>().join("\n");
+                let inserted_lines = block.matches('\n').count() + 1;
+                let base_row = self.editor.cursor_row;
+                match at {
+                    PasteAt::After => {
+                        self.editor.cursor_col = self.vim_line_len(base_row);
+                        self.editor.insert_str(&format!("\n{block}"));
+                        if cursor_after {
+                            let after_row = (base_row + 1 + inserted_lines)
+                                .min(self.editor.lines.len().saturating_sub(1));
+                            self.editor.cursor_row = after_row;
+                            self.editor.cursor_col = 0;
+                        } else {
+                            let first_pasted = (base_row + 1)
+                                .min(self.editor.lines.len().saturating_sub(1));
+                            self.editor.cursor_row = first_pasted;
+                            self.editor.cursor_col = self.vim_first_non_blank(first_pasted);
+                        }
+                    }
+                    PasteAt::Before => {
+                        self.editor.cursor_col = 0;
+                        self.editor.insert_str(&format!("{block}\n"));
+                        if cursor_after {
+                            let after_row = (base_row + inserted_lines)
+                                .min(self.editor.lines.len().saturating_sub(1));
+                            self.editor.cursor_row = after_row;
+                            self.editor.cursor_col = 0;
+                        } else {
+                            let first_pasted = base_row
+                                .min(self.editor.lines.len().saturating_sub(1));
+                            self.editor.cursor_row = first_pasted;
+                            self.editor.cursor_col = self.vim_first_non_blank(first_pasted);
+                        }
+                    }
+                }
+            }
+            RegisterKind::Charwise => {
+                let block = entry.text.repeat(n);
+                // After the whole cluster under the cursor, so `$p` on a line
+                // ending in `e` + combining accent never splits the pair.
+                if at == PasteAt::After {
+                    self.editor.cursor_col = self
+                        .editor
+                        .next_grapheme_col_at(self.editor.cursor_row, self.editor.cursor_col);
+                }
+                self.editor.insert_str(&block);
+                if !cursor_after && !block.is_empty() && self.editor.cursor_col > 0 {
+                    self.editor.cursor_col = self
+                        .editor
+                        .prev_grapheme_col_at(self.editor.cursor_row, self.editor.cursor_col);
+                }
+            }
+            RegisterKind::Blockwise => {
+                self.vim_paste_block(&entry.text, at, n, cursor_after);
+            }
         }
         self.vim_clamp_normal_col();
         self.status = String::from("Pasted");
     }
 
+    /// Blockwise `p`/`P`/`gp`/`gP`: put the register's rows as a column block
+    /// starting at the cursor row and just after (`p`) or at (`P`) the cursor column.
+    fn vim_paste_block(
+        &mut self,
+        text: &str,
+        at: crate::vim::PasteAt,
+        count: usize,
+        cursor_after: bool,
+    ) {
+        use crate::vim::PasteAt;
+        let top = self.editor.cursor_row;
+        let len = self.vim_line_len(top);
+        let col = match at {
+            PasteAt::After => {
+                if self.editor.cursor_col < len {
+                    self.editor
+                        .next_grapheme_col_at(top, self.editor.cursor_col)
+                } else {
+                    len
+                }
+            }
+            PasteAt::Before => self.editor.cursor_col.min(len),
+        };
+        let rows: Vec<String> = text.split('\n').map(|line| line.repeat(count.max(1))).collect();
+        let block = rows.join("\n");
+        self.editor.vim_block_put(top, col, &block);
+        if cursor_after {
+            let last_row = (top + rows.len().saturating_sub(1))
+                .min(self.editor.lines.len().saturating_sub(1));
+            let last_width = rows.last().map_or(0, |r| r.chars().count());
+            self.editor.cursor_row = last_row;
+            self.editor.cursor_col = col.saturating_add(last_width);
+        } else {
+            self.editor.cursor_row = top;
+            self.editor.cursor_col = col.min(self.vim_line_len(top).saturating_sub(1));
+        }
+    }
+
     pub(super) fn vim_visual_operate(&mut self, op: crate::vim::Op) {
         use crate::vim::Op;
+        if self.vim_visual_block {
+            self.vim_visual_block_operate(op);
+            return;
+        }
         let Some(sel) = self.editor.selection else {
+            self.vim_visual_line = false;
+            self.vim_visual_block = false;
             return;
         };
         if self.vim_visual_line {
             let ((sr, _), (er, _)) = sel.normalised();
             self.vim_operate_lines(op, sr, er + 1 - sr);
             self.vim_visual_line = false;
+            self.vim_visual_block = false;
             return;
         }
         // Charwise visual selection is already maintained inclusively by
@@ -2110,35 +4415,2181 @@ impl App {
         });
         self.vim_apply_operator_to_selection(op, (sr, sc));
         self.vim_visual_line = false;
+        self.vim_visual_block = false;
         if !matches!(op, Op::Change) {
             self.status.clear();
         }
     }
 
-    pub(super) fn vim_run_ex(&mut self, cmd: &str) {
-        let cmd = cmd.trim();
-        if let Ok(line) = cmd.parse::<usize>() {
-            self.editor.goto_line(line);
+    /// The saved Visual Block rectangle `(top, bottom, left, right)`, all
+    /// inclusive, or `None` when no block selection is active.
+    fn vim_block_rect_from_fields(&self) -> Option<(usize, usize, usize, usize)> {
+        let (ar, ac) = self.vim_block_anchor?;
+        let (hr, hc) = self.vim_block_head?;
+        Some((ar.min(hr), ar.max(hr), ac.min(hc), ac.max(hc)))
+    }
+
+    /// Drop the Visual Block state, its highlight selections and its extra
+    /// carets (the primary cursor is left where it is).
+    fn vim_clear_visual_block(&mut self) {
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.vim_block_anchor = None;
+        self.vim_block_head = None;
+        self.editor.clear_selection();
+        self.editor.collapse_carets();
+    }
+
+    /// Tab on the `:` line: complete the Ex command name or the file-path
+    /// argument of the current token.
+    fn vim_complete_cmdline(&mut self) {
+        let text = self.vim.cmdline_text().to_string();
+        let range_len = if text.starts_with("'<,'>") {
+            5
+        } else if text.starts_with('%') {
+            1
+        } else {
+            0
+        };
+        let (head, rest) = text.split_at(range_len);
+        if !rest.contains(char::is_whitespace) {
+            const COMMANDS: &[&str] = &[
+                "delete",
+                "edit",
+                "enew",
+                "noh",
+                "nohlsearch",
+                "q",
+                "qa",
+                "qall",
+                "quit",
+                "sort",
+                "split",
+                "substitute",
+                "vsplit",
+                "w",
+                "wall",
+                "write",
+                "wq",
+                "wqall",
+                "x",
+                "xit",
+                "y",
+                "yank",
+            ];
+            if let Some(done) = complete_prefix(rest, COMMANDS) {
+                if done != rest {
+                    self.vim.set_cmdline_text(format!("{head}{done}"));
+                }
+            }
             return;
         }
-        match cmd {
-            "w" | "write" => self.save(),
+        // Complete the last whitespace-separated token as a file path.
+        let token_start = text
+            .rfind(char::is_whitespace)
+            .map(|i| i + text[i..].chars().next().map_or(1, char::len_utf8))
+            .unwrap_or(0);
+        let token = &text[token_start..];
+        if token.is_empty() {
+            return;
+        }
+        let base = self
+            .editor
+            .path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let (dir_part, prefix) = match token.rfind('/') {
+            Some(i) => (&token[..=i], &token[i + 1..]),
+            None => ("", token),
+        };
+        let dir = if dir_part.is_empty() {
+            base
+        } else if dir_part.starts_with('/') {
+            std::path::PathBuf::from(dir_part)
+        } else {
+            base.join(dir_part)
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !prefix.starts_with('.') && name.starts_with('.') {
+                    return None;
+                }
+                if !name.starts_with(prefix) {
+                    return None;
+                }
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                Some(if is_dir { format!("{name}/") } else { name })
+            })
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return;
+        }
+        let completed = if names.len() == 1 {
+            names[0].clone()
+        } else {
+            common_prefix(&names)
+        };
+        if completed.is_empty() {
+            return;
+        }
+        let new_token = format!("{dir_part}{completed}");
+        self.vim
+            .set_cmdline_text(format!("{}{new_token}", &text[..token_start]));
+    }
+
+    /// `gv`: restore the last visual selection's mode, anchor and cursor.
+    fn vim_reselect_visual(
+        &mut self,
+        anchor: (usize, usize),
+        cursor: (usize, usize),
+        line: bool,
+        block: bool,
+    ) {
+        self.editor.break_undo_coalescing();
+        if self.vim_block_anchor.is_some() {
+            self.editor.collapse_carets();
+            self.vim_block_anchor = None;
+            self.vim_block_head = None;
+        }
+        if self.editor.lines.is_empty() {
+            return;
+        }
+        let last = self.editor.lines.len() - 1;
+        let row = cursor.0.min(last);
+        self.editor.cursor_row = row;
+        self.editor.cursor_col = if block {
+            cursor.1
+        } else {
+            cursor.1.min(self.vim_max_normal_col(row))
+        };
+        self.vim_visual_line = line;
+        self.vim_visual_block = block;
+        self.vim.set_visual_anchor(anchor.0.min(last), anchor.1);
+        self.vim_sync_visual_selection();
+        self.status = String::from(if block {
+            "-- VISUAL BLOCK --"
+        } else if line {
+            "-- VISUAL LINE --"
+        } else {
+            "-- VISUAL --"
+        });
+    }
+
+    /// `gi`: jump back to the last Insert position and enter Insert there.
+    fn vim_resume_insert(&mut self) {
+        if let Some((row, col)) = self.vim_last_insert_pos
+            && !self.editor.lines.is_empty()
+        {
+            let row = row.min(self.editor.lines.len() - 1);
+            let len = self.vim_line_len(row);
+            self.editor.cursor_row = row;
+            self.editor.cursor_col = col.min(len);
+        }
+        self.editor.clear_selection();
+        self.editor.collapse_carets();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.vim_block_anchor = None;
+        self.vim_block_head = None;
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.vim.enter_insert_mode();
+        self.status = String::from("-- INSERT --");
+    }
+
+    /// Put one Insert caret on every row of the block: `I`/`c` start at the
+    /// block's left column, `A` after its right column (both clamped to the
+    /// row's length). The top row becomes the primary caret.
+    fn vim_block_set_insert_carets(
+        &mut self,
+        top: usize,
+        bottom: usize,
+        left: usize,
+        right: usize,
+        at_end: bool,
+    ) {
+        if self.editor.lines.is_empty() {
+            return;
+        }
+        let last = self.editor.lines.len() - 1;
+        let top = top.min(last);
+        let bottom = bottom.min(last).max(top);
+        let targets: Vec<(usize, usize)> = (top..=bottom)
+            .map(|r| {
+                let len = self.vim_line_len(r);
+                let col = if at_end {
+                    (right + 1).min(len)
+                } else {
+                    left.min(len)
+                };
+                (r, col)
+            })
+            .collect();
+        self.editor.clear_selection();
+        self.editor.carets.clear();
+        let Some(&(first_row, first_col)) = targets.first() else {
+            return;
+        };
+        self.editor.cursor_row = first_row;
+        self.editor.cursor_col = first_col;
+        for &(r, col) in &targets[1..] {
+            self.editor
+                .carets
+                .push(crate::widgets::editor::EditorSelection::new(r, col));
+        }
+        self.vim_block_insert = true;
+    }
+
+    /// `d`/`x`/`y`/`c` over a Visual Block rectangle. The block's text is
+    /// captured as `RegisterKind::Blockwise`; `c` leaves a multi-caret Insert
+    /// at the block's left column on every spanned row.
+    fn vim_visual_block_operate(&mut self, op: crate::vim::Op) {
+        use crate::vim::Op;
+        use crate::vim_registers::RegisterKind;
+        let Some((top, bottom, left, right)) = self.vim_block_rect_from_fields() else {
+            self.vim_clear_visual_block();
+            return;
+        };
+        match op {
+            Op::Yank => {
+                let text = self.editor.vim_block_text(top, bottom, left, right);
+                self.vim_clear_visual_block();
+                self.vim_store_register(Op::Yank, &text, RegisterKind::Blockwise);
+                self.editor.cursor_row = top;
+                self.editor.cursor_col = left.min(self.vim_line_len(top).saturating_sub(1));
+                self.vim_clamp_normal_col();
+                self.status.clear();
+            }
+            Op::Delete => {
+                let text = self.editor.vim_block_delete(top, bottom, left, right);
+                self.vim_clear_visual_block();
+                self.vim_store_register(Op::Delete, &text, RegisterKind::Blockwise);
+                self.editor.cursor_row = top;
+                self.editor.cursor_col = left.min(self.vim_line_len(top).saturating_sub(1));
+                self.vim_clamp_normal_col();
+                self.status.clear();
+            }
+            Op::Change => {
+                let text = self.editor.vim_block_delete(top, bottom, left, right);
+                self.vim_clear_visual_block();
+                self.vim_store_register(Op::Change, &text, RegisterKind::Blockwise);
+                self.vim_block_set_insert_carets(top, bottom, left, right, false);
+                self.vim.enter_insert_mode();
+                self.status = String::from("-- INSERT --");
+            }
+        }
+    }
+
+    /// The row range a visual selection covers, inclusive: linewise visual
+    /// uses the anchor and caret rows, charwise visual maps its half-open
+    /// character range to the touched rows.
+    fn vim_visual_row_range(&self) -> Option<(usize, usize)> {
+        let sel = self.editor.selection?;
+        let ((sr, sc), (er, ec)) = sel.normalised();
+        if self.vim_visual_line {
+            return Some((sr, er));
+        }
+        if (sr, sc) >= (er, ec) {
+            return if sr == er { Some((sr, sr)) } else { None };
+        }
+        let last = if er > sr && ec == 0 { er - 1 } else { er };
+        Some((sr, last.min(self.editor.lines.len().saturating_sub(1))))
+    }
+
+    fn vim_visual_indent(&mut self, dedent: bool, count: usize) {
+        if self.vim_visual_block {
+            let rows = self
+                .vim_block_rect_from_fields()
+                .map(|(top, bottom, ..)| (top, bottom));
+            self.vim_clear_visual_block();
+            if let Some((first, last)) = rows {
+                self.vim_indent_rows(first, last, dedent, count.max(1));
+            }
+            return;
+        }
+        let rows = self.vim_visual_row_range();
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        let Some((first, last)) = rows else {
+            return;
+        };
+        self.vim_indent_rows(first, last, dedent, count.max(1));
+    }
+
+    fn vim_visual_case(&mut self, kind: crate::vim::CaseKind) {
+        if self.vim_visual_block {
+            let rect = self.vim_block_rect_from_fields();
+            self.vim_clear_visual_block();
+            if let Some((top, bottom, left, right)) = rect {
+                if !self.vim_replaying_change {
+                    self.end_vim_undo_groups();
+                    self.editor.begin_undo_group();
+                }
+                for row in top..=bottom {
+                    let len = self.vim_line_len(row);
+                    let start = (row, left.min(len));
+                    let end = (row, (right + 1).min(len));
+                    if start < end {
+                        self.vim_apply_case_span(kind, VimSpan::Chars { start, end });
+                    }
+                }
+                if !self.vim_replaying_change {
+                    self.end_vim_undo_groups();
+                }
+                self.vim_clamp_normal_col();
+            }
+            self.status.clear();
+            return;
+        }
+        let span = self.vim_visual_char_span();
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        if let Some(span) = span {
+            self.vim_apply_case_span(kind, span);
+        } else {
+            self.status.clear();
+        }
+    }
+
+    fn vim_visual_comment(&mut self) {
+        if self.vim_visual_block {
+            let rows = self
+                .vim_block_rect_from_fields()
+                .map(|(top, bottom, ..)| (top, bottom));
+            self.vim_clear_visual_block();
+            if let Some((first, last)) = rows {
+                self.vim_apply_comment_rows(first, last);
+            } else {
+                self.status.clear();
+            }
+            return;
+        }
+        let rows = self.vim_visual_row_range();
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        if let Some((first, last)) = rows {
+            self.vim_apply_comment_rows(first, last);
+        } else {
+            self.status.clear();
+        }
+    }
+
+    fn vim_visual_char_span(&self) -> Option<VimSpan> {
+        let sel = self.editor.selection?;
+        let ((sr, sc), (er, ec)) = sel.normalised();
+        if (sr, sc) >= (er, ec) {
+            return None;
+        }
+        Some(VimSpan::Chars {
+            start: (sr, sc),
+            end: (er, ec),
+        })
+    }
+
+    fn vim_visual_textobject(&mut self, obj: crate::vim::TextObject, count: usize) {
+        if self.vim_visual_block {
+            self.vim_clear_visual_block();
+        }
+        let Some(span) = self.vim_text_object_span(obj, count) else {
+            return;
+        };
+        let current = (self.editor.cursor_row, self.editor.cursor_col);
+        match span {
+            VimSpan::Lines { first, last } => {
+                self.vim_visual_line = true;
+                self.vim_visual_block = false;
+                self.vim.set_visual_anchor(first, 0);
+                self.editor.cursor_row = last;
+                self.editor.cursor_col = 0;
+                let _ = current;
+                self.vim_sync_visual_selection();
+            }
+            VimSpan::Chars { start, end } => {
+                if start >= end {
+                    return;
+                }
+                let prev = if end.1 > 0 {
+                    (end.0, end.1 - 1)
+                } else if end.0 > 0 {
+                    (end.0 - 1, self.vim_line_len(end.0 - 1).saturating_sub(1))
+                } else {
+                    return;
+                };
+                self.vim_visual_line = false;
+                self.vim_visual_block = false;
+                self.vim.set_visual_anchor(start.0, start.1);
+                self.editor.cursor_row = prev.0;
+                self.editor.cursor_col = prev.1;
+                self.vim_sync_visual_selection();
+            }
+        }
+    }
+
+    fn vim_visual_swap_ends(&mut self) {
+        let Some(anchor) = self.vim.visual_anchor() else {
+            return;
+        };
+        let cursor = if self.vim_visual_block {
+            self.vim_block_head
+                .unwrap_or((self.editor.cursor_row, self.editor.cursor_col))
+        } else {
+            (self.editor.cursor_row, self.editor.cursor_col)
+        };
+        self.editor.cursor_row = anchor.0;
+        self.editor.cursor_col = anchor.1;
+        self.vim.set_visual_anchor(cursor.0, cursor.1);
+        self.vim_sync_visual_selection();
+    }
+
+    fn vim_visual_paste(&mut self, at: crate::vim::PasteAt) {
+        use crate::vim::PasteAt;
+        use crate::vim_registers::{RegisterEntry, RegisterKind};
+        let reg = self.vim_current_register;
+        let entry = match self.vim_register_for_paste(reg) {
+            Ok(entry) => entry,
+            Err(message) => {
+                self.status = String::from(message);
+                return;
+            }
+        };
+        let mirror = self.applied_settings.vim.use_system_clipboard;
+        let own_group = !self.vim_replaying_change;
+        if own_group {
+            self.end_vim_undo_groups();
+            self.editor.begin_undo_group();
+        }
+        if self.vim_visual_block {
+            let rect = self.vim_block_rect_from_fields();
+            self.vim_clear_visual_block();
+            let Some((top, bottom, left, right)) = rect else {
+                if own_group {
+                    self.end_vim_undo_groups();
+                }
+                return;
+            };
+            let deleted = self.editor.vim_block_delete(top, bottom, left, right);
+            if at == PasteAt::After && !deleted.is_empty() {
+                if let Some(sync) = self.vim_registers.record_delete(
+                    None,
+                    RegisterEntry::new(deleted, RegisterKind::Blockwise),
+                    mirror,
+                ) {
+                    self.copy_where_pasted(&sync.text);
+                }
+            }
+            self.editor.cursor_row = top;
+            self.editor.cursor_col = left.min(self.vim_line_len(top));
+            match entry.kind {
+                RegisterKind::Linewise => {
+                    let body = entry.text.strip_suffix('\n').unwrap_or(&entry.text);
+                    self.editor.cursor_col = 0;
+                    self.editor.insert_str(&format!("{body}\n"));
+                    self.editor.cursor_row = top;
+                    self.editor.cursor_col = self.vim_first_non_blank(top);
+                }
+                _ => {
+                    self.editor.vim_block_put(top, left, &entry.text);
+                    self.editor.cursor_row = top;
+                    self.editor.cursor_col = left;
+                }
+            }
+            if own_group {
+                self.end_vim_undo_groups();
+            }
+            self.vim_clamp_normal_col();
+            self.status = String::from("Pasted");
+            return;
+        }
+        if self.vim_visual_line {
+            let rows = self.vim_visual_row_range();
+            self.editor.clear_selection();
+            self.vim_visual_line = false;
+            self.vim_visual_block = false;
+            let Some((first, last)) = rows else {
+                if own_group {
+                    self.end_vim_undo_groups();
+                }
+                return;
+            };
+            let total_before = self.editor.lines.len();
+            let count = last.saturating_sub(first) + 1;
+            self.editor.cursor_row = first;
+            let deleted = self.editor.delete_lines(count);
+            if at == PasteAt::After && !deleted.is_empty() {
+                if let Some(sync) = self.vim_registers.record_delete(
+                    None,
+                    RegisterEntry::new(deleted, RegisterKind::Linewise),
+                    mirror,
+                ) {
+                    self.copy_where_pasted(&sync.text);
+                }
+            }
+            let body = entry.text.strip_suffix('\n').unwrap_or(&entry.text);
+            if count >= total_before {
+                self.editor.cursor_row = 0;
+                self.editor.cursor_col = 0;
+                self.editor.insert_str(body);
+                self.editor.cursor_row = 0;
+            } else if first >= self.editor.lines.len() {
+                let prev = self.editor.lines.len().saturating_sub(1);
+                self.editor.cursor_row = prev;
+                self.editor.cursor_col = self.vim_line_len(prev);
+                self.editor.insert_str(&format!("\n{body}"));
+                self.editor.cursor_row = prev + 1;
+            } else {
+                self.editor.cursor_row = first;
+                self.editor.cursor_col = 0;
+                self.editor.insert_str(&format!("{body}\n"));
+                self.editor.cursor_row = first;
+            }
+            self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            if own_group {
+                self.end_vim_undo_groups();
+            }
+            self.vim_clamp_normal_col();
+            self.status = String::from("Pasted");
+            return;
+        }
+        let mut insert_at = (self.editor.cursor_row, self.editor.cursor_col);
+        if let Some(sel) = self.editor.selection {
+            let ((sr, sc), (er, ec)) = sel.normalised();
+            if (sr, sc) < (er, ec) {
+                self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+                    anchor: (sr, sc),
+                    head: (er, ec),
+                });
+                let deleted = self.editor.selection_text();
+                self.editor.delete_selection();
+                if at == PasteAt::After && !deleted.is_empty() {
+                    if let Some(sync) = self.vim_registers.record_delete(
+                        None,
+                        RegisterEntry::new(deleted, RegisterKind::Charwise),
+                        mirror,
+                    ) {
+                        self.copy_where_pasted(&sync.text);
+                    }
+                }
+                insert_at = (sr, sc);
+            }
+        }
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.editor.cursor_row = insert_at.0.min(self.editor.lines.len().saturating_sub(1));
+        self.editor.cursor_col = insert_at.1.min(self.vim_line_len(self.editor.cursor_row));
+        match entry.kind {
+            RegisterKind::Linewise => {
+                let body = entry.text.strip_suffix('\n').unwrap_or(&entry.text);
+                let row = self.editor.cursor_row;
+                let col = self.editor.cursor_col;
+                let len = self.vim_line_len(row);
+                if len == 0 {
+                    self.editor.insert_str(body);
+                    self.editor.cursor_row = row;
+                } else if col == 0 {
+                    self.editor.insert_str(&format!("{body}\n"));
+                    self.editor.cursor_row = row;
+                } else if col >= len {
+                    self.editor.insert_str(&format!("\n{body}"));
+                    self.editor.cursor_row = row + 1;
+                } else {
+                    self.editor.insert_str(&format!("\n{body}\n"));
+                    self.editor.cursor_row = row + 1;
+                }
+                self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            }
+            RegisterKind::Charwise => {
+                self.editor.insert_str(&entry.text);
+                if !entry.text.is_empty() && self.editor.cursor_col > 0 {
+                    self.editor.cursor_col = self
+                        .editor
+                        .prev_grapheme_col_at(self.editor.cursor_row, self.editor.cursor_col);
+                }
+            }
+            RegisterKind::Blockwise => {
+                let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
+                self.editor.vim_block_put(row, col, &entry.text);
+                self.editor.cursor_row = row;
+                self.editor.cursor_col = col;
+            }
+        }
+        if own_group {
+            self.end_vim_undo_groups();
+        }
+        self.vim_clamp_normal_col();
+        self.status = String::from("Pasted");
+    }
+
+    fn vim_visual_insert(&mut self, at_end: bool) {
+        if self.vim_visual_block {
+            let rect = self.vim_block_rect_from_fields();
+            self.vim_clear_visual_block();
+            if let Some((top, bottom, left, right)) = rect {
+                self.vim_block_set_insert_carets(top, bottom, left, right, at_end);
+            }
+            self.overwrite_mode = false;
+            self.editor.overwrite = false;
+            self.status = String::from("-- INSERT --");
+            return;
+        }
+        let sel = self.editor.selection;
+        let cursor = if let Some(sel) = sel {
+            if self.vim_visual_line {
+                let ((sr, _), (er, _)) = sel.normalised();
+                if at_end {
+                    (er, self.vim_line_len(er))
+                } else {
+                    (sr, self.vim_first_non_blank(sr))
+                }
+            } else {
+                let ((sr, sc), (er, ec)) = sel.normalised();
+                if at_end {
+                    if er > sr && ec == 0 {
+                        (er - 1, self.vim_line_len(er - 1))
+                    } else {
+                        (er, ec)
+                    }
+                } else {
+                    (sr, sc)
+                }
+            }
+        } else {
+            (self.editor.cursor_row, self.editor.cursor_col)
+        };
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.editor.cursor_row = cursor.0;
+        self.editor.cursor_col = cursor.1;
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.status = String::from("-- INSERT --");
+    }
+
+    fn vim_visual_replace_char(&mut self, ch: char) {
+        if self.vim_visual_block {
+            let rect = self.vim_block_rect_from_fields();
+            self.vim_clear_visual_block();
+            if let Some((top, bottom, left, right)) = rect {
+                self.editor.vim_block_replace(top, bottom, left, right, ch);
+                self.editor.cursor_row = top;
+                self.editor.cursor_col = left.min(self.vim_line_len(top).saturating_sub(1));
+                self.vim_clamp_normal_col();
+            }
+            self.status.clear();
+            return;
+        }
+        let Some(sel) = self.editor.selection else {
+            return;
+        };
+        let ((sr, sc), (er, ec)) = sel.normalised();
+        self.editor.clear_selection();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        if (sr, sc) < (er, ec) {
+            self.editor.vim_replace_range_with((sr, sc), (er, ec), ch);
+            self.editor.cursor_row = sr;
+            self.editor.cursor_col = sc;
+        }
+        self.vim_clamp_normal_col();
+        self.status.clear();
+    }
+
+    fn vim_target_span(&mut self, target: crate::vim::Target, count: usize) -> Option<VimSpan> {
+        use crate::vim::Target;
+        match target {
+            Target::Lines => {
+                let row = self.editor.cursor_row;
+                let last = self.editor.lines.len().saturating_sub(1);
+                Some(VimSpan::Lines {
+                    first: row,
+                    last: (row + count.max(1) - 1).min(last),
+                })
+            }
+            Target::Object(obj) => self.vim_text_object_span(obj, count),
+            Target::Motion(motion) => {
+                if vim_motion_is_linewise(motion) {
+                    let (first, last) = self.vim_line_range_for_motion(motion, count);
+                    Some(VimSpan::Lines { first, last })
+                } else {
+                    let start = (self.editor.cursor_row, self.editor.cursor_col);
+                    use crate::vim::Motion;
+                    match motion {
+                        Motion::Find(kind, ch) => {
+                            self.vim_last_find = Some((kind, ch));
+                            if !self.vim_find_char(kind, ch, count) {
+                                self.editor.cursor_row = start.0;
+                                self.editor.cursor_col = start.1;
+                                return None;
+                            }
+                        }
+                        Motion::RepeatFind => {
+                            let (kind, ch) = self.vim_last_find?;
+                            if !self.vim_find_char(kind, ch, count) {
+                                self.editor.cursor_row = start.0;
+                                self.editor.cursor_col = start.1;
+                                return None;
+                            }
+                        }
+                        Motion::RepeatFindRev => {
+                            let (kind, ch) = self.vim_last_find?;
+                            if !self.vim_find_char(reverse_find(kind), ch, count) {
+                                self.editor.cursor_row = start.0;
+                                self.editor.cursor_col = start.1;
+                                return None;
+                            }
+                        }
+                        _ => self.vim_apply_motion_inner(motion, count, true),
+                    }
+                    let end = (self.editor.cursor_row, self.editor.cursor_col);
+                    self.editor.cursor_row = start.0;
+                    self.editor.cursor_col = start.1;
+                    self.vim_char_span_for_motion(motion, start, end)
+                }
+            }
+        }
+    }
+
+    fn vim_span_rows(&self, span: VimSpan) -> Option<(usize, usize)> {
+        match span {
+            VimSpan::Lines { first, last } => {
+                let last = last.min(self.editor.lines.len().saturating_sub(1));
+                Some((first.min(last), last))
+            }
+            VimSpan::Chars { start, end } => {
+                if start >= end {
+                    return None;
+                }
+                let last = if end.0 > start.0 && end.1 == 0 {
+                    end.0 - 1
+                } else {
+                    end.0
+                };
+                Some((start.0, last.min(self.editor.lines.len().saturating_sub(1))))
+            }
+        }
+    }
+
+    fn vim_apply_case_span(&mut self, kind: crate::vim::CaseKind, span: VimSpan) {
+        let transform = match kind {
+            crate::vim::CaseKind::Lower => crate::widgets::editor::CaseTransform::Lower,
+            crate::vim::CaseKind::Upper => crate::widgets::editor::CaseTransform::Upper,
+            crate::vim::CaseKind::Toggle => crate::widgets::editor::CaseTransform::Toggle,
+        };
+        match span {
+            VimSpan::Lines { first, last } => {
+                let last = last.min(self.editor.lines.len().saturating_sub(1));
+                let len = self.vim_line_len(last);
+                self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+                    anchor: (first, 0),
+                    head: (last, len.max(1)),
+                });
+                self.editor.transform_selection_case(transform);
+                self.editor.clear_selection();
+                self.editor.cursor_row = first;
+                self.editor.cursor_col = self.vim_first_non_blank(first);
+            }
+            VimSpan::Chars { start, end } => {
+                if start >= end {
+                    return;
+                }
+                self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+                    anchor: start,
+                    head: end,
+                });
+                self.editor.transform_selection_case(transform);
+                self.editor.clear_selection();
+                self.editor.cursor_row = start.0;
+                self.editor.cursor_col = start.1;
+            }
+        }
+        self.vim_clamp_normal_col();
+        self.status.clear();
+    }
+
+    fn vim_operate_case(
+        &mut self,
+        kind: crate::vim::CaseKind,
+        target: crate::vim::Target,
+        count: usize,
+    ) {
+        let Some(span) = self.vim_target_span(target, count) else {
+            return;
+        };
+        self.vim_apply_case_span(kind, span);
+    }
+
+    fn vim_apply_comment_rows(&mut self, first: usize, last: usize) {
+        let last = last.min(self.editor.lines.len().saturating_sub(1));
+        let len = self.vim_line_len(last);
+        self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+            anchor: (first, 0),
+            head: (last, len.max(1)),
+        });
+        if !self.editor.toggle_line_comment() {
+            self.status = String::from("No comment syntax for this file");
+        }
+        self.editor.clear_selection();
+        self.editor.cursor_row = first;
+        self.editor.cursor_col = self.vim_first_non_blank(first);
+        self.vim_clamp_normal_col();
+    }
+
+    fn vim_operate_comment(&mut self, target: crate::vim::Target, count: usize) {
+        let Some(span) = self.vim_target_span(target, count) else {
+            return;
+        };
+        if let Some((first, last)) = self.vim_span_rows(span) {
+            self.vim_apply_comment_rows(first, last);
+        }
+    }
+
+    fn vim_indent_rows(&mut self, first: usize, last: usize, dedent: bool, times: usize) {
+        let last = last.min(self.editor.lines.len().saturating_sub(1));
+        let len = self.vim_line_len(last);
+        let times = times.max(1);
+        let own_group = times > 1 && !self.vim_replaying_change;
+        if own_group {
+            self.end_vim_undo_groups();
+            self.editor.begin_undo_group();
+        }
+        self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+            anchor: (first, 0),
+            head: (last, len.max(1)),
+        });
+        for _ in 0..times {
+            if dedent {
+                self.editor.dedent_lines();
+            } else {
+                self.editor.indent_lines();
+            }
+        }
+        if own_group {
+            self.end_vim_undo_groups();
+        }
+        self.editor.clear_selection();
+        self.editor.cursor_row = first;
+        self.editor.cursor_col = self.vim_first_non_blank(first);
+        self.vim_clamp_normal_col();
+        self.status.clear();
+    }
+
+    fn vim_operate_indent(&mut self, dedent: bool, target: crate::vim::Target, count: usize) {
+        let Some(span) = self.vim_target_span(target, count) else {
+            return;
+        };
+        if let Some((first, last)) = self.vim_span_rows(span) {
+            self.vim_indent_rows(first, last, dedent, 1);
+        }
+    }
+
+    fn vim_text_object_span(&self, obj: crate::vim::TextObject, count: usize) -> Option<VimSpan> {
+        use crate::vim::TextObject;
+        match obj {
+            TextObject::InnerWord => self.vim_word_object_span(count, false, true),
+            TextObject::AWord => self.vim_word_object_span(count, false, false),
+            TextObject::InnerBigWord => self.vim_word_object_span(count, true, true),
+            TextObject::ABigWord => self.vim_word_object_span(count, true, false),
+            TextObject::InnerQuote(q) => self.vim_quote_span(q, true),
+            TextObject::AQuote(q) => self.vim_quote_span(q, false),
+            TextObject::InnerParen => self.vim_bracket_span('(', ')', true, count),
+            TextObject::AParen => self.vim_bracket_span('(', ')', false, count),
+            TextObject::InnerBracket => self.vim_bracket_span('[', ']', true, count),
+            TextObject::ABracket => self.vim_bracket_span('[', ']', false, count),
+            TextObject::InnerBrace => self.vim_bracket_span('{', '}', true, count),
+            TextObject::ABrace => self.vim_bracket_span('{', '}', false, count),
+            TextObject::InnerAngle => self.vim_bracket_span('<', '>', true, count),
+            TextObject::AAngle => self.vim_bracket_span('<', '>', false, count),
+            TextObject::InnerParagraph => self.vim_paragraph_object_span(count, true),
+            TextObject::AParagraph => self.vim_paragraph_object_span(count, false),
+            TextObject::InnerSentence => self.vim_sentence_object_span(true),
+            TextObject::ASentence => self.vim_sentence_object_span(false),
+            TextObject::InnerTag => self.vim_tag_object_span(true, count),
+            TextObject::ATag => self.vim_tag_object_span(false, count),
+        }
+    }
+
+    /// `iw`/`aw`/`iW`/`aW` on the current row, treating blank, keyword and
+    /// punctuation runs as separate blocks; `count` merges adjacent blocks
+    /// the way Vim's counted word objects do.
+    fn vim_word_object_span(&self, count: usize, big: bool, inner: bool) -> Option<VimSpan> {
+        let row = self.editor.cursor_row;
+        let line = self.editor.lines.get(row)?;
+        let chars: Vec<char> = line.chars().collect();
+        let len = chars.len();
+        if len == 0 {
+            return None;
+        }
+        let class_static = |c: char| -> u8 {
+            if c.is_whitespace() {
+                0
+            } else if big || c.is_alphanumeric() || c == '_' {
+                1
+            } else {
+                2
+            }
+        };
+        let class_of = |i: usize| -> u8 { chars.get(i).map_or(0, |&c| class_static(c)) };
+        let col = self.editor.cursor_col.min(len - 1);
+        let mut blocks: Vec<(usize, usize, u8)> = Vec::new();
+        let mut i = 0;
+        while i < len {
+            let cls = class_of(i);
+            let s = i;
+            i += 1;
+            while i < len && class_of(i) == cls {
+                i += 1;
+            }
+            blocks.push((s, i, cls));
+        }
+        let k = blocks
+            .iter()
+            .position(|&(s, e, _)| col >= s && col < e)
+            .unwrap_or(blocks.len() - 1);
+        let n = count.max(1);
+        let (start, end) = if inner {
+            let end_idx = (k + n - 1).min(blocks.len() - 1);
+            (blocks[k].0, blocks[end_idx].1)
+        } else if blocks[k].2 != 0 {
+            let mut idx = k;
+            let mut end_idx = k;
+            let mut taken = 0;
+            let mut take_leading = false;
+            while taken < n && idx < blocks.len() {
+                if blocks[idx].2 == 0 {
+                    idx += 1;
+                    continue;
+                }
+                end_idx = idx;
+                taken += 1;
+                if idx + 1 < blocks.len() && blocks[idx + 1].2 == 0 {
+                    end_idx = idx + 1;
+                    idx += 2;
+                } else {
+                    if taken == 1 && idx > 0 && blocks[idx - 1].2 == 0 {
+                        take_leading = true;
+                    }
+                    idx += 1;
+                }
+            }
+            let s = if take_leading {
+                blocks[k.saturating_sub(1)].0
+            } else {
+                blocks[k].0
+            };
+            (s, blocks[end_idx].1)
+        } else {
+            let end_idx = (k + 2 * n - 1).min(blocks.len() - 1);
+            (blocks[k].0, blocks[end_idx].1)
+        };
+        if start >= end {
+            return None;
+        }
+        Some(VimSpan::Chars {
+            start: (row, start),
+            end: (row, end),
+        })
+    }
+
+    /// `i"`/`a"` and friends: the quoted run containing (or following) the
+    /// caret on its line. `a` also takes the whitespace after the closing
+    /// quote, as Vim does.
+    fn vim_quote_span(&self, q: char, inner: bool) -> Option<VimSpan> {
+        let row = self.editor.cursor_row;
+        let line = self.editor.lines.get(row)?;
+        let chars: Vec<char> = line.chars().collect();
+        let col = self.editor.cursor_col;
+        let quotes: Vec<usize> = chars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &c)| {
+                if c != q {
+                    return None;
+                }
+                // Skip backslash-escaped quotes (`\"`, `\'`), counting consecutive
+                // preceding backslashes so `\\"` is NOT treated as escaped.
+                if q != '`' {
+                    let backslashes = chars[..i].iter().rev().take_while(|&&b| b == '\\').count();
+                    if backslashes % 2 == 1 {
+                        return None;
+                    }
+                }
+                Some(i)
+            })
+            .collect();
+        let pairs: Vec<(usize, usize)> = quotes
+            .chunks(2)
+            .filter(|w| w.len() == 2)
+            .map(|w| (w[0], w[1]))
+            .collect();
+        let pair = pairs
+            .iter()
+            .copied()
+            .find(|&(o, c)| col >= o && col <= c)
+            .or_else(|| pairs.iter().copied().find(|&(o, _)| o > col))?;
+        let (open, close) = pair;
+        if inner {
+            Some(VimSpan::Chars {
+                start: (row, open + 1),
+                end: (row, close),
+            })
+        } else {
+            let mut end = close + 1;
+            while end < chars.len() && chars[end].is_whitespace() {
+                end += 1;
+            }
+            Some(VimSpan::Chars {
+                start: (row, open),
+                end: (row, end),
+            })
+        }
+    }
+
+    fn vim_flat_chars(&self) -> Vec<(usize, usize, char)> {
+        let mut flat = Vec::new();
+        for (r, line) in self.editor.lines.iter().enumerate() {
+            for (c, ch) in line.chars().enumerate() {
+                flat.push((r, c, ch));
+            }
+            flat.push((r, line.chars().count(), '\n'));
+        }
+        flat
+    }
+
+    /// `i(`/`a(`/`i[`/`i{`/`i<` and their around forms, across lines.
+    fn vim_bracket_span(
+        &self,
+        open: char,
+        close: char,
+        inner: bool,
+        count: usize,
+    ) -> Option<VimSpan> {
+        let flat = self.vim_flat_chars();
+        if flat.is_empty() {
+            return None;
+        }
+        let cursor = (self.editor.cursor_row, self.editor.cursor_col);
+        let cursor_idx = flat
+            .iter()
+            .position(|&(r, c, ch)| (r, c) == cursor && ch != '\n')
+            .or_else(|| flat.iter().position(|&(r, c, _)| (r, c) == cursor))?;
+        let find_close = |from: usize| -> Option<usize> {
+            let mut depth = 0i32;
+            for k in from..flat.len() {
+                if flat[k].2 == open {
+                    depth += 1;
+                } else if flat[k].2 == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                }
+            }
+            None
+        };
+        let find_open_back = |from: usize| -> Option<usize> {
+            let mut depth = 0i32;
+            for k in (0..from).rev() {
+                if flat[k].2 == close {
+                    depth += 1;
+                } else if flat[k].2 == open {
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                    depth -= 1;
+                }
+            }
+            None
+        };
+        let ch = flat[cursor_idx].2;
+        let mut pair: Option<(usize, usize)> = None;
+        if ch == open {
+            if let Some(ci) = find_close(cursor_idx) {
+                pair = Some((cursor_idx, ci));
+            }
+        } else if ch == close {
+            if let Some(oi) = find_open_back(cursor_idx) {
+                pair = Some((oi, cursor_idx));
+            }
+        }
+        if pair.is_none() {
+            if let Some(oi) = find_open_back(cursor_idx.saturating_add(1)) {
+                if let Some(ci) = find_close(oi) {
+                    if ci >= cursor_idx {
+                        pair = Some((oi, ci));
+                    }
+                }
+            }
+        }
+        if pair.is_none() {
+            for k in cursor_idx + 1..flat.len() {
+                if flat[k].2 == open {
+                    if let Some(ci) = find_close(k) {
+                        pair = Some((k, ci));
+                        break;
+                    }
+                }
+            }
+        }
+        let (mut oi, mut ci) = pair?;
+        for _ in 1..count.max(1) {
+            let Some(outer) = find_open_back(oi) else {
+                break;
+            };
+            let Some(outer_close) = find_close(outer) else {
+                break;
+            };
+            if outer_close < ci {
+                break;
+            }
+            oi = outer;
+            ci = outer_close;
+        }
+        let pos_of = |i: usize| -> (usize, usize) {
+            if i < flat.len() {
+                (flat[i].0, flat[i].1)
+            } else {
+                let last = flat[flat.len() - 1];
+                (last.0, last.1 + 1)
+            }
+        };
+        let (start, end) = if inner {
+            (pos_of(oi + 1), pos_of(ci))
+        } else {
+            (pos_of(oi), pos_of(ci + 1))
+        };
+        if start > end || (!inner && start == end) {
+            return None;
+        }
+        Some(VimSpan::Chars { start, end })
+    }
+
+    /// `ip` / `ap`: the paragraph around the caret, made of non-blank (or,
+    /// on an empty line, blank) runs; `ap` also takes the adjacent blank
+    /// lines.
+    fn vim_paragraph_object_span(&self, count: usize, inner: bool) -> Option<VimSpan> {
+        let total = self.editor.lines.len();
+        if total == 0 {
+            return None;
+        }
+        let row = self.editor.cursor_row.min(total - 1);
+        let blank = |r: usize| {
+            self.editor
+                .lines
+                .get(r)
+                .is_some_and(|l| l.trim().is_empty())
+        };
+        let is_blank = blank(row);
+        let mut first = row;
+        while first > 0 && blank(first - 1) == is_blank {
+            first -= 1;
+        }
+        let mut last = row;
+        while last + 1 < total && blank(last + 1) == is_blank {
+            last += 1;
+        }
+        if !is_blank {
+            for _ in 1..count.max(1) {
+                let mut b = last + 1;
+                while b < total && blank(b) {
+                    b += 1;
+                }
+                if b >= total {
+                    break;
+                }
+                let mut e = b;
+                while e + 1 < total && !blank(e + 1) {
+                    e += 1;
+                }
+                last = e;
+            }
+        }
+        if inner {
+            return Some(VimSpan::Lines { first, last });
+        }
+        if is_blank {
+            let mut b = last + 1;
+            while b < total && blank(b) {
+                b += 1;
+            }
+            if b < total {
+                let mut e = b;
+                while e + 1 < total && !blank(e + 1) {
+                    e += 1;
+                }
+                last = e;
+            }
+            Some(VimSpan::Lines { first, last })
+        } else {
+            let mut e = last + 1;
+            while e < total && blank(e) {
+                e += 1;
+            }
+            if e > last + 1 {
+                last = e - 1;
+            } else {
+                let mut s = first;
+                while s > 0 && blank(s - 1) {
+                    s -= 1;
+                }
+                first = s;
+            }
+            Some(VimSpan::Lines { first, last })
+        }
+    }
+
+    /// `is` / `as`: the sentence around the caret. Sentence endings are
+    /// `.`, `!`, `?` followed by whitespace or the end of the buffer.
+    fn vim_sentence_object_span(&self, inner: bool) -> Option<VimSpan> {
+        let flat = self.vim_flat_chars();
+        if flat.is_empty() {
+            return None;
+        }
+        let cursor = (self.editor.cursor_row, self.editor.cursor_col);
+        let idx = flat
+            .iter()
+            .position(|&(r, c, _)| (r, c) == cursor)
+            .unwrap_or(0);
+        let is_end = |ch: char| matches!(ch, '.' | '!' | '?');
+        let mut seg_start = 0usize;
+        let mut seg_end = flat.len();
+        let mut i = 0usize;
+        while i < flat.len() {
+            if is_end(flat[i].2) && flat.get(i + 1).is_none_or(|&(_, _, n)| n.is_whitespace()) {
+                let mut j = i + 1;
+                while j < flat.len() && flat[j].2.is_whitespace() {
+                    j += 1;
+                }
+                if idx <= i && idx >= seg_start {
+                    seg_end = i + 1;
+                    break;
+                }
+                if idx >= j {
+                    seg_start = j;
+                } else {
+                    seg_end = i + 1;
+                    break;
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        let mut s_idx = seg_start;
+        while s_idx < seg_end && flat[s_idx].2.is_whitespace() {
+            s_idx += 1;
+        }
+        let mut e_idx = seg_end;
+        if inner {
+            while e_idx > s_idx && flat[e_idx - 1].2.is_whitespace() {
+                e_idx -= 1;
+            }
+        } else {
+            while e_idx < flat.len() && flat[e_idx].2.is_whitespace() {
+                e_idx += 1;
+            }
+        }
+        if s_idx >= e_idx {
+            return None;
+        }
+        let start = (flat[s_idx].0, flat[s_idx].1);
+        let end = if e_idx < flat.len() {
+            (flat[e_idx].0, flat[e_idx].1)
+        } else {
+            let last = flat[flat.len() - 1];
+            (last.0, last.1 + 1)
+        };
+        Some(VimSpan::Chars { start, end })
+    }
+
+    /// `it` / `at`: the `count`-th innermost enclosing `<tag>...</tag>` block,
+    /// properly tracking nested and sibling tags.
+    fn vim_tag_object_span(&self, inner: bool, count: usize) -> Option<VimSpan> {
+        let flat = self.vim_flat_chars();
+        if flat.is_empty() {
+            return None;
+        }
+        let cursor = (self.editor.cursor_row, self.editor.cursor_col);
+        let idx = flat
+            .iter()
+            .position(|&(r, c, _)| (r, c) == cursor)
+            .unwrap_or(0);
+        // Scan tags left-to-right with a stack so sibling closed tags and
+        // same-name nested tags match their true partner.
+        let mut stack: Vec<(usize, usize, String)> = Vec::new();
+        let mut pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < flat.len() {
+            if flat[i].2 != '<' {
+                i += 1;
+                continue;
+            }
+            let Some(&(_, _, next_ch)) = flat.get(i + 1) else {
+                break;
+            };
+            // Skip comments (`<!-- ... -->`) and directives (`<!...>`, `<?...>`).
+            if next_ch == '!' || next_ch == '?' {
+                if let Some(end) = (i + 2..flat.len()).find(|&k| flat[k].2 == '>') {
+                    i = end + 1;
+                    continue;
+                }
+                break;
+            }
+            let closing = next_ch == '/';
+            let name_start = if closing { i + 2 } else { i + 1 };
+            let mut j = name_start;
+            let mut name = String::new();
+            while j < flat.len() {
+                let c = flat[j].2;
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.') {
+                    name.push(c.to_ascii_lowercase());
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if name.is_empty() {
+                i += 1;
+                continue;
+            }
+            // Find the closing `>` of this tag (respecting quotes inside attrs).
+            let mut quote: Option<char> = None;
+            let mut gt = None;
+            let mut k = j;
+            while k < flat.len() {
+                let c = flat[k].2;
+                if let Some(q) = quote {
+                    if c == q {
+                        quote = None;
+                    }
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c == '>' {
+                    gt = Some(k);
+                    break;
+                }
+                k += 1;
+            }
+            let Some(gt) = gt else {
+                break;
+            };
+            let tag_end = gt + 1;
+            let self_closing = !closing
+                && (j..gt)
+                    .rev()
+                    .find(|&p| !flat[p].2.is_whitespace())
+                    .is_some_and(|p| flat[p].2 == '/');
+            if closing {
+                if let Some(pos) = stack.iter().rposition(|(_, _, n)| n == &name) {
+                    let (open_start, open_end, _) = stack[pos].clone();
+                    stack.truncate(pos);
+                    pairs.push((open_start, open_end, i, tag_end));
+                }
+            } else if !self_closing {
+                stack.push((i, tag_end, name));
+            }
+            i = tag_end;
+        }
+        let mut enclosing: Vec<(usize, usize, usize, usize)> = pairs
+            .into_iter()
+            .filter(|&(os, _, _, ce)| os <= idx && idx < ce)
+            .collect();
+        // Sort innermost first (smallest outer span, then largest open_start).
+        enclosing.sort_by_key(|&(os, _, _, ce)| (ce - os, std::cmp::Reverse(os)));
+        let &(open_start, open_end, close_start, close_end) =
+            enclosing.get(count.max(1) - 1).or_else(|| enclosing.last())?;
+        let pos_of = |p: usize| -> (usize, usize) {
+            if p < flat.len() {
+                (flat[p].0, flat[p].1)
+            } else {
+                let last = flat[flat.len() - 1];
+                (last.0, last.1 + 1)
+            }
+        };
+        let (s_idx, e_idx) = if inner {
+            (open_end, close_start)
+        } else {
+            (open_start, close_end)
+        };
+        if s_idx > e_idx || (!inner && s_idx == e_idx) {
+            return None;
+        }
+        Some(VimSpan::Chars {
+            start: pos_of(s_idx),
+            end: pos_of(e_idx),
+        })
+    }
+
+    pub(super) fn vim_search_word(
+        &mut self,
+        dir: crate::vim::SearchDir,
+        whole: bool,
+        count: usize,
+        op: Option<crate::vim::Op>,
+    ) {
+        let row = self.editor.cursor_row;
+        let col = self.editor.cursor_col;
+        let Some(word) = self.editor.word_string_at(row, col) else {
+            self.status = String::from("No word under cursor");
+            return;
+        };
+        let pattern = if whole { format!("\\<{word}\\>") } else { word };
+        self.vim.set_last_search(dir, pattern.clone());
+        self.vim_search(dir, &pattern, count, op);
+    }
+
+    pub(super) fn vim_page(&mut self, motion: crate::vim::PageMove) {
+        use crate::vim::PageMove;
+        let cmd = match motion {
+            PageMove::PageUp => PageCommand::PageUp,
+            PageMove::PageDown => PageCommand::PageDown,
+            PageMove::HalfPageUp => PageCommand::HalfPageUp,
+            PageMove::HalfPageDown => PageCommand::HalfPageDown,
+            PageMove::ScrollLineUp => PageCommand::ScrollLineUp,
+            PageMove::ScrollLineDown => PageCommand::ScrollLineDown,
+            PageMove::RevealCenter => PageCommand::RevealCenter,
+            PageMove::RevealTop => PageCommand::RevealTop,
+            PageMove::RevealBottom => PageCommand::RevealBottom,
+        };
+        self.run_page_command(cmd, false);
+    }
+
+    pub(super) fn vim_show_info(&mut self) {
+        let path = self
+            .editor
+            .path
+            .as_deref()
+            .map(|p| self.status_path(p))
+            .unwrap_or_else(|| String::from("[No Name]"));
+        let total = self.editor.lines.len().max(1);
+        let line = (self.editor.cursor_row + 1).min(total);
+        let pct = if total <= 1 {
+            100
+        } else {
+            (line * 100) / total
+        };
+        self.status = format!("\"{path}\" {line}/{total} {pct}%");
+    }
+
+    pub(super) fn vim_open_link(&mut self) {
+        let row = self.editor.cursor_row;
+        let col = self.editor.cursor_col;
+        if let Some(target) = self.editor.document_link_at(row, col) {
+            let target = target.to_string();
+            self.open_document_link(&target);
+            return;
+        }
+        // Fall back to scanning the text around the caret for a URL.
+        let line = self.editor.lines.get(row).cloned().unwrap_or_default();
+        let chars: Vec<char> = line.chars().collect();
+        let mut start = col.min(chars.len().saturating_sub(1));
+        let is_url_char = |c: char| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | ','
+                )
+        };
+        if chars.get(start).is_some_and(|&c| is_url_char(c)) {
+            while start > 0 && is_url_char(chars[start - 1]) {
+                start -= 1;
+            }
+            let mut end = start;
+            while end < chars.len() && is_url_char(chars[end]) {
+                end += 1;
+            }
+            let url: String = chars[start..end].iter().collect();
+            if url.starts_with("http://") || url.starts_with("https://") {
+                self.open_url_for_user(&url);
+                return;
+            }
+        }
+        self.status = String::from("No link under cursor");
+    }
+
+    pub(super) fn vim_open_file_under_cursor(&mut self, _force: bool) {
+        let row = self.editor.cursor_row;
+        let col = self.editor.cursor_col;
+        let line = self.editor.lines.get(row).cloned().unwrap_or_default();
+        let chars: Vec<char> = line.chars().collect();
+        let is_path_char = |c: char| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | ',' | ';' | '`'
+                )
+        };
+        let Some(token) = (!chars.is_empty()).then(|| {
+            let mut start = col.min(chars.len() - 1);
+            if !is_path_char(chars[start]) {
+                return None;
+            }
+            while start > 0 && is_path_char(chars[start - 1]) {
+                start -= 1;
+            }
+            let mut end = start;
+            while end < chars.len() && is_path_char(chars[end]) {
+                end += 1;
+            }
+            let raw: String = chars[start..end].iter().collect();
+            let trimmed = raw.trim_end_matches([':', '.']).to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }).flatten() else {
+            self.status = String::from("No file name under cursor");
+            return;
+        };
+        let mut parts = token.splitn(3, ':');
+        let path_part = parts.next().unwrap_or("");
+        let line = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1);
+        let col_part = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1);
+        let raw = std::path::PathBuf::from(path_part);
+        let mut candidates = Vec::new();
+        if raw.is_absolute() {
+            candidates.push(raw.clone());
+        } else {
+            if let Some(parent) = self.editor.path.as_deref().and_then(|p| p.parent()) {
+                candidates.push(parent.join(&raw));
+            }
+            candidates.push(self.workspace_root().join(&raw));
+            candidates.push(raw.clone());
+        }
+        let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
+            self.status = format!("File not found: {path_part}");
+            return;
+        };
+        let from = self.current_nav_loc();
+        match self.editor.open_pinned(&path) {
+            Ok(()) => {
+                if let Some(loc) = from {
+                    self.nav.record(loc);
+                }
+                self.sync_open_file_poll_mtime();
+                self.focus_pane(Pane::Editor);
+                self.editor.cursor_row = line.saturating_sub(1);
+                self.editor.cursor_col = col_part.saturating_sub(1);
+                self.vim_clamp_normal_col();
+                self.editor.ensure_cursor_col_visible();
+                self.status = format!("Opened {}", self.status_path(&path));
+            }
+            Err(e) => self.status = format!("Open failed: {e}"),
+        }
+    }
+
+    fn vim_switch_tab(&mut self, idx: usize) {
+        let count = self.editor.tab_count();
+        if count == 0 {
+            return;
+        }
+        let old = self.editor.path.clone();
+        let idx = idx % count;
+        if self.editor.select(idx) {
+            if old != self.editor.path {
+                if let Some(old) = old {
+                    self.vim_alternate_path = Some(old);
+                }
+            }
+            self.sync_open_file_poll_mtime();
+            self.focus_pane(Pane::Editor);
+            self.status = format!("Tab {}", idx + 1);
+        }
+    }
+
+    pub(super) fn vim_next_tab(&mut self) {
+        let count = self.editor.tab_count();
+        if count == 0 {
+            return;
+        }
+        let idx = (self.editor.active_index() + 1) % count;
+        self.vim_switch_tab(idx);
+    }
+
+    pub(super) fn vim_prev_tab(&mut self) {
+        let count = self.editor.tab_count();
+        if count == 0 {
+            return;
+        }
+        let idx = (self.editor.active_index() + count - 1) % count;
+        self.vim_switch_tab(idx);
+    }
+
+    pub(super) fn vim_goto_tab(&mut self, one_based: usize) {
+        let count = self.editor.tab_count();
+        if count == 0 || one_based == 0 {
+            return;
+        }
+        self.vim_switch_tab(one_based - 1);
+    }
+
+    /// `]]` / `[[`: jump to the next / previous top-level `{` at column 0
+    /// (or file end / start when none lies in that direction).
+    fn vim_section_jump(&mut self, forward: bool) -> bool {
+        let total = self.editor.lines.len();
+        if total == 0 {
+            return false;
+        }
+        let before = (self.editor.cursor_row, self.editor.cursor_col);
+        if forward {
+            let found = (self.editor.cursor_row + 1..total)
+                .find(|&r| self.editor.lines[r].starts_with('{'))
+                .unwrap_or(total - 1);
+            self.editor.cursor_row = found;
+            self.editor.cursor_col = 0;
+        } else {
+            let found = (0..self.editor.cursor_row)
+                .rev()
+                .find(|&r| self.editor.lines[r].starts_with('{'))
+                .unwrap_or(0);
+            self.editor.cursor_row = found;
+            self.editor.cursor_col = 0;
+        }
+        (self.editor.cursor_row, self.editor.cursor_col) != before
+    }
+
+    /// `[(` / `])` / `[{` / `]}`: jump to the enclosing unmatched opening
+    /// delimiter backward or closing delimiter forward.
+    fn vim_unmatched_delimiter_jump(&mut self, open: char, close: char, forward: bool) -> bool {
+        let flat = self.vim_flat_chars();
+        if flat.is_empty() {
+            return false;
+        }
+        let cursor = (self.editor.cursor_row, self.editor.cursor_col);
+        let Some(cursor_idx) = flat
+            .iter()
+            .position(|&(r, c, ch)| (r, c) == cursor && ch != '\n')
+            .or_else(|| flat.iter().position(|&(r, c, _)| (r, c) == cursor))
+        else {
+            return false;
+        };
+        let target = if forward {
+            let mut depth = 0i32;
+            let mut hit = None;
+            for (k, &(_, _, ch)) in flat.iter().enumerate().skip(cursor_idx + 1) {
+                if ch == open {
+                    depth += 1;
+                } else if ch == close {
+                    if depth == 0 {
+                        hit = Some(k);
+                        break;
+                    }
+                    depth -= 1;
+                }
+            }
+            hit
+        } else {
+            let mut depth = 0i32;
+            let mut hit = None;
+            for k in (0..cursor_idx).rev() {
+                let ch = flat[k].2;
+                if ch == close {
+                    depth += 1;
+                } else if ch == open {
+                    if depth == 0 {
+                        hit = Some(k);
+                        break;
+                    }
+                    depth -= 1;
+                }
+            }
+            hit
+        };
+        let Some(idx) = target else {
+            return false;
+        };
+        self.editor.cursor_row = flat[idx].0;
+        self.editor.cursor_col = flat[idx].1;
+        true
+    }
+
+    /// `Ctrl+w h/j/k/l`: focus the spatially adjacent editor split in `dir`.
+    pub(super) fn vim_focus_group_dir(&mut self, dir: crate::app::editor_layout::Dir) {
+        if !self.editor_layout.is_split() {
+            return;
+        }
+        let synth = ratatui::layout::Rect::new(0, 0, 10_000, 10_000);
+        if let Some(target) = self.editor_layout.neighbor_leaf_in_dir(synth, 1, dir) {
+            let current = std::mem::take(&mut self.editor);
+            self.editor = self.editor_layout.refocus_to_dfs(current, target);
+            self.focus_pane(Pane::Editor);
+            self.sync_run_debug_if_file_changed();
+        }
+    }
+
+    /// `Ctrl+w w` / `Ctrl+w W`: cycle focus forward or backward across splits.
+    pub(super) fn vim_cycle_group(&mut self, forward: bool) {
+        let n = self.editor_layout.leaf_count();
+        if n <= 1 {
+            return;
+        }
+        let cur = self.editor_layout.active_dfs_index();
+        let next = if forward {
+            (cur + 1) % n
+        } else {
+            (cur + n - 1) % n
+        };
+        let current = std::mem::take(&mut self.editor);
+        self.editor = self.editor_layout.refocus_to_dfs(current, next);
+        self.focus_pane(Pane::Editor);
+        self.sync_run_debug_if_file_changed();
+    }
+
+    /// `Ctrl+w o` / `:only`: collapse all other splits, keeping the focused one.
+    pub(super) fn vim_close_other_groups(&mut self, force: bool) {
+        if !self.editor_layout.is_split() {
+            return;
+        }
+        if !force {
+            let has_unsaved = self.editor_layout.inactive_groups().any(|group| {
+                group.editors.iter().any(|tab| {
+                    tab.dirty
+                        && !self.editor.editors.iter().any(|active_tab| {
+                            tab.path.is_some() && active_tab.path == tab.path
+                        })
+                })
+            });
+            if has_unsaved {
+                self.status = String::from("Unsaved changes in other splits: use :only! to force");
+                return;
+            }
+        }
+        self.editor_layout = crate::app::editor_layout::EditorLayout::single();
+        self.focus_pane(Pane::Editor);
+    }
+
+    pub(super) fn vim_alternate_file(&mut self) {
+        let Some(path) = self.vim_alternate_path.take() else {
+            self.status = String::from("No alternate file");
+            return;
+        };
+        self.vim_alternate_path = self.editor.path.clone();
+        if let Some(idx) = self.editor.find_tab_with_path(&path) {
+            self.editor.select(idx);
+            self.sync_open_file_poll_mtime();
+            self.focus_pane(Pane::Editor);
+            return;
+        }
+        if let Err(e) = self.editor.open_pinned(&path) {
+            self.status = format!("Open failed: {e}");
+        } else {
+            self.sync_open_file_poll_mtime();
+            self.focus_pane(Pane::Editor);
+            self.status = format!("Opened {}", self.status_path(&path));
+        }
+    }
+
+    pub(super) fn vim_fold(&mut self, action: crate::vim::FoldAction) {
+        use crate::vim::FoldAction;
+        let line = self.editor.cursor_row;
+        match action {
+            FoldAction::Toggle => self.editor.toggle_fold(line),
+            FoldAction::Close => self.editor.vim_fold_at_cursor(true),
+            FoldAction::Open => self.editor.vim_fold_at_cursor(false),
+            FoldAction::CloseRecursive => self.editor.fold_recursively(line),
+            FoldAction::OpenRecursive => self.editor.unfold_recursively(line),
+            FoldAction::CloseAll => self.editor.fold_all(),
+            FoldAction::OpenAll => self.editor.unfold_all(),
+        }
+    }
+
+    /// Compile a Vim search/substitute pattern with the configured
+    /// `vim.ignorecase` / `vim.smartcase` defaults; `force_ignore_case` is the
+    /// `:s///i` flag (which also disables `smartcase` for that command).
+    pub(super) fn vim_compile_pattern(
+        &self,
+        pattern: &str,
+        force_ignore_case: bool,
+    ) -> Result<crate::vim::CompiledVimSearch, String> {
+        let ignore = self.applied_settings.vim.ignorecase || force_ignore_case;
+        let smart = self.applied_settings.vim.smartcase && !force_ignore_case;
+        if !ignore && !smart {
+            crate::vim::compile_vim_search(pattern)
+        } else {
+            crate::vim::compile_vim_search_with(pattern, ignore, smart)
+        }
+    }
+
+    /// `:s`, `:%s` and `:'<,'>s` over rows `first..=last`.
+    fn vim_substitute(&mut self, first: usize, last: usize, spec: &ExSubstitute) {
+        let total = self.editor.lines.len();
+        if total == 0 {
+            return;
+        }
+        let first = first.min(total - 1);
+        let last = last.min(total - 1).max(first);
+        let pattern = if spec.pattern.is_empty() {
+            match self.vim.last_search_pattern() {
+                Some((_, pat)) => pat.to_string(),
+                None => {
+                    self.status = String::from("No previous search pattern");
+                    return;
+                }
+            }
+        } else {
+            spec.pattern.clone()
+        };
+        let compiled = match self.vim_compile_pattern(&pattern, spec.ignore_case) {
+            Ok(compiled) => compiled,
+            Err(_) => {
+                self.status = format!("Invalid pattern: {pattern}");
+                return;
+            }
+        };
+        let mut rows: Vec<VimSubstituteRow> = Vec::new();
+        for row in first..=last {
+            let original = self.editor.lines[row].clone();
+            let mut matches = Vec::new();
+            for caps in compiled.regex.captures_iter(&original) {
+                let Some(m) = caps.get(0) else {
+                    continue;
+                };
+                matches.push((
+                    m.start(),
+                    m.end(),
+                    expand_substitute_replacement(&spec.replacement, &caps),
+                ));
+                if !spec.global {
+                    break;
+                }
+            }
+            if !matches.is_empty() {
+                rows.push(VimSubstituteRow {
+                    row,
+                    original,
+                    matches,
+                });
+            }
+        }
+        if rows.is_empty() {
+            self.status = format!("Pattern not found: {pattern}");
+            return;
+        }
+        if spec.confirm {
+            self.vim_confirm_begin(rows);
+            return;
+        }
+        let subs: usize = rows.iter().map(|row| row.matches.len()).sum();
+        let lines = rows.len();
+        let edits: Vec<(usize, String)> = rows
+            .iter()
+            .map(|row| (row.row, substitute_line_all(&row.original, &row.matches)))
+            .collect();
+        let first_changed = edits.first().map(|(row, _)| *row).unwrap_or(first);
+        self.editor.vim_replace_rows(&edits);
+        self.editor.cursor_row = first_changed.min(self.editor.lines.len().saturating_sub(1));
+        self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+        self.vim_clamp_normal_col();
+        self.status = format!("{subs} substitution(s) on {lines} line(s)");
+    }
+
+    fn vim_confirm_focus_current(&mut self, state: &VimSubstituteConfirm) {
+        let Some(row_state) = state.rows.get(state.row) else {
+            return;
+        };
+        let Some(&(byte_start, byte_end, _)) = row_state.matches.get(state.next_match) else {
+            return;
+        };
+        let row = row_state
+            .row
+            .min(self.editor.lines.len().saturating_sub(1));
+        let char_col = row_state.original[..byte_start.min(row_state.original.len())]
+            .chars()
+            .count();
+        let char_len = row_state.original
+            [byte_start.min(row_state.original.len())..byte_end.min(row_state.original.len())]
+            .chars()
+            .count();
+        self.editor.cursor_row = row;
+        self.editor.cursor_col = char_col;
+        self.editor.ensure_cursor_col_visible();
+        self.editor.active_search_match = Some((row, char_col, char_len));
+    }
+
+    fn vim_confirm_begin(&mut self, rows: Vec<VimSubstituteRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.end_vim_undo_groups();
+        self.editor.begin_undo_group();
+        let state = VimSubstituteConfirm {
+            rows,
+            row: 0,
+            next_match: 0,
+            output: String::new(),
+            copied_to: 0,
+            done: Vec::new(),
+            replaced: 0,
+            lines_changed: 0,
+        };
+        self.vim_confirm_focus_current(&state);
+        self.status = confirm_status_text(&state);
+        self.vim_substitute_confirm = Some(state);
+    }
+
+    /// One key during an interactive `:s///c` confirmation: y accept, n
+    /// skip, a accept all remaining, l accept and stop, q/Esc/Ctrl+c stop.
+    pub(super) fn handle_vim_substitute_confirm_key(&mut self, key: KeyEvent) {
+        let Some(mut state) = self.vim_substitute_confirm.take() else {
+            return;
+        };
+        let ctrl_abort = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            && matches!(key.code, KeyCode::Char('c' | 'C' | '['));
+        let ch = if ctrl_abort || key.code == KeyCode::Esc {
+            'q'
+        } else if !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && let KeyCode::Char(c) = key.code
+        {
+            c.to_ascii_lowercase()
+        } else {
+            self.vim_substitute_confirm = Some(state);
+            return;
+        };
+        let finished = match ch {
+            'y' => {
+                confirm_accept_match(&mut state);
+                if state.next_match >= state.rows[state.row].matches.len() {
+                    confirm_advance(&mut state)
+                } else {
+                    false
+                }
+            }
+            'n' => confirm_skip_match(&mut state),
+            'a' => confirm_accept_all(&mut state),
+            'l' => {
+                confirm_accept_match(&mut state);
+                confirm_stop(&mut state);
+                true
+            }
+            'q' => {
+                confirm_stop(&mut state);
+                true
+            }
+            _ => false,
+        };
+        if finished {
+            self.vim_confirm_finish(state);
+        } else {
+            self.vim_confirm_focus_current(&state);
+            self.status = confirm_status_text(&state);
+            self.vim_substitute_confirm = Some(state);
+        }
+    }
+
+    fn vim_confirm_finish(&mut self, state: VimSubstituteConfirm) {
+        let done = state.done;
+        let replaced = state.replaced;
+        let lines = state.lines_changed;
+        let first_row = done.iter().map(|(row, _)| *row).min();
+        self.editor.active_search_match = None;
+        if !done.is_empty() {
+            self.editor.vim_replace_rows(&done);
+        }
+        self.end_vim_undo_groups();
+        if let Some(row) = first_row {
+            self.editor.cursor_row = row.min(self.editor.lines.len().saturating_sub(1));
+            self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            self.vim_clamp_normal_col();
+        }
+        self.status = format!("{replaced} substitution(s) on {lines} line(s)");
+    }
+
+    pub(super) fn vim_run_ex(&mut self, cmd: &str) {
+        let text = cmd.trim();
+        if text.is_empty() {
+            return;
+        }
+        if let Ok(line) = text.parse::<usize>() {
+            let from_pos = (self.editor.cursor_row, self.editor.cursor_col);
+            let from_loc = self.current_nav_loc();
+            self.editor.goto_line(line);
+            self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
+            self.vim_clamp_normal_col();
+            if (self.editor.cursor_row, self.editor.cursor_col) != from_pos {
+                if let Some(loc) = from_loc {
+                    self.nav.record(loc);
+                }
+                self.vim_last_jump = Some(from_pos);
+            }
+            return;
+        }
+        let total = self.editor.lines.len().max(1);
+        let mut range: Option<(usize, usize)> = None;
+        let mut body = text;
+        if let Some(rest) = body.strip_prefix("'<,'>") {
+            let visual_rows = if self.vim_visual_block {
+                self.vim_block_rect_from_fields()
+                    .map(|(top, bottom, ..)| (top, bottom))
+            } else if let Some(sel) = self.editor.selection {
+                let ((sr, _), (er, ec)) = sel.normalised();
+                let last = if er > sr && ec == 0 { er - 1 } else { er };
+                Some((sr.min(total - 1), last.min(total - 1)))
+            } else if let Some(anchor) = self.vim.visual_anchor() {
+                let row = self.editor.cursor_row;
+                Some((
+                    anchor.0.min(row).min(total - 1),
+                    anchor.0.max(row).min(total - 1),
+                ))
+            } else {
+                self.vim
+                    .last_visual_bounds()
+                    .map(|(start, end)| (start.0.min(total - 1), end.0.min(total - 1)))
+            };
+            range = visual_rows.or(Some((self.editor.cursor_row, self.editor.cursor_row)));
+            body = rest.trim_start();
+        } else if let Some(rest) = body.strip_prefix('%') {
+            range = Some((0, total - 1));
+            body = rest.trim_start();
+        } else if let Some((r, rest)) = parse_ex_line_range(body, total - 1, self.editor.cursor_row)
+        {
+            range = Some(r);
+            body = rest.trim_start();
+        }
+        // Running an Ex command leaves Visual mode; the range above was
+        // already resolved from the selection.
+        if self.vim_visual_line || self.vim_visual_block || self.editor.selection.is_some() {
+            self.vim_visual_line = false;
+            self.vim_visual_block = false;
+            self.vim_block_anchor = None;
+            self.vim_block_head = None;
+            self.editor.clear_selection();
+            self.editor.collapse_carets();
+        }
+        if let Some(spec) = parse_ex_substitute(body) {
+            let (first, last) = range.unwrap_or((self.editor.cursor_row, self.editor.cursor_row));
+            self.vim_substitute(first, last, &spec);
+            return;
+        }
+        let (verb, arg) = split_ex_verb(body);
+        match verb {
+            "w" | "write" => {
+                if arg.is_empty() {
+                    self.save();
+                } else {
+                    let path = self.typed_path(arg);
+                    if let Err(e) = self.save_as(&path) {
+                        self.status = format!("Save failed: {e}");
+                    }
+                }
+            }
             "q" | "quit" => self.request_close_tab(self.editor.active_index()),
             // vim's `!` is the answer to "discard the changes?" given up
             // front, so these two never ask (#862).
             "q!" => self.close_tab_now(self.editor.active_index()),
-            "qa!" => {
+            "qa!" | "qall!" => {
                 self.clear_hot_exit();
                 self.quit = true;
             }
-            "wq" | "x" | "wq!" => {
+            "qa" | "qall" | "quitall" => self.guard_unsaved(UnsavedExit::Quit),
+            "wq" | "x" | "wq!" | "xit" | "exit" => {
                 self.save();
                 // A save that did not land (a disk conflict, a format still
                 // running) leaves the tab dirty, and the close asks.
                 self.request_close_tab(self.editor.active_index());
             }
-            "qa" | "quitall" => self.guard_unsaved(UnsavedExit::Quit),
-            other => self.status = format!("Unknown command: {other}"),
+            "wqa" | "xa" | "wqall" | "xall" => {
+                self.save_all();
+                self.guard_unsaved(UnsavedExit::Quit);
+            }
+            "wa" | "wall" => self.save_all(),
+            "e" | "edit" => {
+                if arg.is_empty() {
+                    if self.editor.dirty {
+                        self.status = String::from("Unsaved changes: use :e! to reload");
+                    } else {
+                        self.revert_file();
+                    }
+                } else {
+                    let path = self.typed_path(arg);
+                    if let Err(e) = self.open_at(&path, 0, 0) {
+                        self.status = format!("Open failed: {e}");
+                    }
+                }
+            }
+            "e!" | "edit!" => self.revert_file(),
+            "enew" => self.new_untitled_file(),
+            "vs" | "vsplit" => {
+                self.split_editor();
+                if !arg.is_empty() {
+                    let path = self.typed_path(arg);
+                    if let Err(e) = self.open_at(&path, 0, 0) {
+                        self.status = format!("Open failed: {e}");
+                    }
+                }
+            }
+            "sp" | "split" => {
+                self.split_editor_dir(crate::app::editor_layout::SplitDir::Vertical, true);
+                if !arg.is_empty() {
+                    let path = self.typed_path(arg);
+                    if let Err(e) = self.open_at(&path, 0, 0) {
+                        self.status = format!("Open failed: {e}");
+                    }
+                }
+            }
+            "on" | "only" => self.vim_close_other_groups(false),
+            "on!" | "only!" => self.vim_close_other_groups(true),
+            "bd" | "bdelete" => self.request_close_tab(self.editor.active_index()),
+            "bd!" | "bdelete!" => self.close_tab_now(self.editor.active_index()),
+            "bn" | "bnext" | "tabn" | "tabnext" => self.vim_next_tab(),
+            "bp" | "bprev" | "bprevious" | "tabp" | "tabprev" | "tabprevious" => {
+                self.vim_prev_tab();
+            }
+            "b#" => self.vim_alternate_file(),
+            "noh" | "nohlsearch" => self.vim_clear_search_highlight_command(),
+            "sort" => {
+                let (first, last) = range.unwrap_or((0, total - 1));
+                let first = first.min(total - 1);
+                let last = last.min(total - 1).max(first);
+                let len = self.vim_line_len(last);
+                self.editor.selection = Some(crate::widgets::editor::EditorSelection {
+                    anchor: (first, 0),
+                    head: (last, len.max(1)),
+                });
+                self.editor.sort_lines(!arg.starts_with('!'));
+                self.editor.clear_selection();
+                self.editor.cursor_row = first;
+                self.editor.cursor_col = self.vim_first_non_blank(first);
+                self.vim_clamp_normal_col();
+                self.status = String::from("Sorted");
+            }
+            "set" => self.vim_run_ex_set(arg),
+            other => {
+                if let Some((is_yank, reg)) = parse_ex_yank_or_delete(other, arg) {
+                    let (first, last) =
+                        range.unwrap_or_else(|| (self.editor.cursor_row, self.editor.cursor_row));
+                    let op = if is_yank {
+                        crate::vim::Op::Yank
+                    } else {
+                        crate::vim::Op::Delete
+                    };
+                    let prev_reg = self.vim_current_register;
+                    if let Some(r) = reg {
+                        self.vim_current_register = Some(r);
+                    }
+                    self.vim_operate_lines(op, first, last.saturating_sub(first) + 1);
+                    self.vim_current_register = prev_reg;
+                } else {
+                    self.status = format!("Unknown command: {other}");
+                }
+            }
         }
     }
 
@@ -2149,7 +6600,14 @@ impl App {
         count: usize,
         op: Option<crate::vim::Op>,
     ) {
-        let compiled = match crate::vim::compile_vim_search(term) {
+        // Committing a `/` / `?` line after incsearch previewed it: go back
+        // to where the search started, then take the first match from there
+        // (including one at the cursor, as the preview showed).
+        let origin = self.vim_incsearch_origin.take();
+        if let Some(origin) = origin {
+            self.vim_incsearch_apply_origin(origin);
+        }
+        let compiled = match self.vim_compile_pattern(term, false) {
             Ok(c) => c,
             Err(_) => {
                 self.editor.active_search_match = None;
@@ -2168,7 +6626,9 @@ impl App {
         self.editor
             .set_search_highlight(Some(compiled.regex_source), opts);
         let start = (self.editor.cursor_row, self.editor.cursor_col);
-        match crate::vim::find_vim_match(&self.editor.lines, &compiled.regex, dir, start, count) {
+        let found =
+            crate::vim::find_vim_match(&self.editor.lines, &compiled.regex, dir, start, count);
+        match found {
             Some((row, col, match_len)) => {
                 if let Some(op) = op {
                     if (row, col) != start {
@@ -2182,8 +6642,15 @@ impl App {
                     self.editor.active_search_match = None;
                     return;
                 }
+                let from_loc = self.current_nav_loc();
                 self.editor.cursor_row = row;
                 self.editor.cursor_col = col;
+                if (row, col) != start {
+                    if let Some(loc) = from_loc {
+                        self.nav.record(loc);
+                    }
+                    self.vim_last_jump = Some(start);
+                }
                 self.editor.ensure_cursor_col_visible();
                 // In Visual mode the search is a motion: the selection
                 // reaches the match, so `v/bar<Enter>d` deletes through it.
@@ -2216,9 +6683,6 @@ impl App {
         lo: (usize, usize),
         mut hi: (usize, usize),
     ) {
-        if op == crate::vim::Op::Change {
-            self.editor.begin_undo_group();
-        }
         if hi.1 == 0 && hi.0 > lo.0 {
             if lo.1 <= self.vim_first_non_blank(lo.0) {
                 self.vim_operate_lines(op, lo.0, hi.0 - lo.0);
@@ -2236,12 +6700,21 @@ impl App {
     pub(super) fn vim_sync_visual_selection(&mut self) {
         if !matches!(
             self.vim.mode(),
-            crate::vim::VimMode::Visual | crate::vim::VimMode::VisualLine
+            crate::vim::VimMode::Visual
+                | crate::vim::VimMode::VisualLine
+                | crate::vim::VimMode::VisualBlock
         ) {
             return;
         }
         if let Some(anchor) = self.vim.visual_anchor() {
             let cursor = (self.editor.cursor_row, self.editor.cursor_col);
+            self.vim.set_visual_cursor(cursor.0, cursor.1);
+            if self.vim_visual_block {
+                self.vim_block_anchor = Some(anchor);
+                self.vim_block_head = Some(cursor);
+                self.editor.vim_block_select(anchor, cursor);
+                return;
+            }
             let sel = if self.vim_visual_line {
                 let lo = anchor.0.min(cursor.0);
                 let hi = anchor.0.max(cursor.0);
@@ -2273,10 +6746,21 @@ impl App {
         }
     }
 
-    /// The editor a half-typed Vim command belongs to, taken before a key or
-    /// click runs: `None` when no command is half typed.
+    /// The editor a half-typed Vim command or buffered remap prefix belongs
+    /// to, taken before a key or click runs: `None` when neither is pending.
     pub(super) fn vim_command_editor(&self) -> Option<VimCommandEditor> {
-        (self.vim.enabled && self.vim.has_half_typed_command()).then(|| VimCommandEditor {
+        if self.vim.enabled && (self.vim.has_half_typed_command() || self.vim_remap.has_pending()) {
+            self.vim_editor_identity()
+        } else {
+            None
+        }
+    }
+
+    /// The active editor's identity while Vim is enabled, independent of
+    /// whether anything is half typed (used to compare a remap prefix's owner
+    /// after the editor may have changed).
+    pub(super) fn vim_editor_identity(&self) -> Option<VimCommandEditor> {
+        self.vim.enabled.then(|| VimCommandEditor {
             group: self.editor_group_identity(),
             tab: self.editor.active_index(),
             path: self.editor.path.clone(),
@@ -2294,12 +6778,94 @@ impl App {
         let Some(typed_in) = typed_in else {
             return;
         };
-        if self.vim.has_half_typed_command()
+        if (self.vim.has_half_typed_command() || self.vim_remap.has_pending())
             && self.vim_command_editor().as_ref() != Some(&typed_in)
         {
             self.vim.cancel_half_typed_command();
+            self.vim_remap.clear_pending();
+            self.vim_remap_editor = None;
+            // A `/` / `?` preview that never committed is dropped with the
+            // editor it was typed in; do not reuse its origin in the new one.
+            self.vim_incsearch_origin = None;
+            self.editor.active_search_match = None;
         }
     }
+    /// `:set` option toggles (`ignorecase`/`smartcase`, `number`/`relativenumber`,
+    /// `wrap`/`nowrap`, `hlsearch`, `clipboard`).
+    fn vim_run_ex_set(&mut self, arg: &str) {
+        use crate::widgets::editor::LineNumbers;
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        for tok in trimmed.split_whitespace() {
+            match tok {
+                "ic" | "ignorecase" => self.applied_settings.vim.ignorecase = true,
+                "noic" | "noignorecase" => self.applied_settings.vim.ignorecase = false,
+                "ic!" | "ignorecase!" => {
+                    self.applied_settings.vim.ignorecase = !self.applied_settings.vim.ignorecase;
+                }
+                "scs" | "smartcase" => self.applied_settings.vim.smartcase = true,
+                "noscs" | "nosmartcase" => {
+                    self.applied_settings.vim.smartcase = false;
+                }
+                "scs!" | "smartcase!" => {
+                    self.applied_settings.vim.smartcase = !self.applied_settings.vim.smartcase;
+                }
+                "nu" | "number" => {
+                    if self.line_numbers == LineNumbers::Off {
+                        self.line_numbers = LineNumbers::On;
+                        self.apply_view_prefs();
+                    }
+                }
+                "nonu" | "nonumber" => {
+                    self.line_numbers = LineNumbers::Off;
+                    self.apply_view_prefs();
+                }
+                "rnu" | "relativenumber" => {
+                    self.line_numbers = LineNumbers::Relative;
+                    self.apply_view_prefs();
+                }
+                "nornu" | "norelativenumber" => {
+                    if self.line_numbers == LineNumbers::Relative {
+                        self.line_numbers = LineNumbers::On;
+                        self.apply_view_prefs();
+                    }
+                }
+                "wrap" => {
+                    if !self.editor.wrap_enabled() {
+                        self.editor.toggle_wrap();
+                    }
+                }
+                "nowrap" => {
+                    if self.editor.wrap_enabled() {
+                        self.editor.toggle_wrap();
+                    }
+                }
+                "wrap!" => self.editor.toggle_wrap(),
+                "nohls" | "nohlsearch" => self.vim_clear_search_highlight_command(),
+                "clipboard=unnamed" | "clipboard=unnamedplus" => {
+                    self.applied_settings.vim.use_system_clipboard = true;
+                }
+                "clipboard=" => {
+                    self.applied_settings.vim.use_system_clipboard = false;
+                }
+                other => {
+                    self.status = format!("Unknown option: {other}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Target location of a global Vim mark (`m{A-Z}`).
+#[derive(Clone, Debug)]
+pub(super) struct VimMarkLoc {
+    pub path: Option<std::path::PathBuf>,
+    pub untitled: Option<usize>,
+    pub row: usize,
+    pub col: usize,
 }
 
 /// Where a half-typed Vim command was typed: the focused editor group, its
@@ -2310,6 +6876,160 @@ pub(super) struct VimCommandEditor {
     tab: usize,
     path: Option<std::path::PathBuf>,
     untitled: Option<usize>,
+}
+
+/// `i`/`a`/`I`/`A` repeat typed keys with a count, `o`/`O` open fresh lines,
+/// while `cw`/`cc`/`ciw` use the count only for the deleted span.
+fn vim_repeat_insert_kind(at: crate::vim::InsertAt) -> VimRepeatInsert {
+    match at {
+        crate::vim::InsertAt::Below | crate::vim::InsertAt::Above => VimRepeatInsert::Lines,
+        _ => VimRepeatInsert::Keys,
+    }
+}
+
+/// The action inside an optional `"{reg}` wrapper.
+fn vim_inner_action(action: &crate::vim::VimAction) -> &crate::vim::VimAction {
+    match action {
+        crate::vim::VimAction::Register { action, .. } => action,
+        other => other,
+    }
+}
+
+/// Put a rebuilt inner action back under the original register wrapper.
+fn vim_rewrap_register(
+    original: &crate::vim::VimAction,
+    inner: crate::vim::VimAction,
+) -> crate::vim::VimAction {
+    match original {
+        crate::vim::VimAction::Register { reg, .. } => crate::vim::VimAction::Register {
+            reg: *reg,
+            action: Box::new(inner),
+        },
+        _ => inner,
+    }
+}
+
+/// Whether an Insert session did something worth remembering for `.`: typed
+/// keys, a change operator's deletion, or an `o`/`O` line (even if left empty).
+fn vim_insert_change_promotes(session: &VimInsertChange) -> bool {
+    if !session.keys.is_empty() {
+        return true;
+    }
+    session.enter.iter().any(|action| {
+        matches!(
+            vim_inner_action(action),
+            crate::vim::VimAction::Operate {
+                op: crate::vim::Op::Change,
+                ..
+            } | crate::vim::VimAction::Search {
+                op: Some(crate::vim::Op::Change),
+                ..
+            } | crate::vim::VimAction::SearchWord {
+                op: Some(crate::vim::Op::Change),
+                ..
+            } | crate::vim::VimAction::Insert(
+                crate::vim::InsertAt::Below | crate::vim::InsertAt::Above
+            ) | crate::vim::VimAction::InsertCounted(
+                crate::vim::InsertAt::Below | crate::vim::InsertAt::Above,
+                _
+            )
+        )
+    })
+}
+
+/// Rebuild a modifying action with a fresh count for `{count}.`; `None` when
+/// the action carries no replaceable count.
+fn vim_action_with_count(
+    action: &crate::vim::VimAction,
+    count: usize,
+) -> Option<crate::vim::VimAction> {
+    use crate::vim::VimAction;
+    let n = count.max(1);
+    if let VimAction::Register { .. } = action {
+        let inner = vim_action_with_count(vim_inner_action(action), count)?;
+        return Some(vim_rewrap_register(action, inner));
+    }
+    Some(match action {
+        VimAction::DeleteChar(_) => VimAction::DeleteChar(n),
+        VimAction::ReplaceChar(c, _) => VimAction::ReplaceChar(*c, n),
+        VimAction::ToggleCase(_) => VimAction::ToggleCase(n),
+        VimAction::JoinLines { with_space, .. } => VimAction::JoinLines {
+            count: n,
+            with_space: *with_space,
+        },
+        VimAction::Paste(at, _) => VimAction::Paste(*at, n),
+        VimAction::PasteCursorAfter(at, _) => VimAction::PasteCursorAfter(*at, n),
+        VimAction::BumpNumber(delta) => {
+            VimAction::BumpNumber(if *delta >= 0 { n as i64 } else { -(n as i64) })
+        }
+        VimAction::Operate { op, target, .. } => VimAction::Operate {
+            op: *op,
+            target: *target,
+            count: n,
+        },
+        VimAction::Search {
+            dir,
+            pattern,
+            op: Some(op),
+            ..
+        } => VimAction::Search {
+            dir: *dir,
+            pattern: pattern.clone(),
+            count: n,
+            op: Some(*op),
+        },
+        VimAction::SearchWord {
+            dir,
+            whole,
+            op: Some(op),
+            ..
+        } => VimAction::SearchWord {
+            dir: *dir,
+            whole: *whole,
+            count: n,
+            op: Some(*op),
+        },
+        VimAction::CaseOperate { kind, target, .. } => VimAction::CaseOperate {
+            kind: *kind,
+            target: *target,
+            count: n,
+        },
+        VimAction::CommentOperate { target, .. } => VimAction::CommentOperate {
+            target: *target,
+            count: n,
+        },
+        VimAction::IndentOperate { dedent, target, .. } => VimAction::IndentOperate {
+            dedent: *dedent,
+            target: *target,
+            count: n,
+        },
+        VimAction::Insert(at) => {
+            if n > 1 {
+                VimAction::InsertCounted(*at, n)
+            } else {
+                VimAction::Insert(*at)
+            }
+        }
+        VimAction::InsertCounted(at, _) => {
+            if n > 1 {
+                VimAction::InsertCounted(*at, n)
+            } else {
+                VimAction::Insert(*at)
+            }
+        }
+        VimAction::RepeatInsert {
+            keys,
+            newline,
+            above,
+            ..
+        } => VimAction::RepeatInsert {
+            keys: keys.clone(),
+            times: n,
+            newline: *newline,
+            above: *above,
+        },
+        _ => return None,
+    })
 }
 
 impl App {
@@ -3147,22 +7867,44 @@ impl App {
         );
     }
 
-    /// Make the terminal's caret match the typing mode: a block while the
-    /// editor has focus in overwrite mode, a bar otherwise, and blinking
-    /// unless croft blinks it itself (`software_cursor_blink`) or a screen
-    /// reader wants it steady. Emitted only when the wanted style changes.
+    /// Make the terminal's caret match the typing mode: in Vim mode a block
+    /// in Normal/Visual, an underline while an operator is pending or in
+    /// Replace mode, and a bar in Insert/Command/Search; outside Vim a block
+    /// while the editor has focus in overwrite mode and a bar otherwise. The
+    /// caret blinks unless croft blinks it itself (`software_cursor_blink`)
+    /// or a screen reader wants it steady. Emitted only on a shape change.
     pub(super) fn sync_caret_style_to(&mut self, out: &mut impl std::io::Write) {
-        let block = self.overwrite_mode && self.focus == Pane::Editor;
+        const BAR: u8 = 0;
+        const BLOCK: u8 = 1;
+        const UNDERLINE: u8 = 2;
+        let shape = if self.focus != Pane::Editor {
+            BAR
+        } else if self.vim.enabled {
+            match self.vim.mode() {
+                crate::vim::VimMode::Insert
+                | crate::vim::VimMode::Command
+                | crate::vim::VimMode::Search => BAR,
+                crate::vim::VimMode::Replace => UNDERLINE,
+                crate::vim::VimMode::Normal if self.vim.has_pending_operator() => UNDERLINE,
+                _ => BLOCK,
+            }
+        } else if self.overwrite_mode {
+            BLOCK
+        } else {
+            BAR
+        };
         let blinking = !self.software_cursor_blink && !self.screen_reader;
-        if (block, blinking) == self.caret_style_sent {
+        if (shape, blinking) == self.caret_style_sent {
             return;
         }
-        self.caret_style_sent = (block, blinking);
-        let seq: &[u8] = match (block, blinking) {
-            (true, true) => b"\x1b[1 q",
-            (true, false) => b"\x1b[2 q",
-            (false, true) => b"\x1b[5 q",
-            (false, false) => b"\x1b[6 q",
+        self.caret_style_sent = (shape, blinking);
+        let seq: &[u8] = match (shape, blinking) {
+            (BLOCK, true) => b"\x1b[1 q",
+            (BLOCK, false) => b"\x1b[2 q",
+            (UNDERLINE, true) => b"\x1b[3 q",
+            (UNDERLINE, false) => b"\x1b[4 q",
+            (_, true) => b"\x1b[5 q",
+            (_, false) => b"\x1b[6 q",
         };
         let _ = out.write_all(seq);
     }
@@ -3417,20 +8159,421 @@ pub(super) fn vim_motion_is_linewise(motion: crate::vim::Motion) -> bool {
     use crate::vim::Motion;
     matches!(
         motion,
-        Motion::Up | Motion::Down | Motion::FileStart | Motion::FileEnd | Motion::GotoLine(_)
+        Motion::Up
+            | Motion::Down
+            | Motion::FileStart
+            | Motion::FileEnd
+            | Motion::GotoLine(_)
+            | Motion::DownFirstNonBlank
+            | Motion::UpFirstNonBlank
+            | Motion::LineUnderline
+            | Motion::BufferPercent(_)
+            | Motion::ViewportTop
+            | Motion::ViewportMiddle
+            | Motion::ViewportBottom
     )
 }
 
-/// `f`/`t`/`e`/`$` land on a char that the operator should include, so the
-/// deletion range needs to extend one past the landing column (#1041).
+/// A character or whole-line span an operator or text object resolves to.
+/// Character spans are half-open `(row, char_col)` positions; line spans
+/// are inclusive row ranges.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum VimSpan {
+    Chars {
+        start: (usize, usize),
+        end: (usize, usize),
+    },
+    Lines {
+        first: usize,
+        last: usize,
+    },
+}
+
+/// Split an ex command into its first whitespace-delimited word and the
+/// trimmed rest of the line.
+/// Where a `/` / `?` search started, so incsearch can preview from there and
+/// Esc can restore the cursor, selection and visual endpoint.
+#[derive(Clone, Copy)]
+pub(super) struct VimIncSearchOrigin {
+    row: usize,
+    col: usize,
+    visual_cursor: Option<(usize, usize)>,
+    selection: Option<((usize, usize), (usize, usize))>,
+}
+
+/// Parsed `:s/{pattern}/{replacement}/{flags}` command.
+struct ExSubstitute {
+    pattern: String,
+    replacement: String,
+    global: bool,
+    ignore_case: bool,
+    confirm: bool,
+}
+
+/// One line's precomputed matches for an interactive `:s///c`.
+pub(super) struct VimSubstituteRow {
+    row: usize,
+    original: String,
+    /// Byte ranges in `original` plus each match's expanded replacement.
+    matches: Vec<(usize, usize, String)>,
+}
+
+/// Interactive `:s///c` confirmation state.
+pub(super) struct VimSubstituteConfirm {
+    rows: Vec<VimSubstituteRow>,
+    row: usize,
+    next_match: usize,
+    output: String,
+    copied_to: usize,
+    done: Vec<(usize, String)>,
+    replaced: usize,
+    lines_changed: usize,
+}
+
+/// Parse `:s/pat/repl/flags` or `:substitute#pat#repl#flags`. Returns `None`
+/// for any other Ex command (`:set`, `:sort`, `:split`, ...).
+fn parse_ex_substitute(body: &str) -> Option<ExSubstitute> {
+    let trimmed = body.trim_start();
+    let rest = if let Some(rest) = trimmed.strip_prefix("substitute") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix('s') {
+        rest
+    } else {
+        return None;
+    };
+    let sep = rest.chars().next()?;
+    if sep.is_alphanumeric() || sep.is_whitespace() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut escaped = false;
+    for ch in rest.chars().skip(1) {
+        if escaped {
+            if ch == sep {
+                current.push(sep);
+            } else {
+                current.push('\\');
+                current.push(ch);
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == sep && parts.len() < 2 {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    if escaped {
+        current.push('\\');
+    }
+    let (pattern, replacement, flags) = match parts.len() {
+        0 => (std::mem::take(&mut current), String::new(), String::new()),
+        1 => (parts.remove(0), std::mem::take(&mut current), String::new()),
+        _ => (
+            parts.remove(0),
+            parts.remove(0),
+            std::mem::take(&mut current),
+        ),
+    };
+    let mut global = false;
+    let mut ignore_case = false;
+    let mut confirm = false;
+    for flag in flags.chars() {
+        match flag {
+            'g' => global = true,
+            'i' => ignore_case = true,
+            'c' => confirm = true,
+            _ => {}
+        }
+    }
+    Some(ExSubstitute {
+        pattern,
+        replacement,
+        global,
+        ignore_case,
+        confirm,
+    })
+}
+
+/// Expand a Vim substitute replacement (`&`, `\0`–`\9`, `\\`, `\&`, `\n`).
+fn expand_substitute_replacement(replacement: &str, caps: &regex::Captures<'_>) -> String {
+    let mut out = String::new();
+    let mut chars = replacement.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => {
+                if let Some(m) = caps.get(0) {
+                    out.push_str(m.as_str());
+                }
+            }
+            '\\' => match chars.next() {
+                Some('&') => out.push('&'),
+                Some('\\') => out.push('\\'),
+                Some('n') | Some('r') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(d @ '0'..='9') => {
+                    if let Some(m) = caps.get((d as u8 - b'0') as usize) {
+                        out.push_str(m.as_str());
+                    }
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Apply every precomputed match on one line.
+fn substitute_line_all(original: &str, matches: &[(usize, usize, String)]) -> String {
+    let mut out = String::with_capacity(original.len());
+    let mut copied = 0usize;
+    for (start, end, replacement) in matches {
+        if *start < copied || *end > original.len() {
+            continue;
+        }
+        out.push_str(&original[copied..*start]);
+        out.push_str(replacement);
+        copied = *end;
+    }
+    out.push_str(&original[copied..]);
+    out
+}
+
+fn confirm_status_text(state: &VimSubstituteConfirm) -> String {
+    let Some(row) = state.rows.get(state.row) else {
+        return String::new();
+    };
+    let Some((_, _, replacement)) = row.matches.get(state.next_match) else {
+        return String::new();
+    };
+    format!(
+        "replace with {} (y/n/a/q/l)",
+        replacement.replace('\n', "\\n")
+    )
+}
+
+fn confirm_accept_match(state: &mut VimSubstituteConfirm) {
+    let row_len = state.rows[state.row].matches.len();
+    if state.next_match >= row_len {
+        return;
+    }
+    let (start, end, replacement) = {
+        let (s, e, r) = &state.rows[state.row].matches[state.next_match];
+        (*s, *e, r.clone())
+    };
+    if start >= state.copied_to {
+        state
+            .output
+            .push_str(&state.rows[state.row].original[state.copied_to..start]);
+    }
+    state.output.push_str(&replacement);
+    state.copied_to = end;
+    state.replaced += 1;
+    state.next_match += 1;
+}
+
+/// Finalize the current row and move to the next. Returns true when the
+/// current row was the last.
+fn confirm_advance(state: &mut VimSubstituteConfirm) -> bool {
+    let row = state.rows[state.row].row;
+    let original = state.rows[state.row].original.clone();
+    if state.copied_to <= original.len() {
+        state.output.push_str(&original[state.copied_to..]);
+    }
+    if state.output != original {
+        state.done.push((row, state.output.clone()));
+        state.lines_changed += 1;
+    }
+    state.output.clear();
+    state.copied_to = 0;
+    state.next_match = 0;
+    state.row += 1;
+    state.row >= state.rows.len()
+}
+
+fn confirm_skip_match(state: &mut VimSubstituteConfirm) -> bool {
+    if state.next_match < state.rows[state.row].matches.len() {
+        state.next_match += 1;
+    }
+    if state.next_match >= state.rows[state.row].matches.len() {
+        confirm_advance(state)
+    } else {
+        false
+    }
+}
+
+fn confirm_accept_all(state: &mut VimSubstituteConfirm) -> bool {
+    loop {
+        while state.next_match < state.rows[state.row].matches.len() {
+            confirm_accept_match(state);
+        }
+        if confirm_advance(state) {
+            return true;
+        }
+    }
+}
+
+/// Stop confirming: keep what was already accepted in the current row; the
+/// rest of that row and later rows stay original.
+fn confirm_stop(state: &mut VimSubstituteConfirm) {
+    let row = state.rows[state.row].row;
+    let original = state.rows[state.row].original.clone();
+    let mut finished = std::mem::take(&mut state.output);
+    if state.copied_to <= original.len() {
+        finished.push_str(&original[state.copied_to..]);
+    }
+    if finished != original {
+        state.done.push((row, finished));
+        state.lines_changed += 1;
+    }
+    state.copied_to = 0;
+    state.next_match = 0;
+    state.row = state.rows.len();
+}
+
+/// Complete `token` against `candidates`: the unique match, or the longest
+/// common prefix of several matches (`None` when nothing matches).
+fn complete_prefix(token: &str, candidates: &[&str]) -> Option<String> {
+    let matches: Vec<String> = candidates
+        .iter()
+        .filter(|c| c.starts_with(token))
+        .map(|c| (*c).to_string())
+        .collect();
+    match matches.len() {
+        0 => None,
+        1 => Some(matches[0].clone()),
+        _ => Some(common_prefix(&matches)),
+    }
+}
+
+/// The longest common character prefix of `items`.
+fn common_prefix(items: &[String]) -> String {
+    let Some(first) = items.first() else {
+        return String::new();
+    };
+    let first_chars: Vec<char> = first.chars().collect();
+    let mut shared = first_chars.len();
+    for item in &items[1..] {
+        shared = shared.min(
+            first_chars
+                .iter()
+                .zip(item.chars())
+                .take_while(|(a, b)| **a == *b)
+                .count(),
+        );
+    }
+    first_chars.into_iter().take(shared).collect()
+}
+
+fn split_ex_verb(text: &str) -> (&str, &str) {
+    let trimmed = text.trim_start();
+    match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+        None => (trimmed, ""),
+    }
+}
+
+/// Parse an ex range like `1,5`, `.,$`, `2,$` from the front of `text`,
+/// leaving the rest of the command in the returned slice. Endpoints are
+/// 1-based line numbers, `.` (the cursor line) or `$` (the last line).
+fn parse_ex_line_range<'a>(
+    text: &'a str,
+    last_row: usize,
+    cursor_row: usize,
+) -> Option<((usize, usize), &'a str)> {
+    fn endpoint<'b>(s: &'b str, last_row: usize, cursor_row: usize) -> Option<(usize, &'b str)> {
+        if let Some(rest) = s.strip_prefix('.') {
+            return Some((cursor_row, rest));
+        }
+        if let Some(rest) = s.strip_prefix('$') {
+            return Some((last_row, rest));
+        }
+        let digits: &str = {
+            let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+            &s[..end]
+        };
+        if digits.is_empty() {
+            return None;
+        }
+        let n: usize = digits.parse().ok()?;
+        Some((n.saturating_sub(1).min(last_row), &s[digits.len()..]))
+    }
+    let comma = {
+        // Only look before the first whitespace or command letter.
+        let head = text.find(|c: char| c.is_whitespace()).unwrap_or(text.len());
+        text[..head].find(',')?
+    };
+    let (a, _) = endpoint(&text[..comma], last_row, cursor_row)?;
+    let (b, rest) = endpoint(&text[comma + 1..], last_row, cursor_row)?;
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    Some(((lo, hi), rest))
+}
+
+/// Parse `:y` / `:yank` / `:d` / `:delete` with an optional register target
+/// (`:%y+`, `:%y a`, `:1,3d_`). Returns `Some((is_yank, optional_reg))`.
+fn parse_ex_yank_or_delete(verb: &str, arg: &str) -> Option<(bool, Option<char>)> {
+    let (is_yank, tail) = if matches!(verb, "y" | "yank") {
+        (true, arg)
+    } else if matches!(verb, "d" | "delete") {
+        (false, arg)
+    } else if let Some(r) = verb.strip_prefix('y')
+        && r.chars().count() == 1
+        && r.chars()
+            .next()
+            .is_some_and(|c| matches!(c, '+' | '*' | '_' | '"' | '-'))
+        && arg.is_empty()
+    {
+        (true, r)
+    } else if let Some(r) = verb.strip_prefix('d')
+        && r.chars().count() == 1
+        && r.chars()
+            .next()
+            .is_some_and(|c| matches!(c, '+' | '*' | '_' | '"' | '-'))
+        && arg.is_empty()
+    {
+        (false, r)
+    } else {
+        return None;
+    };
+    let reg = if tail.is_empty() {
+        None
+    } else {
+        let mut chars = tail.chars();
+        let c = chars.next()?;
+        if chars.next().is_none()
+            && matches!(c, '"' | '-' | '+' | '*' | '_' | '0'..='9' | 'a'..='z' | 'A'..='Z')
+        {
+            Some(c)
+        } else {
+            return None;
+        }
+    };
+    Some((is_yank, reg))
+}
+
+/// `f`/`t`/`e`/`$`/`%` land on a char that the operator should include, so
+/// the deletion range needs to extend one past the landing column (#1041).
+/// Backward `F`/`T` are exclusive in standard Vim and handled by
+/// `vim_char_span_for_motion`.
 pub(super) fn vim_motion_is_forward_inclusive(motion: crate::vim::Motion) -> bool {
     use crate::vim::{FindKind, Motion};
     matches!(
         motion,
         Motion::WordEnd
+            | Motion::WordEndBig
+            | Motion::WordEndBackward
+            | Motion::WordEndBackwardBig
             | Motion::LineEnd
-            | Motion::Find(FindKind::CharForward, _)
-            | Motion::Find(FindKind::TillForward, _)
+            | Motion::LastNonBlank
+            | Motion::MatchingBracket
+            | Motion::Find(FindKind::CharForward | FindKind::TillForward, _)
     )
 }
 

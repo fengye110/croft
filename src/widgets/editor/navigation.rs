@@ -424,6 +424,132 @@ impl Editor {
         self.last_edit_kind = None;
     }
 
+    /// Half a screen worth of rows for Vim's `Ctrl+d` / `Ctrl+u`.
+    pub fn half_page_size(&self) -> usize {
+        (self.page_size() / 2).max(1)
+    }
+
+    /// Move the viewport and caret down by half a screen (Vim `Ctrl+d`).
+    /// In soft-wrap mode the step is taken in visual rows and the caret keeps
+    /// its visual column, matching [`Self::page_down_one_screen`].
+    pub fn half_page_down(&mut self) {
+        let step = self.half_page_size();
+        if self.wrap_enabled() {
+            let width = self.visible_text_width();
+            let top = self.top_visual_row(width);
+            self.wrap_move_vertical(step as isize);
+            self.wrap_page_to(top.saturating_add(step));
+            return;
+        }
+        if self.lines.is_empty() {
+            return;
+        }
+        let max_row = self.lines.len() - 1;
+        let goal = self.vertical_goal_from(self.cursor_col);
+        self.cursor_row = (self.cursor_row + step).min(max_row);
+        self.land_on_goal(goal);
+        self.scroll = (self.scroll + step).min(max_row);
+        self.last_edit_kind = None;
+    }
+
+    /// Move the viewport and caret up by half a screen (Vim `Ctrl+u`).
+    pub fn half_page_up(&mut self) {
+        let step = self.half_page_size();
+        if self.wrap_enabled() {
+            let width = self.visible_text_width();
+            let top = self.top_visual_row(width);
+            self.wrap_move_vertical(-(step as isize));
+            self.wrap_page_to(top.saturating_sub(step));
+            return;
+        }
+        if self.lines.is_empty() {
+            return;
+        }
+        let goal = self.vertical_goal_from(self.cursor_col);
+        self.cursor_row = self.cursor_row.saturating_sub(step);
+        self.land_on_goal(goal);
+        self.scroll = self.scroll.saturating_sub(step);
+        self.last_edit_kind = None;
+    }
+
+    /// Put the caret's line in the middle of the viewport (`zz`).
+    pub fn reveal_cursor_center(&mut self) {
+        let offset = self.text_rows().max(1) / 2;
+        self.reveal_cursor_at_viewport_row(offset);
+    }
+
+    /// Put the caret's line at the top of the viewport (`zt`).
+    pub fn reveal_cursor_top(&mut self) {
+        self.reveal_cursor_at_viewport_row(0);
+    }
+
+    /// Put the caret's line at the bottom of the viewport (`zb`).
+    pub fn reveal_cursor_bottom(&mut self) {
+        let offset = self.text_rows().max(1).saturating_sub(1);
+        self.reveal_cursor_at_viewport_row(offset);
+    }
+
+    /// Scroll so the caret's line sits at row `offset` of the viewport.
+    /// Clamped at both ends of the document; the caret row/column is kept.
+    fn reveal_cursor_at_viewport_row(&mut self, offset: usize) {
+        if self.lines.is_empty() {
+            return;
+        }
+        if self.wrap_enabled() {
+            let width = self.visible_text_width();
+            if width == 0 {
+                self.scroll = self.cursor_row.saturating_sub(offset);
+            } else {
+                let vrow = self.cursor_visual_row(width);
+                self.wrap_set_top(vrow.saturating_sub(offset));
+            }
+            self.last_edit_kind = None;
+            return;
+        }
+        let viewport = self.text_rows().max(1);
+        let max_scroll = self.lines.len().saturating_sub(viewport);
+        self.scroll = self.cursor_row.saturating_sub(offset).min(max_scroll);
+        self.last_edit_kind = None;
+    }
+
+    /// Move one logical line up even when soft wrap is on (Vim `k`). Unlike
+    /// [`Self::move_up`], which walks visual rows in wrap mode, this keeps
+    /// the carried column on a real line.
+    pub fn move_logical_up(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        if !self.wrap_enabled() {
+            self.move_up();
+            return;
+        }
+        if self.cursor_row > 0 {
+            let goal = self.vertical_goal_from(self.cursor_col);
+            self.cursor_row = self.prev_visible_line(self.cursor_row - 1);
+            self.land_on_goal(goal);
+        }
+        self.last_edit_kind = None;
+        self.prune_auto_closers_for_caret();
+    }
+
+    /// Move one logical line down even when soft wrap is on (Vim `j`).
+    pub fn move_logical_down(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        if !self.wrap_enabled() {
+            self.move_down();
+            return;
+        }
+        if let Some(next) = self.next_visible_line(self.cursor_row + 1) {
+            let goal = self.vertical_goal_from(self.cursor_col);
+            self.cursor_row = next;
+            self.land_on_goal(goal);
+        }
+        self.last_edit_kind = None;
+        self.prune_auto_closers_for_caret();
+    }
+
     /// Start of the logical line (`Ctrl+A`), before any indentation.
     pub fn home_line(&mut self) {
         self.cursor_col = 0;

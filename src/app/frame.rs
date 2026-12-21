@@ -1924,6 +1924,20 @@ impl App {
                 }
             };
             left.paint_spans(status_pill(&text, bg, Color::White));
+            let pending = {
+                let mut text = self.vim.pending_display().unwrap_or_default();
+                if let Some(remap) = self.vim_remap.pending_display() {
+                    text.push_str(&remap);
+                }
+                text
+            };
+            if !pending.is_empty() {
+                left.paint_str(" ", Style::default());
+                left.paint_spans([Span::styled(
+                    pending,
+                    Style::default().fg(self.theme.ui(Color::Rgb(0x9a, 0xa0, 0xb0))),
+                )]);
+            }
             left.paint_str(" ", Style::default());
         }
         // Zones are set apart by air rather than by drawn dividers, the way

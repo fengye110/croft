@@ -131,6 +131,73 @@ commands! {
         title: "Copy Line Down",
         hint: "Shift+Alt+↓",
     }
+    /// Editor: Page Up / Down, also reachable through `keybindings.json`
+    /// and the Vim mode's scrolling commands.
+    PageUp {
+        id: "page_up",
+        title: "Editor: Page Up",
+        hint: "PageUp",
+    }
+    PageDown {
+        id: "page_down",
+        title: "Editor: Page Down",
+        hint: "PageDown",
+    }
+    PageUpSelect {
+        id: "page_up_select",
+        title: "Editor: Page Up Select",
+        hint: "Shift+PageUp",
+    }
+    PageDownSelect {
+        id: "page_down_select",
+        title: "Editor: Page Down Select",
+        hint: "Shift+PageDown",
+    }
+    HalfPageUp {
+        id: "half_page_up",
+        title: "Editor: Half Page Up",
+        hint: "",
+    }
+    HalfPageDown {
+        id: "half_page_down",
+        title: "Editor: Half Page Down",
+        hint: "",
+    }
+    ScrollLineUp {
+        id: "scroll_line_up",
+        title: "Editor: Scroll Line Up",
+        hint: "",
+    }
+    ScrollLineDown {
+        id: "scroll_line_down",
+        title: "Editor: Scroll Line Down",
+        hint: "",
+    }
+    RevealCursorCenter {
+        id: "reveal_cursor_center",
+        title: "Editor: Center Cursor in View",
+        hint: "",
+    }
+    RevealCursorTop {
+        id: "reveal_cursor_top",
+        title: "Editor: Scroll Cursor to Top",
+        hint: "",
+    }
+    RevealCursorBottom {
+        id: "reveal_cursor_bottom",
+        title: "Editor: Scroll Cursor to Bottom",
+        hint: "",
+    }
+    IndentLines {
+        id: "indent_lines",
+        title: "Editor: Indent Line",
+        hint: "",
+    }
+    DedentLines {
+        id: "dedent_lines",
+        title: "Editor: Outdent Line",
+        hint: "Shift+Tab",
+    }
     ToggleLineComment {
         id: "toggle_line_comment",
         title: "Toggle Line Comment",
@@ -1227,6 +1294,16 @@ commands! {
         id: "toggle_vim_mode",
         title: "Toggle Vim Mode",
         hint: "Cmd+E",
+    }
+    VimEnterNormalMode {
+        id: "vim_enter_normal_mode",
+        title: "Vim: Enter Normal Mode",
+        hint: "",
+    }
+    VimClearSearchHighlight {
+        id: "vim_clear_search_highlight",
+        title: "Vim: Clear Search Highlight",
+        hint: "",
     }
     MacroStartStopRecording {
         id: "macro_record",

@@ -171,6 +171,8 @@ mod user_menu;
 mod view_boundary;
 mod view_ipc;
 mod vim;
+mod vim_registers;
+mod vim_remap;
 mod voice;
 mod vscode_extensions;
 mod vscode_theme;

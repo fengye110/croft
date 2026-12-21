@@ -854,6 +854,16 @@ impl Editor {
         self.delete_cols_on_line(EditKind::Backspace, start, col);
     }
 
+    /// Vim Insert `Ctrl+u`: delete from the start of the current line up to
+    /// the caret. At column 0 there is nothing on this line to remove.
+    pub fn delete_to_line_start(&mut self) {
+        let col = self.cursor_col.min(self.line_char_len(self.cursor_row));
+        if col == 0 {
+            return;
+        }
+        self.delete_cols_on_line(EditKind::Backspace, 0, col);
+    }
+
     /// VS Code's Delete Word Right (`Ctrl+Delete`, `Opt+Delete` on macOS):
     /// delete forward to where `Ctrl+Right` stops on this line, or the
     /// selection. At the line's end it joins the line below, as Delete does.

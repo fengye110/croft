@@ -243,6 +243,91 @@ pub struct LspServerPrefs {
     pub args: Vec<String>,
 }
 
+fn default_vim_leader() -> String {
+    String::from(crate::vim_remap::DEFAULT_LEADER)
+}
+
+fn default_vim_timeoutlen() -> u64 {
+    crate::vim_remap::DEFAULT_TIMEOUTLEN_MS
+}
+
+/// One VSCodeVim-style mode mapping: `before` keys become `after` keys, then
+/// any croft `commands` run in order. Every entry uses Vim key notation
+/// (`<leader>`, `w`, `<C-d>`, `j k`, ...), matching `vim.*ModeKeyBindings*`
+/// in VS Code's `settings.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VimModeKeyBinding {
+    #[serde(default)]
+    pub before: Vec<String>,
+    #[serde(default)]
+    pub after: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
+/// Vim-mode settings under `config.json`'s `"vim"` object: the leader key,
+/// mapping timeout, clipboard policy, conflicting-Ctrl ownership and the
+/// VSCodeVim-compatible per-mode mapping lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VimPrefs {
+    #[serde(default = "default_vim_leader")]
+    pub leader: String,
+    #[serde(default = "default_vim_timeoutlen")]
+    pub timeoutlen: u64,
+    #[serde(default = "default_true")]
+    pub use_system_clipboard: bool,
+    /// Vim `'ignorecase'`: searches and substitutions ignore case unless the
+    /// pattern contains `\C` (or `smartcase` sees an uppercase pattern char).
+    #[serde(default)]
+    pub ignorecase: bool,
+    /// Vim `'smartcase'`: an uppercase letter in the pattern makes the search
+    /// case-sensitive even when `ignorecase` is on.
+    #[serde(default)]
+    pub smartcase: bool,
+    /// Override which conflicting Ctrl keys belong to Vim instead of croft's
+    /// own shortcuts, keyed by Vim notation (`"<C-d>": true`) or a chord
+    /// spelling (`"ctrl+d": false`).
+    #[serde(default)]
+    pub handle_keys: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub normal_mode_key_bindings: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub normal_mode_key_bindings_non_recursive: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub insert_mode_key_bindings: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub insert_mode_key_bindings_non_recursive: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub visual_mode_key_bindings: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub visual_mode_key_bindings_non_recursive: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub operator_pending_mode_key_bindings: Vec<VimModeKeyBinding>,
+    #[serde(default)]
+    pub operator_pending_mode_key_bindings_non_recursive: Vec<VimModeKeyBinding>,
+}
+
+impl Default for VimPrefs {
+    fn default() -> Self {
+        Self {
+            leader: default_vim_leader(),
+            timeoutlen: default_vim_timeoutlen(),
+            use_system_clipboard: true,
+            ignorecase: false,
+            smartcase: false,
+            handle_keys: BTreeMap::new(),
+            normal_mode_key_bindings: Vec::new(),
+            normal_mode_key_bindings_non_recursive: Vec::new(),
+            insert_mode_key_bindings: Vec::new(),
+            insert_mode_key_bindings_non_recursive: Vec::new(),
+            visual_mode_key_bindings: Vec::new(),
+            visual_mode_key_bindings_non_recursive: Vec::new(),
+            operator_pending_mode_key_bindings: Vec::new(),
+            operator_pending_mode_key_bindings_non_recursive: Vec::new(),
+        }
+    }
+}
+
 /// The on-disk preferences document. New fields must default so an older
 /// config still parses; `#[serde(default)]` covers that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -403,6 +488,10 @@ pub struct Prefs {
     /// only while the `vim` extension is enabled.
     #[serde(default)]
     pub vim_mode: bool,
+    /// Vim-mode mapping engine configuration (`vim.leader`, `vim.timeoutlen`,
+    /// `vim.handle_keys`, VSCodeVim-style per-mode mappings).
+    #[serde(default)]
+    pub vim: VimPrefs,
     /// Keep every caret through ordinary movement (arrows, Home/End,
     /// word-wise moves, Enter), as VS Code does, instead of collapsing to
     /// one caret on the first move. Off by default, so croft's own

@@ -479,6 +479,30 @@ impl Editor {
         self.fold_epoch_lines = self.lines.len();
     }
 
+    /// Vim's `zc` / `zo`: close or open the fold enclosing the caret
+    /// without toggling it the other way. No-op when no fold encloses it.
+    pub fn vim_fold_at_cursor(&mut self, close: bool) {
+        self.refresh_fold_tables();
+        let Some(header) = self.enclosing_fold_header(self.cursor_row) else {
+            return;
+        };
+        let changed = if close {
+            self.folded.insert(header)
+        } else {
+            self.folded.remove(&header)
+        };
+        if !changed {
+            return;
+        }
+        self.rebuild_hidden_ranges();
+        if close && self.is_line_hidden(self.cursor_row) {
+            let len = self.line_char_len(header);
+            self.cursor_row = header;
+            self.cursor_col = self.cursor_col.min(len);
+        }
+        self.fold_epoch_lines = self.lines.len();
+    }
+
     /// Collapse every foldable region (VS Code "Fold All", Cmd+K Cmd+0),
     /// snapping the cursor up to the nearest visible line.
     pub fn fold_all(&mut self) {
