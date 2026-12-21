@@ -1493,6 +1493,11 @@ pub const KITTY_ID_SPONSOR: u32 = KITTY_ID_BASE + 29;
 pub const KITTY_ID_MINIMAP_VIEWPORT: u32 = KITTY_ID_BASE + 30;
 /// The File menu activity-bar icon at the top of the bar.
 pub const KITTY_ID_FILE_MENU: u32 = KITTY_ID_BASE + 31;
+/// Font-free icon atlas column strips (docs/ICONS.md): one stable Kitty
+/// image/placement id per screen column, allocated from `+32` upward.
+pub const KITTY_ID_ICON_STRIP_BASE: u32 = KITTY_ID_BASE + 32;
+/// One strip id per screen column, capped well below the id space.
+pub const KITTY_ID_ICON_STRIP_MAX: u32 = 512;
 
 /// Apply tmux DCS passthrough wrapping to an inline-image escape when needed.
 /// Sixel passes through tmux natively (tmux built with sixel support renders it
@@ -1943,6 +1948,20 @@ mod tests {
                 assert_ne!(a, b, "{an} and {bn} share Kitty image id {a:#x}");
             }
         }
+        // Every single-picture id must stay below the icon-strip range,
+        // or a newly added overlay id would collide with a column strip.
+        for (name, id) in ids {
+            assert!(
+                id < KITTY_ID_ICON_STRIP_BASE,
+                "{name} uses {id:#x}, inside the icon-strip id range from {KITTY_ID_ICON_STRIP_BASE:#x}"
+            );
+        }
+        assert!(
+            KITTY_ID_ICON_STRIP_BASE
+                .checked_add(KITTY_ID_ICON_STRIP_MAX - 1)
+                .is_some(),
+            "icon-strip id range overflows u32"
+        );
     }
 
     /// Environment predicates classify iTerm2/WezTerm (excluding Ghostty), force

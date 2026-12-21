@@ -846,6 +846,10 @@ impl App {
     /// Bake the activity-bar icons (every state of every icon), the Run and
     /// Debug headline icon and the SSH empty state for `input`'s terminal.
     pub(super) fn bake_chrome_images(input: &ChromeBakeInput) -> ChromeImages {
+        // Decode the font-free icon atlas (docs/ICONS.md) off the UI thread,
+        // beside the activity-bar bake. Until it lands, frames draw the
+        // non-PUA fallback characters.
+        crate::icon_render::warm_atlas();
         let ChromeBakeInput {
             protocol,
             cell: (cell_w, cell_h),
@@ -3071,6 +3075,7 @@ impl App {
     /// sent again on the next flush.
     pub(super) fn forget_sent_images(&mut self) {
         self.chrome_sent.clear();
+        self.icon_strips.forget_sent();
         self.overlays.activity.forget_sent();
         for side in 0..2 {
             self.overlays.editor[side].forget_sent();

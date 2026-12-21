@@ -895,12 +895,18 @@ const FISH_INTEGRATION: &str = r#"# croft shell integration (auto-generated; do 
 # injection dir.
 if set -q CROFT_FISH_XDG_DATA_DIR
     if set -q XDG_DATA_DIRS
-        set --local _croft_i (contains --index -- "$CROFT_FISH_XDG_DATA_DIR" $XDG_DATA_DIRS)
-        and set --erase XDG_DATA_DIRS[$_croft_i]
-        if not set -q XDG_DATA_DIRS[1]
-            set --erase XDG_DATA_DIRS
+        # fish only splits variable names ending in PATH, so the inherited
+        # XDG_DATA_DIRS is one colon-joined string element; split it before
+        # looking for croft's entry and join it back for children.
+        set --local _croft_dirs (string split : -- $XDG_DATA_DIRS)
+        set --local _croft_i (contains --index -- "$CROFT_FISH_XDG_DATA_DIR" $_croft_dirs)
+        if set -q _croft_i[1]
+            set --erase _croft_dirs[$_croft_i]
+        end
+        if set -q _croft_dirs[1]
+            set --global --export XDG_DATA_DIRS (string join : -- $_croft_dirs)
         else
-            set --global --export --path XDG_DATA_DIRS $XDG_DATA_DIRS
+            set --erase XDG_DATA_DIRS
         end
     end
     set --erase CROFT_FISH_XDG_DATA_DIR

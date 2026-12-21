@@ -606,7 +606,11 @@ fn new_navigator_conversation_uses_the_effective_local_address_and_respects_the_
     app.pair.thinking = String::from("previous turn");
     app.show_navigator_thinking();
     app.new_navigator_conversation();
-    assert!(app.thinking_popup.is_none() && app.pair.thinking.is_empty());
+    assert!(
+        app.thinking_popup.is_none() && app.pair.thinking.is_empty(),
+        "status: {}",
+        app.status
+    );
     assert_eq!(std::fs::read(&local).unwrap(), b"[]", "{}", app.status);
     assert_eq!(std::fs::read(&other).unwrap(), previous);
     std::fs::remove_file(local).unwrap();

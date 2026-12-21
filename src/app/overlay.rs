@@ -8,6 +8,10 @@ impl ClearLatch {
         self.requested = true;
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.requested
+    }
+
     pub fn consume(&mut self) -> bool {
         let requested = self.requested;
         self.requested = false;

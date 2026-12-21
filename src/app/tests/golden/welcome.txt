@@ -8,22 +8,22 @@ caret: hidden
 mask: version rows 4..5 cols 36..120
 mask: version rows 15..16 cols 36..120
 --- symbols
-00|    ▏ EXPLORER ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ⋯ ▕                                                                                 |
-01|   ▎  golden                ▕                                                                                    |
-02|    ▏     README.md               ▕                                                                                    |
-03|▎  ▏                              ▕                                                                                    |
+00|    ▏ EXPLORER ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ⋯ ▕                                                                           [  _  #  |
+01|  · ▎▾ □ golden            + ⊞ ↻ ≡ ▕                                                                                    |
+02|    ▏    · README.md               ▕                                                                                    |
+03|▎ F ▏                              ▕                                                                                    |
 04|    ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
-05|   ▏                              ▕                                                                                    |
+05|  ? ▏                              ▕                                                                                    |
 06|    ▏                              ▕                 Lightweight. Blazingly fast. Built for developers.                 |
-07|   ▏                              ▕                                                                                    |
+07|  Y ▏                              ▕                                                                                    |
 08|    ▏                              ▕             Start                                                                  |
-09|   ▏                              ▕             New File            Ctrl + N                                           |
+09|  D ▏                              ▕             New File            Ctrl + N                                           |
 10|    ▏                              ▕             Go to File          Ctrl + P                                           |
-11|   ▏                              ▕             Command Palette     Ctrl + Shift + P                                   |
+11|  R ▏                              ▕             Command Palette     Ctrl + Shift + P                                   |
 12|    ▏                              ▕             Take the Tour                                                          |
-13|   ▏                              ▕                                                                                    |
+13|  X ▏                              ▕                                                                                    |
 14|    ▏                              ▕           ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔           |
-15|   ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
+15|  T ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
 16|    ▏                              ▕           ▏                                                            ▕           |
 17|    ▏                              ▕           ▏ + Screen goldens compare every cell of a frame             ▕           |
 18|    ▏                              ▕           ▏ • A wide glyph never shifts the columns after it           ▕           |
@@ -33,7 +33,7 @@ mask: version rows 15..16 cols 36..120
 22|    ▏                              ▕                                                                                    |
 23|    ▏                              ▕                                                                                    |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                   |
+25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                 ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 27|    ▏                              ▕                                                                                    |
 28|    ▏                              ▕                                                                                    |
@@ -42,42 +42,13 @@ mask: version rows 15..16 cols 36..120
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
-35|    ▏ OUTLINE                     ▕                                                                                    |
-36|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
-37|    ▏ TIMELINE                    ▕                                                                                    |
+34|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+35|    ▏▸ OUTLINE                     ▕                                                                                    |
+36|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+37|    ▏▸ TIMELINE                    ▕                                                                                    |
 38|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden    0  0   Ready                                       Ln 1, Col 1   Spaces: 4   UTF-8   LF   Plain Text|
+39| <> golden ▌  ✕ 0 ! 0   Ready                                       Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Plain Text▌|
 --- cells
-r00 c111 icon U+EBF3
-r00 c114 icon U+EBF2
-r00 c117 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c005 icon U+EAB4
-r01 c007 icon U+EAF7
-r01 c027 icon U+EA7F
-r01 c029 icon U+EA80
-r01 c031 icon U+EB37
-r01 c033 icon U+EAC5
-r02 c009 icon U+F48A
-r03 c002 icon U+EAF0
-r05 c002 icon U+EA6D
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r15 c002 icon U+EA79
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r35 c005 icon U+EAB6
-r36 c002 icon U+EB51
-r37 c005 icon U+EAB6
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA87
-r39 c018 icon U+EA6C
-r39 c106 icon U+E0B6
-r39 c107 icon U+EA7B
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

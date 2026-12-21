@@ -57,14 +57,13 @@ pkg install rsync                   # required by `croft remote <host>`
 - Image and PDF previews are therefore drawn with half-block characters under a metadata-header line.
 - A Termux build that does support OSC 1337 can opt in with `CROFT_FORCE_INLINE_IMAGES=1`.
 
-## Activity-bar icons (font auto-install)
+## Icons
 
-Without inline images the activity bar draws codicon glyphs. Android's system fonts have none, so the bar would render blank.
-
-- On first launch croft downloads MesloLGS Nerd Font Mono (the Meslo family `setup-terminal` configures on macOS) into `~/.termux/font.ttf`, in the background.
-- It applies the font with `termux-reload-settings`. Icons appear within a few seconds.
-- An existing `~/.termux/font.ttf` is never overwritten. Delete it to re-arm the install.
-- A failed download is retried on the next launch.
+Without inline images, croft draws its own icons as plain single-cell
+BMP/ASCII fallback symbols (never Private Use Area characters), so Android's
+system fonts render the activity bar and file tree without a Nerd Font. croft
+no longer downloads or installs a terminal font; a Nerd Font is only needed
+if other CLI tools run inside Termux print their own PUA icons.
 
 ## On-screen keyboard
 

@@ -23,13 +23,15 @@ What WSL does **not** change is the terminal. A WSL shell renders into whichever
 | Host terminal for the WSL shell | Result |
 |---------------------------------|--------|
 | **WezTerm** (Windows build, pointed at the WSL shell) | Full UI: activity-bar icons, file icons, the hero image, and PDF / image / spreadsheet previews all render. **Recommended.** |
-| **Windows Terminal** (the default WSL host) | Runs image-less: icons fall back to Nerd Font glyphs, image and PDF previews to half-block characters under a metadata-header line. |
-| Legacy `conhost` console | Same image-less fallback, and a worse Nerd Font / truecolor story. |
+| **Windows Terminal** (the default WSL host) | Runs image-less: croft's icons fall back to plain single-cell symbols, image and PDF previews to half-block characters under a metadata-header line. |
+| Legacy `conhost` console | Same image-less fallback, and a worse truecolor story. |
 
 - WezTerm implements the iTerm2 OSC-1337 and Kitty graphics protocols croft draws with.
 - Under Windows Terminal, croft shows its one-time "switch terminal" nudge on launch.
 
-The practical setup: WSL2 for the OS, WezTerm for the terminal, and a Nerd Font configured in WezTerm. See [LINUX.md](LINUX.md) for the font and dependency notes, which all apply inside WSL.
+The practical setup: WSL2 for the OS and WezTerm for the terminal (no Nerd
+Font is required for croft's own icons). See [LINUX.md](LINUX.md) for the
+dependency notes, which all apply inside WSL.
 
 ## Why native Windows (PowerShell / conhost) is not supported
 
@@ -58,10 +60,10 @@ Several integrations are written for the two supported OSes and silently no-op e
 This is the decisive one.
 
 - croft's visual identity is painted with the **iTerm2 OSC-1337** inline-image protocol and the **Kitty graphics protocol**, with sixel as a runtime-probed fallback.
-- That covers activity-bar icons, file-type icons, the no-repo hero illustration, the editor/welcome background, and every PDF / image / spreadsheet preview.
+- That covers activity-bar icons, file-type icons (from the bundled font-free atlas), the no-repo hero illustration, the editor/welcome background, and every PDF / image / spreadsheet preview.
 - croft assumes a terminal speaking at least one of these.
 - The stock Windows console stack (`conhost`, and the Windows Terminal that fronts PowerShell) implements **none** of them.
-- So even with every syscall above ported and the binary running cleanly under PowerShell, you would get the image-less fallback: Nerd Font glyphs for icons, half-block characters for image previews. That is the degraded mode croft already warns about at startup, on any OS.
+- So even with every syscall above ported and the binary running cleanly under PowerShell, you would get the image-less fallback: plain single-cell icon symbols, half-block characters for image previews. That is the degraded mode croft already warns about at startup, on any OS.
 
 The real UI on Windows needs a terminal emulator implementing the protocols. In practice that means **WezTerm** (cross-platform, speaks both).
 
@@ -71,7 +73,7 @@ Hence "WSL2 + WezTerm" over a native port: the port's best case still needs WezT
 
 ## Summary
 
-- **Use croft on Windows via WSL2**, hosted in WezTerm, with a Nerd Font configured. This is fully supported as the Linux build.
+- **Use croft on Windows via WSL2**, hosted in WezTerm. This is fully supported as the Linux build; croft's own icons need no Nerd Font.
 - **Native PowerShell / conhost is not supported** and is not on the roadmap:
   - It would need Windows branches for every `libc` call plus a Win32 clipboard backend.
   - Even then the stock Windows console cannot render croft's graphics, so the payoff is capped at the image-less fallback unless you run WezTerm anyway.

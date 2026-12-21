@@ -6,64 +6,31 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ▏ EXPLORER                   ⋯ ▕  main.rs ✕                             |
-01|   ▏  golden                    ▕ src ›  main.rs                            |
-02|    ▏    src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|▎  ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                  |
-04|    ▏  ▏    main.rs               ▕    2                                       |
-05|   ▏     notes.txt               ▕    3  use std::fmt;                        |
-06|    ▔  PASTE 4 LINES INTO THE TERMINAL? ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔    |
-07|   ▏ Each line break is an Enter here, so the lines run as they land:     ▕    |
+00|    ▏ EXPLORER                   ⋯ ▕ · main.rs ✕                        [  _  # |
+01|  · ▏▾ □ golden                    ▕ src › · main.rs                            |
+02|    ▏  ▾ □ src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
+03|▎ F ▏  ▏   · greeting.rs           ▕    1  //! A tiny greeter.                  |
+04|    ▏  ▏   · main.rs               ▕    2                                       |
+05|  ? ▏    · notes.txt               ▕    3  use std::fmt;                        |
+06|    ▔ ! PASTE 4 LINES INTO THE TERMINAL? ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔    |
+07|  Y ▏ Each line break is an Enter here, so the lines run as they land:     ▕    |
 08|    ▏                                                                      ▕    |
-09|   ▏   cargo fmt                                                          ▕    |
+09|  D ▏   cargo fmt                                                          ▕    |
 10|    ▏   cargo clippy                                                       ▕    |
-11|   ▏   cargo test                                                         ▕    |
+11|  R ▏   cargo test                                                         ▕    |
 12|    ▏   … and 1 more                                                       ▕  ━ |
-13|   ▏                                                                      ▕▄   |
+13|  X ▏                                                                      ▕▄   |
 14|    ▏ [Y] / Enter paste   [L] paste as one line   [N] / Esc cancel         ▕▁▁▁▁|
-15|   ▏                                                                      ▕   C|
+15|  T ▏                                                                      ▕   C|
 16|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ed▔▔|
-17|    ▏                              ▕ ▾  main.rs src  1                         |
-18|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕     unused variable: `coun… [Ln 21, Col 9]|
-19|    ▏ OUTLINE                     ▕                                            |
-20|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                            |
-21|    ▏ TIMELINE                    ▕                                            |
+17|    ▏                              ▕ ▾ · main.rs src  1                         |
+18|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕    ! unused variable: `coun… [Ln 21, Col 9]|
+19|    ▏▸ OUTLINE                     ▕                                            |
+20|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                            |
+21|    ▏▸ TIMELINE                    ▕                                            |
 22|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-23| <> golden    0  1   Ready     Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+23| <> golden ▌  ✕ 0 ! 1   Ready     Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c037 icon U+E7A8
-r00 c072 icon U+EBF3
-r00 c075 icon U+EBF2
-r00 c078 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c005 icon U+EAB4
-r01 c007 icon U+EAF7
-r01 c043 icon U+E7A8
-r02 c007 icon U+EAB4
-r02 c009 icon U+EAF7
-r03 c002 icon U+EAF0
-r03 c011 icon U+E7A8
-r04 c011 icon U+E7A8
-r05 c002 icon U+EA6D
-r05 c009 icon U+F15C
-r06 c006 icon U+EA6C
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r15 c002 icon U+EA79
-r17 c039 icon U+E7A8
-r18 c002 icon U+EB05
-r18 c040 icon U+EA6C
-r19 c005 icon U+EAB6
-r20 c002 icon U+EB51
-r21 c005 icon U+EAB6
-r23 c011 icon U+E0B4
-r23 c014 icon U+EA87
-r23 c018 icon U+EA6C
-r23 c072 icon U+E0B6
-r23 c073 icon U+E7A8
-r23 c079 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

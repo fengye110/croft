@@ -6,32 +6,32 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ╭──────────────────────────────╮ main.rs ✕                                                                       |
-01|   │SOURCE CONTROL              │ src › main.rs                                                                      |
-02|    │                          Continue Rebase   ───────────────────────────────────────────────────────────────┐      |
-03|   │ main                    Skip Commit       iny greeter.                                                   │⠭⠭⠁   |
-04|    │                          Abort Rebase                                                                     │⢻⣿⡟⠃  |
-05|   │╭─────────────────────── ─────────────────── ::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
-06|    ││ Message (Enter = commi  Pull                                                                             │⡠⠛⠛⠛⠛⠛|
-07|▎  │╰───────────────────────  Push               to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
-08|   2│                          Clone             uct Greeting<'a> {                                             │⠊⠉⠁   |
-09|   │╭                         Checkout to       e: &'a str,                                                    │      |
-10|    │          Commit         Fetch             ited: bool,                                                    │      |
-11|   │╰                        ───────────────────                                                                │      |
-12|    │                          Commit          ›                                                                │      |
-13|   │────────────────────────  Changes         › t::Display for Greeting<'_> {                                  │      |
-14|    │▾ STAGED CHANGES   1   +  Pull, Push      › fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {        │      |
-15|   │  src/greeting.rs        Branch          ›  let mark = if self.excited { '!' } else { '.' };              │      |
-16|    │▾ CHANGES   1   +2        Remote          ›  write!(f, "Hello, {}{mark}", self.name)                       │      |
-17|    │  README.md              Stash           ›                                                                │      |
-18|    │                          Tags            ›                                                                │      |
+00|    ╭──────────────────────────────╮ main.rs ✕                                                                  [  _  # |
+01|  · │SOURCE CONTROL          …  ↻  │ src › main.rs                                                                      |
+02|    │                         ✓ Continue Rebase   ───────────────────────────────────────────────────────────────┐      |
+03|  F │Y main                   > Skip Commit       iny greeter.                                                   │⠭⠭⠁   |
+04|    │                         < Abort Rebase                                                                     │⢻⣿⡟⠃  |
+05|  ? │╭─────────────────────── ─────────────────── ::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
+06|    ││ Message (Enter = commi ↓ Pull                                                                             │⡠⠛⠛⠛⠛⠛|
+07|▎ Y │╰─────────────────────── ↑ Push               to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
+08|   2│                         C Clone             uct Greeting<'a> {                                             │⠊⠉⠁   |
+09|  D │╭                        Y Checkout to       e: &'a str,                                                    │      |
+10|    │         ✓ Commit        ↓ Fetch             ited: bool,                                                    │      |
+11|  R │╰                        ───────────────────                                                                │      |
+12|    │                         ✓ Commit          ›                                                                │      |
+13|  X │──────────────────────── + Changes         › t::Display for Greeting<'_> {                                  │      |
+14|    │▾ STAGED CHANGES   1   + ↻ Pull, Push      › fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {        │      |
+15|  T │ · src/greeting.rs       Y Branch          ›  let mark = if self.excited { '!' } else { '.' };              │      |
+16|    │▾ CHANGES   1   +2       ( Remote          ›  write!(f, "Hello, {}{mark}", self.name)                       │      |
+17|    │ · README.md             A Stash           ›                                                                │      |
+18|    │                         # Tags            ›                                                                │      |
 19|    │                         ───────────────────                                                                │      |
-20|    │                          Show Git Output   () {                                                           │      |
+20|    │                         > Show Git Output   () {                                                           │      |
 21|    │                              ││  19  │   let greeting = Greeting { name: "croft", excited: true };         │      |
 22|    │                              ││  20  │   println!("{greeting}");                                           │      |
 23|    │                              ││  21  │   let count = 42;                                                   │      |
 24|    │                              │└────────────────────────────────────────────────────────────────────────────┘      |
-25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                  |
+25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                ▴  |
 26|    │                              │ No problems have been detected in the workspace.                                   |
 27|    │                              │                                                                                    |
 28|    │                              │                                                                                    |
@@ -40,57 +40,13 @@ caret: hidden
 31|    │                              │                                                                                    |
 32|    │                              │                                                                                    |
 33|    │                              │                                                                                    |
-34|   │                              │                                                                                    |
+34|  ♥ │                              │                                                                                    |
 35|    ╰──────────────────────────────╯                                                                                    |
-36|   ────────────────────────────────                                                                                    |
+36|  * ────────────────────────────────                                                                                    |
 37|     ▾ COMMITS                                                                                                          |
-38|     ●  main Add the greeter                                                                                           |
-39| <> golden    main •    0  0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+38|     ● Y main Add the greeter                                                                                           |
+39| <> golden ▌  Y main •   ✕ 0 ! 0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c029 icon U+EA7C
-r01 c032 icon U+EB37
-r02 c030 icon U+EAB2
-r03 c002 icon U+EAF0
-r03 c005 icon U+EA68
-r03 c030 icon U+EA9C
-r04 c030 icon U+EAE2
-r05 c002 icon U+EA6D
-r06 c030 icon U+EAC2
-r07 c002 icon U+EA68
-r07 c030 icon U+EAC3
-r08 c030 icon U+EB3E
-r09 c002 icon U+EB91
-r09 c030 icon U+EA96
-r10 c014 icon U+EAB2
-r10 c030 icon U+EC1D
-r11 c002 icon U+EB39
-r12 c030 icon U+EAB2
-r13 c002 icon U+EAE6
-r13 c030 icon U+EA60
-r14 c030 icon U+EA77
-r15 c002 icon U+EA79
-r15 c006 icon U+E7A8
-r15 c030 icon U+EA96
-r16 c030 icon U+EAAD
-r17 c006 icon U+F48A
-r17 c030 icon U+EA98
-r18 c030 icon U+EA66
-r20 c030 icon U+EB9D
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r36 c002 icon U+EB51
-r38 c007 icon U+F126
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA68
-r39 c025 icon U+EA87
-r39 c029 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#000000
 r00 c004-004 fg=#5cd6c8 bg=#000000

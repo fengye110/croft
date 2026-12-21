@@ -415,18 +415,15 @@ fn handle<C: Conn>(mut conn: C, server: &Server, scheme: &str) -> std::io::Resul
 const INDEX_HTML: &str = include_str!("page/index.html");
 const TERM_JS: &str = include_str!("page/term.js");
 const APP_JS: &str = include_str!("page/app.js");
-/// The Nerd Font glyphs croft's icons use, subset by
-/// scripts/web_icon_font.py so a browser needs no font installed.
-const ICONS_WOFF2: &[u8] = include_bytes!("page/icons.woff2");
 
-/// What the page serves at `target`, as (content type, body).
+/// What the page serves at `target`, as (content type, body). Icons reach the
+/// browser as inline pictures (docs/ICONS.md), so no font file is served.
 fn page(target: &str) -> Option<(&'static str, &'static [u8])> {
     let path = target.split(['?', '#']).next().unwrap_or_default();
     match path {
         "/" | "/index.html" => Some(("text/html; charset=utf-8", INDEX_HTML.as_bytes())),
         "/term.js" => Some(("text/javascript; charset=utf-8", TERM_JS.as_bytes())),
         "/app.js" => Some(("text/javascript; charset=utf-8", APP_JS.as_bytes())),
-        "/icons.woff2" => Some(("font/woff2", ICONS_WOFF2)),
         _ => None,
     }
 }
@@ -929,12 +926,11 @@ mod tests {
         let (ty, _) = page("/").unwrap();
         assert!(ty.starts_with("text/html"));
         assert!(INDEX_HTML.contains("term.js") && INDEX_HTML.contains("app.js"));
-        assert!(INDEX_HTML.contains("icons.woff2"));
+        assert!(!INDEX_HTML.contains("@font-face"));
         assert_eq!(page("/?x=1").map(|p| p.1), Some(INDEX_HTML.as_bytes()));
         assert_eq!(page("/term.js").map(|p| p.1), Some(TERM_JS.as_bytes()));
         assert_eq!(page("/app.js").map(|p| p.1), Some(APP_JS.as_bytes()));
-        assert_eq!(page("/icons.woff2"), Some(("font/woff2", ICONS_WOFF2)));
-        assert!(ICONS_WOFF2.starts_with(b"wOF2"));
+        assert_eq!(page("/icons.woff2"), None);
         assert_eq!(page("/../etc/passwd"), None);
         assert_eq!(page("/favicon.ico"), None);
 
@@ -955,11 +951,11 @@ mod tests {
         assert!(reply.contains("connect-src 'self'; base-uri"), "{reply}");
     }
 
-    /// #342's budget: the whole page, icon font included, under 300 KB, with
+    /// #342's budget: the whole page under 300 KB, with
     /// no external request anywhere in it.
     #[test]
     fn the_page_stays_small_and_self_contained() {
-        let total = INDEX_HTML.len() + TERM_JS.len() + APP_JS.len() + ICONS_WOFF2.len();
+        let total = INDEX_HTML.len() + TERM_JS.len() + APP_JS.len();
         assert!(total < 300 * 1024, "the page is {total} bytes");
         for (name, text) in [
             ("index.html", INDEX_HTML),

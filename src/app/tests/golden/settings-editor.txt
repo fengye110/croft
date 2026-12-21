@@ -6,22 +6,22 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ▏ EXPLORER                   ⋯ ▕  main.rs ✕                                                                     |
-01|   ▏  golden                    ▕ src ›  main.rs                                                                    |
-02|    ▏    s┌ Settings ────────────────────────────────────────────────────────────────────────────────────┐▔▔▔▔▔▔▔▔▔▔▔▔|
-03|▎  ▏  ▏   │ >                                                                                            │      ⠭⠭⠁   |
-04|    ▏  ▏   │ Writing to user (config.json) · Tab switch · Enter edit · Del reset · Esc close              │      ⢻⣿⡟⠃  |
-05|   ▏     n│                                                                                              │      ⢥⣤⣤⣤⣄⣀|
-06|    ▏     R│   auto save                      false                                      default          │      ⡠⠛⠛⠛⠛⠛|
-07|   ▏       │   auto save on focus change      false                                      default          │      ⢲⣦⣤⡤⠤⠤|
+00|    ▏ EXPLORER                   ⋯ ▕ · main.rs ✕                                                                [  _  # |
+01|  · ▏▾ □ golden                    ▕ src › · main.rs                                                                    |
+02|    ▏  ▾ □ s┌ Settings ────────────────────────────────────────────────────────────────────────────────────┐▔▔▔▔▔▔▔▔▔▔▔▔|
+03|▎ F ▏  ▏   ·│ >                                                                                            │      ⠭⠭⠁   |
+04|    ▏  ▏   ·│ Writing to user (config.json) · Tab switch · Enter edit · Del reset · Esc close              │      ⢻⣿⡟⠃  |
+05|  ? ▏    · n│                                                                                              │      ⢥⣤⣤⣤⣄⣀|
+06|    ▏    · R│   auto save                      false                                      default          │      ⡠⠛⠛⠛⠛⠛|
+07|  Y ▏       │   auto save on focus change      false                                      default          │      ⢲⣦⣤⡤⠤⠤|
 08|    ▏       │   build column unit              (default)                                  default          │      ⠊⠉⠁   |
-09|   ▏       │   code scanning                  off                                        default          │            |
+09|  D ▏       │   code scanning                  off                                        default          │            |
 10|    ▏       │   codeql cli path                (default)                                  default          │            |
-11|   ▏       │   color depth                    (default)                                  default          │            |
+11|  R ▏       │   color depth                    (default)                                  default          │            |
 12|    ▏       │   column select mode             vscode                                     default          │            |
-13|   ▏       │   config sync excluded files     []                                         default          │            |
+13|  X ▏       │   config sync excluded files     []                                         default          │            |
 14|    ▏       │   config sync excluded hosts     []                                         default          │            |
-15|   ▏       │   copy on select                 false                                      default          │            |
+15|  T ▏       │   copy on select                 false                                      default          │            |
 16|    ▏       │   default formatter              (default)                                  default          │            |
 17|    ▏       │   diff ignore whitespace         (default)                                  default          │            |
 18|    ▏       │   disable auto close pairs       false                                      default          │            |
@@ -31,7 +31,7 @@ caret: hidden
 22|    ▏       │   disable inlay hints            false                                      default          │    ━       |
 23|    ▏       │   disable inline blame           false                                      default          │            |
 24|    ▏       │   disable inline values          false                                      default          │▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏       │   disable log highlight          false                                      default          │           |
+25|    ▏       │   disable log highlight          false                                      default          │         ▴  |
 26|    ▏       │   disable paste reindent         false                                      default          │▔▔▔Grouped▔▔|
 27|    ▏       │   disable proactive navigator    false                                      default          │            |
 28|    ▏       │   disable quick suggestions      false                                      default          │            |
@@ -40,45 +40,13 @@ caret: hidden
 31|    ▏       │   disable secret redaction       false                                      default          │            |
 32|    ▏       │   disabled extensions            []                                         default          │            |
 33|    ▏       └──────────────────────────────────────────────────────────────────────────────────────────────┘            |
-34|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
-35|    ▏ OUTLINE                     ▕                                                                                    |
-36|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
-37|    ▏ TIMELINE                    ▕                                                                                    |
+34|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+35|    ▏▸ OUTLINE                     ▕                                                                                    |
+36|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+37|    ▏▸ TIMELINE                    ▕                                                                                    |
 38|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden    0  1   Ready                                             Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+39| <> golden ▌  ✕ 0 ! 1   Ready                                             Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c037 icon U+E7A8
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c005 icon U+EAB4
-r01 c007 icon U+EAF7
-r01 c043 icon U+E7A8
-r02 c007 icon U+EAB4
-r02 c009 icon U+EAF7
-r03 c002 icon U+EAF0
-r03 c011 icon U+E7A8
-r04 c011 icon U+E7A8
-r05 c002 icon U+EA6D
-r05 c009 icon U+F15C
-r06 c009 icon U+F48A
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r15 c002 icon U+EA79
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r35 c005 icon U+EAB6
-r36 c002 icon U+EB51
-r37 c005 icon U+EAB6
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA87
-r39 c018 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

@@ -65,6 +65,8 @@ mod history;
 mod hot_exit;
 mod http_file;
 mod i18n;
+mod icon_atlas;
+mod icon_render;
 mod icons;
 mod idle_wait;
 mod import_vscode;
@@ -150,7 +152,6 @@ mod svg;
 mod symbol_range;
 mod tasks;
 mod terminal_session;
-mod termux;
 #[cfg(test)]
 mod test_budget;
 #[cfg(test)]

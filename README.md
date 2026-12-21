@@ -52,8 +52,7 @@ See **[LAYOUT.md](docs/LAYOUT.md)** for the pane-by-pane reference.
 | Requirement | Why |
 |-------------|-----|
 | macOS, Linux, or Android (Termux) | The PTY layer is POSIX. On Windows, run the Linux build inside WSL2; see [WINDOWS.md](docs/WINDOWS.md). |
-| A Nerd Font as your terminal font | File and activity-bar icons are Nerd Font glyphs; without one they render as `[?]` boxes. |
-| A 256 color or truecolor terminal | Terminal.app, iTerm2, Alacritty, kitty, WezTerm, and Ghostty all qualify. |
+| A 256 color or truecolor terminal | Terminal.app, iTerm2, Alacritty, kitty, WezTerm, and Ghostty all qualify. File and activity-bar icons ship in the binary; on terminals with inline images they draw as pictures, elsewhere as plain symbols. |
 
 Building from source needs a Rust toolchain; see [INSTALL.md](docs/INSTALL.md#building-from-source). Optional extras such as inline image and PDF previews are covered in the [platform guides](#platform-setup).
 
@@ -88,7 +87,7 @@ See **[COLLABORATION.md](docs/COLLABORATION.md)** for the full guide.
 
 ## Platform setup
 
-Each platform has a short guide for its Nerd Font, terminal keybindings, and optional dependencies: **[macOS](docs/MACOS.md)**, **[Linux](docs/LINUX.md)**, **[Android (Termux)](docs/ANDROID.md)**, and **[Windows (WSL2)](docs/WINDOWS.md)**.
+Each platform has a short guide for terminal keybindings and optional dependencies: **[macOS](docs/MACOS.md)**, **[Linux](docs/LINUX.md)**, **[Android (Termux)](docs/ANDROID.md)**, and **[Windows (WSL2)](docs/WINDOWS.md)**.
 
 ## Keybindings
 

@@ -6,32 +6,32 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕  main.rs ✕                                                                     |
-01|   ▏SOURCE CONTROL          ⋯    ▕ src ›  main.rs                                                                    |
+00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕ · main.rs ✕                                                                [  _  # |
+01|  · ▏SOURCE CONTROL          ⋯  ↻  ▕ src › · main.rs                                                                    |
 02|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏ main                        ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
+03|  F ▏Y main                        ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
 04|    ▏                              ▕    2                                                                         ⢻⣿⡟⠃  |
-05|   ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+05|  ? ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
 06|    ▏▕ Message           ⏎ commit ▏▕    4                                                                         ⡠⠛⠛⠛⠛⠛|
-07|▎  ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
+07|▎ Y ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
 08|   2▏                              ▕    6  pub struct Greeting<'a> {                                              ⠊⠉⠁   |
-09|   ▏                              ▕    7  │   name: &'a str,                                                           |
-10|    ▏▐         Commit         ▏ ▌▕    8  │   excited: bool,                                                           |
-11|   ▏                              ▕    9  }                                                                            |
+09|  D ▏                              ▕    7  │   name: &'a str,                                                           |
+10|    ▏▐        ✓ Commit         ▏▾ ▌▕    8  │   excited: bool,                                                           |
+11|  R ▏                              ▕    9  }                                                                            |
 12|    ▏  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕   10                                                                               |
-13|   ▏▁▁▏ Commit & Push           ▕▕   11  impl fmt::Display for Greeting<'_> {                                         |
-14|    ▏ ▏ Push                    ▕▕   12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|   ▏ ▏ Pull                    ▕▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
-16|    ▏ ▏ Sync (Pull, Push)       ▕▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
-17|    ▏ ▏ Checkout / Create Branch▕▕   15  │   }                                                                        |
-18|    ▏  ▏ Stash                   ▕▕   16  }                                                                            |
-19|    ▏  ▏ Pop Stash               ▕▕   17                                                                               |
-20|    ▏  ▏ View Staged Changes     ▕▕   18  fn main() {                                                                  |
-21|    ▏  ▏ View Changes vs previous▕▕   19  │   let greeting = Greeting { name: "croft", excited: true };                |
-22|    ▏  ▏ View Changes vs main    ▕▕   20  │   println!("{greeting}");                                                  |
+13|  X ▏▁▁▏↑ Commit & Push           ▕▕   11  impl fmt::Display for Greeting<'_> {                                         |
+14|    ▏▾ ▏^ Push                    ▕▕   12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+15|  T ▏ ·▏↓ Pull                    ▕▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
+16|    ▏▾ ▏↻ Sync (Pull, Push)       ▕▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
+17|    ▏ ·▏Y Checkout / Create Branch▕▕   15  │   }                                                                        |
+18|    ▏  ▏A Stash                   ▕▕   16  }                                                                            |
+19|    ▏  ▏A Pop Stash               ▕▕   17                                                                               |
+20|    ▏  ▏± View Staged Changes     ▕▕   18  fn main() {                                                                  |
+21|    ▏  ▏~ View Changes vs previous▕▕   19  │   let greeting = Greeting { name: "croft", excited: true };                |
+22|    ▏  ▏~ View Changes vs main    ▕▕   20  │   println!("{greeting}");                                                  |
 23|    ▏  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕   21  │   let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                   |
+25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                 ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 27|    ▏                              ▕                                                                                    |
 28|    ▏                              ▕                                                                                    |
@@ -40,56 +40,13 @@ caret: hidden
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|   ▏                              ▕                                                                                    |
+34|  ♥ ▏                              ▕                                                                                    |
 35|    ▏                              ▕                                                                                    |
-36|   ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
-37|    ▏ COMMITS                     ▕                                                                                    |
-38|    ▁●  main Add the greeter▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden    main •    0  0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+36|  * ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
+37|    ▏▾ COMMITS                     ▕                                                                                    |
+38|    ▁● Y main Add the greeter▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
+39| <> golden ▌  Y main •   ✕ 0 ! 0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c037 icon U+E7A8
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c032 icon U+EB37
-r01 c043 icon U+E7A8
-r03 c002 icon U+EAF0
-r03 c005 icon U+EA68
-r05 c002 icon U+EA6D
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r10 c014 icon U+EAB2
-r10 c032 icon U+EAB4
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r13 c008 icon U+EAC3
-r14 c005 icon U+EAB4
-r14 c008 icon U+EAA1
-r15 c002 icon U+EA79
-r15 c006 icon U+E7A8
-r15 c008 icon U+EAC2
-r16 c005 icon U+EAB4
-r16 c008 icon U+EA77
-r17 c006 icon U+F48A
-r17 c008 icon U+EA96
-r18 c008 icon U+EA98
-r19 c008 icon U+EA98
-r20 c008 icon U+EAE1
-r21 c008 icon U+EAFD
-r22 c008 icon U+EAFD
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r36 c002 icon U+EB51
-r37 c005 icon U+EAB4
-r38 c007 icon U+F126
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA68
-r39 c025 icon U+EA87
-r39 c029 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

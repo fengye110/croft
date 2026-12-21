@@ -18,7 +18,11 @@ Implementation summary:
   `inline_images.rs`, `explorer.rs` and `i18n.rs` are wired up.
 * Tests: widget unit tests in `src/widgets/path_picker.rs` and app
   integration tests in `src/app/tests/file_menu.rs` (background jobs settled
-  through `test_budget::await_spawned`).
+  through `test_budget::await_spawned`). The key-ledger walker
+  (`menu_row_actions` in `src/app/tests/mod.rs`) also includes the File menu's
+  `OpenFileDialog`, `OpenFolderDialog` and `Quit` rows, so
+  `shortcut_for(MenuAction::Quit) == "⌃Q"` is reached by
+  `every_shortcut_the_menus_advertise_is_on_a_walked_menu_row`.
 
 ## Goal
 

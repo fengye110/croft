@@ -656,7 +656,12 @@
       x: x, y: y,
       cols: parseInt(args.c, 10) || 1,
       rows: parseInt(args.r, 10) || 1,
-      preserveAspect: true,
+      // Kitty places the image across exactly c columns and r rows, just
+      // like a cell grid: fill that box at the measured cell size. Keeping
+      // the aspect ratio ("contain") would letterbox a full-height icon
+      // strip when the browser's cell ratio differs slightly from the PTY's
+      // cell pixels, shifting lower rows' icons out of their rows.
+      preserveAspect: false,
       z: parseInt(args.z, 10) || 0,
       data: data
     });

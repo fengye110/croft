@@ -6,9 +6,9 @@
   'use strict';
   var T = window.CroftTerm;
 
-  // croft-icons holds only the Nerd Font glyphs croft draws; every other
-  // character falls through to the monospace fonts after it.
-  var FONT = '"croft-icons", "JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", "Cascadia Mono", Consolas, monospace';
+  // croft's own icons arrive as inline pictures (Kitty/iTerm2 escapes parsed
+  // by term.js into <img> overlays), so the grid only needs a monospace font.
+  var FONT = '"JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", "Cascadia Mono", Consolas, monospace';
   var FONT_PX = 14;
   var DEFAULT_FG = '#d4d4d4';
   var DEFAULT_BG = '#1e1e1e';
@@ -174,12 +174,17 @@
     Object.keys(images).forEach(function (key) {
       var entry = images[key];
       var img = entry.img;
+      // Kitty images live on their own graphics layer: ordinary cell writes
+      // (and scrolling the text grid) do not remove them. Only an explicit
+      // Kitty delete or a full screen reset touches them. OSC-1337 pictures
+      // occupy cells, so a write or scroll over their rectangle drops them.
+      var kitty = key.indexOf('kitty:') === 0;
       var gone = what === null ||
-        (what.kitty && key.indexOf('kitty:') === 0) ||
+        (what.kitty && kitty) ||
         (what.kittyId !== undefined && img.kittyId === what.kittyId) ||
-        (what.x !== undefined && what.x >= img.x && what.x < img.x + img.cols &&
+        (!kitty && what.x !== undefined && what.x >= img.x && what.x < img.x + img.cols &&
           what.y >= img.y && what.y < img.y + img.rows) ||
-        (what.top !== undefined && img.y + img.rows > what.top && img.y <= what.bottom);
+        (!kitty && what.top !== undefined && img.y + img.rows > what.top && img.y <= what.bottom);
       if (gone) {
         entry.el.remove();
         delete images[key];
@@ -375,10 +380,7 @@
   window.addEventListener('focus', function () { input.focus(); });
   fit();
   requestAnimationFrame(paint);
-  // The icon font loads only when something asks for it; ask now, then
-  // repaint with it.
   if (document.fonts) {
-    document.fonts.load(FONT_PX + 'px "croft-icons"', '\uea83').then(fit, function () {});
     document.fonts.ready.then(fit);
   }
   connect();

@@ -6,22 +6,22 @@ colour depth: truecolor
 settled after: 1 frame
 caret: row 3 col 15
 --- symbols
-00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕  main.rs ✕                                                                     |
-01|   ▏SEARCH                      ▕ src ›  main.rs                                                                    |
+00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕ · main.rs ✕                                                                [  _  # |
+01|  · ▏SEARCH                    ↻  ×▕ src › · main.rs                                                                    |
 02|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏ ▏ greet         Aa ab .*  ▕    1  //! A tiny greeter.                                                  ━ ⠭⠭⠁   |
+03|  F ▏▸ ▏? greet         Aa ab .*  …▕    1  //! A tiny greeter.                                                  ━ ⠭⠭⠁   |
 04|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕    2                                                                         ⢻⣿⡟⠃  |
-05|▎  ▏7 results in 1 file           ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+05|▎ ? ▏7 results in 1 file           ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
 06|    ▎ main.rs:1: //! A tiny greeter▕    4                                                                       ━ ⡠⠛⠛⠛⠛⠛|
-07|   ▏ main.rs:5: /// Who to greet, ▕    5  /// Who to greet, and how.                                           ━ ⢲⣦⣤⡤⠤⠤|
+07|  Y ▏ main.rs:5: /// Who to greet, ▕    5  /// Who to greet, and how.                                           ━ ⢲⣦⣤⡤⠤⠤|
 08|    ▏ main.rs:6: pub struct Greetin▕    6  pub struct Greeting<'a> {                                              ⠊⠉⠁   |
-09|   ▏ main.rs:11: y for Greeting<'_▕    7  │   name: &'a str,                                                           |
+09|  D ▏ main.rs:11: y for Greeting<'_▕    7  │   name: &'a str,                                                           |
 10|    ▏ main.rs:19: let greeting = Gr▕    8  │   excited: bool,                                                           |
-11|   ▏ main.rs:20: println!("{greeti▕    9  }                                                                            |
+11|  R ▏ main.rs:20: println!("{greeti▕    9  }                                                                            |
 12|    ▏                              ▕   10                                                                       ━       |
-13|   ▏                              ▕   11  impl fmt::Display for Greeting<'_> {                                         |
+13|  X ▏                              ▕   11  impl fmt::Display for Greeting<'_> {                                         |
 14|    ▏                              ▕   12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|   ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
+15|  T ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
 16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
 17|    ▏                              ▕   15  │   }                                                                        |
 18|    ▏                              ▕   16  }                                                                            |
@@ -31,51 +31,22 @@ caret: row 3 col 15
 22|    ▏                              ▕   20  │   println!("{greeting}");                                          ━       |
 23|    ▏                              ▕   21  │   let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                                |
+25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▴  |
 26|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔All ▾▔▔▔Grouped▔▔|
-27|    ▏                              ▕ ▾  main.rs src  1                                                                 |
-28|    ▏                              ▕     unused variable: `count` rust-analyzer [Ln 21, Col 9]                         |
+27|    ▏                              ▕ ▾ · main.rs src  1                                                                 |
+28|    ▏                              ▕    ! unused variable: `count` rust-analyzer [Ln 21, Col 9]                         |
 29|    ▏                              ▕                                                                                    |
 30|    ▏                              ▕                                                                                    |
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|   ▏                              ▕                                                                                    |
+34|  ♥ ▏                              ▕                                                                                    |
 35|    ▏                              ▕                                                                                    |
-36|   ▏                              ▕                                                                                    |
+36|  * ▏                              ▕                                                                                    |
 37|    ▏                              ▕                                                                                    |
 38|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden    0  1   Ready                                             Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+39| <> golden ▌  ✕ 0 ! 1   Ready                                             Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c037 icon U+E7A8
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c031 icon U+EB37
-r01 c034 icon U+EABF
-r01 c043 icon U+E7A8
-r03 c002 icon U+EAF0
-r03 c005 icon U+EAB6
-r03 c008 icon U+EA6D
-r03 c034 icon U+EA7C
-r05 c002 icon U+EA6D
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r15 c002 icon U+EA79
-r25 c117 icon U+EAB7
-r27 c039 icon U+E7A8
-r28 c040 icon U+EA6C
-r34 c002 icon U+EB05
-r36 c002 icon U+EB51
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA87
-r39 c018 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

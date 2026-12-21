@@ -2340,6 +2340,7 @@ fn every_activity_icon_bakes_as_it_did_before_the_table() {
         ki::maybe_tmux_wrap(input.protocol, false, raw)
     };
     let before = [
+        (ki::FILE_MENU_SRC_SVG, 0, ki::KITTY_ID_FILE_MENU),
         (ki::EXPLORER_SRC_SVG, 0, ki::KITTY_ID_EXPLORER),
         (ki::SEARCH_SRC_SVG, 0, ki::KITTY_ID_SEARCH),
         (ki::SOURCE_CONTROL_SRC_SVG, 0, ki::KITTY_ID_SOURCE_CONTROL),

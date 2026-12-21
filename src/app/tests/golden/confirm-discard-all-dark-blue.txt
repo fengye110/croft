@@ -6,60 +6,31 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ┌ EXPLORER ───────────────── ⋯ ┐ main.rs ✕                               |
-01|   │▾  golden                    │ src › main.rs                              |
-02|    │  ▾  src                     │┌──────────────────────────────────────────┐|
-03|▎  │       greeting.rs           ││   1  //! A tiny greeter.                 │|
-04|    │       main.rs               ││   2                                      │|
-05|   │     notes.txt               ││   3  use std::fmt;                       │|
-06|    │     README.md               ││   4                                      │|
-07|   │                              ││   5  /// Who to greet, and how.          │|
+00|    ┌ EXPLORER ───────────────── ⋯ ┐ main.rs ✕                          [  _  # |
+01|  · │▾ □ golden                    │ src › main.rs                              |
+02|    │  ▾ □ src                     │┌──────────────────────────────────────────┐|
+03|▎ F │      · greeting.rs           ││   1  //! A tiny greeter.                 │|
+04|    │      · main.rs               ││   2                                      │|
+05|  ? │    · notes.txt               ││   3  use std::fmt;                       │|
+06|    │    · README.md               ││   4                                      │|
+07|  Y │                              ││   5  /// Who to greet, and how.          │|
 08|    ┌ DISCARD ALL CHANGES? ────────────────────────────────────────────────┐   │|
-09|   │ This reverts every tracked file to HEAD. Untracked files are kept.   │   │|
+09|  D │ This reverts every tracked file to HEAD. Untracked files are kept.   │   │|
 10|    │                                                                      │   │|
-11|   │ [Y]es, discard all   [N]o / Esc                                      │   │|
+11|  R │ [Y]es, discard all   [N]o / Esc                                      │   │|
 12|    │                                                                      │  ━│|
-13|   │                                                                      │▄  │|
+13|  X │                                                                      │▄  │|
 14|    └──────────────────────────────────────────────────────────────────────┘───┘|
-15|   │                              │  PROBLEMS 1  OUTPUT   TERMINAL   PORTS   |
+15|  T │                              │  PROBLEMS ▐1▌  OUTPUT   TERMINAL   PORTS   |
 16|    │                              │                           All ▾   Grouped  |
-17|    │                              │▾  main.rs src  1                          |
-18|   └──────────────────────────────┘    unused variable: `count` [Ln 21, Col 9]|
+17|    │                              │▾ · main.rs src  1                          |
+18|  ♥ └──────────────────────────────┘   ! unused variable: `count` [Ln 21, Col 9]|
 19|     ▸ OUTLINE                                                                  |
-20|   ────────────────────────────────                                            |
+20|  * ────────────────────────────────                                            |
 21|     ▸ TIMELINE                                                                 |
 22|    ────────────────────────────────                                            |
-23| <> golden    0  1   Ready     Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+23| <> golden ▌  ✕ 0 ! 1   Ready     Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c072 icon U+EBF3
-r00 c075 icon U+EBF2
-r00 c078 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c007 icon U+EAF7
-r02 c009 icon U+EAF7
-r03 c002 icon U+EAF0
-r03 c011 icon U+E7A8
-r04 c011 icon U+E7A8
-r05 c002 icon U+EA6D
-r05 c009 icon U+F15C
-r06 c009 icon U+F48A
-r07 c002 icon U+EA68
-r09 c002 icon U+EB91
-r11 c002 icon U+EB39
-r13 c002 icon U+EAE6
-r15 c002 icon U+EA79
-r15 c047 icon U+E0B6
-r15 c049 icon U+E0B4
-r17 c038 icon U+E7A8
-r18 c002 icon U+EB05
-r18 c039 icon U+EA6C
-r20 c002 icon U+EB51
-r23 c011 icon U+E0B4
-r23 c014 icon U+EA87
-r23 c018 icon U+EA6C
-r23 c072 icon U+E0B6
-r23 c073 icon U+E7A8
-r23 c079 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#1e222e
 r00 c004-004 fg=darkgray bg=#1e222e

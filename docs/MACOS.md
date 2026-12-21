@@ -5,20 +5,21 @@ Setup notes for running croft on macOS. For what croft does and the full keyboar
 - macOS is croft's primary local platform. The clipboard, inline previews and "Reveal in Finder" all use native AppKit paths.
 - It is also the one platform needing terminal setup, because macOS reserves `Cmd` for application menus.
 
-## Nerd Font
+## Icons and fonts
 
-Explorer icons and the activity bar are Private Use Area Nerd Font glyphs (Codicons plus file-type icons). Without a Nerd Font they render as `[?]` boxes.
+croft no longer needs a Nerd Font: its icons ship in the binary (an icon
+atlas plus the SVG artwork under `assets/icons/`) and are painted through
+the terminal's inline-image protocol on iTerm2, kitty, WezTerm and Ghostty.
+Terminals without images draw plain single-cell fallback symbols. A Nerd
+Font is optional, only for other CLI tools that print their own Private Use
+Area glyphs:
 
 ```bash
 brew install --cask font-meslo-lg-nerd-font
-croft setup-terminal   # sets Terminal.app's default profile font to MesloLGS NF 13pt
+croft setup-terminal   # optional: sets Terminal.app's default profile font to MesloLGS NF 13pt
 ```
 
 Quit Terminal.app entirely (`Cmd`+`Q`) and reopen for the font to take effect.
-
-- **Terminal.app** does **not** fall back to a Nerd Font for Private Use Area glyphs the way iTerm2 does, so its *primary* font must be a Nerd Font.
-- To set it by hand: Terminal.app → Settings → Profiles → Text → Font → MesloLGS Nerd Font Mono Regular 13pt.
-- **iTerm2, kitty, WezTerm and Ghostty** fall back automatically. Icons render whatever your primary font, as long as a Nerd Font is installed.
 
 ## The `Cmd` modifier and your terminal
 

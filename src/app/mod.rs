@@ -39,6 +39,7 @@ mod fs_watch;
 mod git_worker;
 mod host_integration;
 mod hover;
+mod icon_strips;
 mod inline_images;
 mod key_input;
 mod language_servers;
@@ -2221,6 +2222,9 @@ pub struct App {
     /// was hidden) are dropped.
     chrome_sent: std::collections::HashMap<&'static str, u64>,
     chrome_seen: std::collections::HashSet<&'static str>,
+    /// Font-free icon atlas column strips (docs/ICONS.md): per-column sent
+    /// signatures and stable Kitty ids, flushed after ratatui's diff.
+    icon_strips: icon_strips::IconStripState,
     /// Clipboard read entrypoint. Production uses the host clipboard; tests
     /// can swap in a deterministic reader for Cmd+V routing assertions.
     clipboard_reader: fn() -> Option<String>,
@@ -4239,6 +4243,7 @@ impl App {
             picture_cover: popups::PictureCover::default(),
             chrome_sent: std::collections::HashMap::new(),
             chrome_seen: std::collections::HashSet::new(),
+            icon_strips: icon_strips::IconStripState::default(),
             clipboard_reader: read_system_clipboard,
             remote_launch: None,
             pending_remote_launch_host: None,
@@ -5695,11 +5700,6 @@ pub fn run(
     // (see `startup_gate`), so the UI thread has the CPU to itself.
     crate::startup_gate::arm();
     crate::startup_gate::spawn_after_first_frame(crate::agents::prewarm_builtin);
-    // Termux ships no font with codicon glyphs, so the activity-bar glyph
-    // fallback renders blank cells out of the box. Install the Meslo Nerd
-    // Font Mono into ~/.termux/font.ttf in the background (no-op on every
-    // other host, and when the user already has a font.ttf).
-    crate::termux::ensure_codicon_font_in_background();
     // Build the tree-sitter highlight configurations on a background thread so
     // the first file open paints its syntax (keywords, strings, comments)
     // instantly without the per-tab query-compilation snap. That compile is
@@ -6235,6 +6235,7 @@ fn consume_any_image_clear(app: &mut App) -> bool {
         app.consume_ssh_empty_state_image_clear(),
         app.consume_minimap_image_clear(),
         app.consume_activity_image_clear(),
+        app.consume_icon_strip_image_clear(),
     ];
     fired.into_iter().any(|f| f)
 }
@@ -6421,6 +6422,10 @@ fn main_loop(
                 )
             })?;
             crate::startup_trace::mark("frame drawn");
+            // Arm any iTerm2 icon-strip wipe before the in-frame image-clear
+            // pass below, so the wipe, redraw and new strips share one
+            // synchronized frame (docs/ICONS.md).
+            app.prime_icon_strip_clear(drawn);
             let mut underlays = app.image_underlays(drawn);
             frames_in_window += 1;
             if consume_any_image_clear(app) {
@@ -6571,6 +6576,11 @@ fn main_loop(
             // `terminal.clear()`, evicting the cached image cells before
             // the next sidebar paints.
             app.flush_chrome_images_to(drawn, &mut post_overlay_buf);
+            // Font-free icon atlas strips (docs/ICONS.md): one transparent
+            // PNG per screen column carrying row icons (file tree, Outline,
+            // tabs, menus, buttons). Emitted after ratatui's diff, like the
+            // chrome pictures above.
+            app.flush_icon_strip_overlays_to(drawn, &mut post_overlay_buf);
             // Welcome-screen logo: same OSC-1337 trick, gated by its own
             // dirty flag and only emitted while the editor pane is in its
             // blank initial state.
@@ -6606,6 +6616,12 @@ fn main_loop(
             // accurate remote latency and bandwidth.
             app.perf.record_draw(draw_start.elapsed().as_micros());
             needs_redraw = false;
+            // A strip wipe armed by the post-draw flush itself (rather than
+            // the pre-check above) must get another frame promptly instead of
+            // waiting for a blink or input.
+            if app.icon_strip_clear_pending() {
+                needs_redraw = true;
+            }
             if std::mem::take(&mut first_frame) {
                 crate::startup_trace::mark("first frame on screen");
                 // The work held back for the frame starts now.
@@ -6662,6 +6678,12 @@ fn main_loop(
 
         // Wake for periodic work and resizes even when all workers are quiet.
         let mut wait = app.next_idle_wait(spinner_phase);
+        // A redraw request raised after this iteration's draw decided (for
+        // example a post-flush icon-strip wipe) must not sleep until the next
+        // event: poll once with a zero timeout so the loop repaints promptly.
+        if needs_redraw {
+            wait = Duration::ZERO;
+        }
         if !do_redraw && pty_pending {
             wait = wait.min(pty_min_interval.saturating_sub(last_pty_redraw.elapsed()));
         }

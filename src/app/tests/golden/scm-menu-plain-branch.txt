@@ -6,24 +6,24 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ╭──────────────────────────────╮ main.rs ✕                                                                       |
-01|   │SOURCE CONTROL              │ src › main.rs                                                                      |
-02|    │                          Pull              ───────────────────────────────────────────────────────────────┐      |
-03|   │ main                    Push              iny greeter.                                                   │⠭⠭⠁   |
-04|    │                          Clone                                                                            │⢻⣿⡟⠃  |
-05|   │╭───────────────────────  Checkout to       ::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
-06|    ││ Message (Enter = commi  Fetch                                                                            │⡠⠛⠛⠛⠛⠛|
-07|▎  │╰─────────────────────── ───────────────────  to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
-08|   2│                          Commit          › uct Greeting<'a> {                                             │⠊⠉⠁   |
-09|   │╭                         Changes         › e: &'a str,                                                    │      |
-10|    │          Commit         Pull, Push      › ited: bool,                                                    │      |
-11|   │╰                         Branch          ›   Create Branch                                               │      |
-12|    │                          Remote          ›   Create Branch from                                          │      |
-13|   │────────────────────────  Stash           ›   Rename Branch      g<'_> {                                  │      |
-14|    │▾ STAGED CHANGES   1   +  Tags            ›   Delete Branch      ::Formatter<'_>) -> fmt::Result {        │      |
-15|   │  src/greeting.rs       ───────────────────   Merge              cited { '!' } else { '.' };              │      |
-16|    │▾ CHANGES   1   +2        Show Git Output     Rebase             mark}", self.name)                       │      |
-17|    │  README.md                M ││  15  │   }                                                                 │      |
+00|    ╭──────────────────────────────╮ main.rs ✕                                                                  [  _  # |
+01|  · │SOURCE CONTROL          …  ↻  │ src › main.rs                                                                      |
+02|    │                         ↓ Pull              ───────────────────────────────────────────────────────────────┐      |
+03|  F │Y main                   ↑ Push              iny greeter.                                                   │⠭⠭⠁   |
+04|    │                         C Clone                                                                            │⢻⣿⡟⠃  |
+05|  ? │╭─────────────────────── Y Checkout to       ::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
+06|    ││ Message (Enter = commi ↓ Fetch                                                                            │⡠⠛⠛⠛⠛⠛|
+07|▎ Y │╰─────────────────────── ───────────────────  to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
+08|   2│                         ✓ Commit          › uct Greeting<'a> {                                             │⠊⠉⠁   |
+09|  D │╭                        + Changes         › e: &'a str,                                                    │      |
+10|    │         ✓ Commit        ↻ Pull, Push      › ited: bool,                                                    │      |
+11|  R │╰                        Y Branch          ›  Y Create Branch                                               │      |
+12|    │                         ( Remote          ›  ⊞ Create Branch from                                          │      |
+13|  X │──────────────────────── A Stash           ›  ~ Rename Branch      g<'_> {                                  │      |
+14|    │▾ STAGED CHANGES   1   + # Tags            ›  × Delete Branch      ::Formatter<'_>) -> fmt::Result {        │      |
+15|  T │ · src/greeting.rs       ───────────────────  M Merge              cited { '!' } else { '.' };              │      |
+16|    │▾ CHANGES   1   +2       > Show Git Output    P Rebase             mark}", self.name)                       │      |
+17|    │ · README.md                M ││  15  │   }                                                                 │      |
 18|    │                              ││  16  }                                                                     │      |
 19|    │                              ││  17                                                                        │      |
 20|    │                              ││ ▾18  fn main() {                                                           │      |
@@ -31,7 +31,7 @@ caret: hidden
 22|    │                              ││  20  │   println!("{greeting}");                                           │      |
 23|    │                              ││  21  │   let count = 42;                                                   │      |
 24|    │                              │└────────────────────────────────────────────────────────────────────────────┘      |
-25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                  |
+25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                ▴  |
 26|    │                              │ No problems have been detected in the workspace.                                   |
 27|    │                              │                                                                                    |
 28|    │                              │                                                                                    |
@@ -40,60 +40,13 @@ caret: hidden
 31|    │                              │                                                                                    |
 32|    │                              │                                                                                    |
 33|    │                              │                                                                                    |
-34|   │                              │                                                                                    |
+34|  ♥ │                              │                                                                                    |
 35|    ╰──────────────────────────────╯                                                                                    |
-36|   ────────────────────────────────                                                                                    |
+36|  * ────────────────────────────────                                                                                    |
 37|     ▾ COMMITS                                                                                                          |
-38|     ●  main Add the greeter                                                                                           |
-39| <> golden    main •    0  0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+38|     ● Y main Add the greeter                                                                                           |
+39| <> golden ▌  Y main •   ✕ 0 ! 0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c029 icon U+EA7C
-r01 c032 icon U+EB37
-r02 c030 icon U+EAC2
-r03 c002 icon U+EAF0
-r03 c005 icon U+EA68
-r03 c030 icon U+EAC3
-r04 c030 icon U+EB3E
-r05 c002 icon U+EA6D
-r05 c030 icon U+EA96
-r06 c030 icon U+EC1D
-r07 c002 icon U+EA68
-r08 c030 icon U+EAB2
-r09 c002 icon U+EB91
-r09 c030 icon U+EA60
-r10 c014 icon U+EAB2
-r10 c030 icon U+EA77
-r11 c002 icon U+EB39
-r11 c030 icon U+EA96
-r11 c051 icon U+EA96
-r12 c030 icon U+EAAD
-r12 c051 icon U+EA80
-r13 c002 icon U+EAE6
-r13 c030 icon U+EA98
-r13 c051 icon U+EA73
-r14 c030 icon U+EA66
-r14 c051 icon U+EA81
-r15 c002 icon U+EA79
-r15 c006 icon U+E7A8
-r15 c051 icon U+EAFE
-r16 c030 icon U+EB9D
-r16 c051 icon U+EA64
-r17 c006 icon U+F48A
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r36 c002 icon U+EB51
-r38 c007 icon U+F126
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA68
-r39 c025 icon U+EA87
-r39 c029 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#000000
 r00 c004-004 fg=#5cd6c8 bg=#000000

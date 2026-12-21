@@ -6,24 +6,24 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 --- symbols
-00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕  main.rs ✕                                                                     |
-01|   ▏SOURCE CONTROL          ⋯    ▕ src ›  main.rs                                                                    |
+00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕ · main.rs ✕                                                                [  _  # |
+01|  · ▏SOURCE CONTROL          ⋯  ↻  ▕ src › · main.rs                                                                    |
 02|    ▏                        ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏ main                  ▏ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
-04|    ▏                        ▏ Push             ▕                                                                ⢻⣿⡟⠃  |
-05|   ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏ Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
-06|    ▏▕ Message           ⏎ co▏ Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
-07|▎  ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▏ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
+03|  F ▏Y main                  ▏↓ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
+04|    ▏                        ▏↑ Push             ▕                                                                ⢻⣿⡟⠃  |
+05|  ? ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏C Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+06|    ▏▕ Message           ⏎ co▏Y Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
+07|▎ Y ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▏↓ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
 08|   2▏                        ─────────────────────▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔                                            ⠊⠉⠁   |
-09|   ▏                        ▎ Commit          ›▕▏ Commit          ▕                                                  |
-10|    ▏▐         Commit       ▏ Changes         ›▕▏ Commit Staged   ▕                                                  |
-11|   ▏                        ▏ Pull, Push      ›▕▏ Commit All      ▕                                                  |
-12|    ▏                        ▏ Branch          ›▕▏ Commit (Amend)  ▕                                                  |
-13|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏ Remote          ›▕▏ Undo Last Commit▕ing<'_> {                                         |
-14|    ▏ STAGED CHANGES   1   +▏ Stash           ›▕▏ Commit & Push   ▕mt::Formatter<'_>) -> fmt::Result {               |
-15|   ▏  greeting.rs src      ▏ Tags            ›▕▏ Commit & Sync   ▕excited { '!' } else { '.' };                     |
-16|    ▏ CHANGES   1   +2      ─────────────────────▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁}{mark}", self.name)                              |
-17|    ▏  README.md            ▏ Show Git Output  ▕                                                                      |
+09|  D ▏                        ▎✓ Commit          ›▕▏✓ Commit          ▕                                                  |
+10|    ▏▐        ✓ Commit       ▏+ Changes         ›▕▏✓ Commit Staged   ▕                                                  |
+11|  R ▏                        ▏↻ Pull, Push      ›▕▏✓ Commit All      ▕                                                  |
+12|    ▏                        ▏Y Branch          ›▕▏~ Commit (Amend)  ▕                                                  |
+13|  X ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏( Remote          ›▕▏< Undo Last Commit▕ing<'_> {                                         |
+14|    ▏▾ STAGED CHANGES   1   +▏A Stash           ›▕▏↑ Commit & Push   ▕mt::Formatter<'_>) -> fmt::Result {               |
+15|  T ▏ · greeting.rs src      ▏# Tags            ›▕▏↻ Commit & Sync   ▕excited { '!' } else { '.' };                     |
+16|    ▏▾ CHANGES   1   +2      ─────────────────────▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁}{mark}", self.name)                              |
+17|    ▏ · README.md            ▏> Show Git Output  ▕                                                                      |
 18|    ▏                        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                                      |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕   18  fn main() {                                                                  |
@@ -31,7 +31,7 @@ caret: hidden
 22|    ▏                              ▕   20  │   println!("{greeting}");                                                  |
 23|    ▏                              ▕   21  │   let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                   |
+25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                 ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 27|    ▏                              ▕                                                                                    |
 28|    ▏                              ▕                                                                                    |
@@ -40,65 +40,13 @@ caret: hidden
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|   ▏                              ▕                                                                                    |
+34|  ♥ ▏                              ▕                                                                                    |
 35|    ▏                              ▕                                                                                    |
-36|   ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
-37|    ▏ COMMITS                     ▕                                                                                    |
-38|    ▁●  main Add the greeter▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden    main •    0  0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF   Rust|
+36|  * ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
+37|    ▏▾ COMMITS                     ▕                                                                                    |
+38|    ▁● Y main Add the greeter▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
+39| <> golden ▌  Y main •   ✕ 0 ! 0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
-r00 c037 icon U+E7A8
-r00 c112 icon U+EBF3
-r00 c115 icon U+EBF2
-r00 c118 icon U+EBEB
-r01 c002 icon U+EA7B
-r01 c032 icon U+EB37
-r01 c043 icon U+E7A8
-r03 c002 icon U+EAF0
-r03 c005 icon U+EA68
-r03 c030 icon U+EAC2
-r04 c030 icon U+EAC3
-r05 c002 icon U+EA6D
-r05 c030 icon U+EB3E
-r06 c030 icon U+EA96
-r07 c002 icon U+EA68
-r07 c030 icon U+EC1D
-r09 c002 icon U+EB91
-r09 c030 icon U+EAB2
-r09 c051 icon U+EAB2
-r10 c014 icon U+EAB2
-r10 c030 icon U+EA60
-r10 c051 icon U+EAB2
-r11 c002 icon U+EB39
-r11 c030 icon U+EA77
-r11 c051 icon U+EAB2
-r12 c030 icon U+EA96
-r12 c051 icon U+EA73
-r13 c002 icon U+EAE6
-r13 c030 icon U+EAAD
-r13 c051 icon U+EAE2
-r14 c005 icon U+EAB4
-r14 c030 icon U+EA98
-r14 c051 icon U+EAC3
-r15 c002 icon U+EA79
-r15 c006 icon U+E7A8
-r15 c030 icon U+EA66
-r15 c051 icon U+EA77
-r16 c005 icon U+EAB4
-r17 c006 icon U+F48A
-r17 c030 icon U+EB9D
-r25 c117 icon U+EAB7
-r34 c002 icon U+EB05
-r36 c002 icon U+EB51
-r37 c005 icon U+EAB4
-r38 c007 icon U+F126
-r39 c011 icon U+E0B4
-r39 c014 icon U+EA68
-r39 c025 icon U+EA87
-r39 c029 icon U+EA6C
-r39 c112 icon U+E0B6
-r39 c113 icon U+E7A8
-r39 c119 icon U+E0B4
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
 r00 c004-004 fg=#23282a bg=#0e1011

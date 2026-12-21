@@ -566,6 +566,14 @@ impl App {
         if !self.underline_colors {
             crate::color_depth::drop_underline_colors(frame.buffer_mut());
         }
+        // Font-free icons (docs/ICONS.md): swap every icon token cell in the
+        // finished buffer for either a transparent atlas slot (Kitty/iTerm2,
+        // known cell pixels, atlas warm) or a plain non-PUA fallback
+        // character. The terminal grids' own PUA output was recorded while
+        // they painted, so it stays untouched while pop-up icons over the
+        // terminal still get converted.
+        let image_mode = self.icon_picture_mode();
+        crate::icon_render::transform_buffer(frame.buffer_mut(), image_mode);
     }
 
     /// Place the terminal's hardware cursor for this frame, mirroring the
@@ -602,6 +610,10 @@ impl App {
         // Set again by the welcome panel when it paints the button.
         self.welcome_tour_button = Rect::default();
         self.picture_cover.start_frame();
+        // Embedded terminal grids paint user-content PUA characters into the
+        // buffer below; record them so `render_for_terminal` leaves those
+        // cells alone while still converting pop-ups drawn over the terminal.
+        crate::icon_render::clear_terminal_pua();
         // Where the editor tab's tooltip goes, once the focused group is
         // known; it is drawn with the other pop-ups (#2663).
         let mut tab_tooltip_area: Option<Rect> = None;
@@ -1410,6 +1422,17 @@ impl App {
                                 cols[i],
                             );
                             frame.render_widget(t, cols[i]);
+                        }
+                    }
+                    // Record the PUA cells the terminal grids just painted
+                    // (their own program output); later pop-ups may overdraw
+                    // them, and the transform compares against this snapshot.
+                    for t in &self.terminals {
+                        if t.last_area.width > 0 && t.last_area.height > 0 {
+                            crate::icon_render::record_terminal_pua(
+                                frame.buffer_mut(),
+                                t.last_inner,
+                            );
                         }
                     }
                     let show_close = multi;

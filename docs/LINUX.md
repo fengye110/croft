@@ -68,19 +68,25 @@ tmux does not speak the kitty protocol. Inside it, `Shift` reaches croft only th
 * **`extended-keys on`:** tmux sends extended keys only to a program that asks for xterm's modifyOtherKeys, which croft does not, so tmux 3.2 to 3.4 drop the chord.
 * **tmux 3.5 and later:** the chord arrives as the plain `Ctrl`+`S` byte whatever `extended-keys` says, so it saves.
 
-## Nerd Font
+## Icons and fonts
 
-Explorer icons and the activity bar are Private Use Area Nerd Font glyphs (Codicons plus file-type icons). Without a Nerd Font they render as `[?]` boxes. Install one and set it as your terminal font:
+croft no longer needs a Nerd Font: its own icons ship in the binary (an icon
+atlas plus the SVG artwork under `assets/icons/`) and are painted through the
+terminal's inline-image protocol on kitty/Ghostty/iTerm2. Terminals without
+images (tmux, Windows Terminal, Sixel) draw plain single-cell fallback
+symbols. A Nerd Font is only needed if other CLI tools you run in the same
+terminal print their own Private Use Area glyphs:
 
 ```bash
-# Example: Meslo, the family croft uses elsewhere
+# Optional: Meslo, the family croft's atlas derives from
 mkdir -p ~/.local/share/fonts
 cd ~/.local/share/fonts
 curl -fLO https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Meslo.zip
 unzip -o Meslo.zip && fc-cache -f
 ```
 
-Then select "MesloLGS Nerd Font Mono" (or any Nerd Font) as your terminal profile's font. kitty, Ghostty, WezTerm, and most modern terminals fall back to an installed Nerd Font for PUA glyphs automatically.
+Then select "MesloLGS Nerd Font Mono" (or any Nerd Font) as your terminal
+profile's font.
 
 ## Inline previews
 

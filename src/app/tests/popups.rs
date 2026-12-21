@@ -321,6 +321,10 @@ fn every_picture_waits_for_every_popup() {
             height: 40,
         });
         app.set_sidebar_view(SidebarView::Remote);
+        // RemotePanel::new reads the developer's ~/.ssh/config; this test is
+        // about picture flushes, so give it the empty-state picture a clean
+        // host list regardless of that file.
+        app.remote.targets.clear();
         app.overlays.ssh.set_displayed(true);
         app
     }

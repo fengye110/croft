@@ -22,6 +22,7 @@ mod files;
 #[cfg(target_os = "linux")]
 mod golden;
 mod hot_exit;
+mod icons;
 mod input;
 #[cfg(target_os = "linux")]
 mod key_ledger;
@@ -457,6 +458,13 @@ fn menu_row_actions(app: &App, file: &Path) -> Vec<MenuAction> {
     }
     let root = file.parent().unwrap();
     let mut all = actions(app.customize_layout_items());
+    // The activity-bar File menu: Open File…, Open Folder…, Exit (Quit,
+    // `⌃Q`). It is not built from the right-click/palette helpers above.
+    all.extend([
+        MenuAction::OpenFileDialog,
+        MenuAction::OpenFolderDialog,
+        MenuAction::Quit,
+    ]);
     all.extend(actions(build_tab_context_menu_items(
         0,
         3,

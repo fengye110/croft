@@ -1252,6 +1252,51 @@ impl Theme {
         }
     }
 
+    /// Resolve a finished cell [`Color`] to the sRGB bytes it paints with.
+    /// Used by the font-free icon atlas to tint a glyph exactly like its cell.
+    ///
+    /// The colour has already been through [`Theme::ui`] / [`Theme::icon_fg`]
+    /// by the widget and through `color_depth::fit_buffer` for the terminal
+    /// depth, so it must be decoded directly — never passed through
+    /// [`Theme::ui`] again (a light or high-contrast theme would flip a
+    /// finished foreground back into a background tone). Indexed colours
+    /// decode 0..16 through the theme's ANSI palette and 16..256 through the
+    /// standard xterm cube/grayscale, the same colours `fit_buffer` fitted to.
+    pub fn color_rgb(self, color: Color) -> (u8, u8, u8) {
+        match color {
+            Color::Rgb(r, g, b) => (r, g, b),
+            // Reset foreground is the theme's default text ink.
+            Color::Reset => self.syntax.fg,
+            Color::Black => self.ansi[0],
+            Color::Red => self.ansi[1],
+            Color::Green => self.ansi[2],
+            Color::Yellow => self.ansi[3],
+            Color::Blue => self.ansi[4],
+            Color::Magenta => self.ansi[5],
+            Color::Cyan => self.ansi[6],
+            Color::Gray => self.ansi[7],
+            Color::DarkGray => self.ansi[8],
+            Color::LightRed => self.ansi[9],
+            Color::LightGreen => self.ansi[10],
+            Color::LightYellow => self.ansi[11],
+            Color::LightBlue => self.ansi[12],
+            Color::LightMagenta => self.ansi[13],
+            Color::LightCyan => self.ansi[14],
+            Color::White => self.ansi[15],
+            Color::Indexed(i) if (i as usize) < self.ansi.len() => self.ansi[i as usize],
+            Color::Indexed(i) => crate::color_depth::palette_256(i),
+        }
+    }
+
+    /// [`Theme::color_rgb`] for a cell background: `Reset` means the theme's
+    /// canvas background, not its text ink.
+    pub fn background_rgb(self, color: Color) -> (u8, u8, u8) {
+        match color {
+            Color::Reset => self.bg,
+            other => self.color_rgb(other),
+        }
+    }
+
     /// Resting ink of an unselected activity-bar icon (VS Code
     /// `activityBar.inactiveForeground`, #616161 on Light Modern).
     ///
@@ -2332,5 +2377,36 @@ osk_armed = "#3366cc"
         let black = Theme::BLACK;
         let py = crate::icons::for_path("app.py", ".py").color;
         assert_eq!(black.icon_fg(py), black.ui(py));
+    }
+
+    #[test]
+    fn color_rgb_decodes_finished_colors_without_a_second_theme_mapping() {
+        for theme in [
+            Theme::from_id("black"),
+            Theme::from_id("light"),
+            Theme::from_id("hc-light"),
+            Theme::from_id("hc-black"),
+        ] {
+            // Widgets already ran ui()/icon_fg() on the colour and
+            // fit_buffer() fitted it to the terminal depth. Decoding must be
+            // an identity for a finished RGB value; calling ui() again would
+            // flip light/high-contrast foregrounds into background tones.
+            let finished = Color::Rgb(0x1f, 0x1f, 0x1f);
+            assert_eq!(
+                theme.color_rgb(finished),
+                (0x1f, 0x1f, 0x1f),
+                "{} remapped a finished colour",
+                theme.id()
+            );
+            assert_eq!(theme.color_rgb(Color::Reset), theme.syntax().fg);
+            assert_eq!(theme.background_rgb(Color::Reset), theme.editor_bg_rgb());
+            // Indices above 16 decode the standard xterm 256 palette that
+            // fit_buffer() fitted to, not a single fallback grey.
+            assert_eq!(theme.color_rgb(Color::Indexed(196)), (255, 0, 0));
+            assert_eq!(theme.color_rgb(Color::Indexed(232)), (8, 8, 8));
+            assert_eq!(theme.color_rgb(Color::Indexed(21)), (0, 0, 255));
+            // 0..16 keep using the theme's own ANSI palette.
+            assert_eq!(theme.color_rgb(Color::Indexed(1)), theme.ansi()[1]);
+        }
     }
 }

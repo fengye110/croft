@@ -141,11 +141,17 @@ here. That argues for measuring before committing to (b), not for assuming
 
 ## Fonts and glyphs
 
-- Explorer icons and the activity bar are Private Use Area Nerd Font glyphs.
-- A viewer must not have to install anything, so the page embeds a
-  **subset woff2** of the glyphs croft actually uses.
-- The set is enumerable: it is what the icon tables reference, not an
-  open-ended range.
+- TUI icons never leave croft as Private Use Area characters: the font-free
+  icon atlas (docs/ICONS.md) paints them through the same Kitty/iTerm2
+  inline-image escapes as the activity-bar artwork, or replaces them with
+  plain BMP/ASCII fallback symbols when no image protocol is available.
+- The page therefore embeds **no icon font**: the old `icons.woff2` subset,
+  `@font-face` and `/icons.woff2` route are gone. `term.js` already turns
+  the inline pictures into `<img>` overlays, so icons render identically in
+  the browser without installing anything.
+- `scripts/export_icon_glyphs.py` regenerates the runtime atlas from the
+  pinned Meslo Nerd Font at development time only; nothing is downloaded by
+  the build or the page.
 
 ## Input
 
@@ -371,7 +377,8 @@ on loopback and put something in front of it:
 `croft web` prints `http://127.0.0.1:7681/#token=...`. Opening it loads a page
 the listener serves from the binary:
 
-- Files: `/`, `/term.js`, `/app.js` and `/icons.woff2`, about 65 KB together.
+- Files: `/`, `/term.js` and `/app.js` (the old `/icons.woff2` font is gone;
+  icons arrive as inline pictures, docs/ICONS.md).
 - A Content-Security-Policy allows the page's own scripts, `data:` images and
   a WebSocket back to the host it came from, and nothing else.
 - The token sits in the fragment, which the browser never sends.
@@ -395,12 +402,11 @@ not a general emulator. It covers:
 
 `app.js` paints its grid on a canvas.
 
-- **Icons.**
-  - `icons.woff2` holds the Nerd Font glyphs croft's source uses and nothing
-    else (150 glyphs, 21 KB).
-  - `scripts/web_icon_font.py` rebuilds it from the Meslo Nerd Font.
-  - `scripts/tests/test_web_page.py` fails while an icon in `src/` is missing
-    from it.
+- **Icons.** Croft's font-free atlas is emitted as transparent full-column
+  strips on Kitty's separate layer, or as opaque contiguous-row strips on the
+  cell-buffer OSC-1337 path (docs/ICONS.md); the page needs no icon font.
+  Cell writes and scrolling do not delete Kitty-layer `<img>` elements, so a
+  text repaint in the same column keeps its strip.
 - **Images.**
   - Kitty (`APC G`, chunked PNG, placements replaced by id, `a=d` deletes) and
     iTerm2 (`OSC 1337;File=`) images become `<img>` elements over the cells

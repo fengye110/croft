@@ -305,7 +305,7 @@ fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
 }
 
 /// The RGB of a 256-palette index from 16 up.
-fn palette_256(i: u8) -> (u8, u8, u8) {
+pub(crate) fn palette_256(i: u8) -> (u8, u8, u8) {
     if i >= 232 {
         let v = 8 + 10 * (i - 232);
         return (v, v, v);
