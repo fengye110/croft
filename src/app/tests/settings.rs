@@ -499,7 +499,8 @@ fn activity_bar_gear_and_sponsor_heart_layout_and_short_bar_visibility() {
 
 /// #1940: clicking the Sponsor heart (or running its palette command) opens
 /// the Sponsors URL without opening a menu or hiding the sidebar; clicking the
-/// Settings gear opens Color Theme / Customize Layout and then the theme picker.
+/// Settings gear opens Color Theme / Customize Layout / Command Palette, then
+/// the theme picker or the command palette from its respective row.
 #[test]
 fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
     use crate::widgets::command_palette::Command;
@@ -539,9 +540,31 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
             MenuEntry::Item {
                 action: MenuAction::OpenCustomizeLayout,
                 ..
+            },
+            MenuEntry::Item {
+                action: MenuAction::ShowCommandPalette,
+                ..
             }
         ]
     ));
+    let labels: Vec<&str> = menu
+        .items
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        ["Color Theme", "Customize Layout", "Command Palette"],
+        "the gear menu lists Command Palette last"
+    );
+    assert_eq!(
+        platform_shortcut_for(&MenuAction::ShowCommandPalette, false).as_deref(),
+        Some("Ctrl+Shift+P"),
+        "off macOS the Command Palette row advertises Ctrl+Shift+P"
+    );
     // Selecting Color Theme replaces the gear menu with the searchable theme
     // picker (#1036).
     app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
@@ -559,6 +582,29 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
             .iter()
             .all(|r| crate::theme::Theme::all().iter().any(|t| t.id() == r.id)),
         "every picker row maps to a registered theme"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.list_picker.is_none(), "Esc closes the theme picker");
+
+    // Choosing the appended Command Palette row closes the gear menu and
+    // opens the command palette.
+    draw(&mut app, 120, 40);
+    left_click(&mut app, gear.x, gear.y);
+    assert!(app.context_menu.is_some(), "gear menu reopens");
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.context_menu.is_none(),
+        "choosing Command Palette closes the gear menu"
+    );
+    assert!(
+        app.command_palette.is_some(),
+        "the Command Palette row opens the command palette"
     );
 }
 

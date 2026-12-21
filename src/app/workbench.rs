@@ -944,9 +944,9 @@ impl App {
         (gear.x + gear.width, gear.y)
     }
 
-    /// Open the activity-bar gear's settings menu (VS Code's "Manage" menu).
-    /// Currently one entry — Color Theme — which opens the theme picker; more
-    /// settings entries slot in here later.
+    /// Open the activity-bar gear's settings menu (VS Code's "Manage" menu):
+    /// Color Theme, Customize Layout and Command Palette. More settings
+    /// entries slot in here later.
     pub(super) fn open_settings_menu(&mut self) {
         let origin = self.settings_menu_origin();
         self.context_menu = Some(ContextMenu::flat(
@@ -956,6 +956,10 @@ impl App {
                 (
                     String::from("Customize Layout"),
                     MenuAction::OpenCustomizeLayout,
+                ),
+                (
+                    String::from("Command Palette"),
+                    MenuAction::ShowCommandPalette,
                 ),
             ],
             self.workspace_root().to_path_buf(),
