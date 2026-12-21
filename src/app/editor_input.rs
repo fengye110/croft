@@ -199,6 +199,16 @@ impl App {
             self.refresh_zoxide_results();
             return true;
         }
+        if self.path_picker.is_some() {
+            let changed = self
+                .path_picker
+                .as_mut()
+                .is_some_and(|picker| picker.push_str(&text));
+            if changed {
+                self.refresh_path_picker_suggestions();
+            }
+            return true;
+        }
         if let Some(history) = self.command_history_popup.as_mut() {
             text.chars().for_each(|c| history.push_char(c));
             self.refresh_command_history_results();

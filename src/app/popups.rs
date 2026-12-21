@@ -45,6 +45,8 @@ pub(super) enum Popup {
     WorkspaceSymbols,
     ProcessPicker,
     ZoxideJump,
+    /// The File menu's Open File / Open Folder path picker.
+    PathPicker,
     CommandHistory,
     BranchPicker,
     SettingsEditor,
@@ -63,7 +65,7 @@ pub(super) enum Popup {
 impl Popup {
     /// Every pop-up, in the order the frame paints them. Nothing reads the
     /// order yet.
-    pub(super) const ALL: [Popup; 30] = [
+    pub(super) const ALL: [Popup; 31] = [
         Popup::Prompt,
         Popup::LocalOpenConfirm,
         Popup::DiscardConfirm,
@@ -84,6 +86,7 @@ impl Popup {
         Popup::WorkspaceSymbols,
         Popup::ProcessPicker,
         Popup::ZoxideJump,
+        Popup::PathPicker,
         Popup::CommandHistory,
         Popup::BranchPicker,
         Popup::SettingsEditor,
@@ -119,6 +122,7 @@ impl Popup {
             Popup::WorkspaceSymbols => app.workspace_symbols.is_some(),
             Popup::ProcessPicker => app.process_picker.is_some(),
             Popup::ZoxideJump => app.zoxide_jump.is_some(),
+            Popup::PathPicker => app.path_picker.is_some(),
             Popup::CommandHistory => app.command_history_popup.is_some(),
             Popup::BranchPicker => app.branch_picker.is_some(),
             Popup::SettingsEditor => app.settings_editor.is_some(),
@@ -147,6 +151,7 @@ impl Popup {
             | Popup::WorkspaceSymbols
             | Popup::ProcessPicker
             | Popup::ZoxideJump
+            | Popup::PathPicker
             | Popup::CommandHistory
             | Popup::BranchPicker
             | Popup::InputPrompt

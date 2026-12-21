@@ -1556,6 +1556,7 @@ impl App {
             self.go_to_symbol.as_ref().map(|p| p.last_rect),
             self.workspace_symbols.as_ref().map(|p| p.last_rect),
             self.process_picker.as_ref().map(|p| p.last_rect),
+            self.path_picker.as_ref().map(|p| p.last_rect),
         ];
         let visible = |block: Rect| {
             !self.update_card_covers(block)

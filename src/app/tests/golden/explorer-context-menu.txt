@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: hidden
 --- symbols
 00|    ▏ EXPLORER ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ⋯ ▕  main.rs ✕                                                                     |
-01|▎  ▏  golden                ▕ src ›  main.rs                                                                    |
+01|   ▏  golden                ▕ src ›  main.rs                                                                    |
 02|    ▏    src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
+03|▎  ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
 04|    ▏  ▏    main.rs               ▕    2                                                                         ⢻⣿⡟⠃  |
-05|   ▏     notes.txt               ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+05|   ▏     notes.txt               ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
 06|    ▎     ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔                                                                 ⡠⠛⠛⠛⠛⠛|
-07|   ▏      ▎ New File                 Ctrl + F  ▕o to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
+07|   ▏      ▎ New File                 Ctrl + F  ▕o to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
 08|    ▏      ▏ New Folder       Ctrl + Shift + N  ▕ruct Greeting<'a> {                                              ⠊⠉⠁   |
-09|   ▏      ▏ Cut                      Ctrl + X  ▕me: &'a str,                                                           |
+09|   ▏      ▏ Cut                      Ctrl + X  ▕me: &'a str,                                                           |
 10|    ▏      ▏ Copy                     Ctrl + C  ▕cited: bool,                                                           |
-11|   ▏      ▏ Rename                   Ctrl + R  ▕                                                                       |
+11|   ▏      ▏ Rename                   Ctrl + R  ▕                                                                       |
 12|    ▏      ▏ Select for Compare   Ctrl + K   S  ▕                                                                       |
-13|   ▏      ▏ Delete                     Delete  ▕mt::Display for Greeting<'_> {                                         |
+13|   ▏      ▏ Delete                     Delete  ▕mt::Display for Greeting<'_> {                                         |
 14|    ▏      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|    ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
+15|   ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
 16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
 17|    ▏                              ▕   15  │   }                                                                        |
 18|    ▏                              ▕   16  }                                                                            |
@@ -51,7 +51,7 @@ r00 c037 icon U+E7A8
 r00 c112 icon U+EBF3
 r00 c115 icon U+EBF2
 r00 c118 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c005 icon U+EAB4
 r01 c007 icon U+EAF7
 r01 c027 icon U+EA7F
@@ -61,16 +61,17 @@ r01 c033 icon U+EAC5
 r01 c043 icon U+E7A8
 r02 c007 icon U+EAB4
 r02 c009 icon U+EAF7
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c011 icon U+E7A8
 r04 c011 icon U+E7A8
-r05 c002 icon U+EA68
+r05 c002 icon U+EA6D
 r05 c009 icon U+F15C
 r06 c009 icon U+F48A
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r25 c117 icon U+EAB7
 r27 c039 icon U+E7A8
 r28 c040 icon U+EA6C
@@ -114,9 +115,8 @@ r00 c115-115 fg=#7d8786 bg=#0e1011
 r00 c116-117 fg=reset bg=#0e1011
 r00 c118-118 fg=#7d8786 bg=#0e1011
 r00 c119-119 fg=reset bg=#0e1011
-r01 c000-000 fg=#4fb1a6 bg=#0e1011
-r01 c001-001 fg=reset bg=#0e1011
-r01 c002-002 fg=#f2f3f3 bg=#0e1011
+r01 c000-001 fg=reset bg=#0e1011
+r01 c002-002 fg=#7d8786 bg=#0e1011
 r01 c003-003 fg=reset bg=#0e1011
 r01 c004-004 fg=#23282a bg=#0e1011
 r01 c005-006 fg=#7d8786 bg=#0e1011
@@ -148,8 +148,9 @@ r02 c011-013 fg=#d8dbdb bg=#0e1011
 r02 c014-034 fg=reset bg=#0e1011
 r02 c035-035 fg=#23282a bg=#0e1011
 r02 c036-119 fg=#23282a bg=#000000
-r03 c000-001 fg=reset bg=#0e1011
-r03 c002-002 fg=#7d8786 bg=#0e1011
+r03 c000-000 fg=#4fb1a6 bg=#0e1011
+r03 c001-001 fg=reset bg=#0e1011
+r03 c002-002 fg=#f2f3f3 bg=#0e1011
 r03 c003-003 fg=reset bg=#0e1011
 r03 c004-004 fg=#23282a bg=#0e1011
 r03 c005-006 fg=reset bg=#0e1011
@@ -418,7 +419,9 @@ r14 c104-104 fg=#da70d6 bg=#000000
 r14 c105-111 fg=reset bg=#000000
 r14 c112-112 fg=reset bg=#23282a
 r14 c113-119 fg=reset bg=#000000
-r15 c000-003 fg=reset bg=#0e1011
+r15 c000-001 fg=reset bg=#0e1011
+r15 c002-002 fg=#7d8786 bg=#0e1011
+r15 c003-003 fg=reset bg=#0e1011
 r15 c004-004 fg=#23282a bg=#0e1011
 r15 c005-011 fg=reset bg=#0e1011
 r15 c012-034 fg=#000000 bg=#060708

@@ -9,6 +9,7 @@ use super::*;
 /// still hoverable buttons.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActivityIcon {
+    FileMenu,
     Explorer,
     Search,
     SourceControl,
@@ -22,8 +23,9 @@ pub enum ActivityIcon {
 }
 
 impl ActivityIcon {
-    /// The side bar view this icon opens; `None` for the sponsor heart,
-    /// which opens a web page, and the settings gear, which opens a menu.
+    /// The side bar view this icon opens; `None` for the File menu, the
+    /// sponsor heart, which opens a web page, and the settings gear, which
+    /// opens a menu.
     pub(super) fn view(self) -> Option<SidebarView> {
         match self {
             ActivityIcon::Explorer => Some(SidebarView::Explorer),
@@ -34,14 +36,15 @@ impl ActivityIcon {
             ActivityIcon::Extensions => Some(SidebarView::Extensions),
             ActivityIcon::Testing => Some(SidebarView::Testing),
             ActivityIcon::CodeQL => Some(SidebarView::CodeQL),
-            ActivityIcon::Sponsor | ActivityIcon::Settings => None,
+            ActivityIcon::FileMenu | ActivityIcon::Sponsor | ActivityIcon::Settings => None,
         }
     }
 
     /// Every icon, in the order the bar draws them, sends their pictures and
     /// hit-tests them (#2062). Where each sits on the bar is [`Self::slot`]:
     /// Run and Debug is drawn after Remote but sits above it.
-    pub(super) const ALL: [ActivityIcon; 10] = [
+    pub(super) const ALL: [ActivityIcon; 11] = [
+        ActivityIcon::FileMenu,
         ActivityIcon::Explorer,
         ActivityIcon::Search,
         ActivityIcon::SourceControl,
@@ -54,19 +57,21 @@ impl ActivityIcon {
         ActivityIcon::Settings,
     ];
 
-    /// A view icon's place in the stack down from the top of the bar; `None`
+    /// An icon's place in the stack down from the top of the bar; `None`
     /// for the sponsor heart and the settings gear, which are anchored to
-    /// the bottom. CodeQL is last, so disabling it moves no other icon.
+    /// the bottom. The File menu sits above Explorer; CodeQL is last, so
+    /// disabling it moves no other icon.
     pub(super) fn slot(self) -> Option<u16> {
         match self {
-            ActivityIcon::Explorer => Some(0),
-            ActivityIcon::Search => Some(1),
-            ActivityIcon::SourceControl => Some(2),
-            ActivityIcon::RunDebug => Some(3),
-            ActivityIcon::Remote => Some(4),
-            ActivityIcon::Extensions => Some(5),
-            ActivityIcon::Testing => Some(6),
-            ActivityIcon::CodeQL => Some(7),
+            ActivityIcon::FileMenu => Some(0),
+            ActivityIcon::Explorer => Some(1),
+            ActivityIcon::Search => Some(2),
+            ActivityIcon::SourceControl => Some(3),
+            ActivityIcon::RunDebug => Some(4),
+            ActivityIcon::Remote => Some(5),
+            ActivityIcon::Extensions => Some(6),
+            ActivityIcon::Testing => Some(7),
+            ActivityIcon::CodeQL => Some(8),
             ActivityIcon::Sponsor | ActivityIcon::Settings => None,
         }
     }
@@ -74,6 +79,7 @@ impl ActivityIcon {
     /// The name the icon's tooltip shows.
     pub(super) fn label(self) -> &'static str {
         match self {
+            ActivityIcon::FileMenu => "File",
             ActivityIcon::Explorer => "Explorer",
             ActivityIcon::Search => "Search",
             ActivityIcon::SourceControl => "Source Control",
@@ -93,6 +99,7 @@ impl ActivityIcon {
     pub(super) fn picture(self) -> (&'static [u8], u32) {
         use crate::iterm2_inline as ki;
         match self {
+            ActivityIcon::FileMenu => (ki::FILE_MENU_SRC_SVG, ki::KITTY_ID_FILE_MENU),
             ActivityIcon::Explorer => (ki::EXPLORER_SRC_SVG, ki::KITTY_ID_EXPLORER),
             ActivityIcon::Search => (ki::SEARCH_SRC_SVG, ki::KITTY_ID_SEARCH),
             ActivityIcon::SourceControl => {
@@ -118,7 +125,8 @@ impl ActivityIcon {
             ActivityIcon::SourceControl => Some((ki::KITTY_ID_SCM_BADGE, BadgeInk::Accent)),
             ActivityIcon::Remote => Some((ki::KITTY_ID_REMOTE_BADGE, BadgeInk::Accent)),
             ActivityIcon::Testing => Some((ki::KITTY_ID_TESTING_BADGE, BadgeInk::Failure)),
-            ActivityIcon::Search
+            ActivityIcon::FileMenu
+            | ActivityIcon::Search
             | ActivityIcon::RunDebug
             | ActivityIcon::Extensions
             | ActivityIcon::CodeQL
@@ -130,6 +138,7 @@ impl ActivityIcon {
     /// The codicon drawn for the icon on a terminal without pictures.
     pub(super) fn glyph(self) -> char {
         match self {
+            ActivityIcon::FileMenu => crate::icons::ACTIVITY_FILE,
             ActivityIcon::Explorer => crate::icons::ACTIVITY_EXPLORER,
             ActivityIcon::Search => crate::icons::ACTIVITY_SEARCH,
             ActivityIcon::SourceControl => crate::icons::ACTIVITY_SOURCE_CONTROL,
@@ -853,12 +862,64 @@ impl App {
     }
 
     /// Whether `icon` shows as selected: its view is the one open, or, for
-    /// the settings gear, its menu is open. The sponsor heart never is.
+    /// the File icon and the settings gear, its menu is open. The sponsor
+    /// heart never is.
     pub(super) fn activity_icon_selected(&self, icon: ActivityIcon) -> bool {
         match icon.view() {
             Some(view) => self.activity_view_active(view),
-            None => icon == ActivityIcon::Settings && self.settings_menu_active(),
+            None => match icon {
+                ActivityIcon::Settings => self.settings_menu_active(),
+                ActivityIcon::FileMenu => self.file_menu_active(),
+                _ => false,
+            },
         }
+    }
+
+    /// True while the File icon's menu is open, derived from the live
+    /// context menu's actions so it can never drift out of sync with the
+    /// many places the menu is dismissed.
+    pub(super) fn file_menu_active(&self) -> bool {
+        self.context_menu.as_ref().is_some_and(|menu| {
+            menu.items.iter().any(|entry| {
+                matches!(
+                    entry.action(),
+                    Some(MenuAction::OpenFileDialog | MenuAction::OpenFolderDialog)
+                )
+            })
+        })
+    }
+
+    /// Anchor the File menu to the File icon's right edge, following the
+    /// same rule as [`Self::settings_menu_origin`].
+    pub(super) fn file_menu_origin(&self) -> (u16, u16) {
+        let icon = self.sidebar_areas.activity_icons[ActivityIcon::FileMenu];
+        (icon.x + icon.width, icon.y)
+    }
+
+    /// Open the File menu: Open File…, Open Folder…, a separator, then Exit.
+    pub(super) fn open_file_menu(&mut self) {
+        let origin = self.file_menu_origin();
+        self.context_menu = Some(ContextMenu {
+            crumb: None,
+            scroll: Default::default(),
+            submenu_scroll: Default::default(),
+            look: MenuLook::Panel,
+            keyed: true,
+            origin,
+            items: vec![
+                MenuEntry::item("Open File\u{2026}", MenuAction::OpenFileDialog),
+                MenuEntry::item("Open Folder\u{2026}", MenuAction::OpenFolderDialog),
+                MenuEntry::Separator,
+                MenuEntry::item("Exit", MenuAction::Quit),
+            ],
+            selected: 0,
+            open_submenu: None,
+            submenu_selected: 0,
+            target_dir: self.workspace_root().to_path_buf(),
+        });
+        // The File icon renders pressed while its menu is open; re-emit it so
+        // the active-state PNG replaces the idle one.
+        self.overlays.activity.mark_dirty();
     }
 
     /// The count on `icon`'s badge, as a picture or as text, where 0 shows

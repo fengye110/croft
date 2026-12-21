@@ -461,15 +461,15 @@ fn activity_bar_gear_and_sponsor_heart_layout_and_short_bar_visibility() {
     app.overlays.activity.set_images(dummy_activity_images());
     draw(&mut app, 120, 40);
 
-    let explorer = app.sidebar_areas.activity_icons[ActivityIcon::Explorer];
+    let top_icon = app.sidebar_areas.activity_icons[ActivityIcon::FileMenu];
     let run_debug = app.sidebar_areas.activity_icons[ActivityIcon::RunDebug];
     let heart = app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
     let gear = app.sidebar_areas.activity_icons[ActivityIcon::Settings];
     assert!(gear.width > 0 && heart.width > 0);
     assert!(gear.y > run_debug.y);
-    assert_eq!(app.pending_activity_image_overlays().len(), 12);
+    assert_eq!(app.pending_activity_image_overlays().len(), 13);
     let bar_bottom = app.last_frame_area.height - 2;
-    let top_inset = explorer.y - app.last_frame_area.y;
+    let top_inset = top_icon.y - app.last_frame_area.y;
     let bottom_inset = bar_bottom - (gear.y + gear.height - 1);
     assert_eq!(bottom_inset, top_inset);
     assert_eq!((heart.x, heart.width), (gear.x, gear.width));

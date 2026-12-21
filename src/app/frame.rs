@@ -2710,6 +2710,7 @@ impl App {
             || self.workspace_symbols.is_some()
             || self.process_picker.is_some()
             || self.zoxide_jump.is_some()
+            || self.path_picker.is_some()
             || self.command_history_popup.is_some()
             || self.branch_picker.is_some()
             || self.settings_editor.is_some()
@@ -2768,6 +2769,7 @@ impl App {
         self.render_workspace_symbols(frame);
         self.render_process_picker(frame);
         self.render_zoxide_jump(frame);
+        self.render_path_picker(frame);
         self.render_command_history_popup(frame);
         self.render_branch_picker(frame);
         // Below the input prompt: Enter on a number or text setting opens
@@ -2883,6 +2885,13 @@ impl App {
                 "Jump to Directory"
             };
             return picker(heading, item);
+        }
+        if let Some(p) = &self.path_picker {
+            let item = p
+                .selected_entry()
+                .map(|e| e.path.display().to_string())
+                .or_else(|| (!p.query.trim().is_empty()).then(|| p.query.clone()));
+            return picker(p.mode.title(), item);
         }
         if let Some(p) = &self.process_picker {
             return picker(

@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: row 3 col 43
 --- symbols
 00|    ┌ EXPLORER ───────────────── ⋯ ┐ main.rs ✕                                                                       |
-01|▎  │▾  golden                    │ src › main.rs                                                                      |
+01|   │▾  golden                    │ src › main.rs                                                                      |
 02|    │  ▾  src                     │┌────────────────────────────────────────────────────────────────────────────┐      |
-03|   │       greeting.rs           ││   1  //! A tiny greeter.                                                   │⠭⠭⠁   |
+03|▎  │       greeting.rs           ││   1  //! A tiny greeter.                                                   │⠭⠭⠁   |
 04|    │       main.rs               ││   2                                                                        │⢻⣿⡟⠃  |
-05|   │     notes.txt               ││   3  use std::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
+05|   │     notes.txt               ││   3  use std::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
 06|    │     README.md               ││   4                                                                        │⡠⠛⠛⠛⠛⠛|
-07|   │                              ││   5  /// Who to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
+07|   │                              ││   5  /// Who to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
 08|    │                              ││ ▾ 6  pub struct Greeting<'a> {                                             │⠊⠉⠁   |
-09|   │                              ││   7  │   name: &'a str,                                                    │      |
+09|   │                              ││   7  │   name: &'a str,                                                    │      |
 10|    │                              ││   8  │   excited: bool,                                                    │      |
-11|   │                              ││   9  }                                                                     │      |
+11|   │                              ││   9  }                                                                     │      |
 12|    │                              ││  10                                                                        │      |
-13|   │                              ││ ▾11  impl fmt::Display for Greeting<'_> {                                  │      |
+13|   │                              ││ ▾11  impl fmt::Display for Greeting<'_> {                                  │      |
 14|    │                              ││ ▾12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {        │      |
-15|    │                              ││  13  │   │   let mark = if self.excited { '!' } else { '.' };              │      |
+15|   │                              ││  13  │   │   let mark = if self.excited { '!' } else { '.' };              │      |
 16|    │                              ││  14  │   │   write!(f, "Hello, {}{mark}", self.name)                       │      |
 17|    │                              ││  15  │   }                                                                 │      |
 18|    │                              ││  16  }                                                                     │      |
@@ -50,19 +50,20 @@ caret: row 3 col 43
 r00 c112 icon U+EBF3
 r00 c115 icon U+EBF2
 r00 c118 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c007 icon U+EAF7
 r02 c009 icon U+EAF7
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c011 icon U+E7A8
 r04 c011 icon U+E7A8
-r05 c002 icon U+EA68
+r05 c002 icon U+EA6D
 r05 c009 icon U+F15C
 r06 c009 icon U+F48A
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r25 c047 icon U+E0B6
 r25 c049 icon U+E0B4
 r25 c117 icon U+EAB7
@@ -91,8 +92,7 @@ r00 c115-115 fg=#ffffff bg=#000000
 r00 c116-117 fg=reset bg=#000000
 r00 c118-118 fg=#ffffff bg=#000000
 r00 c119-119 fg=reset bg=#000000
-r01 c000-000 fg=#4e9aff bg=#000000
-r01 c001-001 fg=reset bg=#000000
+r01 c000-001 fg=reset bg=#000000
 r01 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r01 c003-003 fg=reset bg=#000000
 r01 c004-004 fg=darkgray bg=#000000
@@ -114,7 +114,8 @@ r02 c014-034 fg=reset bg=#000000
 r02 c035-035 fg=darkgray bg=#000000
 r02 c036-113 fg=#4e9aff bg=#000000
 r02 c114-119 fg=reset bg=#000000
-r03 c000-001 fg=reset bg=#000000
+r03 c000-000 fg=#4e9aff bg=#000000
+r03 c001-001 fg=reset bg=#000000
 r03 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r03 c003-003 fg=reset bg=#000000
 r03 c004-004 fg=darkgray bg=#000000
@@ -352,7 +353,9 @@ r14 c105-111 fg=reset bg=#000000
 r14 c112-112 fg=reset bg=#464646
 r14 c113-113 fg=#4e9aff bg=#000000
 r14 c114-119 fg=reset bg=#000000
-r15 c000-003 fg=reset bg=#000000
+r15 c000-001 fg=reset bg=#000000
+r15 c002-002 fg=#ffffff bg=#000000 mod=BOLD
+r15 c003-003 fg=reset bg=#000000
 r15 c004-004 fg=darkgray bg=#000000
 r15 c005-034 fg=reset bg=#000000
 r15 c035-035 fg=darkgray bg=#000000

@@ -418,6 +418,7 @@ fn tick_timers_and_installs(app: &mut App) -> bool {
     let screencast_changed = app.screencast.expire(std::time::Instant::now());
     let zoxide_changed =
         app.poll_zoxide_install() | app.poll_zoxide_paths() | app.poll_zoxide_path_check();
+    let path_picker_changed = app.poll_path_picker();
     // Surface managed language-server install progress in the status bar so
     // the background work (which can take a few seconds) is visible.
     let install_status_changed = match crate::lsp::install::take_status() {
@@ -450,6 +451,7 @@ fn tick_timers_and_installs(app: &mut App) -> bool {
         || cmd_k_changed
         || screencast_changed
         || zoxide_changed
+        || path_picker_changed
         || install_status_changed
         || installed_changed
 }

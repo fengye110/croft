@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: hidden
 --- symbols
 00|    ╭──────────────────────────────╮ main.rs ✕                                                                       |
-01|   │SOURCE CONTROL              │ src › main.rs                                                                      |
+01|   │SOURCE CONTROL              │ src › main.rs                                                                      |
 02|    │                              │┌────────────────────────────────────────────────────────────────────────────┐      |
-03|   │ main                        ││   1  //! A tiny greeter.                                                   │⠭⠭⠁   |
+03|   │ main                        ││   1  //! A tiny greeter.                                                   │⠭⠭⠁   |
 04|    │                              ││   2                                                                        │⢻⣿⡟⠃  |
-05|▎  │╭────────────────────────────╮││   3  use std::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
-06|   2││ Message (Enter = commit, ⇧ │││   4                                                                        │⡠⠛⠛⠛⠛⠛|
-07|   │╰────────────────────────────╯││   5  /// Who to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
-08|    │                              ││ ▾ 6  pub struct Greeting<'a> {                                             │⠊⠉⠁   |
-09|   │╭                        ╮ ╭ ╮││   7  │   name: &'a str,                                                    │      |
+05|   │╭────────────────────────────╮││   3  use std::fmt;                                                         │⢥⣤⣤⣤⣄⣀|
+06|    ││ Message (Enter = commit, ⇧ │││   4                                                                        │⡠⠛⠛⠛⠛⠛|
+07|▎  │╰────────────────────────────╯││   5  /// Who to greet, and how.                                            │⢲⣦⣤⡤⠤⠤|
+08|   2│                              ││ ▾ 6  pub struct Greeting<'a> {                                             │⠊⠉⠁   |
+09|   │╭                        ╮ ╭ ╮││   7  │   name: &'a str,                                                    │      |
 10|    │          Commit           ▾ ││   8  │   excited: bool,                                                    │      |
-11|   │╰                        ╯ ╰ ╯││   9  }                                                                     │      |
+11|   │╰                        ╯ ╰ ╯││   9  }                                                                     │      |
 12|    │    Commit & Push            ││  10                                                                        │      |
-13|   │──  Push                     ││ ▾11  impl fmt::Display for Greeting<'_> {                                  │      |
+13|   │──  Push                     ││ ▾11  impl fmt::Display for Greeting<'_> {                                  │      |
 14|    │▾   Pull                     ││ ▾12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {        │      |
-15|    │   Sync (Pull, Push)        ││  13  │   │   let mark = if self.excited { '!' } else { '.' };              │      |
+15|   │   Sync (Pull, Push)        ││  13  │   │   let mark = if self.excited { '!' } else { '.' };              │      |
 16|    │▾   Checkout / Create Branch ││  14  │   │   write!(f, "Hello, {}{mark}", self.name)                       │      |
 17|    │   Stash                    ││  15  │   }                                                                 │      |
 18|    │    Pop Stash                ││  16  }                                                                     │      |
@@ -50,20 +50,21 @@ caret: hidden
 r00 c112 icon U+EBF3
 r00 c115 icon U+EBF2
 r00 c118 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c029 icon U+EA7C
 r01 c032 icon U+EB37
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c005 icon U+EA68
-r05 c002 icon U+EA68
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
+r05 c002 icon U+EA6D
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
 r10 c014 icon U+EAB2
-r11 c002 icon U+EAE6
+r11 c002 icon U+EB39
 r12 c008 icon U+EAC3
-r13 c002 icon U+EA79
+r13 c002 icon U+EAE6
 r13 c008 icon U+EAA1
 r14 c008 icon U+EAC2
+r15 c002 icon U+EA79
 r15 c006 icon U+E7A8
 r15 c008 icon U+EA77
 r16 c008 icon U+EA96
@@ -174,9 +175,8 @@ r04 c112-112 fg=reset bg=#303030
 r04 c113-113 fg=darkgray bg=#000000
 r04 c114-117 fg=#65737e bg=#1d1e20
 r04 c118-119 fg=reset bg=#1d1e20
-r05 c000-000 fg=#4e9aff bg=#000000
-r05 c001-001 fg=reset bg=#000000
-r05 c002-002 fg=#ffffff bg=#000000 mod=BOLD
+r05 c000-001 fg=reset bg=#000000
+r05 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r05 c003-003 fg=reset bg=#000000
 r05 c004-004 fg=#56cabd bg=#000000
 r05 c005-034 fg=#4fb1a6 bg=#000000
@@ -194,8 +194,7 @@ r05 c114-115 fg=#c0c5ce bg=#1d1e20
 r05 c116-117 fg=#ebcb8b bg=#1d1e20
 r05 c118-118 fg=#b48ead bg=#1d1e20
 r05 c119-119 fg=#c0c5ce bg=#1d1e20
-r06 c000-002 fg=reset bg=#000000
-r06 c003-003 fg=white bg=#4fb1a6 mod=BOLD
+r06 c000-003 fg=reset bg=#000000
 r06 c004-004 fg=#55c7ba bg=#000000
 r06 c005-005 fg=#4fb1a6 bg=#000000
 r06 c006-006 fg=reset bg=#000000
@@ -213,8 +212,9 @@ r06 c116-116 fg=#c0c5ce bg=#1d1e20
 r06 c117-117 fg=#bf616a bg=#1d1e20
 r06 c118-118 fg=#8fa1b3 bg=#1d1e20
 r06 c119-119 fg=#c0c5ce bg=#1d1e20
-r07 c000-001 fg=reset bg=#000000
-r07 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
+r07 c000-000 fg=#4e9aff bg=#000000
+r07 c001-001 fg=reset bg=#000000
+r07 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r07 c003-003 fg=reset bg=#000000
 r07 c004-004 fg=#54c5b8 bg=#000000
 r07 c005-034 fg=#4fb1a6 bg=#000000
@@ -230,7 +230,8 @@ r07 c115-116 fg=#c0c5ce bg=#1d1e20
 r07 c117-117 fg=#ebcb8b bg=#1d1e20
 r07 c118-118 fg=#8fa1b3 bg=#1d1e20
 r07 c119-119 fg=#a3be8c bg=#1d1e20
-r08 c000-003 fg=reset bg=#000000
+r08 c000-002 fg=reset bg=#000000
+r08 c003-003 fg=white bg=#4fb1a6 mod=BOLD
 r08 c004-004 fg=#53c2b6 bg=#000000
 r08 c005-034 fg=reset bg=#000000
 r08 c035-035 fg=#c8946b bg=#000000
@@ -397,7 +398,9 @@ r14 c105-111 fg=reset bg=#000000
 r14 c112-112 fg=reset bg=#303030
 r14 c113-113 fg=darkgray bg=#000000
 r14 c114-119 fg=reset bg=#000000
-r15 c000-003 fg=reset bg=#000000
+r15 c000-001 fg=reset bg=#000000
+r15 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
+r15 c003-003 fg=reset bg=#000000
 r15 c004-004 fg=#4bb1a6 bg=#000000
 r15 c005-005 fg=reset bg=#000000
 r15 c006-006 fg=#dea584 bg=#000000

@@ -9,21 +9,21 @@ mask: version rows 4..5 cols 36..120
 mask: version rows 15..16 cols 36..120
 --- symbols
 00|    ▏ EXPLORER ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ⋯ ▕                                                                                 |
-01|▎  ▎  golden                ▕                                                                                    |
+01|   ▎  golden                ▕                                                                                    |
 02|    ▏     README.md               ▕                                                                                    |
-03|   ▏                              ▕                                                                                    |
+03|▎  ▏                              ▕                                                                                    |
 04|    ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
-05|   ▏                              ▕                                                                                    |
+05|   ▏                              ▕                                                                                    |
 06|    ▏                              ▕                 Lightweight. Blazingly fast. Built for developers.                 |
-07|   ▏                              ▕                                                                                    |
+07|   ▏                              ▕                                                                                    |
 08|    ▏                              ▕             Start                                                                  |
-09|   ▏                              ▕             New File            Ctrl + N                                           |
+09|   ▏                              ▕             New File            Ctrl + N                                           |
 10|    ▏                              ▕             Go to File          Ctrl + P                                           |
-11|   ▏                              ▕             Command Palette     Ctrl + Shift + P                                   |
+11|   ▏                              ▕             Command Palette     Ctrl + Shift + P                                   |
 12|    ▏                              ▕             Take the Tour                                                          |
-13|   ▏                              ▕                                                                                    |
+13|   ▏                              ▕                                                                                    |
 14|    ▏                              ▕           ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔           |
-15|    ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
+15|   ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
 16|    ▏                              ▕           ▏                                                            ▕           |
 17|    ▏                              ▕           ▏ + Screen goldens compare every cell of a frame             ▕           |
 18|    ▏                              ▕           ▏ • A wide glyph never shifts the columns after it           ▕           |
@@ -52,7 +52,7 @@ mask: version rows 15..16 cols 36..120
 r00 c111 icon U+EBF3
 r00 c114 icon U+EBF2
 r00 c117 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c005 icon U+EAB4
 r01 c007 icon U+EAF7
 r01 c027 icon U+EA7F
@@ -60,12 +60,13 @@ r01 c029 icon U+EA80
 r01 c031 icon U+EB37
 r01 c033 icon U+EAC5
 r02 c009 icon U+F48A
-r03 c002 icon U+EA6D
-r05 c002 icon U+EA68
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r03 c002 icon U+EAF0
+r05 c002 icon U+EA6D
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r25 c117 icon U+EAB7
 r34 c002 icon U+EB05
 r35 c005 icon U+EAB6
@@ -100,9 +101,8 @@ r00 c114-114 fg=#7d8786 bg=#000000
 r00 c115-116 fg=reset bg=#000000
 r00 c117-117 fg=#7d8786 bg=#000000
 r00 c118-119 fg=reset bg=#000000
-r01 c000-000 fg=#4fb1a6 bg=#0e1011
-r01 c001-001 fg=reset bg=#0e1011
-r01 c002-002 fg=#f2f3f3 bg=#0e1011
+r01 c000-001 fg=reset bg=#0e1011
+r01 c002-002 fg=#7d8786 bg=#0e1011
 r01 c003-003 fg=reset bg=#0e1011
 r01 c004-004 fg=#4fb1a6 bg=#1e3735
 r01 c005-006 fg=#7d8786 bg=#1e3735
@@ -127,8 +127,9 @@ r02 c011-019 fg=#d8dbdb bg=#0e1011
 r02 c020-034 fg=reset bg=#0e1011
 r02 c035-035 fg=#23282a bg=#0e1011
 r02 c036-119 fg=reset bg=#000000
-r03 c000-001 fg=reset bg=#0e1011
-r03 c002-002 fg=#7d8786 bg=#0e1011
+r03 c000-000 fg=#4fb1a6 bg=#0e1011
+r03 c001-001 fg=reset bg=#0e1011
+r03 c002-002 fg=#f2f3f3 bg=#0e1011
 r03 c003-003 fg=reset bg=#0e1011
 r03 c004-004 fg=#23282a bg=#0e1011
 r03 c005-034 fg=reset bg=#0e1011
@@ -227,7 +228,9 @@ r14 c035-035 fg=#23282a bg=#0e1011
 r14 c036-046 fg=reset bg=#000000
 r14 c047-108 fg=#151819 bg=#151819
 r14 c109-119 fg=reset bg=#000000
-r15 c000-003 fg=reset bg=#0e1011
+r15 c000-001 fg=reset bg=#0e1011
+r15 c002-002 fg=#7d8786 bg=#0e1011
+r15 c003-003 fg=reset bg=#0e1011
 r15 c004-004 fg=#23282a bg=#0e1011
 r15 c005-034 fg=reset bg=#0e1011
 r15 c035-035 fg=#23282a bg=#0e1011

@@ -151,6 +151,10 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         // Copy Permalink and Open on Remote (#1610): their palette commands
         // carry no chord either.
         MenuAction::CopyPermalink | MenuAction::OpenOnRemote => None,
+        // File menu: its dialog rows carry no chord; Exit advertises the
+        // Ctrl+Q chord it matches (platform_shortcut_for spells it).
+        MenuAction::OpenFileDialog | MenuAction::OpenFolderDialog => None,
+        MenuAction::Quit => Some("⌃Q"),
         // The Customize Layout popup's rows whose palette commands carry no
         // chord. (Its side bar, panel, minimap and Zen rows have their arms
         // above.)
@@ -1516,6 +1520,13 @@ impl App {
             }
             MenuAction::OpenThemePicker => self.open_theme_picker(),
             MenuAction::ToggleExplorerView(view) => self.toggle_explorer_view(view),
+            MenuAction::OpenFileDialog => {
+                self.open_path_picker(crate::widgets::path_picker::PathPickerMode::OpenFile)
+            }
+            MenuAction::OpenFolderDialog => {
+                self.open_path_picker(crate::widgets::path_picker::PathPickerMode::OpenFolder)
+            }
+            MenuAction::Quit => self.guard_unsaved(UnsavedExit::Quit),
             MenuAction::OpenCustomizeLayout => self.open_customize_layout_menu(),
             MenuAction::ToggleActivityBar => {
                 self.toggle_activity_bar();

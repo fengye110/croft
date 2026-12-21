@@ -17,6 +17,7 @@ mod editing;
 mod editor_view;
 mod explorer;
 mod extensions;
+mod file_menu;
 mod files;
 #[cfg(target_os = "linux")]
 mod golden;

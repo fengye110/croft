@@ -318,6 +318,7 @@ src/
 │   ├── mouse_input.rs   all mouse handling (`handle_mouse_inner`), hover popups and tooltips, and closing stale popups on a click
 │   ├── nav.rs           editor back / forward navigation history
 │   ├── overlay.rs       inline-image overlay state + clear-on-hide latches (iTerm2 cell eviction; the Kitty path adds a delete-all on the same clear frames)
+│   ├── path_picker.rs   the File menu's Open File / Open Folder path picker: background completion/listing via `jobs::Latest`, editable path input, suggestions and folder browsing, clicks, wheel and paste, opening any file in a pinned tab, and re-rooting the workspace to a chosen folder (current primary root is a no-op)
 │   ├── perf_hud.rs      F8 performance HUD
 │   ├── popups.rs        every pop-up drawn over the middle of the screen, in one list, and whether pictures are held back while one is open; and, from what each frame drew, which pictures any other pop-up landed on
 │   ├── prompts.rs       the input popup and the list picker (opening, keys, clicks, drawing), `submit_input_prompt` and `confirm_list_picker`, and the small inline prompt
@@ -337,7 +338,7 @@ src/
 │   ├── viewers.rs       read-only viewers: the spreadsheet, CSV and SQLite grid, PDF, archives, hex, rendered logs, and the Markdown preview with its scroll sync
 │   ├── welcome.rs       welcome-screen state: the "IN THIS RELEASE" highlights, read synchronously from `release_notes::release_notes()` (no thread, no network)
 │   ├── welcome_screen.rs the welcome page (logo picture and its bake, wordmark, Start list, release-note card, Loch layout) and the guided tour
-│   ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges, the Manage menu, side-bar auto-hide, splitter drags and screencast mode
+│   ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges (including the top File menu icon and its Open File… / Open Folder… / Exit popup), the Manage menu, side-bar auto-hide, splitter drags and screencast mode
 │   └── tests/           whole-app tests, one file per area; `mod.rs` holds the helpers more than one file uses. `golden.rs` draws whole screens the way the main loop does and compares every cell, colour and the caret with the snapshots in `golden/` (`CROFT_BLESS=1` rewrites them; its module doc lists what it pins and masks)
 ├── dap/                 debugger stack: Debug Adapter Protocol client. debugpy (Python: the adapter on a private 3.14+ venv, the program on the project's own interpreter, #864) is the verified mechanism; Rust/C/C++ route to lldb-dap; JS/TS route to vscode-js-debug; Go routes to delve (`dlv dap` over TCP, single-session, #264). Which file types each handles is a data-driven extension axis (see registry.rs)
 │   ├── mod.rs
@@ -528,9 +529,10 @@ src/
     ├── branch_picker.rs Checkout / Create Branch quick-pick overlay: type to filter the repo's branches, Enter to switch or create-and-switch (also drives the Branch submenu's merge / rebase / delete / create-from via `branch_purpose`); pure widget fed by `git::list_branches`
     ├── input_prompt.rs  single-line text modal for SCM ops that need a typed value (clone URL, branch rename, remote name/URL, tag name), tagged by `InputPurpose`; `InputPrompt::confirm` is the same box with no field, a Y/N question (trash, uninstall, remove, consent) that nothing typed can answer
     ├── list_picker.rs   generic single-choice picker for SCM ops that act on one of a git-owned list (apply/pop/drop a stash, delete a tag, remove/push-to a remote), tagged by `ListPurpose`
+    ├── path_picker.rs   the File menu's path picker modal: `PathPickerMode` (Open File / Open Folder), editable path field with live completion, `Suggestions` and `Current folder` rows in one selectable model, `×` clear and footer buttons, rendering and pure listing/completion helpers (directory listing, entry sorting and match ranking)
     ├── picker_colours.rs the colours the pickers draw with on a boxed theme, each named for what it paints (border, body, text, prompt, dim, detail, selection); every use still passes through `Theme::ui`
     ├── picker_query.rs  the query field the pickers share: inserting and removing a character at the caret, and moving the caret, counted in characters; each picker keeps its own text and caret and decides what an edit does to its results
-    ├── picker_rows.rs   what the eight pickers share under the mouse: the wheel moves the selection three rows, a press outside closes the picker, a left press on a row takes it; each picker says only how it closes and what taking a row does
+    ├── picker_rows.rs   what the nine pickers share under the mouse: the wheel moves the selection three rows, a press outside closes the picker, a left press on a row takes it; each picker says only how it closes and what taking a row does
     ├── scm_menu.rs      the Source Control "⋯" title menu: a static tree of leaves + one-level fly-out submenus (Commit/Changes/Pull-Push/Branch/Remote/Stash/Tags); every leaf is an `ScmAction` dispatched in `App::dispatch_scm_action`
     ├── surface.rs            pane and overlay chrome for a `surfaces` theme (Croft Loch), painted with the theme's `Tones`: padding frames on the bordered inset, hairline seams, section hairlines, the focused pane's rule and the overlay card with its shadow
     ├── source_control.rs     Source Control sidebar widget: multi-root REPOSITORIES overview, branch summary, commit input, change list, inline stage/unstage/discard actions, commit split-button and menu: what every part shares (the `SourceControlPanel` type, its constructor and the row action areas); each feature lives in a file in `source_control/` below

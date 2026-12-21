@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: row 5 col 33
 --- symbols
 00|    ▏ EXPLORER                   ⋯ ▕  main.rs ✕                                                                     |
-01|▎  ▏  golden                    ▕ src ›  main.rs                                                                    |
+01|   ▏  golden                    ▕ src ›  main.rs                                                                    |
 02|    ▏    src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
+03|▎  ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
 04|    ▏  ▏    main.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔            ⢻⣿⡟⠃  |
-05|   ▏     notes.t▏ > toggle side                                                          7 matches ▕            ⢥⣤⣤⣤⣄⣀|
+05|   ▏     notes.t▏ > toggle side                                                          7 matches ▕            ⢥⣤⣤⣤⣄⣀|
 06|    ▏     README.▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕            ⡠⠛⠛⠛⠛⠛|
-07|   ▏             ▎   View: Toggle Secondary Side Bar                                Ctrl + Alt + B  ▕            ⢲⣦⣤⡤⠤⠤|
+07|   ▏             ▎   View: Toggle Secondary Side Bar                                Ctrl + Alt + B  ▕            ⢲⣦⣤⡤⠤⠤|
 08|    ▏             ▏   View: Toggle Minimap Side                                Ctrl + K   Shift + M  ▕            ⠊⠉⠁   |
-09|   ▏             ▏   View: Toggle Primary Side Bar                                        Ctrl + B  ▕                  |
+09|   ▏             ▏   View: Toggle Primary Side Bar                                        Ctrl + B  ▕                  |
 10|    ▏             ▏   View: Toggle Auto-Hide Side Bar                                                ▕                  |
-11|   ▏             ▏   View: Toggle Primary Side Bar Position                                         ▕                  |
+11|   ▏             ▏   View: Toggle Primary Side Bar Position                                         ▕                  |
 12|    ▏             ▏   View: Toggle Column Selection Mode                                             ▕                  |
-13|   ▏             ▏   Accessibility: Toggle Screen Reader Mode                                       ▕                  |
+13|   ▏             ▏   Accessibility: Toggle Screen Reader Mode                                       ▕                  |
 14|    ▏             ▏ ↑↓ navigate   ↵ run   esc close                                                  ▕t {               |
-15|    ▏             ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                  |
+15|   ▏             ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                  |
 16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
 17|    ▏                              ▕   15  │   }                                                                        |
 18|    ▏                              ▕   16  }                                                                            |
@@ -51,22 +51,23 @@ r00 c037 icon U+E7A8
 r00 c112 icon U+EBF3
 r00 c115 icon U+EBF2
 r00 c118 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c005 icon U+EAB4
 r01 c007 icon U+EAF7
 r01 c043 icon U+E7A8
 r02 c007 icon U+EAB4
 r02 c009 icon U+EAF7
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c011 icon U+E7A8
 r04 c011 icon U+E7A8
-r05 c002 icon U+EA68
+r05 c002 icon U+EA6D
 r05 c009 icon U+F15C
 r06 c009 icon U+F48A
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r25 c117 icon U+EAB7
 r27 c039 icon U+E7A8
 r28 c040 icon U+EA6C
@@ -101,9 +102,8 @@ r00 c115-115 fg=#3a3f3f bg=#0a0b0c
 r00 c116-117 fg=#616263 bg=#0a0b0c
 r00 c118-118 fg=#3a3f3f bg=#0a0b0c
 r00 c119-119 fg=#616263 bg=#0a0b0c
-r01 c000-000 fg=#27514d bg=#0a0b0c
-r01 c001-001 fg=#616263 bg=#0a0b0c
-r01 c002-002 fg=#6b6c6d bg=#0a0b0c
+r01 c000-001 fg=#616263 bg=#0a0b0c
+r01 c002-002 fg=#3a3f3f bg=#0a0b0c
 r01 c003-003 fg=#616263 bg=#0a0b0c
 r01 c004-004 fg=#151719 bg=#0a0b0c
 r01 c005-006 fg=#3a3f3f bg=#0a0b0c
@@ -123,8 +123,9 @@ r02 c009-010 fg=#504a3c bg=#0a0b0c
 r02 c011-034 fg=#616263 bg=#0a0b0c
 r02 c035-035 fg=#151719 bg=#0a0b0c
 r02 c036-119 fg=#0f1112 bg=#000000
-r03 c000-001 fg=#616263 bg=#0a0b0c
-r03 c002-002 fg=#3a3f3f bg=#0a0b0c
+r03 c000-000 fg=#27514d bg=#0a0b0c
+r03 c001-001 fg=#616263 bg=#0a0b0c
+r03 c002-002 fg=#6b6c6d bg=#0a0b0c
 r03 c003-003 fg=#616263 bg=#0a0b0c
 r03 c004-004 fg=#151719 bg=#0a0b0c
 r03 c005-006 fg=#616263 bg=#0a0b0c
@@ -392,7 +393,9 @@ r14 c104-104 fg=#5c2f5a bg=#000000
 r14 c105-111 fg=#5b5c5c bg=#000000
 r14 c112-112 fg=#737677 bg=#292d2e
 r14 c113-119 fg=#5b5c5c bg=#000000
-r15 c000-003 fg=#616263 bg=#0a0b0c
+r15 c000-001 fg=#616263 bg=#0a0b0c
+r15 c002-002 fg=#3a3f3f bg=#0a0b0c
+r15 c003-003 fg=#616263 bg=#0a0b0c
 r15 c004-004 fg=#151719 bg=#0a0b0c
 r15 c005-017 fg=#616263 bg=#0a0b0c
 r15 c018-101 fg=#0e1011 bg=#0e1011

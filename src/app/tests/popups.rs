@@ -130,6 +130,9 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
         Popup::ZoxideJump => {
             app.zoxide_jump = Some(crate::widgets::zoxide_jump::ZoxideJump::new());
         }
+        Popup::PathPicker => {
+            app.open_path_picker(crate::widgets::path_picker::PathPickerMode::OpenFile);
+        }
         Popup::CommandHistory => {
             app.command_history_popup = Some(crate::widgets::history_popup::HistoryPopup::new());
         }
@@ -216,6 +219,7 @@ pub(super) fn close(app: &mut App, p: Popup) {
         Popup::WorkspaceSymbols => app.workspace_symbols = None,
         Popup::ProcessPicker => app.process_picker = None,
         Popup::ZoxideJump => app.zoxide_jump = None,
+        Popup::PathPicker => app.close_path_picker(),
         Popup::CommandHistory => app.command_history_popup = None,
         Popup::BranchPicker => app.branch_picker = None,
         Popup::SettingsEditor => app.settings_editor = None,
@@ -408,6 +412,7 @@ fn painter(p: Popup) -> &'static str {
         Popup::WorkspaceSymbols => "render_workspace_symbols",
         Popup::ProcessPicker => "render_process_picker",
         Popup::ZoxideJump => "render_zoxide_jump",
+        Popup::PathPicker => "render_path_picker",
         Popup::CommandHistory => "render_command_history_popup",
         Popup::BranchPicker => "render_branch_picker",
         Popup::SettingsEditor => "render_settings_editor",
@@ -713,6 +718,10 @@ fn typed_text(app: &App) -> Vec<(&'static str, Option<String>)> {
         (
             "Jump to Directory",
             app.zoxide_jump.as_ref().map(|p| p.query.clone()),
+        ),
+        (
+            "path picker",
+            app.path_picker.as_ref().map(|p| p.query.clone()),
         ),
         (
             "command history",
@@ -1049,13 +1058,14 @@ fn a_click_behind_a_popup_never_reaches_what_it_covers() {
 #[test]
 fn every_picker_and_setting_value_prompt_close_on_outside_click() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    const PICKERS: [Popup; 8] = [
+    const PICKERS: [Popup; 9] = [
         Popup::FileFinder,
         Popup::CommandPalette,
         Popup::GoToSymbol,
         Popup::WorkspaceSymbols,
         Popup::ProcessPicker,
         Popup::ZoxideJump,
+        Popup::PathPicker,
         Popup::BranchPicker,
         Popup::ListPicker,
     ];
@@ -1067,6 +1077,7 @@ fn every_picker_and_setting_value_prompt_close_on_outside_click() {
             Popup::WorkspaceSymbols => app.workspace_symbols.as_ref().unwrap().last_rect,
             Popup::ProcessPicker => app.process_picker.as_ref().unwrap().last_rect,
             Popup::ZoxideJump => app.zoxide_jump.as_ref().unwrap().last_rect,
+            Popup::PathPicker => app.path_picker.as_ref().unwrap().last_rect,
             Popup::BranchPicker => app.branch_picker.as_ref().unwrap().last_rect,
             Popup::ListPicker => app.list_picker.as_ref().unwrap().last_rect,
             _ => unreachable!("{p:?} is no picker"),
@@ -1420,13 +1431,14 @@ fn every_popup_and_non_modal_overlay_evicts_and_restores_welcome_logo_on_kitty()
 /// still never moving the editor caret or closing tabs behind the popup (#2674).
 #[test]
 fn clicking_outside_a_picker_closes_it_and_focuses_the_clicked_pane() {
-    const PICKERS: [Popup; 9] = [
+    const PICKERS: [Popup; 10] = [
         Popup::FileFinder,
         Popup::CommandPalette,
         Popup::GoToSymbol,
         Popup::WorkspaceSymbols,
         Popup::ProcessPicker,
         Popup::ZoxideJump,
+        Popup::PathPicker,
         Popup::BranchPicker,
         Popup::InputPrompt,
         Popup::ListPicker,

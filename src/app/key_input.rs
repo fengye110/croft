@@ -1028,6 +1028,10 @@ impl App {
             self.handle_zoxide_jump_key(key);
             return Ok(());
         }
+        if self.path_picker.is_some() {
+            self.handle_path_picker_key(key);
+            return Ok(());
+        }
         if self.command_history_popup.is_some() {
             self.handle_command_history_key(key);
             return Ok(());

@@ -2522,6 +2522,7 @@ impl App {
         // relative path read against its root), and must not fill the
         // popup or add a folder in the new one (#949).
         self.close_zoxide_jump();
+        self.close_path_picker();
         let display = new_root.display().to_string();
         // The remembered task belongs to the old workspace; Rerun Last Task
         // must rediscover, not rerun the old project's command here.

@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: hidden
 --- symbols
 00|    ▏ EXPLORER                   ⋯ ▕  main.rs ✕                             |
-01|▎  ▏  golden                    ▕ src ›  main.rs                            |
+01|   ▏  golden                    ▕ src ›  main.rs                            |
 02|    ▏    src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|   ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                  |
+03|▎  ▏  ▏    greeting.rs           ▕    1  //! A tiny greeter.                  |
 04|    ▏  ▏    main.rs               ▕    2                                       |
-05|   ▏     notes.txt               ▕    3  use std::fmt;                        |
+05|   ▏     notes.txt               ▕    3  use std::fmt;                        |
 06|    ▏     README.md               ▕    4                                       |
-07|   ▏                              ▕    5  /// Who to greet, and how.           |
+07|   ▏                              ▕    5  /// Who to greet, and how.           |
 08|    ▔  BROADCAST INPUT TO ALL PANES? ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔    |
-09|   ▏ Every keystroke and paste will go to 1 terminal panes at once (red ⇶ ▕    |
+09|   ▏ Every keystroke and paste will go to 1 terminal panes at once (red ⇶ ▕    |
 10|    ▏ pills mark them). Cmd+K I stops it; Cmd+K Shift+I excludes a pane.   ▕    |
-11|   ▏                                                                      ▕    |
+11|   ▏                                                                      ▕    |
 12|    ▏ [Y]es, broadcast   [N]o / Esc                                        ▕  ━ |
-13|   ▏                                                                      ▕▄   |
+13|   ▏                                                                      ▕▄   |
 14|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-15|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   C|
+15|   ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   C|
 16|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔All ▾▔▔▔Grouped▔▔|
 17|    ▏                              ▕ ▾  main.rs src  1                         |
 18|   ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕     unused variable: `coun… [Ln 21, Col 9]|
@@ -35,23 +35,24 @@ r00 c037 icon U+E7A8
 r00 c072 icon U+EBF3
 r00 c075 icon U+EBF2
 r00 c078 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c005 icon U+EAB4
 r01 c007 icon U+EAF7
 r01 c043 icon U+E7A8
 r02 c007 icon U+EAB4
 r02 c009 icon U+EAF7
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c011 icon U+E7A8
 r04 c011 icon U+E7A8
-r05 c002 icon U+EA68
+r05 c002 icon U+EA6D
 r05 c009 icon U+F15C
 r06 c009 icon U+F48A
-r07 c002 icon U+EB91
+r07 c002 icon U+EA68
 r08 c006 icon U+EA6C
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r17 c039 icon U+E7A8
 r18 c002 icon U+EB05
 r18 c040 icon U+EA6C
@@ -85,9 +86,8 @@ r00 c075-075 fg=#7d8786 bg=#0e1011
 r00 c076-077 fg=reset bg=#0e1011
 r00 c078-078 fg=#7d8786 bg=#0e1011
 r00 c079-079 fg=reset bg=#0e1011
-r01 c000-000 fg=#4fb1a6 bg=#0e1011
-r01 c001-001 fg=reset bg=#0e1011
-r01 c002-002 fg=#f2f3f3 bg=#0e1011
+r01 c000-001 fg=reset bg=#0e1011
+r01 c002-002 fg=#7d8786 bg=#0e1011
 r01 c003-003 fg=reset bg=#0e1011
 r01 c004-004 fg=#23282a bg=#0e1011
 r01 c005-006 fg=#7d8786 bg=#0e1011
@@ -111,8 +111,9 @@ r02 c011-013 fg=#d8dbdb bg=#0e1011
 r02 c014-034 fg=reset bg=#0e1011
 r02 c035-035 fg=#23282a bg=#0e1011
 r02 c036-079 fg=#23282a bg=#000000
-r03 c000-001 fg=reset bg=#0e1011
-r03 c002-002 fg=#7d8786 bg=#0e1011
+r03 c000-000 fg=#4fb1a6 bg=#0e1011
+r03 c001-001 fg=reset bg=#0e1011
+r03 c002-002 fg=#f2f3f3 bg=#0e1011
 r03 c003-003 fg=reset bg=#0e1011
 r03 c004-004 fg=#23282a bg=#0e1011
 r03 c005-006 fg=reset bg=#0e1011
@@ -239,7 +240,9 @@ r14 c000-003 fg=reset bg=#0e1011
 r14 c004-075 fg=#151819 bg=#151819
 r14 c076-076 fg=#101213 bg=#000000
 r14 c077-079 fg=#23282a bg=#000000
-r15 c000-003 fg=reset bg=#0e1011
+r15 c000-001 fg=reset bg=#0e1011
+r15 c002-002 fg=#7d8786 bg=#0e1011
+r15 c003-003 fg=reset bg=#0e1011
 r15 c004-004 fg=#23282a bg=#0e1011
 r15 c005-034 fg=#000000 bg=#060708
 r15 c035-035 fg=#101213 bg=#060708

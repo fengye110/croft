@@ -1430,6 +1430,14 @@ impl App {
             }
             return;
         }
+        if let Some(rect) = self.path_picker.as_ref().map(|p| p.last_rect) {
+            let outside = outside_left(rect);
+            self.handle_path_picker_mouse(m);
+            if outside && self.path_picker.is_none() && !self.popup_open() {
+                self.focus_pane_at_click(m.column, m.row);
+            }
+            return;
+        }
         if let Some(rect) = self.command_history_popup.as_ref().map(|p| p.last_rect) {
             let outside = outside_left(rect);
             // Keyboard-first popup: a click anywhere dismisses it (Esc's
@@ -1596,6 +1604,7 @@ impl App {
                         });
                         if let Some((action, dir)) = dispatch {
                             self.context_menu = None;
+                            self.overlays.activity.mark_dirty();
                             self.dispatch_menu_action(action, dir);
                         }
                         return;
@@ -1614,6 +1623,7 @@ impl App {
                         match action {
                             Some((action, dir)) => {
                                 self.context_menu = None;
+                                self.overlays.activity.mark_dirty();
                                 self.dispatch_menu_action(action, dir);
                             }
                             None => {
@@ -1628,10 +1638,12 @@ impl App {
                     }
                     // 3. Click outside every panel: dismiss.
                     self.context_menu = None;
+                    self.overlays.activity.mark_dirty();
                     return;
                 }
                 MouseEventKind::Down(MouseButton::Right) => {
                     self.context_menu = None;
+                    self.overlays.activity.mark_dirty();
                     // fall through so the right-click below can re-open if applicable
                 }
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -2729,6 +2741,7 @@ impl App {
                     match icon.view() {
                         Some(view) => self.click_activity_view(view),
                         None if icon == ActivityIcon::Sponsor => self.open_sponsor_page(),
+                        None if icon == ActivityIcon::FileMenu => self.open_file_menu(),
                         None => self.open_settings_menu(),
                     }
                     return;

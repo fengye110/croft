@@ -1,6 +1,6 @@
 //! What the pickers share under the mouse. Quick Open, the Command Palette,
-//! both symbol pickers and the process, directory, branch and list pickers
-//! each show a list of rows, and in all eight the wheel moves the selection,
+//! both symbol pickers, the process, directory, path, branch and list pickers
+//! each show a list of rows, and in all nine the wheel moves the selection,
 //! a press outside closes the picker and a left press on a row takes it, as
 //! VS Code's quick pick does. [`answer_mouse`] is that rule; each picker
 //! says only how it closes and what taking a row does.
@@ -103,6 +103,7 @@ picker_rows!(
     crate::widgets::workspace_symbols::WorkspaceSymbolPicker,
     crate::widgets::process_picker::ProcessPicker,
     crate::widgets::zoxide_jump::ZoxideJump,
+    crate::widgets::path_picker::PathPicker,
     crate::widgets::branch_picker::BranchPicker,
     crate::widgets::list_picker::ListPicker,
 );

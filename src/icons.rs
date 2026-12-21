@@ -26,6 +26,10 @@ pub const DEFAULT_FILE: Icon = Icon {
 pub const CHEVRON_CLOSED: char = '▸';
 pub const CHEVRON_OPEN: char = '▾';
 
+/// Codicon `file` (single page) for the File menu at the top of the activity
+/// bar, distinct from the Explorer's stacked-files glyph. U+EA7B (decimal
+/// 60027), the same codepoint as [`DEFAULT_FILE`].
+pub const ACTIVITY_FILE: char = '\u{ea7b}';
 /// Codicon glyph for the Explorer entry in the activity bar (multi-page
 /// stack). Verified against Nerd Font cmap; do NOT use U+EAEB which is
 /// `cod-file_pdf` and renders the literal "PDF" document.
@@ -284,6 +288,7 @@ mod tests {
                 FOLDER_OPEN.glyph,
                 '\u{eaf7}',
             ),
+            ("ACTIVITY_FILE (cod-file)", ACTIVITY_FILE, '\u{ea7b}'),
             (
                 "ACTIVITY_EXPLORER (cod-files)",
                 ACTIVITY_EXPLORER,

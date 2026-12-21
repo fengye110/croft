@@ -199,14 +199,15 @@ fn activity_bar_icon_order_hit_testing_and_labels() {
     assert_eq!(
         tops,
         [
-            (ActivityIcon::Explorer, 4),
-            (ActivityIcon::Search, 6),
-            (ActivityIcon::SourceControl, 8),
-            (ActivityIcon::Remote, 12),
-            (ActivityIcon::RunDebug, 10),
-            (ActivityIcon::Extensions, 14),
-            (ActivityIcon::Testing, 16),
-            (ActivityIcon::CodeQL, 18),
+            (ActivityIcon::FileMenu, 4),
+            (ActivityIcon::Explorer, 6),
+            (ActivityIcon::Search, 8),
+            (ActivityIcon::SourceControl, 10),
+            (ActivityIcon::Remote, 14),
+            (ActivityIcon::RunDebug, 12),
+            (ActivityIcon::Extensions, 16),
+            (ActivityIcon::Testing, 18),
+            (ActivityIcon::CodeQL, 20),
         ]
     );
     for (index, icon) in ActivityIcon::ALL.into_iter().enumerate() {
@@ -240,6 +241,7 @@ fn activity_bar_icon_order_hit_testing_and_labels() {
     assert_eq!(
         names,
         [
+            (ActivityIcon::FileMenu, "File"),
             (ActivityIcon::Explorer, "Explorer"),
             (ActivityIcon::Search, "Search"),
             (ActivityIcon::SourceControl, "Source Control"),
@@ -617,8 +619,8 @@ fn activity_icons_stay_visible_beside_modal_and_suppress_when_covered() {
     let mut term = draw_terminal(&mut wide, 120, 40);
     let before = wide.pending_activity_image_overlays().len();
     assert_eq!(
-        before, 12,
-        "precondition: 7 view icons + sponsor heart + settings gear + 3 layout toolbar icons"
+        before, 13,
+        "precondition: 8 view icons + sponsor heart + settings gear + 3 layout toolbar icons"
     );
     wide.handle_key(key(KeyCode::F(1), KeyModifiers::NONE))
         .unwrap();
@@ -1554,6 +1556,7 @@ fn activity_bar_image_overlays_track_hover_sponsor_dirty_and_collapse() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     let tag = |icon| match icon {
+        ActivityIcon::FileMenu => "F",
         ActivityIcon::Explorer => "E",
         ActivityIcon::Search => "S",
         ActivityIcon::SourceControl => "C",

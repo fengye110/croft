@@ -7,21 +7,21 @@ settled after: 1 frame
 caret: hidden
 --- symbols
 00|    ┌ EXPLORER ───────────────── ⋯ ┐ main.rs ✕                               |
-01|▎  │▾  golden                    │ src › main.rs                              |
+01|   │▾  golden                    │ src › main.rs                              |
 02|    │  ▾  src                     │┌──────────────────────────────────────────┐|
-03|   │       greeting.rs           ││   1  //! A tiny greeter.                 │|
+03|▎  │       greeting.rs           ││   1  //! A tiny greeter.                 │|
 04|    │       main.rs               ││   2                                      │|
-05|   │     notes.txt               ││   3  use std::fmt;                       │|
+05|   │     notes.txt               ││   3  use std::fmt;                       │|
 06|    │     README.md               ││   4                                      │|
-07|   │                              ││   5  /// Who to greet, and how.          │|
+07|   │                              ││   5  /// Who to greet, and how.          │|
 08|    ┌ REPLACE ALL? ────────────────────────────────────────────────────────┐   │|
-09|   │Replace 12 occurrence(s) across 3 file(s) with "farewell"?            │   │|
+09|   │Replace 12 occurrence(s) across 3 file(s) with "farewell"?            │   │|
 10|    │                                                                      │   │|
-11|   │Files are rewritten on disk.                                          │   │|
+11|   │Files are rewritten on disk.                                          │   │|
 12|    │1 open file(s) with unsaved changes will be skipped.                  │  ━│|
-13|   │                                                                      │▄  │|
+13|   │                                                                      │▄  │|
 14|    │Enter / Y replaces · Esc cancels                                      │───┘|
-15|    └──────────────────────────────────────────────────────────────────────┘S   |
+15|   └──────────────────────────────────────────────────────────────────────┘S   |
 16|    │                              │                           All ▾   Grouped  |
 17|    │                              │▾  main.rs src  1                          |
 18|   └──────────────────────────────┘    unused variable: `count` [Ln 21, Col 9]|
@@ -34,19 +34,20 @@ caret: hidden
 r00 c072 icon U+EBF3
 r00 c075 icon U+EBF2
 r00 c078 icon U+EBEB
-r01 c002 icon U+EAF0
+r01 c002 icon U+EA7B
 r01 c007 icon U+EAF7
 r02 c009 icon U+EAF7
-r03 c002 icon U+EA6D
+r03 c002 icon U+EAF0
 r03 c011 icon U+E7A8
 r04 c011 icon U+E7A8
-r05 c002 icon U+EA68
+r05 c002 icon U+EA6D
 r05 c009 icon U+F15C
 r06 c009 icon U+F48A
-r07 c002 icon U+EB91
-r09 c002 icon U+EB39
-r11 c002 icon U+EAE6
-r13 c002 icon U+EA79
+r07 c002 icon U+EA68
+r09 c002 icon U+EB91
+r11 c002 icon U+EB39
+r13 c002 icon U+EAE6
+r15 c002 icon U+EA79
 r17 c038 icon U+E7A8
 r18 c002 icon U+EB05
 r18 c039 icon U+EA6C
@@ -72,8 +73,7 @@ r00 c075-075 fg=#ffffff bg=#000000
 r00 c076-077 fg=reset bg=#000000
 r00 c078-078 fg=#ffffff bg=#000000
 r00 c079-079 fg=reset bg=#000000
-r01 c000-000 fg=#4e9aff bg=#000000
-r01 c001-001 fg=reset bg=#000000
+r01 c000-001 fg=reset bg=#000000
 r01 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r01 c003-003 fg=reset bg=#000000
 r01 c004-004 fg=darkgray bg=#000000
@@ -94,7 +94,8 @@ r02 c011-013 fg=#ffffff bg=#000000 mod=BOLD
 r02 c014-034 fg=reset bg=#000000
 r02 c035-035 fg=darkgray bg=#000000
 r02 c036-079 fg=#4e9aff bg=#000000
-r03 c000-001 fg=reset bg=#000000
+r03 c000-000 fg=#4e9aff bg=#000000
+r03 c001-001 fg=reset bg=#000000
 r03 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r03 c003-003 fg=reset bg=#000000
 r03 c004-004 fg=darkgray bg=#000000
@@ -216,7 +217,9 @@ r14 c005-036 fg=#ffffff bg=#000000
 r14 c037-074 fg=reset bg=#000000
 r14 c075-075 fg=#e7a73c bg=#000000
 r14 c076-079 fg=#4e9aff bg=#000000
-r15 c000-003 fg=reset bg=#000000
+r15 c000-001 fg=reset bg=#000000
+r15 c002-002 fg=#ffffff bg=#000000 mod=BOLD
+r15 c003-003 fg=reset bg=#000000
 r15 c004-075 fg=#e7a73c bg=#000000
 r15 c076-077 fg=#ffffff bg=#000000
 r15 c078-078 fg=reset bg=#000000

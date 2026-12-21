@@ -48,6 +48,7 @@ mod message_card;
 mod mouse_input;
 mod nav;
 mod overlay;
+mod path_picker;
 mod perf_hud;
 mod popups;
 mod prompts;
@@ -96,6 +97,7 @@ use language_servers::*;
 use menus::*;
 use nav::{NavHistory, NavLoc};
 use overlay::OverlayManager;
+use path_picker::*;
 use perf_hud::PerfHud;
 use prompts::*;
 use remote_sessions::*;
@@ -962,6 +964,12 @@ enum MenuAction {
     /// stacked sub-view (Open Editors / Folders / Outline / Timeline / Rust
     /// Dependencies) and persist the choice.
     ToggleExplorerView(ExplorerView),
+    /// File menu: pick a file from any directory and open it ("Open File…").
+    OpenFileDialog,
+    /// File menu: pick a folder and re-root the workspace ("Open Folder…").
+    OpenFolderDialog,
+    /// File menu: quit through the unsaved-changes gate, like Ctrl+Q.
+    Quit,
     /// Customize Layout: re-open the Customize Layout popup (so a toggle the
     /// user just flipped stays visible for the next one, like VS Code).
     OpenCustomizeLayout,
@@ -3310,6 +3318,14 @@ pub struct App {
     /// The Enter waiting on [`Self::zoxide_path_checker`] (#949); closing
     /// the popup or editing the text lets go of it.
     zoxide_path_check: Option<WaitingEnter>,
+    /// File menu: the Open File / Open Folder path picker. None when closed.
+    pub path_picker: Option<crate::widgets::path_picker::PathPicker>,
+    /// Lists the path picker's current folder off the UI thread, newest
+    /// request only.
+    path_picker_lister: PathPickerLister,
+    /// Completes the path picker's typed path off the UI thread, newest
+    /// request only.
+    path_picker_completer: PathPickerCompleter,
     pub branch_picker: Option<crate::widgets::branch_picker::BranchPicker>,
     /// Why the branch picker is open, so its Enter dispatches the right
     /// verb (checkout vs merge vs rebase vs delete vs create-from base).
@@ -4550,6 +4566,9 @@ impl App {
             zoxide_path_lister: path_lister(),
             zoxide_path_checker: path_checker(),
             zoxide_path_check: None,
+            path_picker: None,
+            path_picker_lister: path_picker_lister(),
+            path_picker_completer: path_picker_completer(),
             branch_picker: None,
             branch_purpose: BranchPurpose::Checkout,
             blocked_switch: None,
@@ -5010,6 +5029,7 @@ impl App {
             || self.go_to_symbol.is_some()
             || self.process_picker.is_some()
             || self.zoxide_jump.is_some()
+            || self.path_picker.is_some()
             || self.command_history_popup.is_some()
             || self.branch_picker.is_some()
             || self.input_prompt.is_some()

@@ -7,6 +7,8 @@ use image::{ImageBuffer, Rgba, RgbaImage};
 // raster keeps the glyphs crisp at any cell size and avoids decoding a
 // heavyweight PNG for a 4×2-cell icon (the Source Control icon previously
 // reused the 2.18 MB no-repo illustration, which dominated cold-start time).
+/// Codicon `file` (single page), the File menu activity-bar icon.
+pub const FILE_MENU_SRC_SVG: &[u8] = include_bytes!("../assets/icons/file.svg");
 pub const EXPLORER_SRC_SVG: &[u8] = include_bytes!("../assets/icons/files.svg");
 pub const SEARCH_SRC_SVG: &[u8] = include_bytes!("../assets/icons/search.svg");
 pub const SOURCE_CONTROL_SRC_SVG: &[u8] = include_bytes!("../assets/icons/source-control.svg");
@@ -1489,6 +1491,8 @@ pub const KITTY_ID_SPONSOR: u32 = KITTY_ID_BASE + 29;
 /// so scrolling on Kitty moves only the small viewport box instead of
 /// re-encoding and re-uploading the entire minimap strip.
 pub const KITTY_ID_MINIMAP_VIEWPORT: u32 = KITTY_ID_BASE + 30;
+/// The File menu activity-bar icon at the top of the bar.
+pub const KITTY_ID_FILE_MENU: u32 = KITTY_ID_BASE + 31;
 
 /// Apply tmux DCS passthrough wrapping to an inline-image escape when needed.
 /// Sixel passes through tmux natively (tmux built with sixel support renders it
@@ -1903,6 +1907,7 @@ mod tests {
     #[test]
     fn kitty_image_ids_are_pairwise_distinct() {
         let ids = [
+            ("FILE_MENU", KITTY_ID_FILE_MENU),
             ("EXPLORER", KITTY_ID_EXPLORER),
             ("SEARCH", KITTY_ID_SEARCH),
             ("SOURCE_CONTROL", KITTY_ID_SOURCE_CONTROL),
