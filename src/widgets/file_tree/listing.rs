@@ -4,12 +4,16 @@
 
 use super::*;
 
-/// Where a row's compact-folder chain ends, and the entries of that folder.
+/// Where a row's compact-folder chain ends, the folders along that chain,
+/// and the entries of the deepest folder.
 pub(super) struct FoldedChain {
     /// The deepest folder folded into the row.
     pub(super) path: PathBuf,
     /// How many single-child folders above `path` were folded into the row.
     pub(super) folded: usize,
+    /// Every folder on the chain, shallowest first, starting at the row's
+    /// top folder and ending at `path` (`folded + 1` entries).
+    pub(super) folders: Vec<PathBuf>,
     /// The unsorted entries of `path`.
     pub(super) entries: Vec<(PathBuf, bool)>,
 }
@@ -42,18 +46,21 @@ impl FileTree {
     pub(super) fn folded_chain(&self, top: &Path, depth: usize) -> FoldedChain {
         let mut path = top.to_path_buf();
         let mut folded = 0;
+        let mut folders = vec![path.clone()];
         let mut entries = self.read_entries(&path);
         while self.compact_folders
             && depth > 0
             && let [(only, true)] = entries.as_slice()
         {
             path = only.clone();
+            folders.push(path.clone());
             entries = self.read_entries(&path);
             folded += 1;
         }
         FoldedChain {
             path,
             folded,
+            folders,
             entries,
         }
     }

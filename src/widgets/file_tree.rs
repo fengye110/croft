@@ -119,13 +119,12 @@ impl Node {
 }
 
 /// Active `/` name search in the Explorer. `input` is true while the query
-/// is still being typed; `matches` holds the display-order paths the query
-/// found so `n`/`p` can cycle them without rescanning the tree.
+/// is still being typed; Enter turns it off to let `n`/`p` step through
+/// matches recomputed from the current tree.
 #[derive(Clone, Debug)]
 struct TreeSearch {
     query: String,
     input: bool,
-    matches: Vec<PathBuf>,
 }
 
 pub struct FileTree {

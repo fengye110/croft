@@ -1835,6 +1835,91 @@ fn slash_search_expands_compact_folders_to_hidden_match() {
     assert!(tree.nodes.iter().any(|n| n.shows(&outer) && n.expanded));
 }
 
+/// `/` search matches a folder hidden in an unopened compact-folder chain:
+/// the initial `outer` row folds in `outer/inner`, and searching `inner` (or
+/// the joined `outer/inner` label) opens the chain, selects that row and
+/// shows its children.
+#[test]
+fn slash_search_matches_compact_chain_middle_directory() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(ws.join("outer/inner")).unwrap();
+    fs::write(ws.join("outer/inner/target.rs"), "").unwrap();
+    fs::write(ws.join("outer/inner/other.rs"), "").unwrap();
+    let mut tree = FileTree::new(ws.clone());
+    assert_eq!(rows(&tree), "1 outer");
+
+    tree.begin_search();
+    for c in "inner".chars() {
+        tree.search_push(c);
+    }
+    assert_eq!(
+        tree.selected_path(),
+        Some(ws.join("outer/inner").as_path()),
+        "the folded-in folder name matches the unopened compact row"
+    );
+    assert_eq!(rows(&tree), "1 outer/inner, 2 other.rs, 2 target.rs");
+
+    // The joined compact label also matches before the row has ever opened.
+    let mut joined = FileTree::new(ws.clone());
+    assert_eq!(rows(&joined), "1 outer");
+    joined.begin_search();
+    for c in "outer/inner".chars() {
+        joined.search_push(c);
+    }
+    assert_eq!(
+        joined.selected_path(),
+        Some(ws.join("outer/inner").as_path())
+    );
+}
+
+/// Confirming a search on a compact folder row, expanding it with `l`
+/// (which changes its stored path to the deepest folder) and pressing `n`
+/// still advances to the next match instead of sticking on that row. A
+/// collapsed compact row that matches by its folded-in name also steps away
+/// again.
+#[test]
+fn slash_search_step_after_expanding_compact_folder_match() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(ws.join("outer/inner")).unwrap();
+    fs::write(ws.join("outer/inner/file.rs"), "").unwrap();
+    let other = ws.join("outer_two.txt");
+    fs::write(&other, "").unwrap();
+    let mut tree = FileTree::new(ws.clone());
+    assert_eq!(rows(&tree), "1 outer, 1 outer_two.txt");
+
+    tree.begin_search();
+    for c in "outer".chars() {
+        tree.search_push(c);
+    }
+    assert_eq!(tree.selected_path(), Some(ws.join("outer").as_path()));
+    tree.confirm_search();
+    // `l` expands the matched folder; fold() changes the row's stored path
+    // from `outer` to `outer/inner`.
+    tree.expand_selected();
+    assert_eq!(rows(&tree), "1 outer/inner, 2 file.rs, 1 outer_two.txt");
+
+    tree.search_step(true);
+    assert_eq!(
+        tree.selected_path(),
+        Some(other.as_path()),
+        "n advances to the next match after the compact row expanded"
+    );
+    tree.search_step(false);
+    assert_eq!(
+        tree.selected_path(),
+        Some(ws.join("outer/inner").as_path()),
+        "p returns to the compact row, now at its deepest path"
+    );
+
+    // Collapsing that loaded compact row keeps it matching by its folded-in
+    // name and lets n advance again.
+    tree.collapse_selected();
+    tree.search_step(true);
+    assert_eq!(tree.selected_path(), Some(other.as_path()));
+}
+
 /// #27: `subsequence_match` matches case-insensitively and fuzzily with exact
 /// byte offsets, and `visible_indices` returns every row when unfiltered.
 #[test]

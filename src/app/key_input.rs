@@ -3337,12 +3337,14 @@ impl App {
             || self.context_menu.is_some()
     }
 
-    /// Whether a side-bar input that consumes `Ctrl+w` (Search's fields and
-    /// Source Control's commit box) owns it, so Vim's window prefix must not
-    /// steal it. Other views keep `Ctrl+w` for window navigation.
+    /// Whether a side-bar input that consumes `Ctrl+w` (Search's fields, the
+    /// Explorer's `/` query and Source Control's commit box) owns it, so
+    /// Vim's window prefix must not steal it. Other views keep `Ctrl+w` for
+    /// window navigation.
     fn sidebar_text_input_active(&self) -> bool {
         match self.sidebar_view {
             SidebarView::Search => true,
+            SidebarView::Explorer => self.tree.search_input_active(),
             SidebarView::SourceControl => {
                 self.source_control.keys == crate::widgets::source_control::KeyStop::Message
             }

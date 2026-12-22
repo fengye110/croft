@@ -11,9 +11,11 @@ real key bytes / escape sequences:
   * plain o collapses the selected file's folder without opening the file;
     Ctrl+O opens a file or toggles a folder like Enter;
   * / opens Explorer name search, shows the query on the EXPLORER header line,
-    centers the first substring match, and Enter-confirmed n / p step through
-    matches while Esc cancels search mode; hidden matches under collapsed
-    folders expand only the folders that hold them.
+    centers the first substring match (including names in an unopened compact
+    folder chain), keeps Ctrl+W in the query field under vim mode, and
+    Enter-confirmed n / p step through matches while Esc cancels search mode;
+    hidden matches under collapsed folders expand only the folders that hold
+    them and stepping still works after `l` expands a compact match.
 
 Usage (from anywhere, after building the binary):
     cargo build --bin croft
@@ -121,6 +123,8 @@ def run() -> None:
         (ws / "delta" / "deep").mkdir(parents=True)
         target = ws / "delta" / "deep" / "target.txt"
         target.write_text("delta-target\n")
+        delta_file = ws / "delta-file.txt"
+        delta_file.write_text("delta-file-opened\n")
         (ws / "omega").mkdir()
         echo = ws / "omega" / "echo.txt"
         echo.write_text("omega-echo\n")
@@ -147,14 +151,58 @@ def run() -> None:
             # Start from the top row regardless of the initial selection.
             tui.send_keys(["k", "k", "k", "k", "k", "k"])
 
+            # The initial tree shows only the compact chain's top folder
+            # (`delta`, folding `delta/deep`): searching the folded-in folder
+            # name must open the chain and reveal target.txt, and h folds it
+            # back so the later /target search still has a hidden match.
+            tui.send("/", settle=0.10)
+            tui.send("deep", settle=0.35)
+            tui.wait_contains("EXPLORER /deep", timeout=3.0)
+            wait_tree_contains(tui, "target.txt")
+            tui.send(b"\x1b", settle=0.25)
+            wait_absent(tui, "EXPLORER /deep")
+            tui.send("h", settle=0.25)
+            wait_tree_absent(tui, "target.txt")
+
+            # Searching a compact folder match, confirming, expanding it with
+            # l (which folds the row to delta/deep) and pressing n must advance
+            # to the next match delta-file.txt; Ctrl+O opens that file.
+            tui.send("/", settle=0.10)
+            tui.send("delta", settle=0.35)
+            tui.wait_contains("EXPLORER /delta", timeout=3.0)
+            tui.send(b"\r", settle=0.15)
+            tui.send("l", settle=0.25)
+            wait_tree_contains(tui, "target.txt")
+            tui.send("n", settle=0.25)
+            tui.send(CTRL_O, settle=0.35)
+            tui.wait_contains("delta-file-opened", timeout=4.0)
+            focus_tree(tui)
+            tui.send(b"\x1b", settle=0.25)
+            wait_absent(tui, "EXPLORER /delta")
+
+            # Fold delta/deep again so /target still reaches a hidden match.
+            tui.send("/", settle=0.10)
+            tui.send("deep", settle=0.35)
+            tui.wait_contains("EXPLORER /deep", timeout=3.0)
+            wait_tree_contains(tui, "target.txt")
+            tui.send(b"\x1b", settle=0.25)
+            wait_absent(tui, "EXPLORER /deep")
+            tui.send("h", settle=0.25)
+            wait_tree_absent(tui, "target.txt")
+
             # '/' starts search: the query shows on the EXPLORER header,
             # Backspace edits it while typing, and the first substring match
-            # is centered in the tree viewport.
+            # is centered in the tree viewport. Ctrl+W stays in the query
+            # input under vim mode instead of arming the window prefix.
             tui.send("/", settle=0.15)
             tui.wait_contains("EXPLORER /", timeout=3.0)
             tui.send("needleX", settle=0.35)
             tui.wait_contains("EXPLORER /needleX", timeout=3.0)
-            tui.send(b"\x7f", settle=0.25)
+            tui.send(b"\x17", settle=0.15)
+            tui.send("y", settle=0.25)
+            tui.wait_contains("EXPLORER /needleXy", timeout=3.0)
+            tui.send(b"\x7f", settle=0.20)
+            tui.send(b"\x7f", settle=0.20)
             tui.wait_contains("EXPLORER /needle ", timeout=3.0)
             tui.wait_contains("needle-match.txt", timeout=3.0)
             match_row = screen_row(tui, "needle-match.txt")
@@ -237,6 +285,7 @@ def run() -> None:
             assert root_file.read_text() == "root-file\n"
             assert one.read_text() == "alpha-one\n"
             assert bravo.read_text() == "beta-bravo\n"
+            assert delta_file.read_text() == "delta-file-opened\n"
             assert target.read_text() == "delta-target\n"
             assert echo.read_text() == "omega-echo\n"
             assert needle.read_text() == "needle-file\n"

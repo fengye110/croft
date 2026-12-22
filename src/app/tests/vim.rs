@@ -3189,6 +3189,39 @@ fn vim_ctrl_w_leaves_sidebar_text_inputs_alone() {
     );
 }
 
+/// The Explorer's `/` query is a side-bar text input too: in vim mode
+/// `Ctrl+w` must not arm the window prefix and swallow or steer the next
+/// query character.
+#[test]
+fn vim_ctrl_w_leaves_explorer_search_input_alone() {
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.focus_pane(Pane::Tree);
+    draw(&mut app, 140, 40);
+
+    app.handle_key(key(KeyCode::Char('/'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.tree.search_input_active(), "`/` starts the query input");
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        !app.vim_pane_window,
+        "Ctrl+w is not the window prefix while typing an Explorer search"
+    );
+    assert_eq!(app.focus, Pane::Tree);
+    type_char(&mut app, 'l');
+    assert!(
+        app.tree.search_input_active(),
+        "the next key still goes into the search input"
+    );
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "the next key is not a window direction after Ctrl+w"
+    );
+}
+
 /// An open modal prompt owns every key: `Ctrl+w` does not arm Vim's window
 /// prefix from the side bar, and the next key still goes into the prompt.
 #[test]

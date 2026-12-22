@@ -1,8 +1,8 @@
 //! Moving through the tree: the arrow, page, Home and End keys with and without
 //! Shift, scrolling, expanding and collapsing, Collapse All, revealing a path, and
-//! type-to-find.
+//! `/` name search.
 
-use super::listing::sort_entries;
+use super::listing::{FoldedChain, sort_entries};
 use super::*;
 
 impl FileTree {
@@ -294,7 +294,6 @@ impl FileTree {
         self.search = Some(TreeSearch {
             query: String::new(),
             input: true,
-            matches: Vec::new(),
         });
     }
 
@@ -353,19 +352,11 @@ impl FileTree {
         let Some(query) = self.search.as_ref().map(|s| s.query.clone()) else {
             return;
         };
-        let matches = if query.is_empty() {
-            Vec::new()
-        } else {
-            self.search_matches(&query)
-        };
-        if let Some(search) = &mut self.search {
-            search.matches = matches;
+        if query.is_empty() {
+            return;
         }
-        let Some(first) = self
-            .search
-            .as_ref()
-            .and_then(|s| s.matches.first().cloned())
-        else {
+        let matches = self.search_matches(&query);
+        let Some(first) = matches.first().cloned() else {
             return;
         };
         if self.reveal_path(&first) {
@@ -374,27 +365,33 @@ impl FileTree {
     }
 
     /// Cycle to the next (`forward`) or previous match after Enter, wrapping
-    /// around at the ends.
+    /// around at the ends. Matches are re-derived from the current tree on
+    /// every step, and the selected row is identified with `row_of` (which
+    /// understands compact folded rows) rather than a stale cached path.
     pub fn search_step(&mut self, forward: bool) {
-        let target = {
-            let Some(search) = self.search.as_ref() else {
-                return;
-            };
-            if search.input || search.query.is_empty() || search.matches.is_empty() {
-                return;
-            }
-            let current = self.selected_path().map(Path::to_path_buf);
-            let pos = current
-                .as_ref()
-                .and_then(|p| search.matches.iter().position(|m| m == p));
-            let idx = match pos {
-                Some(i) if forward => (i + 1) % search.matches.len(),
-                Some(i) => (i + search.matches.len() - 1) % search.matches.len(),
-                None if forward => 0,
-                None => search.matches.len() - 1,
-            };
-            search.matches[idx].clone()
+        let Some(query) = self
+            .search
+            .as_ref()
+            .filter(|s| !s.input && !s.query.is_empty())
+            .map(|s| s.query.clone())
+        else {
+            return;
         };
+        let matches = self.search_matches(&query);
+        if matches.is_empty() {
+            return;
+        }
+        let current = self.selected;
+        let pos = matches
+            .iter()
+            .position(|target| self.row_of(target) == Some(current));
+        let idx = match pos {
+            Some(i) if forward => (i + 1) % matches.len(),
+            Some(i) => (i + matches.len() - 1) % matches.len(),
+            None if forward => 0,
+            None => matches.len() - 1,
+        };
+        let target = matches[idx].clone();
         if self.reveal_path(&target) {
             self.center_selected();
         }
@@ -413,7 +410,10 @@ impl FileTree {
 
     /// All rows whose display name contains `query` (case-insensitive), in
     /// display order, including entries hidden under collapsed folders without
-    /// expanding anything yet.
+    /// expanding anything yet. A collapsed directory row is matched by its
+    /// whole compact chain (every folded-in folder name and the joined
+    /// compact label), so an unopened `outer/inner` row showing just `outer`
+    /// still matches `inner`.
     fn search_matches(&self, query: &str) -> Vec<PathBuf> {
         let needle = query.to_lowercase();
         if needle.is_empty() {
@@ -421,21 +421,23 @@ impl FileTree {
         }
         let mut matches = Vec::new();
         for (idx, node) in self.nodes.iter().enumerate() {
-            let label = node.label_cow();
-            if contains_case_insensitive(&label, &needle) {
-                matches.push(node.path.clone());
-            }
             if node.is_dir && !node.expanded {
-                let depth = node.depth + 1;
-                let entries = self.collapsed_children(idx);
-                self.collect_search_matches(&entries, depth, &needle, &mut matches);
+                let chain = self.collapsed_chain(idx);
+                if let Some(target) = chain_match_target(&chain, &needle) {
+                    matches.push(target);
+                }
+                self.collect_search_matches(&chain.entries, node.depth + 1, &needle, &mut matches);
+            } else if contains_case_insensitive(&node.label_cow(), &needle) {
+                matches.push(node.path.clone());
             }
         }
         matches
     }
 
     /// Depth-first collect hidden matches beneath a collapsed folder's sorted
-    /// entries, using the same compact-folder chain as [`Self::fold`].
+    /// entries, using the same compact-folder chain as [`Self::fold`]. Each
+    /// directory is matched by its whole chain (its own name, any folded-in
+    /// folders, and their joined compact label).
     fn collect_search_matches(
         &self,
         entries: &[(PathBuf, bool)],
@@ -444,31 +446,62 @@ impl FileTree {
         out: &mut Vec<PathBuf>,
     ) {
         for (path, is_dir) in entries {
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if contains_case_insensitive(&name, needle) {
-                out.push(path.clone());
-            }
             if *is_dir {
-                let mut children = self.folded_chain(path, depth).entries;
-                sort_entries(&mut children);
-                self.collect_search_matches(&children, depth + 1, needle, out);
+                let mut chain = self.folded_chain(path, depth);
+                if let Some(target) = chain_match_target(&chain, needle) {
+                    out.push(target);
+                }
+                sort_entries(&mut chain.entries);
+                self.collect_search_matches(&chain.entries, depth + 1, needle, out);
+            } else if path_name_matches(path, needle) {
+                out.push(path.clone());
             }
         }
     }
 
-    /// The sorted children a collapsed folder row would load once expanded,
-    /// following the same compact-folder chain as [`Self::fold`] without
-    /// changing the tree.
-    fn collapsed_children(&self, idx: usize) -> Vec<(PathBuf, bool)> {
+    /// The sorted compact-folder chain and entries a collapsed directory row
+    /// would resolve to once expanded, without changing the tree.
+    fn collapsed_chain(&self, idx: usize) -> FoldedChain {
         let node = &self.nodes[idx];
         let top = node.path.ancestors().nth(node.folded).unwrap_or(&node.path);
-        let mut entries = self.folded_chain(top, node.depth).entries;
-        sort_entries(&mut entries);
-        entries
+        let mut chain = self.folded_chain(top, node.depth);
+        sort_entries(&mut chain.entries);
+        chain
     }
+}
+
+/// The shallowest folder on `chain` whose name contains `needle` (already
+/// lowercased), or the deepest folder when the chain's joined compact label
+/// (for example `outer/inner`) matches as a whole. Returning the matching
+/// folder lets `reveal_path` expand only the folded rows above it.
+fn chain_match_target(chain: &FoldedChain, needle: &str) -> Option<PathBuf> {
+    if let Some(folder) = chain
+        .folders
+        .iter()
+        .find(|folder| path_name_matches(folder, needle))
+    {
+        return Some(folder.clone());
+    }
+    let mut label = String::new();
+    for folder in &chain.folders {
+        if !label.is_empty() {
+            label.push('/');
+        }
+        label.push_str(
+            &folder
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default(),
+        );
+    }
+    contains_case_insensitive(&label, needle).then(|| chain.path.clone())
+}
+
+/// Whether `path`'s file name contains `needle_lower` under Unicode
+/// lowercase mapping.
+fn path_name_matches(path: &Path, needle_lower: &str) -> bool {
+    path.file_name()
+        .is_some_and(|name| contains_case_insensitive(&name.to_string_lossy(), needle_lower))
 }
 
 /// Whether `name` contains `needle_lower` under Unicode lowercase mapping.
