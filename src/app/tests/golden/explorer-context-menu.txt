@@ -51,16 +51,7 @@ caret: hidden
 r00 c000-003 fg=reset bg=#191a1b
 r00 c004-004 fg=#2a2b2c bg=#191a1b
 r00 c005-014 fg=#f4f4f4 bg=#191a1b
-r00 c015-015 fg=#3994bc bg=#191a1b
-r00 c016-016 fg=#3890b6 bg=#191a1b
-r00 c017-017 fg=#3785a7 bg=#191a1b
-r00 c018-018 fg=#357592 bg=#191a1b
-r00 c019-019 fg=#326379 bg=#191a1b
-r00 c020-020 fg=#2f5160 bg=#191a1b
-r00 c021-021 fg=#2d4049 bg=#191a1b
-r00 c022-022 fg=#2b3337 bg=#191a1b
-r00 c023-023 fg=#2a2c2d bg=#191a1b
-r00 c024-031 fg=#2a2b2c bg=#191a1b
+r00 c015-031 fg=#3994bc bg=#191a1b
 r00 c032-034 fg=#8c8c8c bg=#191a1b
 r00 c035-035 fg=#2a2b2c bg=#191a1b
 r00 c036-036 fg=reset bg=#121314

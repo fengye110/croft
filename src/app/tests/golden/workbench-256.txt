@@ -92,14 +92,8 @@ r02 c009-010 fg=idx144 bg=idx235
 r02 c011-013 fg=idx253 bg=idx235
 r02 c014-034 fg=reset bg=idx235
 r02 c035-035 fg=idx236 bg=idx234
-r02 c036-045 fg=idx67 bg=idx233
-r02 c046-047 fg=idx66 bg=idx233
-r02 c048-051 fg=idx60 bg=idx233
-r02 c052-052 fg=idx240 bg=idx233
-r02 c053-055 fg=idx239 bg=idx233
-r02 c056-057 fg=idx238 bg=idx233
-r02 c058-060 fg=idx237 bg=idx233
-r02 c061-119 fg=idx236 bg=idx233
+r02 c036-113 fg=idx67 bg=idx233
+r02 c114-119 fg=idx236 bg=idx233
 r03 c000-000 fg=idx67 bg=idx234
 r03 c001-001 fg=reset bg=idx234
 r03 c002-002 fg=idx255 bg=idx234

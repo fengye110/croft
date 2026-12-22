@@ -725,12 +725,11 @@ fn lip_color(accent: (u8, u8, u8), rest: (u8, u8, u8), i: u16, n: u16) -> Color 
     rgb_color(lerp_rgb(accent, rest, eased))
 }
 
-/// The focused pane's marker under a `surfaces` theme: a rule along the top
-/// edge of its frame row, the accent easing into the hairline (or the teal-to-
-/// orange brand gradient on an `ambient_glow` brand theme like Croft
-/// Present), broken wherever the pane painted a title or a button
-/// there. It stands where VS Code puts `tab.activeBorderTop`, and replaces
-/// the whole-pane focus box.
+/// The focused pane's marker under a `surfaces` theme: a solid accent rule
+/// along the top edge of its frame row (or the teal-to-orange brand gradient
+/// on an `ambient_glow` brand theme like Croft Present), broken wherever the
+/// pane painted a title or a button there. It stands where VS Code puts
+/// `tab.activeBorderTop`, and replaces the whole-pane focus box.
 pub fn paint_focus_rule(buf: &mut Buffer, area: Rect, theme: Theme) {
     let area = area.intersection(buf.area);
     if area.height < 2 {
@@ -748,8 +747,8 @@ pub fn paint_focus_rule(buf: &mut Buffer, area: Rect, theme: Theme) {
         });
         return;
     };
-    paint_edge_row(buf, area.x, area.y, area.width, Edge::Top.glyph(), |i| {
-        lip_color(t.accent, t.hairline, i, area.width)
+    paint_edge_row(buf, area.x, area.y, area.width, Edge::Top.glyph(), |_| {
+        t.accent()
     });
 }
 
@@ -1120,9 +1119,9 @@ mod tests {
         assert!(tones(Theme::BLACK).is_none());
     }
 
-    /// Focus rules, pane tops, and seams ease per theme (lip on Loch, brand gradient
-    /// on Presentability, hairline when unfocused, no-op on boxed) while sparing titles,
-    /// word gaps, and non-frame cells.
+    /// Focus rules, pane tops, and seams colour per theme (a solid accent rule
+    /// on Loch, brand gradient on Presentability, hairline when unfocused,
+    /// no-op on boxed) while sparing titles, word gaps, and non-frame cells.
     #[test]
     fn focus_rule_pane_top_and_seams_respect_titles_and_theme() {
         let t = tones(loch()).unwrap();
@@ -1132,8 +1131,13 @@ mod tests {
         let area = buf.area;
         paint_focus_rule(&mut buf, area, loch());
         assert_eq!(buf[(0, 0)].symbol(), "\u{2594}");
-        assert_eq!(buf[(0, 0)].fg, t.accent(), "the lip starts at the accent");
-        assert_eq!(buf[(23, 0)].fg, t.hairline(), "and settles on the hairline");
+        assert_eq!(buf[(0, 0)].fg, t.accent(), "the rule starts at the accent");
+        assert_eq!(
+            buf[(12, 0)].fg,
+            t.accent(),
+            "the accent holds across the rule"
+        );
+        assert_eq!(buf[(23, 0)].fg, t.accent(), "and reaches the far edge");
         assert_eq!(buf[(1, 0)].symbol(), "E", "the title keeps its cells");
         assert_eq!(buf[(5, 1)].symbol(), " ", "only the top row is touched");
 

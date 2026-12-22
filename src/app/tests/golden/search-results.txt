@@ -50,19 +50,8 @@ caret: row 3 col 15
 --- styles
 r00 c000-003 fg=reset bg=#191a1b
 r00 c004-004 fg=#2a2b2c bg=#191a1b
-r00 c005-005 fg=#3992ba bg=#191a1b
-r00 c006-006 fg=#388db3 bg=#191a1b
-r00 c007-007 fg=#3785a8 bg=#191a1b
-r00 c008-008 fg=#367c9b bg=#191a1b
-r00 c009-009 fg=#34708b bg=#191a1b
-r00 c010-010 fg=#32647b bg=#191a1b
-r00 c011-011 fg=#30586a bg=#191a1b
-r00 c012-012 fg=#2f4c5a bg=#191a1b
-r00 c013-013 fg=#2d414b bg=#191a1b
-r00 c014-014 fg=#2c383e bg=#191a1b
-r00 c015-015 fg=#2b3134 bg=#191a1b
-r00 c016-016 fg=#2a2c2e bg=#191a1b
-r00 c017-035 fg=#2a2b2c bg=#191a1b
+r00 c005-034 fg=#3994bc bg=#191a1b
+r00 c035-035 fg=#2a2b2c bg=#191a1b
 r00 c036-036 fg=reset bg=#121314
 r00 c037-037 fg=#dea584 bg=#121314
 r00 c038-038 fg=reset bg=#121314

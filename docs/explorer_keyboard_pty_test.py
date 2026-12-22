@@ -47,6 +47,7 @@ CTRL_P = b"\x10"
 # active file row (18% toward accent) and its parent folder row (10%).
 THEME_CHROME = (0x19, 0x1A, 0x1B)
 THEME_ACCENT = (0x39, 0x94, 0xBC)
+THEME_ACCENT_HEX = "#%02x%02x%02x" % THEME_ACCENT
 PLAIN_ROW_BG = "#191a1b"
 
 
@@ -218,21 +219,70 @@ def wait_tree_absent(tui: vt.RealCroftPty, needle: str, timeout: float = 3.0) ->
     raise AssertionError(f"{needle!r} still in the Explorer:\n{tui.screen_text()}")
 
 
-def focus_tree(tui: vt.RealCroftPty) -> None:
-    """From the editor: F6 trips editor -> terminal -> tree (panel shown)."""
-    tui.send(F6, settle=0.20)
-    tui.send(F6, settle=0.30)
-    # The focused Explorer title draws its label (optionally with a search
-    # query) followed by a solid rule.
-    deadline = time.monotonic() + 3.0
+def wait_tree_focused(tui: vt.RealCroftPty, timeout: float = 3.0) -> None:
+    """Wait for the Explorer title's focus rule, accent solid to its far end."""
+    deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
         tui.pump(0.05)
         last = tui.screen_text()
-        for line in last.splitlines():
-            if "EXPLORER" in line and "\u2594" in line:
+        for y, line in enumerate(last.splitlines()):
+            if "EXPLORER" not in line or "\u2594" not in line:
+                continue
+            rule = [x for x, ch in enumerate(line) if ch == "\u2594"]
+            if rule and all(
+                tui.cell_style(x, y)[0] == THEME_ACCENT_HEX for x in rule
+            ):
                 return
-    raise AssertionError(f"Explorer is not focused; screen:\n{last}")
+    raise AssertionError(
+        f"Explorer is not focused or its rule faded before the far edge; screen:\n{last}"
+    )
+
+
+def focus_tree(tui: vt.RealCroftPty) -> None:
+    """From the editor: F6 trips editor -> terminal -> tree (panel shown)."""
+    tui.send(F6, settle=0.20)
+    tui.send(F6, settle=0.30)
+    wait_tree_focused(tui)
+
+
+def assert_terminal_focus_rule(tui: vt.RealCroftPty, timeout: float = 3.0) -> None:
+    """The focused terminal pane's top edge stays accent across its width.
+
+    The rule sits below the panel's PROBLEMS/OUTPUT/TERMINAL tab row. A
+    regression to the old fading lip leaves the right-hand cells on the
+    hairline colour, which this fails on.
+    """
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        lines = last.splitlines()
+        for y, line in enumerate(lines):
+            if "PROBLEMS" not in line or "TERMINAL" not in line:
+                continue
+            if y + 1 >= len(lines):
+                continue
+            rule_y = y + 1
+            rule = [
+                x for x, ch in enumerate(lines[rule_y]) if ch == "\u2594"
+            ]
+            if len(rule) < 10 or max(rule) < tui.cols - 5:
+                continue
+            faded = [
+                (x, tui.cell_style(x, rule_y)[0])
+                for x in rule
+                if tui.cell_style(x, rule_y)[0] != THEME_ACCENT_HEX
+            ]
+            assert not faded, (
+                f"focused terminal's top rule fades at {faded[:6]} "
+                f"(expected {THEME_ACCENT_HEX} across {rule[0]}..{rule[-1]})"
+            )
+            return
+    raise AssertionError(
+        f"terminal focus rule not found or too short; screen:\n{last}"
+    )
 
 
 def screen_row(tui: vt.RealCroftPty, needle: str) -> int:
@@ -505,10 +555,16 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
                 f"{tui.screen_text()}"
             )
 
-            # 3. Focus the tree: h on the selected file collapses its folder
-            # (selecting that folder) and l brings the file back. j then
-            # selects the file again, and h collapses it a second time.
-            focus_tree(tui)
+            # 3. Focus the terminal panel first: its top-edge accent rule must
+            # run solid across the whole pane instead of fading after its
+            # opening cells. Another F6 lands focus in the tree: h on the
+            # selected file collapses its folder (selecting that folder) and l
+            # brings the file back. j then selects the file again, and h
+            # collapses it a second time.
+            tui.send(F6, settle=0.30)
+            assert_terminal_focus_rule(tui)
+            tui.send(F6, settle=0.30)
+            wait_tree_focused(tui)
             tui.send("h", settle=0.30)
             wait_tree_row_absent(tui, "target.txt")
             dir_y, _ = wait_tree_row(tui, "delta/deep")
