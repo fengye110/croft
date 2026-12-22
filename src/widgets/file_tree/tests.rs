@@ -1661,37 +1661,85 @@ fn a_symlink_back_to_its_folder_does_not_fold() {
     assert_eq!(rows(&tree), "1 a, 2 again, 1 README.md");
 }
 
-/// `find_prefix` matches visible nodes case-insensitively, wraps around from
-/// the end of the tree, and returns `None` for empty or unmatched prefixes.
+/// `typeahead_select` matches only each row's initial letter, starts after
+/// the selection, wraps around, ignores ASCII case, and searches inside
+/// collapsed folders for a match while leaving matchless folders closed.
 #[test]
-fn find_prefix_matches_case_insensitively_wraps_and_handles_misses() {
-    let (_tmp, tree) = fixture();
-    let idx_of = |name: &str| {
-        tree.nodes
-            .iter()
-            .position(|n| n.path.file_name().is_some_and(|s| s == name))
-            .unwrap()
-    };
-    let (idx_src, idx_readme, idx_main) = (idx_of("src"), idx_of("README.md"), idx_of("main.rs"));
-    let last = tree.nodes.len() - 1;
+fn typeahead_select_matches_initials_and_searches_collapsed_folders() {
+    let (tmp, mut tree) = fixture();
+    let src = tmp.path().join("src");
+    let lib = src.join("lib.rs");
+    let readme = tmp.path().join("README.md");
+    let main_rs = tmp.path().join("main.rs");
 
-    for (prefix, start, want) in [
-        ("s", 0, Some(idx_src)),
-        ("r", 0, Some(idx_readme)),
-        ("m", 0, Some(idx_main)),
-        ("README", 0, Some(idx_readme)),
-        ("readme", 0, Some(idx_readme)),
-        ("ReAdMe", 0, Some(idx_readme)),
-        ("r", last, Some(idx_readme)),
-        ("zzzz", 0, None),
-        ("", 0, None),
-    ] {
-        assert_eq!(
-            tree.find_prefix(prefix, start),
-            want,
-            "find_prefix({prefix:?}, {start})"
-        );
-    }
+    assert_eq!(tree.selected, 0, "root starts selected");
+    assert!(tree.typeahead_select('l'));
+    assert_eq!(tree.selected_path(), Some(lib.as_path()));
+    assert!(
+        tree.nodes.iter().any(|n| n.path == src && n.expanded),
+        "the folder holding lib.rs expanded"
+    );
+    assert!(tree.nodes.iter().any(|n| n.path == lib));
+
+    // Only the initial counts: from lib.rs, 'r' reaches README.md, not a
+    // multi-letter prefix.
+    assert!(tree.typeahead_select('r'));
+    assert_eq!(tree.selected_path(), Some(readme.as_path()));
+    assert!(tree.typeahead_select('m'));
+    assert_eq!(tree.selected_path(), Some(main_rs.as_path()));
+    assert!(tree.typeahead_select('R'));
+    assert_eq!(tree.selected_path(), Some(readme.as_path()));
+
+    // No match leaves the selection alone, and a folder with no match stays
+    // closed while matching a visible row.
+    tree.collapse_all();
+    assert_eq!(tree.selected, 0);
+    assert!(!tree.typeahead_select('q'));
+    assert_eq!(tree.selected, 0);
+    assert!(!tree.nodes.iter().any(|n| n.path == src && n.expanded));
+    assert!(!tree.nodes.iter().any(|n| n.path == lib));
+
+    // The 's' match is the visible src folder itself: selected, not opened.
+    assert!(tree.typeahead_select('s'));
+    assert_eq!(tree.selected_path(), Some(src.as_path()));
+    assert!(!tree.nodes.iter().any(|n| n.path == src && n.expanded));
+
+    // From a selected collapsed folder, its hidden match is the next row in
+    // display order, so 'l' expands it and selects lib.rs.
+    assert!(tree.typeahead_select('l'));
+    assert_eq!(tree.selected_path(), Some(lib.as_path()));
+    assert!(tree.nodes.iter().any(|n| n.path == src && n.expanded));
+
+    // A collapsed workspace root row also opens to reach a hidden match.
+    tree.collapse_all();
+    tree.selected = 0;
+    tree.collapse_selected();
+    assert_eq!(tree.nodes.len(), 1, "root collapsed to its own row");
+    assert!(tree.typeahead_select('m'));
+    assert_eq!(tree.selected_path(), Some(main_rs.as_path()));
+    assert!(tree.nodes[0].expanded);
+}
+
+/// Hidden typeahead matches inside a compact-folder chain expand the chain
+/// row and reveal the file beneath it.
+#[test]
+fn typeahead_select_expands_compact_folders_to_hidden_match() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("outer/inner")).unwrap();
+    fs::write(root.join("outer/inner/target.rs"), "").unwrap();
+    fs::write(root.join("outer/inner/other.rs"), "").unwrap();
+    let mut tree = FileTree::new(root.to_path_buf());
+    assert_eq!(rows(&tree), "1 outer");
+
+    assert!(tree.typeahead_select('t'));
+    assert_eq!(rows(&tree), "1 outer/inner, 2 other.rs, 2 target.rs");
+    assert_eq!(
+        tree.selected_path(),
+        Some(root.join("outer/inner/target.rs").as_path())
+    );
+    let outer = root.join("outer");
+    assert!(tree.nodes.iter().any(|n| n.shows(&outer) && n.expanded));
 }
 
 /// #27: `subsequence_match` matches case-insensitively and fuzzily with exact

@@ -105,12 +105,6 @@ pub(super) enum FileMove {
 /// so a slow server's answer still lands when it can.
 pub(super) const FILE_MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(2000);
 
-/// Inter-keystroke gap that keeps the typeahead buffer alive. Anything
-/// longer than this resets the prefix to a single character and cycles
-/// past the current selection so repeating the same letter walks
-/// through matches.
-pub(super) const TREE_TYPEAHEAD_WINDOW: std::time::Duration = std::time::Duration::from_millis(750);
-
 /// Build the right-click context-menu items for the explorer.
 ///
 /// * Right-click on an entry (file or non-root folder) → entry-scoped
@@ -1764,23 +1758,23 @@ impl App {
                 self.tree.collapse_selected();
             }
             KeyCode::Char('j') if key.modifiers.is_empty() => {
-                self.tree_typeahead = None;
                 self.tree.move_down();
             }
             KeyCode::Char('k') if key.modifiers.is_empty() => {
-                self.tree_typeahead = None;
                 self.tree.move_up();
             }
-            KeyCode::Char('o') if key.modifiers.is_empty() => {
-                self.tree_typeahead = None;
+            KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
                 self.activate_tree_selection(false);
+            }
+            KeyCode::Char('o') if key.modifiers.is_empty() => {
+                self.tree.collapse_selected_file_folder();
             }
             KeyCode::Char(c)
                 if !key.modifiers.intersects(
                     KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
                 ) =>
             {
-                self.apply_tree_typeahead(c, std::time::Instant::now());
+                self.apply_tree_typeahead(c);
             }
             _ => {}
         }
@@ -1788,7 +1782,7 @@ impl App {
 
     /// Activate the selected Explorer row: open a file in the preview tab (or
     /// a pinned tab when `in_new_tab`) and focus the editor, or expand /
-    /// collapse a folder. Shared by `Enter` and plain `o`.
+    /// collapse a folder. Shared by `Enter` and `Ctrl+O`.
     fn activate_tree_selection(&mut self, in_new_tab: bool) {
         let Some(path) = self.tree.activate() else {
             return;
@@ -2836,40 +2830,13 @@ impl App {
         self.explorer_create_target_dir()
     }
 
-    /// VS Code-style type-to-jump for the Explorer. Each printable
-    /// keystroke arriving while the file tree is focused appends to a
-    /// short-lived prefix buffer and snaps selection to the first
-    /// visible node whose name starts with that prefix. Keystrokes
-    /// further apart than `TREE_TYPEAHEAD_WINDOW` reset the buffer to
-    /// a single character and cycle to the next match, so re-pressing
-    /// the same letter walks through siblings beginning with it.
-    /// `now` is injected for deterministic tests.
-    pub(super) fn apply_tree_typeahead(&mut self, c: char, now: std::time::Instant) {
-        let within_window = self
-            .tree_typeahead
-            .as_ref()
-            .is_some_and(|t| now.duration_since(t.last) < TREE_TYPEAHEAD_WINDOW);
-        let prefix = if within_window {
-            let mut p = self.tree_typeahead.as_ref().unwrap().prefix.clone();
-            p.push(c.to_ascii_lowercase());
-            p
-        } else {
-            c.to_ascii_lowercase().to_string()
-        };
-        let n = self.tree.nodes.len();
-        if n > 0 {
-            let start = if within_window {
-                self.tree.selected
-            } else {
-                (self.tree.selected + 1) % n
-            };
-            if let Some(idx) = self.tree.find_prefix(&prefix, start) {
-                self.tree.selected = idx;
-                self.tree.anchor = idx;
-                self.tree.marked.clear();
-            }
-        }
-        self.tree_typeahead = Some(TreeTypeahead { prefix, last: now });
+    /// Type-to-jump for the Explorer: each printable keystroke snaps the
+    /// selection to the next row (in display order, wrapping around) whose
+    /// name starts with that initial, ASCII case-insensitively. Matches
+    /// inside collapsed folders are reachable too: their folders expand only
+    /// when a match lies inside, and otherwise stay closed.
+    pub(super) fn apply_tree_typeahead(&mut self, c: char) {
+        self.tree.typeahead_select(c);
     }
 
     /// Trash every entry in the tree's current action set (the multi-

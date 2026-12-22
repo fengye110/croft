@@ -1,149 +1,130 @@
-# Explorer 键盘导航与激活（j/k、o、Enter）
+# Explorer 键盘导航与激活（j/k、o、Ctrl+o、首字母 typeahead）
 
-本文记录 Explorer 文件树使用 `j`/`k` 上下导航，以及用 `o` 或 `Enter` 打开文件、展开/折叠目录的实现方案、边界、风险与回归测试。
+本文记录 Explorer 文件树的 `j`/`k` 导航、`o` 折叠文件所在文件夹、`Ctrl+O` 激活，以及首字母 typeahead（含折叠目录内匹配）的行为、实现与回归验证。
 
-> 修订说明：初版实现了 `Ctrl+O`（macOS 同步 `Cmd+O`）激活选中行；按用户要求改为无修饰键的普通 `o`，并移除了 Explorer 对 `Ctrl+O` 的激活。`Ctrl+O` 在 Explorer 中恢复既有行为（无动作），编辑器的 `Ctrl+O` 不受影响。
+> 修订说明：上一版实现了普通 `o` 激活选中行，并让 Explorer 的 `Ctrl+O` 无动作；typeahead 采用 750ms 时间窗口累积多字符前缀且只搜索可见行。本次按新需求改为：
+> 1. 普通 `o` 在选中文件时折叠该文件所在文件夹并把选中移到该文件夹行，不打开文件；选中文件夹时普通 `o` 无动作。原 `o` 的“打开文件/展开折叠目录”行为移到 `Ctrl+O`。
+> 2. 首字母 typeahead 只匹配每个文件/目录显示名称的首字符；从当前项之后按显示顺序寻找下一个匹配项并支持回绕；折叠目录（及其嵌套子目录）内的匹配项也纳入搜索，只有内部确实存在匹配项的折叠目录才会展开，没有匹配项时保持折叠不动。
 
 相关代码与文档：
 
-- 按键处理：`src/app/explorer.rs::handle_tree_key`
-- 文件树操作：`src/widgets/file_tree/navigation.rs`（`activate`、`move_up`、`move_down`、`expand_selected`、`collapse_selected`）
-- 按键路由：`src/app/key_input.rs`（`Pane::Tree` 分支、`is_delete_node_key` 等树专用谓词）
+- 按键处理：`src/app/explorer.rs::handle_tree_key`、`apply_tree_typeahead`
+- 文件树操作：`src/widgets/file_tree/navigation.rs`（`collapse_selected_file_folder`、`typeahead_select`、`activate`、`move_up`、`move_down`、`reveal_path`）
+- 排序辅助：`src/widgets/file_tree/listing.rs::sort_entries`
+- 按键路由：`src/app/key_input.rs`（`Pane::Tree` 分支、树专用谓词）
+- F1 快捷键表：`src/widgets/shortcuts.rs`（Explorer 分组）
 - 键位文档：`docs/KEYBINDINGS.md`（Explorer 表格）
-- key-ledger 金标：`src/app/tests/golden/key-ledger.txt`（`explorer | enter` 保持激活结果；`explorer | ctrl+o` 恢复为 `-`）
+- key-ledger 金标：`src/app/tests/golden/key-ledger.txt`（`explorer | ctrl+o` 现在执行 Enter 式激活；`d`/`n` 按新的单首字母 typeahead 记录）
 - 真实 PTY 回归：`docs/explorer_keyboard_pty_test.py`（复用 `docs/vim_pty_test.py` 的 `RealCroftPty`）
 
 ## 1. 需求
 
-1. Explorer 聚焦时，支持 Vim 风格的 `j` / `k` 上下移动选中行。
-2. Explorer 聚焦时，普通 `o` 或 `Enter` 都能：
-   - 选中文件：打开文件（预览标签）并把焦点交给编辑器；
-   - 选中目录：展开/折叠该目录。
+1. Explorer 聚焦时，`j` / `k` 上下移动选中行（保持既有 Vim 风格导航）。
+2. 普通无修饰 `o`：
+   - 选中的是文件：不打开文件，折叠该文件所在的直接父文件夹，并把选中行移到该文件夹行；
+   - 选中的是文件夹：无动作（原文件夹展开/折叠不再由普通 `o` 触发）。
+3. `Ctrl+O` 承担原先普通 `o` / Enter 的激活行为：
+   - 选中文件：用预览标签打开文件并把焦点交给编辑器；
+   - 选中文件夹：展开/折叠该文件夹。
+4. `Enter` 与 `Ctrl+Enter` 保持既有行为：`Enter` 打开文件或切换文件夹，`Ctrl+Enter` 固定新标签打开；`Shift+O` 等带 `SHIFT` 的输入仍进入 typeahead。
+5. 首字母 typeahead：
+   - 只匹配文件/目录显示名称的首字符（ASCII 大小写不敏感），不再累积多字符前缀；
+   - 从当前选中项的下一项开始按显示顺序寻找下一个匹配项，到末尾后回绕，最后才回退到当前项自身；
+   - 折叠目录内部的可见显示顺序也参与搜索：遇到折叠目录时先检查目录行自身，再只读探测其子树；子树中存在匹配项时展开沿途目录并选中匹配项，不存在匹配项时绝不展开该目录；
+   - 无任何匹配时选中项和展开状态保持不变。
 
-## 2. 现状（调研结论）
+## 2. 行为定义
 
-- `Enter` 已经调用 `FileTree::activate()`：目录切换展开/折叠，文件返回路径；`handle_tree_key` 随后用 `open_preview` 打开并 `focus_pane(Pane::Editor)`。`Ctrl+Enter`（以及 `Cmd/Ctrl` 等修饰键）为“在固定新标签打开”的既有行为，保持不变。真实 PTY 已验证：Explorer 聚焦时按 `Enter` 可折叠、再展开根目录。
-- `j`/`k` 原先在 `handle_tree_key` 中落入 `KeyCode::Char(c)` 分支走首字母 typeahead（`apply_tree_typeahead`），不是导航；现由显式分支改为上下移动。
-- `o` 原先也走首字母 typeahead；现与 `j`/`k` 一致让位给普通无修饰单键：小写 `o` 激活选中行，`Shift+O`（大写字母或 kitty 下带 SHIFT 的 `o`）仍走 typeahead，可跳到 `o` 开头的文件/目录。
-- 初版曾新增 `is_tree_activate_key` / `Ctrl+O`（及 `Cmd+O`）激活分支并在 F1 Explorer 分组单独列出 `Cmd/Ctrl+O`。按用户要求改为 `o` 后，该谓词与独立 F1 条目已移除：`o` 与 `j`/`k` 一样写在 Explorer 的 `Enter / Right` F1 行描述中，不作为独立广告 chord（避免单字母 `o` 进入所有上下文的 key-ledger 按压集合）。
-- `Ctrl+O` 在 Explorer 中没有动作（不满足无修饰 `o` 分支，且 `handle_tree_key` 的 typeahead 分支排除带 `CONTROL`/`ALT`/`SUPER` 的键；上层路由也没有在非终端焦点下占用 `Ctrl+O`）。
-- 编辑器里的 `Ctrl+O` 是 Insert Line Below（Vim Insert 模式为一次性 Normal 命令），与 Explorer 焦点互斥，保持不受影响。
-- 用户 `keybindings.json` 的显式键位在焦点路由之前生效，可覆盖这些内置树内绑定（既有机制）。
-
-## 3. 行为定义
-
-### 3.1 `j` / `k` 导航
+### 2.1 `j` / `k` 导航
 
 - 仅在 `Pane::Tree` 且 `SidebarView::Explorer` 聚焦时生效。
-- 仅当 `KeyCode` 为小写 `'j'` / `'k'` 且**没有任何修饰键**（`key.modifiers.is_empty()`）时触发：
+- 仅当 `KeyCode` 为小写 `'j'` / `'k'` 且没有任何修饰键（`key.modifiers.is_empty()`）时触发：
   - `j` → `FileTree::move_down()`（下移一行，到底部停止）；
   - `k` → `FileTree::move_up()`（上移一行，到顶部停止）。
-- 与方向键 `↑`/`↓` 完全一致：重置 anchor、清空多选标记（`marked`）；滚动跟随由现有渲染逻辑负责。
-- 触发时清空 `tree_typeahead` 前缀缓冲并重置计时，避免紧接着按其他字母时续上旧前缀。
-- `Shift`+`J` / `Shift`+`K`（大写字母，或在 kitty 协议下带 `SHIFT` 的小写 `j`/`k`）**不**触发导航，继续走原有 typeahead（大小写不敏感匹配）；因此要按首字母跳到 `j`/`k` 开头的文件名，可用 `Shift+J`/`Shift+K`，其它字母的 typeahead 行为不变。
-- 带 `CONTROL` / `ALT` / `SUPER` 的 `j`/`k` 既不导航也不进入 typeahead（保持现有行为）。
-- 边界：空树（无节点）时 `move_up`/`move_down` 为安全空操作；不循环回绕。
+- 与方向键 `↑`/`↓` 一致：重置 anchor、清空多选标记（`marked`）。
+- `Shift`+`J` / `Shift`+`K`（legacy 的大写 `'J'`/`'K'` 或 kitty 协议下带 `SHIFT` 的小写 `'j'`/`'k'`）仍走首字母 typeahead。
+- 带 `CONTROL` / `ALT` / `SUPER` 的 `j`/`k` 既不导航也不进入 typeahead。
 
-### 3.2 `o`（无修饰键）
+### 2.2 普通 `o`
 
-- 仅在 `Pane::Tree` 且 `SidebarView::Explorer` 聚焦时生效；仅当 `KeyCode` 为 `'o'` 且**没有任何修饰键**（`key.modifiers.is_empty()`）时触发。
-- 与 `Enter` 行为等价，复用同一激活流程 `activate_tree_selection(false)`：
-  - 目录：展开或折叠（调用 `FileTree::activate()`）；
-  - 文件：以预览标签打开（`open_preview`），成功后同步打开文件 mtime、把状态栏同步为编辑器状态，并 `focus_pane(Pane::Editor)`；打开失败时在状态栏显示 `Error: ...`；
-  - 不参与 `Ctrl+Enter` 的“新标签打开”语义（`o` 始终按预览激活）；
-  - 触发时清空 `tree_typeahead`（与 `j`/`k` 一致）。
-- `Shift+O`（legacy 的大写 `'O'` + `SHIFT`，或 kitty 协议下 `'o'` + `SHIFT`）**不**触发激活，继续走原有 typeahead（大小写不敏感匹配）。
-- 带 `CONTROL` / `ALT` / `SUPER` 的 `o` 不触发树激活：`Ctrl+O` 在 Explorer 中保持无动作，`Alt+O` 等保持原有路由（若有）。
-- 仅在文件树焦点处理：编辑器 `Ctrl+O`（Insert Line Below / Vim Insert 一次性命令）、终端里的 `Ctrl+O`、其它侧栏视图的键均不受影响。
-- 不新增命令面板命令、不新增全局广告 chord；F1 Explorer 分组在 `Enter / Right` 条目描述中注明 `o`，与 `j`/`k` 的呈现方式一致（不在 F1 中把 `o` 列为独立广告键）。
+- 仅在 `Pane::Tree` 且 `SidebarView::Explorer` 聚焦、`KeyCode` 为 `'o'` 且 `key.modifiers.is_empty()` 时触发。
+- 调用 `FileTree::collapse_selected_file_folder()`：
+  - 若选中节点不是文件（文件夹或空树），返回 `false`，不做任何动作；
+  - 若选中节点是文件：取其 `path.parent()`，通过 `row_of` 找到父目录对应的显示行（兼容 compact folder 行），折叠该行（`collapse`）、把 `selected`/`anchor` 设为该行、清空 `marked` 并滚动使其可见。
+  - 若文件直接位于工作区根目录下，则折叠根行并选中根行（工作区根行仍可像 `←`/Enter 一样折叠）。
+- 不打开文件、不切换焦点到编辑器、不修改编辑器状态。
+- 带 `CONTROL` 的 `Ctrl+O` 不进入此分支（见 2.3）；`Alt+O`/`Super+O` 等带其他修饰键的输入不触发。
 
-## 4. 实现要点
+### 2.3 `Ctrl+O` 与 Enter
 
-1. `src/app/explorer.rs::handle_tree_key`：
-   - 在现有 `match key.code` 的 `KeyCode::Char(c)` typeahead 分支之前保留/加入：
-     - `KeyCode::Char('j') if key.modifiers.is_empty()`：清空 `tree_typeahead` 后 `move_down()`；
-     - `KeyCode::Char('k') if key.modifiers.is_empty()`：清空 `tree_typeahead` 后 `move_up()`；
-     - `KeyCode::Char('o') if key.modifiers.is_empty()`：清空 `tree_typeahead` 后 `activate_tree_selection(false)`。
-   - `KeyCode::Enter` 分支抽出的 `App::activate_tree_selection(&mut self, in_new_tab: bool)` 负责共用激活逻辑：
-     - `self.tree.activate()` 返回 `Some(path)` 时按 `in_new_tab` 选择 `open_pinned` / `open_preview`，保持原有的成功/失败状态处理与 `focus_pane(Pane::Editor)`；
-     - 返回 `None`（目录已切换展开/折叠）时无其它动作。
-     - `Enter` 分支根据原有修饰键判断 `in_new_tab` 后调用；普通 `o` 以 `in_new_tab = false` 调用。`Enter` 行为逐字节保持。
-2. `src/app/key_input.rs`：初版的 `is_tree_activate_key` 谓词已删除（不再有 Explorer 专用激活谓词）；`src/app/tests/mod.rs::key_predicates()` 同步移除其条目，`src/app/tests/keybindings.rs::explorer_and_navigation_key_predicates` 同步移除对应断言。行为由 `src/app/tests/explorer.rs` 直接测试 `handle_tree_key` 覆盖。
-3. `src/widgets/shortcuts.rs`（F1 Explorer 分组）：
-   - `Enter / Right` 条目描述补充 `(also o: activate the selected file or folder)`；
-   - 删除初版的 `Cmd/Ctrl+O` 条目（其 `handler: "is_tree_activate_key"` 随谓词一起移除）。
-4. `docs/KEYBINDINGS.md`（Explorer 表格）：
-   - `↑` / `↓` 行保留 `j` / `k` 及 `Shift+J` / `Shift+K` 仍走 typeahead 的说明；
-   - `Enter` 行改为 `Enter` / `o` 的等价说明，并注明 `Shift+O` 仍 typeahead。
-5. `src/app/tests/golden/key-ledger.txt`：`explorer | ctrl+o` 从初版的 `focus=editor status="Opened <root>/main.rs"` 恢复为 `-`（`ctrl+o` 仍由编辑器 F1 行 `Cmd+o`（Insert Line Below）广告，所以该行保留）；不新增 `explorer | o` 行（`o` 不作为独立广告 chord）。不得被 `CROFT_BLESS=1` 带入其它既有基线差异（`shift+backtab`→`shift+tab`、`selection | cmd+e` 等，见 `docs/bug.md`）。
-6. `docs/VIM_TESTING.md` 的辅助脚本入口说明同步改为 Explorer `j`/`k`、`o`；本文档同步记录实现与验证结果。
+- `KeyCode::Char('o')` 且 `key.modifiers == KeyModifiers::CONTROL` 时调用 `activate_tree_selection(false)`，与现有 `Enter` 共用激活流程：
+  - 文件夹：`FileTree::activate()` 展开或折叠，焦点留在 Explorer；
+  - 文件：`open_preview` 打开预览标签，成功后同步打开文件 mtime、同步状态栏，并把焦点交给编辑器（`focus_pane(Pane::Editor)`）；打开失败显示 `Error: ...`。
+- `Ctrl+Shift+O`（修饰键不完全等于 `CONTROL`）不触发树激活；`Alt+O`/`Super+O` 不触发。
+- `Enter` 行为不变；`Ctrl+Enter` 仍以固定标签（`open_pinned`）打开文件。
 
-## 5. 边界与风险
+### 2.4 首字母 typeahead
 
-- **typeahead 取舍**：小写 `j`/`k`/`o` 让位于导航/激活，无法直接用它们作为 typeahead 首字母；`Shift+J`/`Shift+K`/`Shift+O` 仍可触发大小写不敏感的 typeahead，方向键与鼠标仍可用。这是用户要求的 Vim 风格键位的必然取舍。
-- **修饰键识别**：`KeyEvent.modifiers` 在不同终端/键盘协议下对 SHIFT+字母的表示不同（legacy 终端大写 `'O'`+SHIFT，kitty 可能小写 `'o'`+SHIFT）。`j`/`k`/`o` 分支都要求 `modifiers.is_empty()`，两种大写表示都只会落入 typeahead，不会误触发导航/激活。
-- **焦点隔离**：`j`/`k`/`o` 行为都在 `handle_tree_key`（仅 `Pane::Tree` + `SidebarView::Explorer`）；编辑器 Vim 的 `j`/`k`/`o`/`Ctrl+O`、终端内的控制键、其它侧栏视图均不受影响。普通 `o` 不触碰 `Ctrl+Enter`/`Enter` 既有新标签语义；`Ctrl+O` 在 Explorer 中无动作。
-- **F1 广告与 key-ledger**：不把 `o` 作为独立 F1 广告键，避免所有上下文（编辑器/终端/Search 等）新增按压 `o` 的 ledger 行（终端里裸 `o` 会被发给 shell）；在 `Enter / Right` 行描述中提 `o` 足以在 F1 帮助中发现。
-- **用户 keymap 优先**：显式 `keybindings.json` 绑定（`when` 可为 `file_tree`）在焦点路由之前生效，若用户为 `o` 写了自定义命令则覆盖内置树激活；文档表格只描述默认行为。
-- **key-ledger 既有基线**：当前仓库的 key-ledger 测试本来就有与本次无关的既有差异（见 `docs/bug.md`），更新金标时只改 `explorer | ctrl+o` 一行并人工核对 diff。
-- **真实 PTY 环境注意**：
-  - CLI 的 `--zen` 参数是“启动时隐藏 Explorer 侧栏和终端、聚焦编辑器”，不是 Zen Mode；真实 PTY 测试 Explorer 时不能使用 `docs/vim_pty_test.py` 默认的 `--zen` 启动，需让 `RealCroftPty` 支持可选的 `zen=False`（默认 `True` 保持已有 10 个 Vim 套件不变）。
-  - 默认非 `--zen` 启动且终端面板可见时，`F6` 焦点循环顺序为 `Editor → Terminal → Tree`；从编辑器聚焦 Explorer 需要按两次 `F6`，否则按键会送入终端 shell（调研时曾观察到 `j` 被 shell 执行）。测试脚本必须先用屏幕上的 `EXPLORER` 焦点标题确认焦点已进入树。
-  - 真实 PTY 下目录展开/折叠可通过子项文本出现/消失断言；文件打开可通过编辑器标签/文件内容及后续编辑器按键（如状态栏 `Ln/Col` 变化）确认焦点已转移。
-  - 真实 PTY 无图片协议时活动栏图标是 `icon_render` fallback 字符（如齿轮 `*`、心形 `♥`），Explorer 测试只依赖文本，不受影响。
+- 触发：`handle_tree_key` 中 `KeyCode::Char(c)` 且不包含 `CONTROL`/`ALT`/`SUPER` 修饰键（允许无修饰或仅 `SHIFT`）。
+- 不维护跨按键的时间窗口或前缀缓冲；每次按键独立调用 `FileTree::typeahead_select(c)`。
+- 匹配规则：取每个显示行的 `Node::label()`（compact folder 行是合并后的 `a/b/c` 标签）首字符，与 `c` 做 ASCII 大小写不敏感比较。隐藏子树探测时取每个真实文件/目录名的首字符；compact folder 链只把链顶目录作为可匹配的目录行，链中间目录没有独立行、不单独匹配。
+- 搜索顺序：
+  1. 若当前选中的是折叠目录，先探测其隐藏子树（它在显示顺序上紧跟当前项之后，且当前项自身只作为整圈回绕后的最后候选）；若找到匹配则 `reveal_path` 展开并选中。
+  2. 从当前可见行之后依次扫描到末尾，再从头扫描到当前行之前（`(cur + offset) % n`）；对每个可见行先检查自身标签首字符，再对折叠目录做只读子树探测；命中后选中当前可见行或 `reveal_path` 展开并选中隐藏目标。
+  3. 整圈都没有其他匹配时，最后检查当前行自身首字符；匹配则保持选中当前行，否则不改变选区。
+- 折叠目录探测（只读，不修改树）：
+  - `collapsed_children` 从行的压缩链顶部（`node.path.ancestors().nth(node.folded)`）模拟 `fold` 的 compact folder 链，再用 `sort_entries` 按与 `load_children` 相同的“目录优先 + `explorer_name_cmp`”顺序排序；
+  - `first_initial_match_in_entries` 按前序深度优先：先匹配当前项自身首字母，不匹配再进入其子项（目录子项同样模拟 compact folder 链）；
+  - 探测过程使用 `read_entries`，因此尊重 `files_exclude`，符号链接目录不会被当成目录递归进去；
+  - 只有找到匹配路径并调用 `reveal_path(&target)` 时才真正展开沿途目录并选中目标；找不到匹配时折叠状态完全不变（“没有匹配就不展开”）。
+- 选择结果通过 `select_typeahead_row` / `reveal_path` 设置 `selected`/`anchor`、清空 `marked` 并调用 `make_selected_visible()`。
 
-## 6. 回归验证计划
+## 3. 实现要点
 
-实现完成后按以下顺序验证，并把结果补记到本文档：
+1. `src/widgets/file_tree/navigation.rs`：
+   - 新增 `collapse_selected_file_folder(&mut self) -> bool`；
+   - 用 `typeahead_select(&mut self, c: char) -> bool` 及私有辅助方法替换旧的 `find_prefix`（删除按前缀扫描可见节点的实现）；
+   - 辅助方法：`select_typeahead_row`、`typeahead_visit_row`、`first_match_in_collapsed_dir`、`collapsed_children`、`folded_entries`、`first_initial_match_in_entries`，以及模块级 `initial_matches`、`path_initial_matches`；
+   - 复用 `reveal_path` 处理展开祖先与多根路径、compact folder 显示行匹配；并修正 `reveal_path` 在向下查找前先展开当前祖先行，使已折叠的所属根行（例如根目录文件按普通 `o` 折叠后）也能被 typeahead 展开并定位隐藏匹配。
+2. `src/widgets/file_tree/listing.rs`：
+   - 抽出 `sort_entries` 供 `load_children` 与折叠目录探测共用，保证探测顺序与实际展开后的显示顺序一致。
+3. `src/app/explorer.rs`：
+   - `handle_tree_key` 新增 `KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL`（`activate_tree_selection(false)`）与普通 `o`（`collapse_selected_file_folder()`）分支；
+   - 删除 `TREE_TYPEAHEAD_WINDOW` 常量、`tree_typeahead` 前缀缓冲清理与旧 `apply_tree_typeahead(c, now)`；`apply_tree_typeahead(c)` 直接调用 `tree.typeahead_select(c)`。
+4. `src/app/mod.rs`：删除 `TreeTypeahead` 结构和 `App.tree_typeahead` 字段及其初始化（文件内其他并发改动保持不动）。
+5. `src/widgets/shortcuts.rs`（F1 Explorer 分组）：`Enter / Right` 行恢复简洁描述；新增 `Ctrl+O` 条目说明“与 Enter 一样打开文件/切换文件夹；普通 o 折叠选中文件所在文件夹”，不在 F1 中把单字母 `o` 作为独立广告 chord（避免 key-ledger 在终端等上下文按压裸 `o` 产生副作用）。
+6. `docs/KEYBINDINGS.md` Explorer 表格：拆分 `Enter`、`Ctrl`+`O`、`o` 行并新增“Type a letter”首字母 typeahead 说明。
+7. `docs/VIM_TESTING.md`：同步更新 `docs/explorer_keyboard_pty_test.py` 的说明。
+8. `src/app/tests/golden/key-ledger.txt`：更新 `explorer | ctrl+o` 为 `focus=editor status="Opened <root>/main.rs"`；并更新因单首字母 typeahead 语义变化而改变的 `explorer | d`（选中 `docs` 文件夹）与 `explorer | n`（展开 `docs` 并选中 `notes.md`）。
+9. 测试：
+   - `src/app/tests/explorer.rs`：更新 typeahead 初始字母/循环/大小写/无匹配、`j`/`k` 与 `Shift+J`/`Shift+K`、`o` 折叠文件所在文件夹/文件夹无动作、`Ctrl+O` 展开折叠与打开预览聚焦编辑器、`Shift+O`、Enter/Ctrl+Enter；
+   - 新增 `tree_typeahead_searches_collapsed_folders_and_expands_only_matches` 覆盖深层匹配展开、同级无匹配目录不展开、仅匹配目录自身不展开、无匹配不展开；
+   - `src/widgets/file_tree/tests.rs`：新增 `typeahead_select_matches_initials_and_searches_collapsed_folders`、`typeahead_select_expands_compact_folders_to_hidden_match`。
+10. `docs/explorer_keyboard_pty_test.py`：按新交互重写真实 PTY 流程。
 
-1. **单元测试**（`src/app/tests/explorer.rs`，定向 `cargo test --bin croft -- --test-threads=4 app::tests::explorer`）：
-   - 构造可见节点的临时工作区，`handle_tree_key` 发送 `j`/`k`：选中行正确上下移动、顶部/底部边界不越界、移动清除多选、`tree_typeahead` 被清空；
-   - 修饰键：`Shift+J`/`Shift+K`（`Char('J')`+SHIFT 及 `Char('j')`+SHIFT）仍走 typeahead 匹配 j 开头文件名；`Ctrl+J`/`Alt+J`/`Super+K` 不移动；`b` 等普通字母 typeahead 不变；
-   - `o`（无修饰）：目录上展开/折叠；文件上打开预览、状态同步、焦点切到 `Pane::Editor`；触发时清空 `tree_typeahead`；
-   - 修饰键：`Ctrl+O`、`Cmd+O`、`Alt+O` 不展开/折叠；`Shift+O`（legacy `Char('O')`+SHIFT 与 kitty `Char('o')`+SHIFT）走 typeahead 匹配 `o` 开头文件名（如 `orange.txt`）；
-   - `Enter` 回归：仍有目录展开/折叠、文件打开并聚焦编辑器；`Ctrl+Enter` 仍固定新标签。
-2. **真实 PTY 测试**（更新 `docs/explorer_keyboard_pty_test.py`，真实 `croft` 二进制 + 真实终端字节）：
-   - 临时工作区含 `alpha/one.txt`、`beta/two.txt`、`root.txt`，不传 `--zen` 启动并打开 `root.txt`；
-   - 两次 `F6` 聚焦 Explorer（断言焦点标题），验证初始选中根目录；
-   - 发送真实 `j` 到 `alpha/`：先按真实 `Ctrl+O` 字节 `\x0f` 断言 `one.txt` 不出现（Explorer 中无动作）；再按普通 `o` 展开（`one.txt` 出现）、再按 `o` 折叠（`one.txt` 消失）；
-   - `j` 到 `beta/`，用普通 `o` 展开/折叠（`two.txt` 出现/消失）；
-   - `k` 回到 `alpha/` 按 `Enter` 展开 `alpha`；
-   - `j` 到 `alpha/one.txt`，用普通 `o` 打开 `one.txt`，断言编辑器出现文件内容且焦点已到编辑器（`l` 使状态栏 `Ln/Col` 从 `1,1` 变为 `1,2`）；
-   - `Shift+B` typeahead 仍跳到 `beta` 并可用 `Enter` 展开；
-   - 退出码为 0，不修改文件。
-3. **key-ledger 金标**：不带 `CROFT_BLESS` 跑 `every_advertised_chord_does_what_the_ledger_says_in_the_explorer`；只更新 `src/app/tests/golden/key-ledger.txt` 的 `explorer | ctrl+o` 行（恢复为 `-`），人工复核 diff 无无关变化；不新增 `explorer | o` 行。
-4. **文档与键位一致性**：`every_palette_chord_is_on_the_f1_sheet_and_in_the_docs`、`backticked_keys_read_as_the_chords_they_spell`、`every_app_keybinding_predicate_is_documented_in_f1`、`every_f1_row_with_a_key_predicate_names_keys_its_predicate_takes`、`every_cmd_chord_is_ctrl_off_macos_unless_linux_md_lists_it` 等相关测试。
-5. **收尾**：检查 `git diff` 仅包含本次相关改动，不覆盖工作区中已有的未提交功能改动。
+## 4. 边界与风险
 
-## 7. 验证结果（2026-12-22）
+- **`o` 的文件夹语义**：普通 `o` 对文件夹明确为无动作；文件夹展开/折叠统一走 `Ctrl+O`、Enter 或方向键。`o` 折叠根目录下文件时也会折叠根行。
+- **修饰键识别**：`Ctrl+O` 要求 `modifiers == CONTROL`；`Ctrl+Shift+O`、`Alt+O`、`Super+O` 不触发。`Shift+O` 在 legacy 终端是 `Char('O')+SHIFT`，kitty 协议可能是 `Char('o')+SHIFT`，两者都只走 typeahead。
+- **单字母 typeahead 的取舍**：不再支持多字符前缀缩小范围；连续按同字母会从当前项逐步走到下一个同首字母项并循环。若当前折叠目录的隐藏子项有匹配，会优先于当前目录自身循环回来，从而可以一键展开并定位内部匹配。
+- **同步探测成本**：为判断折叠目录内是否有匹配，需要同步读取其子树目录名（`read_entries` 会过滤 `files_exclude`，不进入符号链接目录）。在极深的折叠大目录中按一个不存在的字母可能遍历该目录树；这与“不能误展开、必须找到深层匹配”的需求直接相关。
+- **compact folder**：显示行标签以链顶目录开头，中间单链目录没有独立行，不单独作为匹配目标；探测沿链最深的实际目录继续搜索，找到目标后由 `reveal_path` 展开压缩链并正确选中。
+- **多工作区根**：探测从各根下的真实目录路径进行；`reveal_path` 按最长前缀找到所属根，保持多根既有行为。
+- **用户 keymap 优先**：显式 `keybindings.json` 绑定仍可覆盖内置树内按键；F1 与文档只描述默认行为。
+- **F1 与 key-ledger**：不把裸 `o` 作为广告 chord；`Ctrl+O` 作为独立 F1 条目展示。当前工作区中并发任务（自更新功能）新增了 `Update` 命令，使 key-ledger 的 `ctrl+shift+p` 行出现 `438 → 439 commands` 的既有差异，这不是本次改动；本次只改与 Explorer 交互相关的金标行，不覆盖并发任务改动。
 
-- **代码落地**：
-  - `src/app/explorer.rs`：`handle_tree_key` 的 `o` 分支为 `KeyCode::Char('o') if key.modifiers.is_empty()`（清空 `tree_typeahead` 后调用 `activate_tree_selection(false)`）；删除初版的 `is_tree_activate_key` 依赖；
-  - `src/app/key_input.rs`：删除 `is_tree_activate_key` 谓词；
-  - `src/widgets/shortcuts.rs`：F1 Explorer 的 `Enter / Right` 条目描述注明 `(also o: activate the selected file or folder)`，删除 `Cmd/Ctrl+O` 独立条目；
-  - `src/app/tests/mod.rs`：`key_predicates()` 移除 `is_tree_activate_key`；
-  - `src/app/tests/keybindings.rs`：`explorer_and_navigation_key_predicates` 移除 `is_tree_activate_key` 相关断言；
-  - `src/app/tests/explorer.rs`：新增/更新 `tree_o_activates_like_enter_and_enter_keeps_its_behavior`（目录 `o` 展开/折叠、`Ctrl+O`/`Cmd+O`/`Alt+O` 不触发、`Shift+O` typeahead、文件 `o` 打开预览并聚焦编辑器、`Enter`/`Ctrl+Enter` 回归）；
-  - `src/app/tests/golden/key-ledger.txt`：`explorer | ctrl+o` 恢复为 `-`；
-  - `docs/KEYBINDINGS.md`、`docs/VIM_TESTING.md`、本文档同步更新；
-  - `docs/explorer_keyboard_pty_test.py` 更新为使用真实普通 `o` 并断言 `Ctrl+O` 无动作。
+## 5. 验证结果（2026-12-22）
 
-- **通过的测试**：
-  - `cargo test --bin croft -- --test-threads=4 app::tests::explorer`：**56 passed, 0 failed**（含更新的 `tree_o_activates_like_enter_and_enter_keeps_its_behavior`，覆盖 `o` 目录展开/折叠与清空 typeahead、`Ctrl+O`/`Cmd+O`/`Alt+O` 不触发、`Shift+O`（legacy 与 kitty 表示）仍 typeahead 匹配 `orange.txt`、`o` 打开文件预览并聚焦编辑器、`Enter`/`Ctrl+Enter` 回归）；
-  - `every_app_keybinding_predicate_is_documented_in_f1`：通过（`is_tree_activate_key` 已从源码和谓词遍历表移除）；
-  - `every_f1_row_with_a_key_predicate_names_keys_its_predicate_takes`：通过；
-  - `every_palette_chord_is_on_the_f1_sheet_and_in_the_docs`：通过；
-  - `backticked_keys_read_as_the_chords_they_spell`：通过（`docs/KEYBINDINGS.md` 的 `Enter` / `o` 行可正确解析）。
-- **key-ledger**：`cargo test --bin croft -- --test-threads=4 every_advertised_chord_does_what_the_ledger_says_in_the_explorer` 仅剩既有基线差异 `explorer | shift+backtab | -` vs `shift+tab`（见 `docs/bug.md` 2026-12-21）；`explorer | ctrl+o` 已恢复为 `-` 与 golden 完全一致，未新增 `explorer | o` 行（`o` 不作为独立广告 chord）。
-- **真实 PTY**：`python3 docs/explorer_keyboard_pty_test.py` → `EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0：
-  - `j` 选中 `alpha` 后，先发送真实 `Ctrl+O` 字节 `\x0f` 并断言 `one.txt` 不出现（Explorer 焦点下 `Ctrl+O` 无动作）；
-  - 普通 `o` 展开 `alpha`（`one.txt` 出现），再按 `o` 折叠（`one.txt` 消失）；
-  - `j` 到 `beta`，普通 `o` 展开/折叠（`two.txt` 出现/消失）；
-  - `k` 回 `alpha`，`Enter` 展开 `alpha`（Enter 行为保持）；
-  - `j` 到 `alpha/one.txt`，普通 `o` 打开文件，编辑器显示 `alpha-one`，随后编辑器 `l` 使状态栏 `Ln/Col` 从 `1,1` 变为 `1,2`（确认焦点进入编辑器）；
-  - `Shift+B` 仍 typeahead 跳到 `beta` 并用 `Enter` 展开 `two.txt`；三个文件内容未修改，退出码 0。
-- **回归**：
-  - `cargo test --bin croft -- --test-threads=4 app::tests::keybindings`：重跑 **47 passed, 0 failed**（首跑有 2 个 Cmd+K 状态/翻译断言偶发失败，单测与重跑均通过，见 `docs/bug.md` 2026-12-22）；
-  - `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`：通过（F1 Explorer 描述更新未破坏快捷键表单测；同时把 `Editor: text` 的 `PgUp / PgDn` F1 显示文本规范为 `PageUp / PageDown`，补齐之前 PageUp/PageDown 命令遗漏的 F1 面板条目，见 `docs/bug.md`）；
-  - `python3 docs/vim_pty_test.py`：**ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!**，退出码 0（Vim 行为未改动）；
-  - `docs/KEYBINDINGS.md` 的 Explorer 表格已更新为 `Enter` / `o`（`Ctrl+O` 在 Explorer 无动作，仅保留编辑器自身的 `Ctrl+O` 说明）。
+- **构建**：`cargo build --bin croft` 成功。
+- **真实 PTY**（最新二进制，真实字节流）：
+  - `python3 docs/explorer_keyboard_pty_test.py` → `EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0。
+  - 覆盖：`j` 选中 `alpha` 后普通 `o` 不展开文件夹；`Ctrl+O`（`\x0f`）展开/折叠 `alpha`；`j` 到 `one.txt` 后普通 `o` 折叠 `alpha` 并把选中移回 `alpha`，不打开 `one.txt`（不出现 `alpha-one`，焦点仍在树）；`Ctrl+O` 再次展开/折叠；回到根按 `t` 时，只有 `delta/deep/target.txt` 命中，`delta`/`deep` 展开且 `target.txt` 选中，`alpha`/`beta`/`omega` 均保持折叠（`one.txt`/`bravo.txt`/`echo.txt` 不出现）；按 `x` 无匹配时不扩展且保留 `target.txt` 选中；`Ctrl+O` 打开 `target.txt` 并聚焦编辑器，`l` 使状态栏从 `1,1` 变为 `1,2`；`Shift+B` typeahead 到 `beta`，Enter 展开显示 `bravo.txt`；所有文件内容未变，退出码 0。
+- **定向单元测试**：
+  - `cargo test --bin croft -- --test-threads=4 app::tests::explorer`：**57 passed, 0 failed**（含新/更新的 `tree_typeahead_initial_matching_cycling_and_key_routing`、`tree_typeahead_searches_collapsed_folders_and_expands_only_matches`、`tree_j_k_navigation_modifiers_and_typeahead`、`tree_o_collapses_file_folder_and_ctrl_o_activates_like_enter`）。
+  - `cargo test --bin croft -- --test-threads=4 widgets::file_tree`：**37 passed, 0 failed**（含两个新 typeahead 单元测试与 compact folder 用例）。
+  - `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`：**15 passed, 0 failed**（F1 Explorer 描述与新增 `Ctrl+O` 条目通过）。
+  - `cargo test --bin croft -- --test-threads=4 every_palette_chord_is_on_the_f1_sheet_and_in_the_docs`：通过。
+  - `cargo test --bin croft -- --test-threads=4 every_f1_row_with_a_key_predicate_names_keys_its_predicate_takes`：通过。
+  - `cargo test --bin croft -- --test-threads=4 every_app_keybinding_predicate_is_documented_in_f1`：通过。
+- **key-ledger**：
+  - `cargo test --bin croft -- --test-threads=4 every_advertised_chord_does_what_the_ledger_says_in_the_explorer`：更新 `explorer | ctrl+o`、`explorer | d`、`explorer | n` 后，唯一剩余差异是工作区并发任务新增 `Update` 命令导致的 `Command Palette: 438 → 439 commands`（非本任务改动，未修改该无关基线条目）。

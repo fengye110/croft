@@ -421,7 +421,10 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | Keys | Action |
 |------|--------|
 | `↑` / `↓` / `j` / `k` | Move selection. Plain `j` / `k` move down / up; names starting with j/k still type-ahead via `Shift+J` / `Shift+K` |
-| `Enter` / `o` | Open a file and focus the editor; on a folder, expand or collapse it. Plain `o` activates like `Enter`; `Shift+O` still type-ahead reaches names starting with o |
+| `Enter` | Open a file and focus the editor; on a folder, expand or collapse it |
+| `Ctrl`+`O` | Same activation as `Enter`: open a file and focus the editor; on a folder, expand or collapse it |
+| `o` | Collapse the selected file's folder and select that folder row (does not open the file); on a folder it does nothing. `Shift+O` still type-ahead reaches names starting with o |
+| Type a letter | Type-ahead matches only the first letter of each file/folder name, case-insensitively, from the current row to the next matching row (wrapping). If a match is inside a collapsed folder, only the folders containing a match expand |
 | `→` | Preview a file without leaving the tree; on a folder, expand it |
 | Click a file | Open it in the preview tab and focus the editor; double-click pins the tab. Clicking a folder expands it and keeps focus in the tree |
 | `←` | Collapse a folder |

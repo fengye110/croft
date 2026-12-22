@@ -817,7 +817,7 @@ explorer | ctrl+k z | side=hidden panel=hidden status="Zen Mode on" +zen -activi
 explorer | ctrl+l | -
 explorer | ctrl+left | -
 explorer | ctrl+n | focus=editor tabs=main.rs,*Untitled-1 text=0L#811c9dc5 caret=0:0 status="Untitled-1: saving asks where to write it"
-explorer | ctrl+o | -
+explorer | ctrl+o | focus=editor status="Opened <root>/main.rs"
 explorer | ctrl+p | status="Go to File: 3 files indexed — Esc to close" +quick_open("" @0 > ".vscode/launch.json")
 explorer | ctrl+p # | status="Go to Symbol in Workspace: type to search — Esc to close" +workspace_symbols("" @0 > "")
 explorer | ctrl+q | +quit
@@ -863,7 +863,7 @@ explorer | ctrl+v | status="Explorer clipboard is empty"
 explorer | ctrl+w | -
 explorer | ctrl+x | status="Cut 1 item"
 explorer | ctrl+y y | -
-explorer | d | -
+explorer | d | tree=./+,.vscode/,docs/,main.rs > docs
 explorer | delete | +input("Move 'main.rs' to Trash?" "" @0)
 explorer | down | -
 explorer | down enter | focus=editor status="Opened <root>/main.rs"
@@ -884,7 +884,7 @@ explorer | f7 | -
 explorer | f9 | marks=5/- status="Breakpoint set at line 5"
 explorer | home | tree=./+,.vscode/,docs/,main.rs > .
 explorer | left | -
-explorer | n | -
+explorer | n | tree=./+,.vscode/,docs/+,docs/notes.md,main.rs > docs/notes.md
 explorer | pagedown | -
 explorer | pageup | tree=./+,.vscode/,docs/,main.rs > .
 explorer | r | -

@@ -1221,14 +1221,6 @@ struct PendingFileMove {
 /// running in parallel never share one.
 static TEST_KEYBINDINGS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Accumulated type-to-jump state for the Explorer. `prefix` lowercase
-/// only; `last` is the instant of the most recent keystroke.
-#[derive(Clone, Debug)]
-struct TreeTypeahead {
-    prefix: String,
-    last: std::time::Instant,
-}
-
 struct ContextMenu {
     /// Top-left of the menu in absolute terminal coordinates.
     origin: (u16, u16),
@@ -2380,11 +2372,6 @@ pub struct App {
     /// (which carries text), this stores filesystem paths and the intent
     /// (move vs. copy) until the next Paste consumes it.
     tree_clipboard: Option<ExplorerClipboard>,
-    /// Explorer type-to-jump buffer. Each printable keystroke within
-    /// `TREE_TYPEAHEAD_WINDOW` of the previous one accumulates; a
-    /// keystroke after the gap resets the buffer and cycles past the
-    /// current selection. Matches VS Code's tree typeahead.
-    tree_typeahead: Option<TreeTypeahead>,
     /// File the user picked via the explorer's "Select for Compare" menu
     /// action. None until they pick one; cleared once they invoke
     /// "Compare with Selected" against another file.
@@ -4437,7 +4424,6 @@ impl App {
             }),
             lane_panes: std::collections::BTreeMap::new(),
             tree_clipboard: None,
-            tree_typeahead: None,
             compare_anchor: None,
             last_frame_area: Rect::default(),
             last_sidebar_area: None,

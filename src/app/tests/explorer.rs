@@ -773,16 +773,17 @@ fn explorer_shortcut_and_palette_create_search_focus_routing() {
     assert_eq!(app.sidebar_view, SidebarView::Search);
 }
 
-/// Tree typeahead: single keystroke, case-insensitivity, prefix accumulation,
-/// window expiry + cycling, plain key routing, and modifier rejection.
+/// Tree typeahead matches only the first letter of each name, starts after
+/// the current row, wraps around, cycles on repeated letters, ignores case,
+/// and ignores modifier-held letters.
 #[test]
-fn tree_typeahead_matching_cycling_and_key_routing() {
+fn tree_typeahead_initial_matching_cycling_and_key_routing() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tmp.path().join("apple")).unwrap();
     std::fs::create_dir(tmp.path().join("test")).unwrap();
     std::fs::create_dir(tmp.path().join("toolbox")).unwrap();
     std::fs::write(tmp.path().join("banana.txt"), "").unwrap();
     std::fs::write(tmp.path().join("cherry.txt"), "").unwrap();
+    std::fs::write(tmp.path().join("echo.txt"), "").unwrap();
     std::fs::write(tmp.path().join("README.md"), "").unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.focus_pane(Pane::Tree);
@@ -799,53 +800,156 @@ fn tree_typeahead_matching_cycling_and_key_routing() {
 
     // Modifier-held keys must neither move selection nor seed typeahead.
     let before = app.tree.selected;
-    app.handle_tree_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
-    assert_eq!(
-        app.tree.selected, before,
-        "Ctrl+letter must not be consumed as typeahead"
-    );
-    assert!(app.tree_typeahead.is_none());
+    for mods in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+    ] {
+        app.handle_tree_key(key(KeyCode::Char('b'), mods));
+        assert_eq!(
+            app.tree.selected, before,
+            "{mods:?}+letter must not be consumed as typeahead"
+        );
+    }
 
-    // Plain letter through handle_tree_key drives typeahead.
+    // Plain letter through handle_tree_key drives typeahead from the row
+    // after the selection.
     app.handle_tree_key(key(KeyCode::Char('b'), KeyModifiers::NONE));
     assert_eq!(selected_name(&app), "banana.txt");
 
-    // Direct apply_tree_typeahead: single keystroke and case-insensitivity.
-    let t0 = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    app.apply_tree_typeahead('c', t0);
+    app.apply_tree_typeahead('c');
     assert_eq!(selected_name(&app), "cherry.txt");
 
-    let t1 = t0 + std::time::Duration::from_secs(2);
-    app.apply_tree_typeahead('r', t1);
+    // Only the initial letter counts: after 't' lands on `test`, 'e' jumps
+    // to `echo.txt` instead of continuing a `te` prefix.
+    app.apply_tree_typeahead('t');
+    assert_eq!(selected_name(&app), "test");
+    app.apply_tree_typeahead('e');
+    assert_eq!(selected_name(&app), "echo.txt");
+
+    // Repeating one letter cycles through every row with that initial.
+    app.tree.selected = 0;
+    app.apply_tree_typeahead('t');
+    let first = app.tree.selected;
+    assert_eq!(selected_name(&app), "test");
+    app.apply_tree_typeahead('t');
+    let second = app.tree.selected;
+    assert_eq!(selected_name(&app), "toolbox");
+    app.apply_tree_typeahead('t');
+    assert_eq!(app.tree.selected, first, "after the last 't' row, wrap");
+    assert_ne!(first, second, "repeating 't' must move to the next match");
+
+    // Case-insensitive initial, wrapping around back to the same row after a
+    // full pass.
+    app.tree.selected = 0;
+    app.apply_tree_typeahead('R');
+    assert_eq!(selected_name(&app), "README.md");
+    app.handle_tree_key(key(KeyCode::Char('r'), KeyModifiers::SHIFT));
     assert_eq!(selected_name(&app), "README.md");
 
-    // Prefix accumulation within window: 't' then 'e' lands on 'test'.
-    let t2 = t1 + std::time::Duration::from_secs(2);
-    app.apply_tree_typeahead('t', t2);
-    app.apply_tree_typeahead('e', t2 + std::time::Duration::from_millis(100));
-    assert_eq!(selected_name(&app), "test");
-
-    // Window expiry resets and cycles to the next 't' match.
-    let t3 = t2 + std::time::Duration::from_secs(2);
-    app.apply_tree_typeahead('t', t3);
-    let first = app.tree.selected;
-    let first_name = selected_name(&app);
-    app.apply_tree_typeahead('t', t3 + std::time::Duration::from_millis(1000));
-    let second = app.tree.selected;
-    let second_name = selected_name(&app);
-    assert_ne!(first, second, "second 't' after window must cycle");
-    assert!(first_name.starts_with('t') && second_name.starts_with('t'));
+    // A letter with no match leaves the selection where it was.
+    app.tree.selected = 1;
+    app.apply_tree_typeahead('z');
+    assert_eq!(app.tree.selected, 1);
 }
 
-/// `j`/`k` move the Explorer selection like Down/Up (clearing multi-selection
-/// and the typeahead prefix), while modified j/k keep their old routes and
-/// Shift+J/K still type ahead.
+/// Typeahead sees entries inside collapsed folders in display order: a
+/// match expands only the ancestors that hold it, while folders without a
+/// match stay closed; the search starts after the current row and wraps.
+#[test]
+fn tree_typeahead_searches_collapsed_folders_and_expands_only_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("container/deep")).unwrap();
+    let target = tmp.path().join("container/deep/target.txt");
+    std::fs::write(&target, "").unwrap();
+    std::fs::write(tmp.path().join("container/placeholder.txt"), "").unwrap();
+    std::fs::create_dir(tmp.path().join("other")).unwrap();
+    let orphan = tmp.path().join("other/orphan.txt");
+    std::fs::write(&orphan, "").unwrap();
+    std::fs::write(tmp.path().join("zebra.txt"), "").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.fs_watch.disable();
+    app.focus_pane(Pane::Tree);
+    app.sidebar_view = SidebarView::Explorer;
+
+    let row_of = |app: &App, path: &std::path::Path| {
+        app.tree
+            .row_of(path)
+            .unwrap_or_else(|| panic!("{} must be visible", path.display()))
+    };
+    let selected = |app: &App| app.tree.nodes[app.tree.selected].path.clone();
+
+    assert_eq!(app.tree.selected, 0, "root starts selected");
+    assert!(!app.tree.nodes[row_of(&app, &tmp.path().join("container"))].expanded);
+    assert!(!app.tree.nodes[row_of(&app, &tmp.path().join("other"))].expanded);
+
+    // 't' finds target.txt two folders down; container and deep expand,
+    // other has no 't' inside and must stay collapsed.
+    app.apply_tree_typeahead('t');
+    assert_eq!(selected(&app), target);
+    let container = tmp.path().join("container");
+    assert!(app.tree.nodes[row_of(&app, &container)].expanded);
+    assert!(app.tree.nodes[row_of(&app, &container.join("deep"))].expanded);
+    assert!(app.tree.nodes.iter().any(|n| n.path == target));
+    assert!(
+        app.tree
+            .nodes
+            .iter()
+            .any(|n| n.path == container.join("placeholder.txt"))
+    );
+    let other = tmp.path().join("other");
+    assert!(!app.tree.nodes[row_of(&app, &other)].expanded);
+    assert!(!app.tree.nodes.iter().any(|n| n.path == orphan));
+
+    // The next 'z' match is visible zebra.txt after wrapping past the rest.
+    app.apply_tree_typeahead('z');
+    assert_eq!(selected(&app), tmp.path().join("zebra.txt"));
+
+    // A letter found only in a collapsed folder expands just that folder.
+    app.tree.collapse_all();
+    assert_eq!(app.tree.selected, 0);
+    let container_idx = row_of(&app, &container);
+    app.tree.selected = container_idx;
+    app.tree.anchor = container_idx;
+    app.apply_tree_typeahead('t');
+    assert_eq!(selected(&app), target);
+    assert!(app.tree.nodes[row_of(&app, &container)].expanded);
+    assert!(!app.tree.nodes[row_of(&app, &other)].expanded);
+
+    // Matching a collapsed folder's own initial selects it without opening
+    // it, and probing a sibling folder that has no 'o' leaves it closed.
+    app.tree.collapse_all();
+    assert_eq!(app.tree.selected, 0);
+    app.apply_tree_typeahead('o');
+    assert_eq!(selected(&app), other);
+    assert!(!app.tree.nodes[row_of(&app, &other)].expanded);
+    assert!(!app.tree.nodes.iter().any(|n| n.path == orphan));
+    assert!(!app.tree.nodes[row_of(&app, &container)].expanded);
+
+    // A letter with no match anywhere leaves every collapsed folder closed.
+    app.tree.collapse_all();
+    app.apply_tree_typeahead('q');
+    assert_eq!(selected(&app), tmp.path().to_path_buf());
+    assert!(!app.tree.nodes[row_of(&app, &container)].expanded);
+    assert!(!app.tree.nodes[row_of(&app, &other)].expanded);
+    assert!(
+        !app.tree
+            .nodes
+            .iter()
+            .any(|n| n.path == target || n.path == orphan)
+    );
+}
+
+/// `j`/`k` move the Explorer selection like Down/Up (clearing multi-selection),
+/// while modified j/k keep their old routes and Shift+J/K still type ahead.
 #[test]
 fn tree_j_k_navigation_modifiers_and_typeahead() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("alpha")).unwrap();
     std::fs::write(tmp.path().join("banana.txt"), "").unwrap();
     std::fs::write(tmp.path().join("jump.txt"), "").unwrap();
+    std::fs::write(tmp.path().join("kilo.txt"), "").unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.fs_watch.disable();
     app.sidebar_view = SidebarView::Explorer;
@@ -862,9 +966,8 @@ fn tree_j_k_navigation_modifiers_and_typeahead() {
 
     app.tree.selected = 0;
     app.tree.anchor = 0;
-    app.tree_typeahead = None;
     let n = app.tree.nodes.len();
-    assert!(n >= 4, "root + alpha + two files: {n}");
+    assert!(n >= 5, "root + alpha + three files: {n}");
 
     // Plain j moves down and k moves up, one row each, stopping at the ends.
     app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
@@ -880,10 +983,10 @@ fn tree_j_k_navigation_modifiers_and_typeahead() {
     app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
     assert_eq!(app.tree.selected, n - 1, "j at the bottom is a no-op");
 
-    // Plain j interrupts a live typeahead and clears the marked set like Up/Down.
+    // Plain j moves from the typeahead selection and clears the marked set
+    // like Up/Down.
     app.tree.selected = 0;
-    app.tree_typeahead = None;
-    app.apply_tree_typeahead('b', std::time::Instant::now());
+    app.apply_tree_typeahead('b');
     assert_eq!(selected_name(&app), "banana.txt");
     app.tree
         .marked
@@ -891,7 +994,6 @@ fn tree_j_k_navigation_modifiers_and_typeahead() {
     let before_j = app.tree.selected;
     app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
     assert_eq!(app.tree.selected, before_j + 1, "j moved down from banana");
-    assert!(app.tree_typeahead.is_none(), "j drops the typeahead prefix");
     assert!(app.tree.marked.is_empty(), "j clears the marked set");
 
     // Ctrl/Alt/Super + j/k neither navigate nor type ahead.
@@ -908,12 +1010,10 @@ fn tree_j_k_navigation_modifiers_and_typeahead() {
     }
 
     // Shift+J/K still type ahead (both the legacy uppercase spelling and the
-    // kitty spelling of lowercase j/K with SHIFT held).
-    app.tree_typeahead = None;
+    // kitty spelling of lowercase j/k with SHIFT held).
     app.tree.selected = 0;
     app.handle_tree_key(key(KeyCode::Char('J'), KeyModifiers::SHIFT));
     assert_eq!(selected_name(&app), "jump.txt", "Shift+J typeahead");
-    app.tree_typeahead = None;
     app.tree.selected = 0;
     app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::SHIFT));
     assert_eq!(
@@ -921,14 +1021,25 @@ fn tree_j_k_navigation_modifiers_and_typeahead() {
         "jump.txt",
         "lowercase j with SHIFT stays typeahead"
     );
+    app.tree.selected = 0;
+    app.handle_tree_key(key(KeyCode::Char('K'), KeyModifiers::SHIFT));
+    assert_eq!(selected_name(&app), "kilo.txt", "Shift+K typeahead");
+    app.tree.selected = 0;
+    app.handle_tree_key(key(KeyCode::Char('k'), KeyModifiers::SHIFT));
+    assert_eq!(
+        selected_name(&app),
+        "kilo.txt",
+        "lowercase k with SHIFT stays typeahead"
+    );
 }
 
-/// Plain `o` activates the selected Explorer row like Enter: toggles folders
-/// and opens files in a preview tab with the editor focused. Ctrl/Alt/Super+O
-/// do not activate in the tree; Shift+O still type-aheads; Enter and
-/// Ctrl+Enter keep their existing behavior.
+/// Plain `o` collapses the folder holding the selected file (placing the
+/// selection on that folder) and does not open the file; `Ctrl+O` carries
+/// the old Enter-like activation (toggle a folder, or open a file in a
+/// preview tab and focus the editor). Enter / Ctrl+Enter keep their
+/// behavior and Shift+O still type-aheads.
 #[test]
-fn tree_o_activates_like_enter_and_enter_keeps_its_behavior() {
+fn tree_o_collapses_file_folder_and_ctrl_o_activates_like_enter() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("alpha");
     std::fs::create_dir(&dir).unwrap();
@@ -952,38 +1063,91 @@ fn tree_o_activates_like_enter_and_enter_keeps_its_behavior() {
             .unwrap_or_else(|| panic!("{name} must be visible in the Explorer"))
     };
 
-    // Plain o toggles a folder exactly like Enter and drops a live typeahead.
-    app.tree.selected = 0;
-    app.tree_typeahead = None;
-    app.apply_tree_typeahead('a', std::time::Instant::now());
-    assert_eq!(
-        app.tree.nodes[app.tree.selected].path.file_name().unwrap(),
-        "alpha"
-    );
-    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
-    assert!(app.tree_typeahead.is_none(), "o drops the typeahead prefix");
-    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
-    assert!(app.tree.nodes.iter().any(|n| n.path == inside));
+    // Plain o on a folder no longer toggles it.
+    app.tree.selected = pos(&app, "alpha");
     app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
     assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
     assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
+    assert!(app.editor.path.is_none());
+    assert!(app.focus == Pane::Tree);
 
-    // Ctrl+O / Cmd+O / Alt+O do not activate in the tree.
+    // Ctrl+O toggles a folder (the old plain-o behavior).
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
+    assert!(app.tree.nodes.iter().any(|n| n.path == inside));
+    assert!(
+        app.editor.path.is_none(),
+        "Ctrl+O on a folder does not open a tab"
+    );
+    assert!(app.focus == Pane::Tree);
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert!(
+        app.tree.nodes[pos(&app, "alpha")].expanded,
+        "o on an expanded folder is a no-op"
+    );
+
+    // Super+O / Alt+O / Ctrl+Shift+O neither toggle nor activate.
     for mods in [
-        KeyModifiers::CONTROL,
         KeyModifiers::SUPER,
         KeyModifiers::ALT,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     ] {
         app.handle_tree_key(key(KeyCode::Char('o'), mods));
         assert!(
-            !app.tree.nodes[pos(&app, "alpha")].expanded,
-            "{mods:?}+O must not expand the folder"
+            app.tree.nodes[pos(&app, "alpha")].expanded,
+            "{mods:?}+O must not toggle the folder"
         );
     }
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
+    assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
+
+    // Plain o on a file collapses its folder, selects that folder row, and
+    // does not open the file.
+    let inside_idx = pos(&app, "inside.txt");
+    app.tree.selected = inside_idx;
+    app.tree.marked.insert(inside.clone());
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
+    assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
+    assert_eq!(app.tree.nodes[app.tree.selected].path, dir);
+    assert!(app.tree.marked.is_empty(), "o clears the marked set");
+    assert!(app.editor.path.is_none(), "o on a file must not open it");
+    assert!(app.focus == Pane::Tree);
+
+    // Ctrl+O on a file opens it in a preview tab and hands focus to the editor.
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
+    app.tree.selected = pos(&app, "inside.txt");
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert_eq!(app.editor.path.as_deref(), Some(inside.as_path()));
+    assert!(app.focus == Pane::Editor);
+    assert!(app.editor.preview, "Ctrl+O opens a preview tab like Enter");
+
+    // Plain o on a root-level file collapses the root row and selects it.
+    app.focus_pane(Pane::Tree);
+    app.tree.selected = pos(&app, "root.txt");
+    let root = app.tree.root.clone();
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert!(!app.tree.nodes[0].expanded);
+    assert_eq!(app.tree.nodes.len(), 1, "root collapse hides every child");
+    assert_eq!(app.tree.nodes[app.tree.selected].path, root);
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(inside.as_path()),
+        "o must not switch the open file"
+    );
+    assert!(app.focus == Pane::Tree);
+
+    // Ctrl+O on the collapsed root expands it again.
+    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.tree.nodes[0].expanded);
+    assert!(app.tree.nodes.iter().any(|n| n.path == orange));
 
     // Shift+O still type-aheads (legacy uppercase and kitty o+SHIFT).
     app.tree.selected = 0;
-    app.tree_typeahead = None;
     app.handle_tree_key(key(KeyCode::Char('O'), KeyModifiers::SHIFT));
     assert_eq!(
         app.tree.nodes[app.tree.selected].path.file_name().unwrap(),
@@ -991,7 +1155,6 @@ fn tree_o_activates_like_enter_and_enter_keeps_its_behavior() {
         "Shift+O typeahead"
     );
     app.tree.selected = 0;
-    app.tree_typeahead = None;
     app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::SHIFT));
     assert_eq!(
         app.tree.nodes[app.tree.selected].path.file_name().unwrap(),
@@ -999,19 +1162,10 @@ fn tree_o_activates_like_enter_and_enter_keeps_its_behavior() {
         "lowercase o with SHIFT stays typeahead"
     );
 
-    // o on a file opens it in a preview tab and hands focus to the editor.
-    app.tree.selected = pos(&app, "alpha");
-    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
-    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
-    app.tree.selected = pos(&app, "inside.txt");
-    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::NONE));
-    assert_eq!(app.editor.path.as_deref(), Some(inside.as_path()));
-    assert!(app.focus == Pane::Editor);
-    assert!(app.editor.preview, "o opens a preview tab like Enter");
-
     // Enter still expands/collapses folders and opens files.
-    app.focus_pane(Pane::Tree);
     app.tree.selected = pos(&app, "alpha");
+    app.handle_tree_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.tree.nodes[pos(&app, "alpha")].expanded, "Enter expands");
     app.handle_tree_key(key(KeyCode::Enter, KeyModifiers::NONE));
     assert!(
         !app.tree.nodes[pos(&app, "alpha")].expanded,
@@ -1019,7 +1173,7 @@ fn tree_o_activates_like_enter_and_enter_keeps_its_behavior() {
     );
     assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
     app.handle_tree_key(key(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.tree.nodes[pos(&app, "alpha")].expanded, "Enter expands");
+    assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
     app.tree.selected = pos(&app, "inside.txt");
     app.handle_tree_key(key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.editor.path.as_deref(), Some(inside.as_path()));

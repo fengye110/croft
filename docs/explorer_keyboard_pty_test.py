@@ -7,10 +7,14 @@ RealCroftPty harness as docs/vim_pty_test.py) and drives the Explorer with
 real key bytes / escape sequences:
 
   * plain j / k move the tree selection down / up;
-  * Enter and plain o expand and collapse a folder;
-  * Enter and plain o open a file and hand focus to the editor;
-  * Ctrl+O in the Explorer is a no-op (it stays the editor's chord);
-  * Shift+B still type-ahead jumps to a matching name.
+  * plain o on a file collapses the folder holding it (selecting that folder)
+    without opening the file; plain o on a folder does nothing;
+  * Ctrl+O carries the Enter-style activation: it toggles a folder and opens
+    a file in a preview tab, handing focus to the editor;
+  * Enter still expands/collapses folders;
+  * first-letter typeahead reaches matches inside collapsed folders, expanding
+    only the folders that contain a match (and never expanding matchless
+    folders), and wraps to the next matching row.
 
 Usage (from anywhere, after building the binary):
     cargo build --bin croft
@@ -62,8 +66,14 @@ def run() -> None:
         one = ws / "alpha" / "one.txt"
         one.write_text("alpha-one\n")
         (ws / "beta").mkdir()
-        two = ws / "beta" / "two.txt"
-        two.write_text("beta-two\n")
+        bravo = ws / "beta" / "bravo.txt"
+        bravo.write_text("beta-bravo\n")
+        (ws / "delta" / "deep").mkdir(parents=True)
+        target = ws / "delta" / "deep" / "target.txt"
+        target.write_text("delta-target\n")
+        (ws / "omega").mkdir()
+        echo = ws / "omega" / "echo.txt"
+        echo.write_text("omega-echo\n")
         root_file = ws / "root.txt"
         root_file.write_text("root-file\n")
 
@@ -77,54 +87,74 @@ def run() -> None:
             # Start from the top row regardless of the initial selection.
             tui.send_keys(["k", "k", "k", "k", "k", "k"])
 
-            # j selects alpha. Ctrl+O must NOT activate the tree row; plain o
-            # expands and collapses it.
+            # j selects alpha. Plain o no longer toggles a folder; Ctrl+O does.
             tui.send("j", settle=0.15)
-            tui.send(CTRL_O, settle=0.30)
+            tui.send("o", settle=0.25)
             assert "one.txt" not in tui.screen_text(), (
-                f"Ctrl+O must not expand a folder in the Explorer:\n"
+                f"plain o must not expand a folder in the Explorer:\n"
                 f"{tui.screen_text()}"
             )
-            tui.send("o", settle=0.25)
+            tui.send(CTRL_O, settle=0.30)
             tui.wait_contains("one.txt", timeout=3.0)
+
+            # j selects alpha/one.txt; plain o collapses alpha, selects it,
+            # and does not open the file (no alpha-one content, no focus loss).
+            tui.send("j", settle=0.15)
             tui.send("o", settle=0.25)
             wait_absent(tui, "one.txt")
+            assert "alpha-one" not in tui.screen_text(), (
+                f"plain o on a file must not open it:\n{tui.screen_text()}"
+            )
 
-            # j selects beta; plain o expands and collapses it too.
-            tui.send("j", settle=0.15)
-            tui.send("o", settle=0.25)
-            tui.wait_contains("two.txt", timeout=3.0)
-            tui.send("o", settle=0.25)
-            wait_absent(tui, "two.txt")
-
-            # k moves back up to alpha: Enter still expands alpha, not beta.
-            tui.send("k", settle=0.15)
-            tui.send(b"\r", settle=0.25)
+            # Ctrl+O from the still-selected alpha folder expands it, and
+            # again collapses it (the old plain-o toggle now lives here).
+            tui.send(CTRL_O, settle=0.25)
             tui.wait_contains("one.txt", timeout=3.0)
+            tui.send(CTRL_O, settle=0.25)
+            wait_absent(tui, "one.txt")
 
-            # j selects alpha/one.txt; plain o opens it and focuses the editor.
-            tui.send("j", settle=0.15)
-            tui.send("o", settle=0.35)
-            tui.wait_contains("alpha-one", timeout=4.0)
+            # Back to the root row, then type 't': only delta/deep/target.txt
+            # matches, so delta expands and target.txt is selected. None of
+            # alpha, beta or omega may expand on the way.
+            tui.send("k", settle=0.15)
+            tui.send("t", settle=0.30)
+            tui.wait_contains("target.txt", timeout=3.0)
+            screen = tui.screen_text()
+            assert "bravo.txt" not in screen, f"beta must stay collapsed:\n{screen}"
+            assert "echo.txt" not in screen, f"omega must stay collapsed:\n{screen}"
+            assert "one.txt" not in screen, f"alpha must stay collapsed:\n{screen}"
+
+            # A letter with no match leaves the selection on target.txt and
+            # expands nothing else.
+            tui.send("x", settle=0.25)
+            screen = tui.screen_text()
+            assert "target.txt" in screen
+            assert "echo.txt" not in screen and "bravo.txt" not in screen
+
+            # Ctrl+O now opens target.txt (proving typeahead selected it and
+            # focus stayed in the tree) and hands the keyboard to the editor.
+            tui.send(CTRL_O, settle=0.35)
+            tui.wait_contains("delta-target", timeout=4.0)
             tui.send("l", settle=0.10)
             line, col = tui.wait_status_pos(timeout=3.0)
             assert (line, col) == (1, 2), (
-                f"editor must have the keyboard after o (l moved the caret): "
+                f"editor must have the keyboard after Ctrl+O (l moved the caret): "
                 f"got Ln {line}, Col {col}"
             )
 
-            # Shift+B still type-ahead jumps to beta, and Enter expands it.
+            # Shift+B type-ahead still reaches beta, and Enter still expands it.
             focus_tree(tui)
-            tui.send_keys(["k", "k", "k", "k", "k", "k"])
-            tui.send("B", settle=0.20)
-            tui.send(b"\r", settle=0.25)
-            tui.wait_contains("two.txt", timeout=3.0)
+            tui.send("B", settle=0.25)
+            tui.send(b"\r", settle=0.30)
+            tui.wait_contains("bravo.txt", timeout=3.0)
 
             # Back to the editor (tree -> editor) so `:qa!` reaches it.
             tui.send(F6, settle=0.20)
             assert root_file.read_text() == "root-file\n"
             assert one.read_text() == "alpha-one\n"
-            assert two.read_text() == "beta-two\n"
+            assert bravo.read_text() == "beta-bravo\n"
+            assert target.read_text() == "delta-target\n"
+            assert echo.read_text() == "omega-echo\n"
             rc = tui.quit_and_wait()
             assert rc == 0, f"croft exited with {rc}"
         finally:

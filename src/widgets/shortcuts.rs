@@ -298,7 +298,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Enter / Right",
-                description: "Open file or expand folder (also o: activate the selected file or folder)",
+                description: "Open file or expand folder",
+                handler: "",
+            },
+            ShortcutEntry {
+                keys: "Ctrl+O",
+                description: "Open a file or toggle a folder like Enter; plain o collapses the selected file's folder",
                 handler: "",
             },
             ShortcutEntry {

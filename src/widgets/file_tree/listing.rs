@@ -56,11 +56,7 @@ impl FileTree {
         }
         let depth = self.nodes[idx].depth + 1;
         let mut entries = self.fold(idx);
-        entries.sort_by(|a, b| match (a.1, b.1) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => explorer_name_cmp(&a.0, &b.0),
-        });
+        sort_entries(&mut entries);
         let new_nodes: Vec<Node> = entries
             .into_iter()
             .map(|(p, is_dir)| Node {
@@ -413,6 +409,17 @@ pub fn affected_dir_for_event(
         return None;
     }
     canon_event.parent().map(Path::to_path_buf)
+}
+
+/// Put a directory's entries in Explorer order: folders first, then names
+/// in [`explorer_name_cmp`] order. Shared by loading rows and probing a
+/// collapsed folder for typeahead so both walk the same display order.
+pub(super) fn sort_entries(entries: &mut [(PathBuf, bool)]) {
+    entries.sort_by(|a, b| match (a.1, b.1) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => explorer_name_cmp(&a.0, &b.0),
+    });
 }
 
 /// Explorer order of two sibling paths: [`natural_cmp`] on their names,
