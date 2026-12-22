@@ -1902,7 +1902,9 @@ fn recorder_prompt() -> String {
 fn status_bar_elision_wide_bar_multiline_and_wide_chars() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
-    let mut term = draw_terminal(&mut app, 140, 30);
+    // 150 columns leaves the exact-width recorder prompt room beside the
+    // status bar's vim toggle and document facts.
+    let mut term = draw_terminal(&mut app, 150, 30);
 
     // #925: line breaks and tabs become spaces so adjacent words stay apart.
     app.status =

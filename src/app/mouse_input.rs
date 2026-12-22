@@ -1236,6 +1236,10 @@ impl App {
         // So does a click (#1609), except on the message itself, which opens
         // its full text below.
         let on_message = rect_contains(self.status_hits.message, m.column, m.row);
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            self.vim_pane_window = false;
+            self.vim.cancel_pending_window();
+        }
         if matches!(m.kind, MouseEventKind::Down(_)) && !on_message {
             self.status_wide = false;
         }
@@ -1505,6 +1509,10 @@ impl App {
         // Clickable status-bar segments: encoding / EOL / language open a
         // "change" picker; the diagnostics counts jump to the PROBLEMS panel.
         if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+            if rect_contains(self.status_hits.vim, m.column, m.row) {
+                self.toggle_vim_mode();
+                return;
+            }
             if rect_contains(self.status_hits.language, m.column, m.row) {
                 self.open_status_language_menu(
                     self.status_hits.language.x,

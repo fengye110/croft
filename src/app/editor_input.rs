@@ -272,15 +272,13 @@ impl App {
             || self.context_menu.is_some()
     }
 
-    /// Flip native modal (vim) editing on or off. Driven by the global Cmd+E
-    /// shortcut, so it can fire from any pane. Turning it off also dismisses
-    /// any lingering `/` `?` search-match highlights, since the modal layer is
-    /// the only place that clears them.
     /// Clear transient modal editing state (pending remaps, Insert/Replace
     /// recording, Visual Block carets, incsearch preview, `:s///c` prompt).
     fn vim_clear_transient_state(&mut self, clear_selection: bool) {
         self.vim_remap.clear_pending();
         self.vim_remap_editor = None;
+        self.vim_pane_window = false;
+        self.vim.cancel_pending_window();
         self.vim_insert_session = None;
         self.vim_incsearch_origin = None;
         self.vim_substitute_confirm = None;
@@ -297,6 +295,10 @@ impl App {
         }
     }
 
+    /// Flip native modal (vim) editing on or off. Driven by the global Cmd+E
+    /// shortcut, so it can fire from any pane. Turning it off also dismisses
+    /// any lingering `/` `?` search-match highlights, since the modal layer is
+    /// the only place that clears them.
     pub(super) fn toggle_vim_mode(&mut self) {
         // The Vim modal layer is a bundled, toggleable extension: when disabled
         // in the Extensions panel, Cmd+E is inert (and any active session is
@@ -405,28 +407,24 @@ impl App {
         if !had_completion_popup {
             self.record_vim_insert_key(key);
         }
-        // The Vim command/search lines and Insert-mode editing chords own
-        // their keys ahead of every host shortcut below (Ctrl+W would
-        // otherwise close the tab, Ctrl+U kill the line, Home/End move).
+        // The Vim command/search lines and Insert/Replace-mode editing chords
+        // own their keys ahead of every host shortcut below (Ctrl+W would
+        // otherwise close the tab, Ctrl+O open a line, ...).
         if self.vim.enabled {
             let cmdline = matches!(
                 self.vim.mode(),
                 crate::vim::VimMode::Command | crate::vim::VimMode::Search
             );
+            let editing_ctrl = self.vim.owns_editing_ctrl_key(key)
+                && self
+                    .vim_handle_keys
+                    .get(&crate::keymap::Chord::from_event(key))
+                    != Some(&false);
             let early = (cmdline
                 && !key
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::SUPER))
-                || (self.vim.mode() == crate::vim::VimMode::Insert
-                    && key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::SHIFT)
-                    && matches!(key.code, KeyCode::Char(c) if matches!(c.to_ascii_lowercase(), 'h' | 'w' | 'u' | 'r' | 'o'))
-                    && self
-                        .vim_handle_keys
-                        .get(&crate::keymap::Chord::from_event(key))
-                        != Some(&false));
+                || editing_ctrl;
             if early && self.vim_feed_editor_key(key) {
                 return;
             }
@@ -2171,12 +2169,16 @@ impl App {
         ) {
             return;
         }
-        session.keys.push(key);
+        session.keys.push(VimInsertKey {
+            key,
+            literal: false,
+        });
     }
 
-    /// `Ctrl+v{char}` in Insert mode: the literal character usually arrived as
-    /// an ordinary key and is already recorded; append it only when it was
-    /// filtered out (a control character).
+    /// `Ctrl+v{char}` in Insert/Replace mode: the literal character usually
+    /// arrived as an ordinary key and is already recorded; mark that record as
+    /// literal (or append it when it was filtered out, e.g. a control
+    /// character). `.` replay must write it without Insert expansion.
     fn record_vim_insert_literal(&mut self, c: char) {
         if self.vim_replaying_change {
             return;
@@ -2186,11 +2188,14 @@ impl App {
         };
         let key = if c == '\n' {
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        } else if c == '\t' {
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)
         } else {
             KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
         };
-        if session.keys.last() != Some(&key) {
-            session.keys.push(key);
+        match session.keys.last_mut() {
+            Some(last) if last.key == key => last.literal = true,
+            _ => session.keys.push(VimInsertKey { key, literal: true }),
         }
     }
 
@@ -2268,7 +2273,7 @@ impl App {
                             self.editor.open_line_below();
                         }
                         for key in &session.keys {
-                            self.vim_replay_editor_key(*key, session.replace);
+                            self.vim_replay_editor_key(key.key, session.replace, key.literal);
                         }
                     }
                     if session.replace {
@@ -3709,13 +3714,15 @@ impl App {
         }
     }
 
-    /// `Ctrl+v{char}` in Insert mode: insert the character literally,
-    /// without auto-closing pairs or other insert-mode expansion.
+    /// `Ctrl+v{char}` in Insert/Replace mode: insert the character literally,
+    /// without auto-closing pairs or other insert-mode expansion. Replace mode
+    /// overwrites the character under the caret (and appends at a line end),
+    /// matching `.` replay.
     pub(super) fn vim_insert_literal(&mut self, c: char) {
         if c == '\n' {
             self.editor.insert_newline();
         } else {
-            self.editor.insert_str(&c.to_string());
+            self.editor.insert_char_literal(c);
         }
     }
 
@@ -3782,8 +3789,8 @@ impl App {
         }
     }
 
-    /// Insert-mode `Ctrl+r{reg}`: paste a register's text literally at the
-    /// caret. Recorded into the `.` session and `{count}i` replay buffer.
+    /// Insert/Replace-mode `Ctrl+r{reg}`: paste a register's text literally at
+    /// the caret. Recorded into the `.` session and `{count}i` replay buffer.
     fn vim_insert_register(&mut self, reg: char) {
         let entry = match self.vim_register_for_paste(Some(reg)) {
             Ok(entry) => entry,
@@ -3798,21 +3805,29 @@ impl App {
     }
 
     /// Insert `text` at the caret, splitting on `\n` into separate lines.
+    /// Replace mode writes without Insert-mode expansion and overwrites the
+    /// characters under the caret (appending at a line end), matching
+    /// `vim_replay_editor_key`.
     fn vim_insert_text(&mut self, text: &str) {
         let mut first = true;
+        let replace = self.vim.mode() == crate::vim::VimMode::Replace;
         for part in text.split('\n') {
             if !first {
                 self.editor.insert_newline();
             }
-            if !part.is_empty() {
+            if !part.is_empty() && replace {
+                for c in part.chars() {
+                    self.editor.insert_char_literal(c);
+                }
+            } else if !part.is_empty() {
                 self.editor.insert_str(part);
             }
             first = false;
         }
     }
 
-    /// Append `text` to the active `.` Insert session as typed keys (for
-    /// `Ctrl+r{reg}`, whose text must survive a `.` replay).
+    /// Append `text` to the active `.` Insert session as literal keys (for
+    /// `Ctrl+r{reg}`, whose text must survive a `.` replay without expansion).
     fn record_vim_insert_text(&mut self, text: &str) {
         if self.vim_replaying_change {
             return;
@@ -3826,7 +3841,7 @@ impl App {
             } else {
                 KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
             };
-            session.keys.push(key);
+            session.keys.push(VimInsertKey { key, literal: true });
         }
     }
 
@@ -4086,7 +4101,7 @@ impl App {
                 self.editor.open_line_below();
             }
             for key in keys {
-                self.vim_replay_editor_key(*key, false);
+                self.vim_replay_editor_key(*key, false, false);
             }
         }
         self.vim_clamp_normal_col();
@@ -4094,7 +4109,9 @@ impl App {
     }
 
     /// Apply one recorded Insert-mode key directly to the editor buffer.
-    fn vim_replay_editor_key(&mut self, key: KeyEvent, overwrite: bool) {
+    /// `literal` keys came from `Ctrl+v{char}` / `Ctrl+r{reg}` and take the
+    /// no-expansion path, overwriting under the caret in Replace sessions.
+    fn vim_replay_editor_key(&mut self, key: KeyEvent, overwrite: bool, literal: bool) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && !key
                 .modifiers
@@ -4118,11 +4135,19 @@ impl App {
         match key.code {
             KeyCode::Char(c) => {
                 self.editor.overwrite = overwrite;
-                self.editor.insert_char(c);
+                if literal {
+                    self.editor.insert_char_literal(c);
+                } else {
+                    self.editor.insert_char(c);
+                }
             }
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete_forward(),
             KeyCode::Enter => self.editor.insert_newline(),
+            KeyCode::Tab if literal => {
+                self.editor.overwrite = overwrite;
+                self.editor.insert_char_literal('\t');
+            }
             KeyCode::Tab => self.editor.insert_str("\t"),
             KeyCode::Left => self.editor.move_left(),
             KeyCode::Right => self.editor.move_right(),
@@ -6099,17 +6124,57 @@ impl App {
         true
     }
 
-    /// `Ctrl+w h/j/k/l`: focus the spatially adjacent editor split in `dir`.
+    /// `Ctrl+w h/j/k/l`: focus the spatially adjacent editor split in `dir`,
+    /// falling back to the adjacent workbench pane (sidebar, editor, bottom
+    /// panel) when no split lies that way.
     pub(super) fn vim_focus_group_dir(&mut self, dir: crate::app::editor_layout::Dir) {
-        if !self.editor_layout.is_split() {
-            return;
+        if self.editor_layout.is_split() {
+            let synth = ratatui::layout::Rect::new(0, 0, 10_000, 10_000);
+            if let Some(target) = self.editor_layout.neighbor_leaf_in_dir(synth, 1, dir) {
+                let current = std::mem::take(&mut self.editor);
+                self.editor = self.editor_layout.refocus_to_dfs(current, target);
+                self.focus_pane(Pane::Editor);
+                self.sync_run_debug_if_file_changed();
+                return;
+            }
         }
-        let synth = ratatui::layout::Rect::new(0, 0, 10_000, 10_000);
-        if let Some(target) = self.editor_layout.neighbor_leaf_in_dir(synth, 1, dir) {
-            let current = std::mem::take(&mut self.editor);
-            self.editor = self.editor_layout.refocus_to_dfs(current, target);
-            self.focus_pane(Pane::Editor);
-            self.sync_run_debug_if_file_changed();
+        self.vim_focus_pane_dir(dir);
+    }
+
+    /// `Ctrl+w h/j/k/l` outside the editor split grid: focus the workbench
+    /// pane adjacent to the focused one in `dir`, judged from the last
+    /// rendered pane rects. Used from the sidebar, the bottom panel (including
+    /// the live shell) and the editor at its outer edge.
+    pub(super) fn vim_focus_pane_dir(&mut self, dir: crate::app::editor_layout::Dir) {
+        let Some(current) = self.focused_pane_rect() else {
+            return;
+        };
+        let mut best: Option<(Pane, u16, u16)> = None;
+        for candidate in [Pane::Editor, Pane::Tree, Pane::Terminal] {
+            if candidate == self.focus {
+                continue;
+            }
+            let Some(rect) = self.pane_rect(candidate) else {
+                continue;
+            };
+            let Some((overlap, gap)) = pane_dir_metric(current, rect, dir) else {
+                continue;
+            };
+            if overlap == 0 {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((_, best_overlap, best_gap)) => {
+                    overlap > best_overlap || (overlap == best_overlap && gap < best_gap)
+                }
+            };
+            if better {
+                best = Some((candidate, overlap, gap));
+            }
+        }
+        if let Some((target, _, _)) = best {
+            self.focus_pane(target);
         }
     }
 

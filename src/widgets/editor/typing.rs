@@ -104,6 +104,21 @@ impl Editor {
         self.last_typed = Some((c, self.edit_seq));
     }
 
+    /// Insert one character literally: no auto-closing pairs or tags. In
+    /// overwrite mode a character under the caret is replaced (and a line-end
+    /// write appends) through [`Self::overwrite_char`], which bypasses pair
+    /// expansion too; otherwise the character takes the plain paste path.
+    /// Vim's literal `Ctrl+v`/`Ctrl+r` writes and their `.` replay share this
+    /// method so live and repeated edits cannot diverge.
+    pub fn insert_char_literal(&mut self, c: char) {
+        let plain = self.carets.is_empty() && !self.selection.is_some_and(|s| s.has_area());
+        if self.overwrite && plain && self.lines.get(self.cursor_row).is_some() {
+            self.overwrite_char(c);
+        } else {
+            self.insert_str(&c.to_string());
+        }
+    }
+
     /// Whether a typed character should overwrite rather than insert: the
     /// mode is on, there is a character to the right of the one caret on its
     /// line (at the end of a line typing appends, as in every editor) and no

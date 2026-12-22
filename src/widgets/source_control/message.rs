@@ -122,6 +122,27 @@ impl SourceControlPanel {
         self.message_cursor = target;
     }
 
+    /// Delete the word before the caret (`Ctrl+w` in vim mode), treating
+    /// whitespace as the boundary like the prompt and filter fields.
+    pub fn backspace_word(&mut self) {
+        if self.message_cursor == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.message.chars().collect();
+        let end = self.message_cursor.min(chars.len());
+        let mut start = end;
+        while start > 0 && chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let from = chars[..start].iter().map(|c| c.len_utf8()).sum::<usize>();
+        let to = chars[..end].iter().map(|c| c.len_utf8()).sum::<usize>();
+        self.message.replace_range(from..to, "");
+        self.message_cursor = start;
+    }
+
     pub fn delete_char(&mut self) {
         if self.message_cursor >= self.message.chars().count() {
             return;

@@ -748,6 +748,37 @@ impl VimState {
         self.pending_window
     }
 
+    /// Drop an armed `Ctrl+w` prefix without ending the current mode, for a
+    /// click or focus change that takes the next key away from Vim.
+    pub fn cancel_pending_window(&mut self) {
+        self.pending_window = false;
+    }
+
+    /// Whether `key` is an Insert/Replace-mode Ctrl editing chord Vim must
+    /// claim ahead of host shortcuts (`Ctrl+W` would close the tab, `Ctrl+O`
+    /// open a line, ...). `Ctrl+O` is Insert-only: Replace has no one-shot
+    /// return mode yet.
+    pub fn owns_editing_ctrl_key(&self, key: KeyEvent) -> bool {
+        match self.mode {
+            VimMode::Insert => {
+                is_ctrl_char(key, 'h')
+                    || is_ctrl_char(key, 'w')
+                    || is_ctrl_char(key, 'u')
+                    || is_ctrl_char(key, 'r')
+                    || is_ctrl_char(key, 'o')
+                    || is_ctrl_char(key, 'v')
+            }
+            VimMode::Replace => {
+                is_ctrl_char(key, 'h')
+                    || is_ctrl_char(key, 'w')
+                    || is_ctrl_char(key, 'u')
+                    || is_ctrl_char(key, 'r')
+                    || is_ctrl_char(key, 'v')
+            }
+            _ => false,
+        }
+    }
+
     /// The bounds of the last visual selection as `(start, end)` in
     /// row-major order, used by the `'<` / `'>` marks and `:'<,'>` ranges.
     pub fn last_visual_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
@@ -1244,52 +1275,63 @@ impl VimState {
         VimKeyResult::Consumed(actions)
     }
 
-    fn on_key_insert(&mut self, key: KeyEvent) -> VimKeyResult {
-        if key.code == KeyCode::Esc {
-            return self.finish_insert();
-        }
+    /// The Ctrl editing chords and pending `Ctrl+r{reg}` / `Ctrl+v{char}`
+    /// states shared by Insert and Replace. `None` leaves the key to the
+    /// normal editor path.
+    fn handle_editing_ctrl_key(&mut self, key: KeyEvent) -> Option<VimKeyResult> {
         if self.pending_insert_register {
             self.pending_insert_register = false;
             if let Some(c) = plain_char(key)
                 && is_register_char(c)
             {
-                return VimKeyResult::Consumed(vec![VimAction::InsertRegister(c)]);
+                return Some(VimKeyResult::Consumed(vec![VimAction::InsertRegister(c)]));
             }
-            return VimKeyResult::Consumed(vec![]);
+            return Some(VimKeyResult::Consumed(vec![]));
         }
-        if is_ctrl_char(key, 'h') {
+        let action = if is_ctrl_char(key, 'h') {
+            Some(VimAction::InsertBackspace)
+        } else if is_ctrl_char(key, 'w') {
+            Some(VimAction::InsertDeleteWordLeft)
+        } else if is_ctrl_char(key, 'u') {
+            Some(VimAction::InsertDeleteToLineStart)
+        } else {
+            None
+        };
+        if let Some(action) = action {
             self.record_insert_key(key);
-            return VimKeyResult::Consumed(vec![VimAction::InsertBackspace]);
-        }
-        if is_ctrl_char(key, 'w') {
-            self.record_insert_key(key);
-            return VimKeyResult::Consumed(vec![VimAction::InsertDeleteWordLeft]);
-        }
-        if is_ctrl_char(key, 'u') {
-            self.record_insert_key(key);
-            return VimKeyResult::Consumed(vec![VimAction::InsertDeleteToLineStart]);
+            return Some(VimKeyResult::Consumed(vec![action]));
         }
         if is_ctrl_char(key, 'r') {
             self.pending_insert_register = true;
-            return VimKeyResult::Consumed(vec![]);
+            return Some(VimKeyResult::Consumed(vec![]));
         }
-        if is_ctrl_char(key, 'o') {
+        if self.mode == VimMode::Insert && is_ctrl_char(key, 'o') {
             self.clear_pending();
             self.mode = VimMode::Normal;
             self.insert_one_shot = true;
-            return VimKeyResult::Consumed(vec![]);
+            return Some(VimKeyResult::Consumed(vec![]));
         }
         if is_ctrl_char(key, 'v') {
             self.pending_insert_literal = true;
-            return VimKeyResult::Consumed(vec![]);
+            return Some(VimKeyResult::Consumed(vec![]));
         }
         if self.pending_insert_literal {
             self.pending_insert_literal = false;
             if let Some(c) = literal_char(key) {
                 self.record_insert_key(key);
-                return VimKeyResult::Consumed(vec![VimAction::InsertLiteral(c)]);
+                return Some(VimKeyResult::Consumed(vec![VimAction::InsertLiteral(c)]));
             }
-            return VimKeyResult::Consumed(vec![]);
+            return Some(VimKeyResult::Consumed(vec![]));
+        }
+        None
+    }
+
+    fn on_key_insert(&mut self, key: KeyEvent) -> VimKeyResult {
+        if key.code == KeyCode::Esc {
+            return self.finish_insert();
+        }
+        if let Some(result) = self.handle_editing_ctrl_key(key) {
+            return result;
         }
         self.record_insert_key(key);
         VimKeyResult::PassThrough
@@ -1300,6 +1342,9 @@ impl VimState {
             self.mode = VimMode::Normal;
             self.clear_pending();
             return VimKeyResult::Consumed(vec![VimAction::ExitReplace]);
+        }
+        if let Some(result) = self.handle_editing_ctrl_key(key) {
+            return result;
         }
         VimKeyResult::PassThrough
     }

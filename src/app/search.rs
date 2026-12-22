@@ -270,6 +270,17 @@ impl App {
         // Reset the blink so the caret is solidly visible right after any key,
         // matching the commit box; the panel is focused whenever this fires.
         self.poke_cursor();
+        // In vim mode `Ctrl+w` deletes the word before the caret, as in the
+        // prompt and Insert-mode fields, instead of navigating panes.
+        if self.vim.enabled
+            && key.code == KeyCode::Char('w')
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            if self.search.backspace_by(true) {
+                self.refresh_search_if_filtering();
+            }
+            return;
+        }
         if is_search_paste_key(key) {
             let text = self.clipboard_text();
             self.paste_clipboard_into_search(text.as_deref());

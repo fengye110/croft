@@ -1283,9 +1283,11 @@ impl App {
         // `"vim"` / `vim.remap` targets, and config.json's per-mode mapping
         // lists) run before every built-in chord: an explicit normal-mode
         // mapping for Ctrl+D, or a leader sequence, must not be stolen by the
-        // editor's own shortcut.
+        // editor's own shortcut. While `Ctrl+w` awaits its window key, the
+        // mapping layer must not hijack that key (or leave the prefix armed).
         if !bypass_vim_remap
             && remap_depth < crate::vim_remap::MAX_REMAP_DEPTH
+            && !self.vim.is_pending_window()
             && let Some(mode) = self.vim_input_context()
         {
             // A prefix buffered in a different editor (or before a tab/pane
@@ -1339,6 +1341,8 @@ impl App {
                 .keymap
                 .command_for_context(key, &self.key_context_full())
         {
+            self.vim_pane_window = false;
+            self.vim.cancel_pending_window();
             self.run_command(cmd);
             return Ok(());
         }
@@ -1366,6 +1370,48 @@ impl App {
                 self.poke_cursor();
                 return Ok(());
             }
+        }
+        // Vim's window prefix (`Ctrl+w`) also works over the workbench panes
+        // the text-editor state machine does not own: the side bar (outside
+        // its focused text inputs), the bottom panel (including the live
+        // shell) and non-text editor views. It claims plain `Ctrl+w` ahead of
+        // the shell so `Ctrl+w h/j/k/l` navigates panes in vim mode; the
+        // editor's Normal/Visual modes keep their own handling above (which
+        // also owns s/v/q/o/w).
+        let vim_pane_keys = self.vim.enabled
+            && !self.modal_holds_keys()
+            && match self.focus {
+                Pane::Tree => !self.sidebar_text_input_active(),
+                Pane::Terminal => {
+                    self.terminal_quick_select.is_none()
+                        && self.terminal_copy_mode.is_none()
+                        && self.terminal_find.is_none()
+                }
+                Pane::Editor => {
+                    self.vim_input_context().is_none()
+                        && self.editor_find.is_none()
+                        && self.editor.comment_focus.is_none()
+                        && self.completion.popup.is_none()
+                }
+            };
+        if vim_pane_keys {
+            if self.vim_pane_window {
+                self.vim_pane_window = false;
+                if let Some(dir) = vim_window_dir_key(key) {
+                    if self.focus == Pane::Editor {
+                        self.vim_focus_group_dir(dir);
+                    } else {
+                        self.vim_focus_pane_dir(dir);
+                    }
+                }
+                return Ok(());
+            }
+            if is_ctrl_w_window_prefix(key) && self.vim_handle_key_owned(key) {
+                self.vim_pane_window = true;
+                return Ok(());
+            }
+        } else if self.vim_pane_window {
+            self.vim_pane_window = false;
         }
         // Ctrl+Shift+PageUp / PageDown: View: Move Editor Left / Right
         // (#1565), VS Code's Linux and Windows chords. Ahead of the editor's
@@ -3099,10 +3145,45 @@ pub(super) fn is_terminal_focus_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::SUPER) && key.modifiers.contains(KeyModifiers::SHIFT)
 }
 
+/// Plain `Ctrl+w`: the Vim window prefix. Outside the text-editor state
+/// machine it navigates the workbench panes (see `vim_pane_keys` in
+/// `handle_key_inner_with`); with Vim off, the shortcut keeps its normal
+/// meaning (close tab in the editor, the shell's word delete in a terminal).
+fn is_ctrl_w_window_prefix(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'w'))
+        && key.modifiers == KeyModifiers::CONTROL
+}
+
+/// The direction of the key following the `Ctrl+w` prefix: `h`/`j`/`k`/`l`
+/// (also with Ctrl held) or the arrow keys, matching Vim's window keys.
+fn vim_window_dir_key(key: KeyEvent) -> Option<crate::app::editor_layout::Dir> {
+    use crate::app::editor_layout::Dir;
+    if key
+        .modifiers
+        .intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META)
+    {
+        return None;
+    }
+    let code = match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c.to_ascii_lowercase())
+        }
+        other => other,
+    };
+    match code {
+        KeyCode::Char('h') | KeyCode::Left => Some(Dir::Left),
+        KeyCode::Char('l') | KeyCode::Right => Some(Dir::Right),
+        KeyCode::Char('k') | KeyCode::Up => Some(Dir::Up),
+        KeyCode::Char('j') | KeyCode::Down => Some(Dir::Down),
+        _ => None,
+    }
+}
+
 /// `Cmd+W` (or legacy `Ctrl+Shift+W`): close the active terminal (no-op if
-/// it's the only one). Plain `Ctrl+W` is intentionally excluded so the shell's
-/// delete-word-backward keeps working; the close action requires either the
-/// Super (Cmd) modifier or the Ctrl+Shift pair.
+/// it's the only one). Plain `Ctrl+W` is intentionally excluded from this
+/// predicate; in vim mode it is the window-navigation prefix and is claimed
+/// before the terminal handler, while with Vim off it stays the shell's
+/// delete-word-backward.
 pub(super) fn is_terminal_close_key(key: KeyEvent) -> bool {
     let KeyCode::Char(c) = key.code else {
         return false;
@@ -3245,6 +3326,28 @@ impl App {
     /// The active Vim remap bucket when Vim owns the editor keys, else `None`.
     pub(super) fn vim_input_context(&self) -> Option<crate::vim_remap::RemapMode> {
         self.vim_text_editor_active().then(|| self.vim_remap_mode())
+    }
+
+    /// Whether a modal prompt, confirmation or context menu owns every key.
+    fn modal_holds_keys(&self) -> bool {
+        self.prompt.is_some()
+            || self.pending_local_open.is_some()
+            || self.pending_discard.is_some()
+            || self.pending_revert_hunk.is_some()
+            || self.context_menu.is_some()
+    }
+
+    /// Whether a side-bar input that consumes `Ctrl+w` (Search's fields and
+    /// Source Control's commit box) owns it, so Vim's window prefix must not
+    /// steal it. Other views keep `Ctrl+w` for window navigation.
+    fn sidebar_text_input_active(&self) -> bool {
+        match self.sidebar_view {
+            SidebarView::Search => true,
+            SidebarView::SourceControl => {
+                self.source_control.keys == crate::widgets::source_control::KeyStop::Message
+            }
+            _ => false,
+        }
     }
 
     /// The full focus + Vim context a `when` expression evaluates against.

@@ -1167,6 +1167,14 @@ impl App {
             KeyStop::Card => return self.handle_card_key(key),
             KeyStop::Message => {}
         }
+        if self.vim.enabled
+            && key.code == KeyCode::Char('w')
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            self.source_control.backspace_word();
+            self.poke_cursor();
+            return;
+        }
         if is_clipboard_paste_key(key) {
             if let Some(text) = self.clipboard_text() {
                 self.source_control.insert_str(&text);

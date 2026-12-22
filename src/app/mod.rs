@@ -245,6 +245,9 @@ struct StatusHitAreas {
     message: Rect,
     /// The problem counts; a click opens PROBLEMS.
     diagnostics: Rect,
+    /// The Vim mode pill: the current mode when Vim is on, or a dim `VIM`
+    /// toggle when it is off. A click toggles vim mode.
+    vim: Rect,
     /// The running CodeQL query's chip; a click cancels it (#578).
     codeql: Rect,
     /// The croft update pills ("Update ready", the drift rebuild hint); a
@@ -499,11 +502,51 @@ struct StatusTones {
     dim: Color,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pane {
     Tree,
     Editor,
     Terminal,
+}
+
+/// `(overlap, gap)` of `candidate` lying in `dir` from `current`: `overlap`
+/// is the shared perpendicular span in cells (zero when the spans do not
+/// touch), `gap` the empty distance along `dir`. `None` when `candidate` is
+/// not on that side at all.
+fn pane_dir_metric(
+    current: Rect,
+    candidate: Rect,
+    dir: crate::app::editor_layout::Dir,
+) -> Option<(u16, u16)> {
+    use crate::app::editor_layout::Dir;
+    let overlap = |a0: u16, a1: u16, b0: u16, b1: u16| -> u16 {
+        let lo = a0.max(b0);
+        let hi = a1.min(b1);
+        hi.saturating_sub(lo)
+    };
+    let cur_right = current.x.saturating_add(current.width);
+    let cur_bottom = current.y.saturating_add(current.height);
+    let cand_right = candidate.x.saturating_add(candidate.width);
+    let cand_bottom = candidate.y.saturating_add(candidate.height);
+    match dir {
+        Dir::Left if cand_right <= current.x => Some((
+            overlap(candidate.y, cand_bottom, current.y, cur_bottom),
+            current.x - cand_right,
+        )),
+        Dir::Right if candidate.x >= cur_right => Some((
+            overlap(candidate.y, cand_bottom, current.y, cur_bottom),
+            candidate.x - cur_right,
+        )),
+        Dir::Up if cand_bottom <= current.y => Some((
+            overlap(candidate.x, cand_right, current.x, cur_right),
+            current.y - cand_bottom,
+        )),
+        Dir::Down if candidate.y >= cur_bottom => Some((
+            overlap(candidate.x, cand_right, current.x, cur_right),
+            candidate.y - cur_bottom,
+        )),
+        _ => None,
+    }
 }
 
 /// Which tab the bottom panel group shows. The panel is the "terminal group"
@@ -1529,12 +1572,21 @@ pub(super) enum VimRepeatInsert {
     Once,
 }
 
+/// One recorded Insert/Replace keystroke for `.` replay. `literal` marks text
+/// that came from Vim's `Ctrl+v{char}` or `Ctrl+r{reg}` chords: replay writes
+/// it without auto-closing pairs or tags, matching the live path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct VimInsertKey {
+    pub key: crossterm::event::KeyEvent,
+    pub literal: bool,
+}
+
 /// An Insert/Replace change recorded from its entry command through the
 /// typed keys, so `.` can replay the whole change as one undo step.
 #[derive(Clone)]
 pub(super) struct VimInsertChange {
     pub enter: Vec<crate::vim::VimAction>,
-    pub keys: Vec<crossterm::event::KeyEvent>,
+    pub keys: Vec<VimInsertKey>,
     pub replace: bool,
     pub repeat: VimRepeatInsert,
     pub count: usize,
@@ -3093,6 +3145,11 @@ pub struct App {
     /// The editor the buffered Vim remap prefix was typed in; leaving it
     /// drops the prefix instead of flushing it into another buffer.
     vim_remap_editor: Option<editor_input::VimCommandEditor>,
+    /// `<C-w>` pressed in a pane Vim's text-editor state machine does not own
+    /// (side bar, bottom panel including the live shell, non-text editor
+    /// views), waiting for its direction key. The editor's modal layer keeps
+    /// its own window prefix inside `vim`.
+    vim_pane_window: bool,
     /// Last completed modifying Vim change, replayed by `.`.
     vim_last_change: Option<RecordedVimChange>,
     /// The Insert/Replace session currently collecting keys for `.`.
@@ -4554,6 +4611,7 @@ impl App {
             vim_remap: crate::vim_remap::VimRemapEngine::new(),
             vim_handle_keys: std::collections::HashMap::new(),
             vim_remap_editor: None,
+            vim_pane_window: false,
             vim_last_change: None,
             vim_insert_session: None,
             vim_replaying_change: false,
@@ -5112,6 +5170,39 @@ impl App {
         }
     }
 
+    /// Last-rendered on-screen rect of a focusable workbench pane, or `None`
+    /// when it is hidden or has no area. The editor is reported as its whole
+    /// area (every split group); its active group's own share lives in
+    /// `editor.last_full_area` and is used for the focused pane's edge.
+    fn pane_rect(&self, p: Pane) -> Option<Rect> {
+        let r = match p {
+            Pane::Tree => {
+                if !self.show_tree {
+                    return None;
+                }
+                self.last_sidebar_area?
+            }
+            Pane::Terminal => {
+                if !self.show_terminal {
+                    return None;
+                }
+                self.last_panel_area?
+            }
+            Pane::Editor => self.editor_layout_area,
+        };
+        (r.width > 0 && r.height > 0).then_some(r)
+    }
+
+    /// The rect of the pane owning keyboard focus: the editor's active split
+    /// group when the editor is focused, the whole pane otherwise.
+    fn focused_pane_rect(&self) -> Option<Rect> {
+        let r = match self.focus {
+            Pane::Editor => self.editor.last_full_area,
+            other => self.pane_rect(other)?,
+        };
+        (r.width > 0 && r.height > 0).then_some(r)
+    }
+
     pub fn terminal(&self) -> &PtyTerminal {
         &self.terminals[self.active_terminal]
     }
@@ -5178,6 +5269,8 @@ impl App {
         // location list so it never keeps swallowing keys elsewhere (#1025).
         if p != self.focus {
             self.dismiss_context_menu();
+            self.vim_pane_window = false;
+            self.vim.cancel_pending_window();
         }
         // Leaving the terminal closes its find bar so a stale match highlight
         // never lingers on the grid once input goes elsewhere. Quick-select

@@ -911,6 +911,7 @@ impl App {
             // Keep the editor's hit-test rectangles fresh so the activity-bar
             // / tree click logic still works even though we skipped the
             // EditorTabs widget this frame.
+            self.editor_layout_area = editor_area;
             self.editor.last_full_area = editor_area;
             self.editor.last_area = Rect {
                 x: editor_area.x,
@@ -1690,6 +1691,7 @@ impl App {
         // again below where it is drawn. The update pill's hover below reads
         // the last frame's area before we reset `status_hits`.
         let prev_offer_hit = self.status_hits.offer;
+        let prev_vim_hit = self.status_hits.vim;
         self.status_hits = StatusHitAreas::default();
 
         let status_rect = outer[2].intersection(frame.area());
@@ -1915,7 +1917,13 @@ impl App {
             ));
             left.paint_str(" ", Style::default());
         }
-        if self.vim.enabled {
+        // The vim chip is always drawn: the current mode pill while Vim is on,
+        // and a dim `VIM` toggle while it is off. Either way a click toggles
+        // vim mode; the hit rect covers only the pill, not the pending text.
+        left.paint_str(" ", Style::default());
+        let vim_chip_x = left.col;
+        let vim_hovered = crate::widgets::hover::contains(prev_vim_hit, self.pointer_cell);
+        let vim_chip: Option<(u16, u16)> = if self.vim.enabled {
             let (text, bg): (Cow<'_, str>, Color) = match self.vim.command_line() {
                 Some(cmd) => (Cow::Owned(cmd), self.theme.ui(Color::Rgb(0x33, 0x33, 0x33))),
                 None => {
@@ -1930,11 +1938,20 @@ impl App {
                     (Cow::Borrowed(label), bg)
                 }
             };
-            left.paint_spans(status_pill(&text, bg, Color::White));
+            let (fill, fg) = if vim_hovered {
+                (self.theme.selection(), tones.text)
+            } else {
+                (bg, Color::White)
+            };
+            left.paint_spans(status_pill(&text, fill, fg));
+            let chip = (left.col > vim_chip_x).then(|| (vim_chip_x, left.col - vim_chip_x));
             let pending = {
                 let mut text = self.vim.pending_display().unwrap_or_default();
                 if let Some(remap) = self.vim_remap.pending_display() {
                     text.push_str(&remap);
+                }
+                if self.vim_pane_window {
+                    text.push_str("<C-w>");
                 }
                 text
             };
@@ -1946,7 +1963,22 @@ impl App {
                 )]);
             }
             left.paint_str(" ", Style::default());
-        }
+            chip
+        } else {
+            let fill = if vim_hovered {
+                self.theme.selection()
+            } else {
+                match self.theme.surfaces() {
+                    Some(s) => s.hairline(),
+                    None => self.theme.ui(Color::Rgb(0x2a, 0x31, 0x40)),
+                }
+            };
+            let fg = if vim_hovered { tones.text } else { tones.muted };
+            left.paint_spans(status_pill("VIM", fill, fg));
+            let chip = (left.col > vim_chip_x).then(|| (vim_chip_x, left.col - vim_chip_x));
+            left.paint_str(" ", Style::default());
+            chip
+        };
         // Zones are set apart by air rather than by drawn dividers, the way
         // VS Code's status bar spaces its items: the bar reads as a few
         // quiet groups instead of a ruled table. The spacer keeps its one
@@ -2227,6 +2259,7 @@ impl App {
             };
             let hits = &mut self.status_hits;
             hits.message = msg_hit;
+            hits.vim = vim_chip.and_then(chip).unwrap_or_default();
             hits.codeql = codeql_chip.and_then(chip).unwrap_or_default();
             hits.update = update_chip.and_then(chip).unwrap_or_default();
             hits.offer = offer_chip.and_then(chip).unwrap_or_default();
@@ -2248,6 +2281,7 @@ impl App {
             // behind it must stop where it starts.
             let hits = &mut self.status_hits;
             for area in [
+                &mut hits.vim,
                 &mut hits.codeql,
                 &mut hits.update,
                 &mut hits.offer,

@@ -635,7 +635,7 @@ fn single_root_review_queue_format_and_reroot_cleanup() {
 }
 
 /// #348: with a worktree lane in the workspace, the review queue groups by
-/// root/branch in root order (without filenames), fits unelided in the 124-col
+/// root/branch in root order (without filenames), fits unelided in the 136-col
 /// status bar alongside `Ln 1, Col 1`, and counts stray files outside roots.
 #[test]
 fn multi_root_review_queue_groups_by_lane_and_fits_status_bar() {
@@ -686,7 +686,7 @@ fn multi_root_review_queue_groups_by_lane_and_fits_status_bar() {
             .record_write(&lane.join(format!("src/l{i}.rs")), 100 + i as u64, &working);
     }
     app.run_command(crate::widgets::command_palette::Command::ShowAgentLane);
-    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(124, 40)).unwrap();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(136, 40)).unwrap();
     term.draw(|f| app.render(f)).unwrap();
     let buf = term.backend().buffer();
     let a = buf.area;

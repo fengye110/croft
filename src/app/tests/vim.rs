@@ -2959,3 +2959,609 @@ fn vim_review_empty_changes_incsearch_cursor_linewise_put_and_splits() {
     type_keys(&mut app, "l.");
     assert_eq!(app.editor.lines[0], "XXbar cc");
 }
+
+/// Vim window keys navigate across the three workbench panes from whichever
+/// pane owns the keyboard, including the live terminal: plain `Ctrl+w` is the
+/// window prefix in vim mode there too, instead of the shell's delete-word.
+#[test]
+fn vim_ctrl_w_hjkl_navigates_the_workbench_panes() {
+    let (mut app, _t) = vim_app("one\ntwo\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    draw(&mut app, 140, 40);
+    assert_eq!(app.focus, Pane::Editor);
+
+    // Editor -> side bar -> editor.
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        app.vim.is_pending_window(),
+        "Ctrl+w waits for its direction key in the editor"
+    );
+    let term = draw_terminal(&mut app, 140, 40);
+    assert!(
+        status_row(&term).contains("<C-w>"),
+        "the pending window prefix shows in the status bar: {:?}",
+        status_row(&term)
+    );
+    type_char(&mut app, 'h');
+    assert_eq!(app.focus, Pane::Tree, "Ctrl+w h focuses the side bar");
+    assert!(!app.vim_pane_window);
+
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'l');
+    assert_eq!(app.focus, Pane::Editor, "Ctrl+w l returns to the editor");
+
+    // Editor -> bottom panel -> editor. The second key accepts Ctrl+letter and
+    // arrow keys like Vim's own window keys.
+    app.handle_key(ctrl('w')).unwrap();
+    app.handle_key(ctrl('j')).unwrap();
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w Ctrl+j focuses the bottom panel"
+    );
+    app.bottom_panel_tab = BottomPanelTab::Terminal;
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'k');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "Ctrl+w k returns from the live shell"
+    );
+
+    app.handle_key(ctrl('w')).unwrap();
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.focus, Pane::Tree, "Ctrl+w Left focuses the side bar");
+
+    // An unknown key after the prefix is swallowed and clears the prefix.
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'x');
+    assert!(!app.vim_pane_window);
+    assert_eq!(app.focus, Pane::Tree);
+
+    // Hidden panes are not navigation targets.
+    app.show_terminal = false;
+    app.focus_pane(Pane::Editor);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "a hidden bottom panel is not a target"
+    );
+    app.show_terminal = true;
+    app.show_tree = false;
+    app.focus_pane(Pane::Editor);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(app.focus, Pane::Editor, "a hidden side bar is not a target");
+}
+
+/// `Ctrl+w h/j/k/l` prefers the editor's split grid and only crosses to the
+/// side bar or bottom panel at the grid's edge. The cross-pane step follows
+/// the rendered geometry: a right-docked side bar or a left-aligned panel
+/// moves the neighbours to those sides.
+#[test]
+fn vim_ctrl_w_prefers_splits_then_crosses_by_geometry() {
+    let (mut app, _t) = vim_app("left\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.vim_run_ex("vsplit");
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+    draw(&mut app, 140, 40);
+    // Focus is on the right split.
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(
+        app.editor_layout.active_dfs_index(),
+        0,
+        "the split neighbour wins over the side bar"
+    );
+    assert_eq!(app.focus, Pane::Editor);
+    draw(&mut app, 140, 40);
+    // The leftmost split has no split to its left: cross to the side bar.
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "the edge split crosses to the side bar"
+    );
+
+    // Right-docked side bar: l from the editor reaches it, h returns.
+    let (mut app, _t) = vim_app("right\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Right;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    draw(&mut app, 140, 40);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'l');
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "a right-docked side bar is reached with l"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(app.focus, Pane::Editor);
+
+    // A left-aligned panel runs under the side bar: j from the side bar drops
+    // into it; a centered panel does not.
+    app.side_bar_position = SideBarPosition::Left;
+    app.focus_pane(Pane::Tree);
+    app.panel_alignment = PanelAlignment::Center;
+    draw(&mut app, 140, 40);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "the centered panel does not sit under the side bar"
+    );
+    app.panel_alignment = PanelAlignment::Left;
+    draw(&mut app, 140, 40);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "the left-aligned panel sits under the side bar"
+    );
+}
+
+/// On the blank welcome screen (where the side bar starts focused) Vim's
+/// window keys still walk the visible workbench: `l` crosses to the welcome
+/// editor, `j`/`k` reach the bottom panel and back, and `h` returns.
+#[test]
+fn vim_ctrl_w_navigates_from_the_welcome_screen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.show_terminal = true;
+    app.show_tree = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.vim.enabled = true;
+    assert!(app.editor.is_blank_initial(), "fresh app shows welcome");
+    draw(&mut app, 140, 40);
+    assert_eq!(app.focus, Pane::Tree, "welcome starts on the side bar");
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        app.vim_pane_window,
+        "Ctrl+w arms its window prefix on the welcome screen"
+    );
+    type_char(&mut app, 'l');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "Ctrl+w l crosses from the side bar to the welcome editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w j reaches the bottom panel from the welcome editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'k');
+    assert_eq!(app.focus, Pane::Editor, "Ctrl+w k returns to the editor");
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(app.focus, Pane::Tree, "Ctrl+w h returns to the side bar");
+}
+
+/// `Ctrl+w` in a focused side-bar text input belongs to the field, not to
+/// Vim's window prefix: in vim mode Search and the commit box delete a word.
+#[test]
+fn vim_ctrl_w_leaves_sidebar_text_inputs_alone() {
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::Search);
+    app.focus_pane(Pane::Tree);
+    draw(&mut app, 140, 40);
+    for c in "alpha beta".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE))
+            .unwrap();
+    }
+    assert_eq!(app.search.query, "alpha beta");
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        !app.vim_pane_window,
+        "Ctrl+w is not the window prefix in a search field"
+    );
+    assert_eq!(app.search.query, "alpha ", "Ctrl+w deletes the last word");
+    assert_eq!(app.focus, Pane::Tree);
+    type_char(&mut app, 'x');
+    assert_eq!(
+        app.search.query, "alpha x",
+        "the next key still types into the search field"
+    );
+}
+
+/// An open modal prompt owns every key: `Ctrl+w` does not arm Vim's window
+/// prefix from the side bar, and the next key still goes into the prompt.
+#[test]
+fn vim_ctrl_w_does_not_steal_modal_prompt_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.vim.enabled = true;
+    app.focus_pane(Pane::Tree);
+    app.open_create_prompt(CreateKind::File, tmp.path().to_path_buf());
+    for c in "abc".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE))
+            .unwrap();
+    }
+    assert_eq!(app.prompt.as_ref().expect("prompt open").buffer, "abc");
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(!app.vim_pane_window, "the modal prompt owns Ctrl+w");
+    assert_eq!(app.prompt.as_ref().expect("prompt open").buffer, "abc");
+    type_char(&mut app, 'x');
+    assert_eq!(
+        app.prompt.as_ref().expect("prompt open").buffer,
+        "abcx",
+        "the next key still enters the prompt buffer"
+    );
+    assert_eq!(app.focus, Pane::Tree);
+}
+
+/// The status bar's VIM pill is a click toggle in both states: the dim `VIM`
+/// pill turns vim mode on, and the mode pill turns it off.
+#[test]
+fn status_bar_vim_pill_toggles_vim_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let term = draw_terminal(&mut app, 140, 30);
+    let row = status_row(&term);
+    assert!(row.contains("VIM"), "vim off shows the VIM toggle: {row:?}");
+    let chip = app.status_hits.vim;
+    assert!(chip.width > 0, "the VIM toggle has a click target");
+    left_click(&mut app, chip.x + 1, chip.y);
+    assert!(
+        app.vim.enabled,
+        "clicking VIM turns vim mode on: {}",
+        app.status
+    );
+    assert_eq!(app.status, "vim mode on");
+
+    let term = draw_terminal(&mut app, 140, 30);
+    let row = status_row(&term);
+    assert!(
+        row.contains("NORMAL"),
+        "vim on shows the mode pill: {row:?}"
+    );
+    let chip = app.status_hits.vim;
+    assert!(chip.width > 0, "the mode pill has a click target");
+    left_click(&mut app, chip.x + 1, chip.y);
+    assert!(
+        !app.vim.enabled,
+        "clicking the mode pill turns vim mode off"
+    );
+    assert_eq!(app.status, "vim mode off");
+    let term = draw_terminal(&mut app, 140, 30);
+    assert!(
+        status_row(&term).contains("VIM"),
+        "the off-state VIM toggle returns"
+    );
+}
+
+/// Replace mode shares Vim's editing Ctrl chords with Insert mode, so
+/// `Ctrl+w` deletes the word before the caret instead of falling through to
+/// Close Tab, and the whole session still repeats with `.`.
+#[test]
+fn vim_replace_ctrl_w_deletes_word_instead_of_closing_the_tab() {
+    use crate::vim::VimMode;
+    let (mut app, _t) = vim_app("abcdef\nzzzzzz\n");
+    let tabs = app.editor.tab_count();
+
+    type_char(&mut app, 'R');
+    type_char(&mut app, 'X');
+    app.handle_key(ctrl('w')).unwrap();
+    assert_eq!(
+        app.editor.tab_count(),
+        tabs,
+        "Ctrl+w must not close the tab in Replace mode"
+    );
+    assert_eq!(app.vim.mode(), VimMode::Replace);
+    assert_eq!(app.editor.lines[0], "bcdef");
+    assert_eq!(app.editor.cursor_col, 0);
+
+    type_char(&mut app, 'Y');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Ycdef");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // The editing chord was recorded in the Replace session for `.`.
+    type_keys(&mut app, "j0");
+    type_char(&mut app, '.');
+    assert_eq!(app.editor.lines[1], "Yzzzz");
+
+    // Ctrl+h and Ctrl+u stay in Replace too.
+    let (mut app, _t) = vim_app("abcdef\n");
+    type_keys(&mut app, "RXY");
+    app.handle_key(ctrl('h')).unwrap();
+    assert_eq!(app.editor.lines[0], "Xcdef");
+    app.handle_key(ctrl('u')).unwrap();
+    assert_eq!(app.editor.lines[0], "cdef");
+    assert_eq!(app.editor.cursor_col, 0);
+    assert_eq!(app.vim.mode(), VimMode::Replace);
+}
+
+/// A `Ctrl+w` prefix armed in the editor is dropped when focus leaves or the
+/// user clicks, so returning to the buffer does not turn the next key into a
+/// stale window command.
+#[test]
+fn vim_ctrl_w_prefix_clears_on_focus_change_and_click() {
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.show_tree = true;
+    app.sidebar_auto_hide = false;
+    draw(&mut app, 120, 30);
+    assert_eq!(app.focus, Pane::Editor);
+
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    app.focus_pane(Pane::Tree);
+    app.focus_pane(Pane::Editor);
+    assert!(
+        !app.vim.is_pending_window(),
+        "leaving the editor drops its armed window prefix"
+    );
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    type_char(&mut app, 'j');
+    assert_eq!(app.focus, Pane::Editor, "j must move the caret, not panes");
+    assert_eq!(app.editor.cursor_row, 1);
+
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    let area = app.editor.last_full_area;
+    left_click(&mut app, area.x + 2, area.y + 1);
+    assert!(
+        !app.vim.is_pending_window(),
+        "a mouse click drops the armed window prefix"
+    );
+}
+
+/// Replace mode's `Ctrl+v{char}` and `Ctrl+r{reg}` write with overwrite
+/// semantics, the same way `.` replays them.
+#[test]
+fn vim_replace_ctrl_literal_and_register_match_dot_replay() {
+    let (mut app, _t) = vim_app("abcd\nwxyz\n");
+    type_char(&mut app, 'R');
+    app.handle_key(ctrl('v')).unwrap();
+    type_char(&mut app, 'X');
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Xbcd");
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[1], "Xxyz",
+        "`.` must overwrite like the live Replace Ctrl+v"
+    );
+
+    let (mut app, _t) = vim_app("1234567890AB\nabcdefgh\nzzzzzzzzzzzz\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "j\"ayw");
+    type_keys(&mut app, "k0");
+    type_char(&mut app, 'R');
+    app.handle_key(ctrl('r')).unwrap();
+    type_char(&mut app, 'a');
+    assert_eq!(
+        app.editor.lines[0], "abcdefgh90AB",
+        "Replace Ctrl+r must overwrite rather than insert"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "jj0.");
+    assert_eq!(
+        app.editor.lines[2], "abcdefghzzzz",
+        "`.` must overwrite like the live Replace Ctrl+r"
+    );
+}
+
+/// A user keybinding chord that wins over built-in handling must also drop an
+/// already-armed Ctrl+w prefix, in the editor and in the side bar.
+#[test]
+fn vim_ctrl_w_prefix_is_cleared_by_a_user_keybinding() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app("one\ntwo\n");
+    app.keymap = Keymap::from_json(r#"[{"key": "ctrl+j", "command": "toggle_side_bar"}]"#);
+    app.show_tree = true;
+    app.sidebar_auto_hide = false;
+    draw(&mut app, 120, 30);
+
+    app.focus_pane(Pane::Editor);
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    app.handle_key(ctrl('j')).unwrap();
+    assert!(!app.show_tree, "the user binding ran");
+    assert!(
+        !app.vim.is_pending_window(),
+        "a user binding must drop Vim's armed window prefix"
+    );
+
+    app.show_tree = true;
+    app.focus_pane(Pane::Tree);
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim_pane_window);
+    app.handle_key(ctrl('j')).unwrap();
+    assert!(!app.show_tree, "the user binding ran in the side bar");
+    assert!(
+        !app.vim_pane_window,
+        "a user binding must drop the pane window prefix"
+    );
+}
+
+/// An armed Ctrl+w prefix owns the next key ahead of Vim remaps: `j` and
+/// `Ctrl+j` mappings (including a Command target) must not hijack the window
+/// key or leave the prefix armed.
+#[test]
+fn vim_ctrl_w_prefix_supersedes_vim_remap() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app("one\ntwo\nthree\nfour\nfive\nsix\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.keymap = Keymap::from_json(
+        r#"[
+            {"key": "j", "vim": "5j", "when": "vim_normal"},
+            {"key": "ctrl+j", "command": "toggle_side_bar", "when": "vim_normal"}
+        ]"#,
+    );
+    app.rebuild_vim_remap();
+    draw(&mut app, 140, 40);
+    assert_eq!(app.focus, Pane::Editor);
+
+    // The mapping works when no window prefix is armed.
+    type_char(&mut app, 'j');
+    assert_eq!(app.editor.cursor_row, 5, "normal-mode `j` mapping runs");
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+
+    // Ctrl+w j is a window command, not `j` -> 5j.
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w j focuses the bottom panel despite the `j` mapping"
+    );
+    assert!(!app.vim.is_pending_window());
+    assert_eq!(app.editor.cursor_row, 0, "the `j` mapping must not run");
+
+    // Ctrl+w Ctrl+j likewise wins over a Command-target remap.
+    app.show_tree = true;
+    app.focus_pane(Pane::Editor);
+    app.editor.cursor_row = 0;
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    app.handle_key(ctrl('j')).unwrap();
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w Ctrl+j focuses the bottom panel despite the Ctrl+j mapping"
+    );
+    assert!(app.show_tree, "the toggle_side_bar mapping must not run");
+    assert!(!app.vim.is_pending_window());
+}
+
+/// A multi-key remap starting with `g` must not swallow the key after Ctrl+w
+/// as a buffered prefix, nor leave the window prefix armed.
+#[test]
+fn vim_ctrl_w_prefix_consumes_a_remap_prefix_key() {
+    use crate::keymap::Keymap;
+    let (mut app, _t) = vim_app("one\ntwo\nthree\n");
+    app.keymap = Keymap::from_json(r#"[{"key": "g k", "vim": "<Esc>", "when": "vim_normal"}]"#);
+    app.rebuild_vim_remap();
+
+    app.editor.cursor_row = 1;
+    app.editor.cursor_col = 0;
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(app.vim.is_pending_window());
+    type_char(&mut app, 'g');
+    assert!(
+        !app.vim.is_pending_window(),
+        "the window command consumed g and cleared the prefix"
+    );
+    assert!(
+        !app.vim_remap.has_pending(),
+        "g was not buffered as a remap prefix while Ctrl+w was armed"
+    );
+    type_char(&mut app, 'j');
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(
+        app.editor.cursor_row, 2,
+        "j moves the caret normally afterwards"
+    );
+}
+
+/// Literal `Ctrl+v{char}` / `Ctrl+r{reg}` writes never auto-close pairs, at a
+/// line end or under overwrite, and `.` replays them with the same literal
+/// semantics.
+#[test]
+fn vim_literal_chords_do_not_auto_close() {
+    // Replace Ctrl+v with `(` at a line end: single character, live and `.`.
+    let (mut app, _t) = vim_app("(\n\n\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ax");
+    type_keys(&mut app, "j");
+    type_char(&mut app, 'R');
+    app.handle_key(ctrl('v')).unwrap();
+    type_char(&mut app, '(');
+    assert_eq!(
+        app.editor.lines[1], "(",
+        "Replace Ctrl+v must not auto-close a bracket at a line end"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[2], "(",
+        "`.` replay of Replace Ctrl+v must stay literal"
+    );
+
+    // Replace Ctrl+r with the `(` register: single character, live and `.`.
+    let (mut app, _t) = vim_app("(\n\n\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "\"ax");
+    type_keys(&mut app, "j");
+    type_char(&mut app, 'R');
+    app.handle_key(ctrl('r')).unwrap();
+    type_char(&mut app, 'a');
+    assert_eq!(
+        app.editor.lines[1], "(",
+        "Replace Ctrl+r must not auto-close a bracket at a line end"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[2], "(",
+        "`.` replay of Replace Ctrl+r must stay literal"
+    );
+
+    // Overwrite positions still replace the character under the caret.
+    let (mut app, _t) = vim_app("abc\nxyz\n");
+    type_char(&mut app, 'R');
+    app.handle_key(ctrl('v')).unwrap();
+    type_char(&mut app, '(');
+    assert_eq!(
+        app.editor.lines[0], "(bc",
+        "Replace Ctrl+v overwrites under the caret"
+    );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[1], "(yz",
+        "`.` replay overwrites under the caret"
+    );
+
+    // Insert Ctrl+v stays literal on `.` replay too.
+    let (mut app, _t) = vim_app("\n\n\n");
+    type_keys(&mut app, "i");
+    app.handle_key(ctrl('v')).unwrap();
+    type_char(&mut app, '(');
+    assert_eq!(app.editor.lines[0], "(");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "j0.");
+    assert_eq!(
+        app.editor.lines[1], "(",
+        "`.` replay of Insert Ctrl+v must stay literal"
+    );
+}

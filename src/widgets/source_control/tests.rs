@@ -114,6 +114,26 @@ fn commit_message_insert_delete_and_paste_normalization() {
     assert_eq!(p.message_cursor, p.message.chars().count());
 }
 
+/// Vim mode's `Ctrl+w` in the commit box deletes the word before the caret,
+/// whitespace included, like the other single-line prompt fields.
+#[test]
+fn commit_message_backspace_word_deletes_a_word() {
+    let mut p = SourceControlPanel::new();
+    p.insert_str("fix: alpha beta");
+    p.backspace_word();
+    assert_eq!((p.message.as_str(), p.message_cursor), ("fix: alpha ", 11));
+    p.backspace_word();
+    assert_eq!((p.message.as_str(), p.message_cursor), ("fix: ", 5));
+    p.backspace_word();
+    assert_eq!((p.message.as_str(), p.message_cursor), ("", 0));
+
+    let mut p = SourceControlPanel::new();
+    p.insert_str("修复 alpha 世界");
+    p.backspace_word();
+    assert_eq!(p.message, "修复 alpha ");
+    assert_eq!(p.message_cursor, "修复 alpha ".chars().count());
+}
+
 /// #1334: Home/End move within the caret's line (including on an empty line
 /// and on single-line messages), whole-message moves jump to ends, and
 /// Up/Down navigate across lines clamping the column and stopping at bounds.

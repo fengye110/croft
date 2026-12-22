@@ -45,7 +45,7 @@ caret: row 3 col 43
 36|  * ────────────────────────────────                                                                                    |
 37|     ▸ TIMELINE                                                                                                         |
 38|    ────────────────────────────────                                                                                    |
-39| <> golden ▌  ✕ 0 ! 1   Ready                                             Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
+39| <> golden ▌ ▐ VIM ▌   ✕ 0 ! 1   Ready                                    Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
 --- styles
 r00 c000-003 fg=reset bg=#000000
@@ -609,12 +609,16 @@ r39 c001-002 fg=#e97c41 bg=#04395e mod=BOLD
 r39 c003-010 fg=#ffffff bg=#04395e mod=BOLD
 r39 c011-011 fg=#04395e bg=#1e3a6e
 r39 c012-012 fg=reset bg=#1e3a6e
-r39 c013-016 fg=#ffffff bg=#1e3a6e
-r39 c017-019 fg=#e5b54a bg=#1e3a6e
-r39 c020-021 fg=#ffffff bg=#1e3a6e
-r39 c022-023 fg=reset bg=#1e3a6e
-r39 c024-028 fg=#ffffff bg=#1e3a6e
-r39 c029-072 fg=reset bg=#1e3a6e
+r39 c013-013 fg=#000000 bg=#1e3a6e
+r39 c014-018 fg=#ffffff bg=#000000 mod=BOLD
+r39 c019-019 fg=#000000 bg=#1e3a6e
+r39 c020-021 fg=reset bg=#1e3a6e
+r39 c022-025 fg=#ffffff bg=#1e3a6e
+r39 c026-028 fg=#e5b54a bg=#1e3a6e
+r39 c029-030 fg=#ffffff bg=#1e3a6e
+r39 c031-032 fg=reset bg=#1e3a6e
+r39 c033-037 fg=#ffffff bg=#1e3a6e
+r39 c038-072 fg=reset bg=#1e3a6e
 r39 c073-085 fg=#ffffff bg=#1e3a6e
 r39 c086-086 fg=reset bg=#1e3a6e
 r39 c087-097 fg=#ffffff bg=#1e3a6e

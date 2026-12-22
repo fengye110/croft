@@ -811,7 +811,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 
 The toggle works from any pane and stays on as you switch files. It is saved as `vim_mode` in `config.json`; Settings has the same switch as **Editor: Vim Mode**, and `croft import-vscode` turns it on when VSCodeVim is installed.
 
-A mode pill (`NORMAL` blue, `INSERT` green, `VISUAL` purple) and the active `:`/`/` line show in the status bar. `Cmd`/`Ctrl` shortcuts keep working in Normal mode.
+A mode pill (`NORMAL` blue, `INSERT` green, `VISUAL` purple) and the active `:`/`/` line show in the status bar. The pill is also a click toggle: clicking it turns vim mode off, and while vim mode is off a dim `VIM` pill in the same slot turns it on. `Cmd`/`Ctrl` shortcuts keep working in Normal mode.
 
 | Keys | Action |
 |------|--------|
@@ -822,6 +822,7 @@ A mode pill (`NORMAL` blue, `INSERT` green, `VISUAL` purple) and the active `:`/
 | Insert: `Ctrl`+`o` `{command}` | Run one Normal command and return to Insert (`Esc` also returns to Insert) |
 | Insert: `Ctrl`+`v` `{char}` | Insert the next character literally |
 | `h` `j` `k` `l`, arrows | Move by one cell |
+| `Ctrl`+`w` `h` `j` `k` `l` | Focus the adjacent editor split first, then the side bar or bottom panel in that direction (works from the side bar and the live terminal too; in vim mode plain `Ctrl`+`w` no longer reaches the shell) |
 | `w` `b` `e`, `W` `B` `E`, `ge` `gE` | Word forward / back / end (small and WORD variants) |
 | `0` `^` `$` `g_` | Line start / first non-blank / line end / last non-blank |
 | `gg` `G` `{n}G` `{n}%` `{n}\|` | File start / file end / absolute line / percentage / column |

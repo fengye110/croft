@@ -1012,6 +1012,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
+                keys: "Ctrl+w h / j / k / l",
+                description: "Focus the adjacent editor split, side bar or bottom panel (from the shell too)",
+                handler: "",
+            },
+            ShortcutEntry {
                 keys: "w / b / e",
                 description: "Word forward / back / end",
                 handler: "",

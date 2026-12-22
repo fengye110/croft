@@ -45,7 +45,7 @@ caret: hidden
 36|  * ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
 37|    ▏▾ COMMITS                     ▕                                                                                    |
 38|    ▁● Y main Add the greeter▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden ▌  Y main •   ✕ 0 ! 0   Ready                                  Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
+39| <> golden ▌ ▐ VIM ▌   Y main •   ✕ 0 ! 0   Ready                         Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
 --- styles
 r00 c000-003 fg=reset bg=#0e1011
@@ -649,15 +649,19 @@ r39 c000-000 fg=reset bg=#264f4a
 r39 c001-002 fg=#e97c41 bg=#264f4a mod=BOLD
 r39 c003-010 fg=#d3d9d8 bg=#264f4a mod=BOLD
 r39 c011-011 fg=#264f4a bg=#0e1011
-r39 c012-013 fg=reset bg=#0e1011
-r39 c014-015 fg=#4fb1a6 bg=#0e1011
-r39 c016-019 fg=#d3d9d8 bg=#0e1011
-r39 c020-021 fg=#ebcb8b bg=#0e1011 mod=BOLD
-r39 c022-023 fg=reset bg=#0e1011
-r39 c024-032 fg=#3a4040 bg=#0e1011
-r39 c033-034 fg=reset bg=#0e1011
-r39 c035-039 fg=#7d8786 bg=#0e1011
-r39 c040-072 fg=reset bg=#0e1011
+r39 c012-012 fg=reset bg=#0e1011
+r39 c013-013 fg=#23282a bg=#0e1011
+r39 c014-018 fg=#7d8786 bg=#23282a mod=BOLD
+r39 c019-019 fg=#23282a bg=#0e1011
+r39 c020-022 fg=reset bg=#0e1011
+r39 c023-024 fg=#4fb1a6 bg=#0e1011
+r39 c025-028 fg=#d3d9d8 bg=#0e1011
+r39 c029-030 fg=#ebcb8b bg=#0e1011 mod=BOLD
+r39 c031-032 fg=reset bg=#0e1011
+r39 c033-041 fg=#3a4040 bg=#0e1011
+r39 c042-043 fg=reset bg=#0e1011
+r39 c044-048 fg=#7d8786 bg=#0e1011
+r39 c049-072 fg=reset bg=#0e1011
 r39 c073-076 fg=#3a4040 bg=#0e1011
 r39 c077-077 fg=#d3d9d8 bg=#0e1011
 r39 c078-083 fg=#3a4040 bg=#0e1011
