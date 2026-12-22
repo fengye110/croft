@@ -372,9 +372,7 @@ impl FileTree {
         let Some(first) = matches.first().cloned() else {
             return;
         };
-        if self.reveal_path(&first) {
-            self.center_selected();
-        }
+        self.reveal_path_centered(&first);
     }
 
     /// Cycle to the next (`forward`) or previous match after Enter, wrapping
@@ -405,9 +403,7 @@ impl FileTree {
             None => matches.len() - 1,
         };
         let target = matches[idx].clone();
-        if self.reveal_path(&target) {
-            self.center_selected();
-        }
+        self.reveal_path_centered(&target);
     }
 
     /// Put the selected row in the middle of the visible viewport when
