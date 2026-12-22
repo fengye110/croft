@@ -626,7 +626,7 @@ impl App {
                     self.editor.cursor_col = t.cursor.1.min(max_col);
                     self.editor.scroll = t.scroll.min(rows.saturating_sub(1));
                     self.editor.ensure_cursor_col_visible();
-                    self.tree.reveal_path(&t.path);
+                    self.tree.reveal_path_centered(&t.path);
                     self.focus_pane(Pane::Editor);
                     self.poke_cursor();
                     self.status = format!("Reopened {}", self.status_path(&t.path));
@@ -2018,7 +2018,7 @@ impl App {
         // A sidebar-targeting command must work even with the sidebar hidden
         // (#260). `set_sidebar_view` above already forced it open and focuses
         // the tree, so nothing further is required here.
-        let found = self.tree.reveal_path(&path);
+        let found = self.tree.reveal_path_centered(&path);
         self.focus_pane(Pane::Tree);
         self.status = if found {
             let name = path

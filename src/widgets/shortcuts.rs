@@ -313,7 +313,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Left",
-                description: "Collapse folder (also h); l expands the folder",
+                description: "Collapse folder (h does the same, and on a file collapses its folder); l expands the folder",
                 handler: "",
             },
             ShortcutEntry {

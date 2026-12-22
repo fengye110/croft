@@ -7,9 +7,13 @@ RealCroftPty harness as docs/vim_pty_test.py) and drives the Explorer with
 real key bytes / escape sequences:
 
   * j / k move the tree selection down / up one row;
-  * h collapses and l expands the selected folder;
+  * h collapses the selected folder, or on a file collapses the folder holding
+    it and selects that folder; l expands the selected folder;
   * plain o collapses the selected file's folder without opening the file;
     Ctrl+O opens a file or toggles a folder like Enter;
+  * opening a file (startup, Go to File, or a real Explorer click) expands the
+    folder holding it, centers its row, and paints the active file row plus its
+    parent folder row with the accent band even while the editor has focus;
   * / opens Explorer name search, shows the query on the EXPLORER header line,
     centers the first substring match (including names in an unopened compact
     folder chain), keeps Ctrl+W in the query field under vim mode, and
@@ -36,6 +40,136 @@ import vim_pty_test as vt  # noqa: E402
 
 F6 = b"\x1b[17~"
 CTRL_O = b"\x0f"
+CTRL_P = b"\x10"
+
+# Dark 2026 (the default surfaces theme): chrome #191a1b, accent #3994bc.
+# These are the exact fills src/widgets/file_tree/drawing.rs lays on the
+# active file row (18% toward accent) and its parent folder row (10%).
+THEME_CHROME = (0x19, 0x1A, 0x1B)
+THEME_ACCENT = (0x39, 0x94, 0xBC)
+PLAIN_ROW_BG = "#191a1b"
+
+
+def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> str:
+    return "#%02x%02x%02x" % tuple(
+        round((1.0 - t) * x + t * y) for x, y in zip(a, b)
+    )
+
+
+ACTIVE_FILE_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.18)
+ACTIVE_FOLDER_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.10)
+
+
+def sgr_left_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
+    """Real xterm SGR mouse left press + release at 1-based (col, row)."""
+    tui.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m", settle=0.35)
+
+
+def panel_bounds(tui: vt.RealCroftPty) -> tuple[int, int]:
+    """0-based columns of the Explorer panel's left/right border."""
+    for line in tui.screen_text().splitlines():
+        if "EXPLORER" in line:
+            left = line.find("\u258f")
+            right = line.find("\u2595", left + 1)
+            if left != -1 and right != -1:
+                return left, right
+    raise AssertionError(f"Explorer panel border not found:\n{tui.screen_text()}")
+
+
+def tree_rows(tui: vt.RealCroftPty) -> list[tuple[int, str]]:
+    """(0-based screen row, text inside the panel) for the Folders tree rows.
+
+    The row's left border can be ROW_BAR (`▎`) on the active/selected file,
+    so the right border is what identifies the panel; the first seam below the
+    tree ends the Folders section.
+    """
+    left, right = panel_bounds(tui)
+    lines = tui.screen_text().splitlines()
+    rows: list[tuple[int, str]] = []
+    started = False
+    for y, line in enumerate(lines):
+        if not started:
+            if "EXPLORER" in line and line.find("\u258f") == left:
+                started = True
+            continue
+        if len(line) <= right or line[right] != "\u2595":
+            break
+        inner = line[left + 1 : right]
+        if inner.lstrip().startswith("\u2581") or inner.lstrip().startswith("\u2588"):
+            break
+        if any(head in inner for head in ("\u25b8 OUTLINE", "\u25b8 TIMELINE")):
+            break
+        rows.append((y, inner))
+    if not rows:
+        raise AssertionError(f"no tree rows found:\n{tui.screen_text()}")
+    return rows
+
+
+def find_tree_row(tui: vt.RealCroftPty, needle: str) -> tuple[int, str]:
+    for y, inner in tree_rows(tui):
+        if needle in inner:
+            return y, inner
+    raise AssertionError(f"{needle!r} not in the tree:\n{tui.screen_text()}")
+
+
+def wait_tree_row(
+    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
+) -> tuple[int, str]:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        try:
+            return find_tree_row(tui, needle)
+        except AssertionError:
+            last = tui.screen_text()
+    raise AssertionError(f"{needle!r} not in the tree; tail:\n{last[-900:]}")
+
+
+def wait_tree_row_absent(
+    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
+) -> None:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = "\n".join(inner for _, inner in tree_rows(tui))
+        if needle not in last:
+            return
+    raise AssertionError(f"{needle!r} still in the tree:\n{last}")
+
+
+def row_cell_style(tui: vt.RealCroftPty, y: int, needle: str) -> tuple[str, str]:
+    line = tui.screen_text().splitlines()[y]
+    x = line.find(needle)
+    if x < 0:
+        raise AssertionError(f"{needle!r} not on row {y}: {line!r}")
+    return tui.cell_style(x, y)
+
+
+def wait_active_file_highlight(
+    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
+) -> tuple[int, str]:
+    """Wait for `needle`'s row to carry the active-file band and accent bar."""
+    left, _ = panel_bounds(tui)
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        try:
+            y, inner = find_tree_row(tui, needle)
+        except AssertionError:
+            last = tui.screen_text()
+            continue
+        line = tui.screen_text().splitlines()[y]
+        _, bg = row_cell_style(tui, y, needle)
+        if bg == ACTIVE_FILE_BG and line[left] == "\u258e":
+            return y, inner
+        last = tui.screen_text()
+    raise AssertionError(
+        f"{needle!r} did not get the active-file band/bar "
+        f"({ACTIVE_FILE_BG}, \u258e):\n{last[-900:]}"
+    )
 
 
 def tree_screen(tui: vt.RealCroftPty) -> str:
@@ -295,7 +429,135 @@ def run() -> None:
         finally:
             tui.close()
 
+    run_active_file_reveal_and_highlight(croft_bin)
     print("EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!")
+
+
+def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
+    """Real PTY: active file/folder highlight, auto-expand+center, h on a file, click."""
+    with tempfile.TemporaryDirectory(prefix="croft-explorer-reveal-pty-") as ws_str:
+        ws = Path(ws_str)
+        for i in range(20):
+            (ws / f"aa-{i:02}").mkdir()
+        (ws / "beta").mkdir()
+        bravo = ws / "beta" / "bravo.txt"
+        bravo.write_text("beta-bravo-highlight\n")
+        (ws / "delta" / "deep").mkdir(parents=True)
+        target = ws / "delta" / "deep" / "target.txt"
+        target.write_text("delta-target-highlight\n")
+        (ws / "gamma").mkdir()
+        clicked = ws / "gamma" / "clicked.txt"
+        clicked.write_text("gamma-clicked-highlight\n")
+        for i in range(20):
+            (ws / f"zz-{i:02}").mkdir()
+        root_file = ws / "root.txt"
+        root_file.write_text("root-highlight\n")
+
+        # --open-file at startup goes through the same sync: beta expands,
+        # bravo.txt is revealed and active-highlighted while the editor is
+        # focused.
+        tui = vt.RealCroftPty(croft_bin, ws, open_file=bravo, zen=False)
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("beta-bravo-highlight", timeout=5.0)
+            tui.wait_contains("EXPLORER", timeout=5.0)
+
+            # 1. Startup: bravo.txt wears the active-file band + bar and its
+            # parent folder beta wears the softer active-folder band, even
+            # though the editor holds the keyboard.
+            bravo_y, _ = wait_active_file_highlight(tui, "bravo.txt")
+            beta_y, _ = find_tree_row(tui, "beta")
+            assert beta_y == bravo_y - 1, (
+                f"bravo.txt must sit directly under beta:\n{tui.screen_text()}"
+            )
+            _, beta_bg = row_cell_style(tui, beta_y, "beta")
+            assert beta_bg == ACTIVE_FOLDER_BG, (
+                f"beta should wear {ACTIVE_FOLDER_BG}, got {beta_bg}"
+            )
+            left, _ = panel_bounds(tui)
+            lines = tui.screen_text().splitlines()
+            assert lines[beta_y][left] == "\u258f", "folder row keeps its border"
+            plain_y, _ = find_tree_row(tui, "aa-12")
+            assert row_cell_style(tui, plain_y, "aa-12")[1] == PLAIN_ROW_BG, (
+                "unchanged rows keep the plain chrome background"
+            )
+
+            # 2. Go to File opens a file inside the unopened, compact-folded
+            # delta/deep chain: every parent expands, the row is centered in
+            # the tree viewport, and both rows are highlighted.
+            tui.send(CTRL_P, settle=0.30)
+            tui.send("target.txt", settle=0.40)
+            tui.send(b"\r", settle=0.50)
+            tui.wait_contains("delta-target-highlight", timeout=4.0)
+            target_y, _ = wait_active_file_highlight(tui, "target.txt")
+            rows = tree_rows(tui)
+            dir_y, _ = find_tree_row(tui, "delta/deep")
+            assert dir_y == target_y - 1, (
+                f"delta/deep must expand above target.txt:\n{tui.screen_text()}"
+            )
+            assert row_cell_style(tui, dir_y, "delta/deep")[1] == ACTIVE_FOLDER_BG, (
+                "the opened file's folder is active-highlighted"
+            )
+            center_y = (rows[0][0] + rows[-1][0]) // 2
+            assert abs(target_y - center_y) <= 1, (
+                f"target.txt row {target_y} is not centered in the tree "
+                f"viewport {rows[0][0]}..{rows[-1][0]} (center {center_y}):\n"
+                f"{tui.screen_text()}"
+            )
+
+            # 3. Focus the tree: h on the selected file collapses its folder
+            # (selecting that folder) and l brings the file back. j then
+            # selects the file again, and h collapses it a second time.
+            focus_tree(tui)
+            tui.send("h", settle=0.30)
+            wait_tree_row_absent(tui, "target.txt")
+            dir_y, _ = wait_tree_row(tui, "delta/deep")
+            assert tui.screen_text().splitlines()[dir_y][left] == "\u258e", (
+                "h on a file selects its collapsed folder row"
+            )
+            tui.send("l", settle=0.30)
+            wait_tree_row(tui, "target.txt")
+            tui.send("j", settle=0.15)
+            tui.send("h", settle=0.30)
+            wait_tree_row_absent(tui, "target.txt")
+            tui.send("l", settle=0.30)
+            wait_tree_row(tui, "target.txt")
+            assert tui.wait_contains("delta-target-highlight", timeout=2.0)
+
+            # 4. Real mouse click: expand gamma with one SGR click, then click
+            # clicked.txt. Opening clicked.txt hands focus to the editor,
+            # expands its folder, centers its row, and moves the active
+            # highlight to clicked.txt and gamma.
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            sgr_left_click(tui, left + 5, gamma_y + 1)
+            wait_tree_row(tui, "clicked.txt")
+            clicked_y, _ = find_tree_row(tui, "clicked.txt")
+            sgr_left_click(tui, left + 5, clicked_y + 1)
+            tui.wait_contains("gamma-clicked-highlight", timeout=4.0)
+            clicked_y, _ = wait_active_file_highlight(tui, "clicked.txt")
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert gamma_y == clicked_y - 1, (
+                f"gamma must remain expanded above clicked.txt:\n{tui.screen_text()}"
+            )
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ACTIVE_FOLDER_BG, (
+                "clicking a file moves the active-folder highlight to its folder"
+            )
+            rows = tree_rows(tui)
+            center_y = (rows[0][0] + rows[-1][0]) // 2
+            assert abs(clicked_y - center_y) <= 1, (
+                f"clicked.txt row {clicked_y} is not centered in "
+                f"{rows[0][0]}..{rows[-1][0]} (center {center_y}):\n"
+                f"{tui.screen_text()}"
+            )
+
+            assert bravo.read_text() == "beta-bravo-highlight\n"
+            assert clicked.read_text() == "gamma-clicked-highlight\n"
+            assert target.read_text() == "delta-target-highlight\n"
+            assert root_file.read_text() == "root-highlight\n"
+            rc = tui.quit_and_wait()
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
 
 
 if __name__ == "__main__":

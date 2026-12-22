@@ -1093,7 +1093,7 @@ impl App {
                     // expand every parent dir of the picked file
                     // and park the cursor on its row so the user
                     // sees where in the workspace the file lives.
-                    self.tree.reveal_path(&path);
+                    self.tree.reveal_path_centered(&path);
                     self.focus_pane(Pane::Editor);
                     // The status names the lines landed on: a number past the
                     // file (or one that saturated in the parser) was clamped

@@ -1013,8 +1013,9 @@ fn tree_j_k_navigation_and_modifiers() {
     }
 }
 
-/// `h` collapses and `l` expands the selected folder; `j` / `k` keep moving
-/// between rows, and neither gesture touches a selected file.
+/// `h` collapses the selected folder — or, on a file, the folder holding it,
+/// selecting that folder row; `l` expands the selected folder and leaves a
+/// selected file alone. `j` / `k` keep moving between rows.
 #[test]
 fn tree_h_l_collapse_and_expand_selected_folders() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1037,6 +1038,7 @@ fn tree_h_l_collapse_and_expand_selected_folders() {
             .unwrap_or_else(|| panic!("{name} must be visible in the Explorer"))
     };
 
+    // On a folder: l expands it and h collapses it.
     app.tree.selected = pos(&app, "alpha");
     app.handle_tree_key(key(KeyCode::Char('l'), KeyModifiers::NONE));
     assert!(app.tree.nodes[pos(&app, "alpha")].expanded);
@@ -1046,15 +1048,33 @@ fn tree_h_l_collapse_and_expand_selected_folders() {
     assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
     assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
 
-    // On a file, h and l leave the tree alone.
-    app.tree.selected = pos(&app, "banana.txt");
-    let before = app.tree.nodes.len();
-    app.handle_tree_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    // On a file: l leaves the tree alone; h collapses the file's folder,
+    // selects that folder row and hides the file beneath it.
+    app.tree.selected = pos(&app, "alpha");
     app.handle_tree_key(key(KeyCode::Char('l'), KeyModifiers::NONE));
-    assert_eq!(app.tree.selected, pos(&app, "banana.txt"));
+    let inside_idx = pos(&app, "inside.txt");
+    app.tree.selected = inside_idx;
+    let before = app.tree.nodes.len();
+    app.handle_tree_key(key(KeyCode::Char('l'), KeyModifiers::NONE));
+    assert_eq!(app.tree.selected, inside_idx);
     assert_eq!(app.tree.nodes.len(), before);
 
-    // Modified h/l do not collapse or expand either.
+    app.handle_tree_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
+    assert!(!app.tree.nodes.iter().any(|n| n.path == inside));
+    assert_eq!(app.tree.selected, pos(&app, "alpha"));
+
+    // A workspace-root file collapses the root row and selects it.
+    app.tree.selected = pos(&app, "banana.txt");
+    app.handle_tree_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert!(!app.tree.nodes[0].expanded);
+    assert_eq!(app.tree.selected, 0);
+    assert_eq!(app.tree.nodes.len(), 1);
+    app.handle_tree_key(key(KeyCode::Char('l'), KeyModifiers::NONE));
+    assert!(app.tree.nodes[0].expanded);
+    assert!(app.tree.nodes.len() > 1);
+
+    // Modified h/l do not collapse or expand a folder or a file's folder.
     app.tree.selected = pos(&app, "alpha");
     for mods in [
         KeyModifiers::CONTROL,
@@ -1066,6 +1086,87 @@ fn tree_h_l_collapse_and_expand_selected_folders() {
         app.handle_tree_key(key(KeyCode::Char('h'), mods));
         assert!(!app.tree.nodes[pos(&app, "alpha")].expanded);
     }
+    let root_expanded = app.tree.nodes[0].expanded;
+    let before = app.tree.nodes.len();
+    app.tree.selected = pos(&app, "banana.txt");
+    for mods in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+    ] {
+        app.handle_tree_key(key(KeyCode::Char('h'), mods));
+        assert_eq!(app.tree.nodes[0].expanded, root_expanded);
+        assert_eq!(app.tree.nodes.len(), before);
+    }
+}
+
+/// Opening a nested file mirrors it as the Explorer's active file: every
+/// folder holding it expands, its row is centered, and the active highlight
+/// follows file changes. Re-syncing the same file never fights an explicit
+/// collapse or scroll made by the user.
+#[test]
+fn opening_nested_file_expands_centers_and_tracks_the_active_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    for i in 0..10 {
+        std::fs::create_dir(ws.join(format!("aa-{i:02}"))).unwrap();
+    }
+    let nested = ws.join("mid").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    let target = nested.join("target.txt");
+    std::fs::write(&target, "target\n").unwrap();
+    let other = ws.join("other.txt");
+    std::fs::write(&other, "other\n").unwrap();
+    for i in 0..10 {
+        std::fs::create_dir(ws.join(format!("zz-{i:02}"))).unwrap();
+    }
+
+    let mut app = App::new(ws.to_path_buf()).unwrap();
+    app.fs_watch.disable();
+    app.sidebar_view = SidebarView::Explorer;
+    draw(&mut app, 100, 30);
+    let viewport = app.tree.last_inner.height as usize;
+    assert!(
+        viewport > 5,
+        "the tree viewport must be painted: {viewport}"
+    );
+
+    app.editor.open_pinned(&target).unwrap();
+    assert!(app.sync_explorer_active_file());
+    assert_eq!(app.tree.active_file(), Some(target.as_path()));
+    assert_eq!(app.tree.selected_path(), Some(target.as_path()));
+    assert!(
+        app.tree.nodes.iter().any(|n| n.path == target),
+        "the file and every folder holding it must be expanded"
+    );
+    let idx = app.tree.selected;
+    let expected_scroll = idx
+        .saturating_sub(viewport / 2)
+        .min(app.tree.nodes.len().saturating_sub(viewport));
+    assert_eq!(
+        app.tree.scroll, expected_scroll,
+        "the opened file's row must be centered in the tree viewport"
+    );
+
+    // The same active file is not re-revealed: a manual scroll and a manual
+    // collapse of its folder survive the next syncs.
+    app.tree.scroll = 0;
+    assert!(!app.sync_explorer_active_file());
+    assert_eq!(app.tree.scroll, 0);
+    app.tree.selected = app.tree.row_of(&target).unwrap();
+    app.handle_tree_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert!(!app.tree.nodes.iter().any(|n| n.path == target));
+    assert_eq!(app.tree.selected_path(), Some(nested.as_path()));
+    assert!(!app.sync_explorer_active_file());
+    assert!(!app.tree.nodes.iter().any(|n| n.path == target));
+
+    // Switching to another file moves the active highlight and reveals the
+    // new file; the old folder stays as the user left it.
+    app.editor.open_pinned(&other).unwrap();
+    assert!(app.sync_explorer_active_file());
+    assert_eq!(app.tree.active_file(), Some(other.as_path()));
+    assert_eq!(app.tree.selected_path(), Some(other.as_path()));
+    assert!(!app.tree.nodes.iter().any(|n| n.path == target));
 }
 
 /// Plain `o` collapses the folder holding the selected file (placing the

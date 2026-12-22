@@ -15,6 +15,18 @@ impl FileTree {
         self.git_decorations.get(path).copied()
     }
 
+    /// Mirror the editor's active file for the active-row highlight. The app
+    /// keeps this synchronized with `editor.path`; the tree itself never
+    /// opens or selects anything from it.
+    pub fn set_active_file(&mut self, path: Option<PathBuf>) {
+        self.active_file = path;
+    }
+
+    /// The editor's active file last mirrored by the app, if any.
+    pub fn active_file(&self) -> Option<&Path> {
+        self.active_file.as_deref()
+    }
+
     /// A row's name colour: dimmed when git ignores it (or it is absent at
     /// the scrubbed commit), its git decoration's colour when it changed,
     /// the plain foreground otherwise.

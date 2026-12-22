@@ -657,6 +657,23 @@ impl App {
         changed
     }
 
+    /// Mirror the editor's active file onto the Explorer for the active-row
+    /// highlight. Whenever the active file changes, reveal it in the tree as
+    /// well: expand every folder holding it (including a collapsed root or
+    /// compact-folder chain) and center its row in the viewport. Returns
+    /// whether the Explorer's tracked active file changed.
+    pub(super) fn sync_explorer_active_file(&mut self) -> bool {
+        if self.tree.active_file() == self.editor.path.as_deref() {
+            return false;
+        }
+        let active = self.editor.path.clone();
+        self.tree.set_active_file(active.clone());
+        if let Some(path) = active.as_deref() {
+            self.tree.reveal_path_centered(path);
+        }
+        true
+    }
+
     /// Keep the Explorer's non-OUTLINE stacked sub-views current: re-project the
     /// OPEN EDITORS list from the tabs, kick off the TIMELINE / DEPENDENCIES
     /// background fetches when their input (active file / workspace root) changed,
@@ -665,7 +682,7 @@ impl App {
     /// `cargo metadata`) runs on spawned threads — never on this tick.
     #[inline(never)]
     pub(super) fn sync_explorer_panels(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.sync_explorer_active_file();
 
         // --- OPEN EDITORS: a pure projection of the focused group's tabs,
         // rebuilt only when what the rows are made of changed (#2062). ---
@@ -1360,6 +1377,9 @@ impl App {
     /// always keeps a few rows. Sections hidden via the ⋯ menu are skipped, and
     /// their hit-test rects are zeroed so a stale click can't reach them.
     pub(super) fn render_explorer_sections(&mut self, frame: &mut ratatui::Frame, area: Rect) {
+        // Keep the active-row highlight and auto-reveal in step with the
+        // editor even on frames drawn before the next background tick.
+        self.sync_explorer_active_file();
         self.open_editors.last_area = Rect::default();
         self.open_editors.save_all_btn = Rect::default();
         self.outline.last_area = Rect::default();
@@ -1767,7 +1787,11 @@ impl App {
                 self.tree.move_up();
             }
             KeyCode::Char('h') if key.modifiers.is_empty() => {
-                self.tree.collapse_selected();
+                // On a file, collapse the folder holding it and move the
+                // selection there; on a folder, collapse the folder itself.
+                if !self.tree.collapse_selected_file_folder() {
+                    self.tree.collapse_selected();
+                }
             }
             KeyCode::Char('l') if key.modifiers.is_empty() => {
                 self.tree.expand_selected();

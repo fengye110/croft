@@ -428,8 +428,8 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Enter` / `n` / `p` / `Esc` (in search) | `Enter` confirms the query, then `n` / `p` jump to the next / previous match with wrap-around; `Esc` cancels search mode and clears the query from the header. Backspace edits the query while typing |
 | `→` | Preview a file without leaving the tree; on a folder, expand it |
 | Click a file | Open it in the preview tab and focus the editor; double-click pins the tab. Clicking a folder expands it and keeps focus in the tree |
-| `←` / `h` | Collapse the selected folder |
-| `l` | Expand the selected folder |
+| `←` / `h` | Collapse the selected folder; on a selected file, `h` collapses the folder holding it and selects that folder (`←` leaves a file alone) |
+| `l` | Expand the selected folder (on a file it does nothing) |
 | `Shift`+`↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | Extend multi-selection from the anchor row |
 | `Shift`+click | Extend multi-selection across a range |
 | `Alt`/`Option`+click or `Ctrl`+click | Toggle a single row in or out of the selection |
@@ -460,6 +460,8 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 * Root-folder icons sit right-aligned on the root folder row. In the `⋯` menu each shown sub-view has a checkmark.
 
 * OPEN EDITORS highlights the active tab.
+
+* Opening a file (click or Enter in the Explorer, Go to File, a tab switch, a search result, or a terminal link) expands every folder holding it and centers its row in the Explorer. The active file row and its parent folder row stay highlighted with the accent band even while the editor has focus. If you later collapse the folder holding the active file yourself, syncing the unchanged active file does not reopen it.
 
 ## Search sidebar
 

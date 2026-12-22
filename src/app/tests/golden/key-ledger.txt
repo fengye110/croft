@@ -181,7 +181,7 @@ editor | ctrl+k ctrl+s | +list("KeyboardShortcuts " @0 > "Move Line Up  ·  Alt+
 editor | ctrl+k ctrl+shift+\ | groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs]
 editor | ctrl+k ctrl+t | +list("ColorTheme " @0 > "✔ Dark 2026")
 editor | ctrl+k d | tabs=main.rs,*terminal-<pid>-<pane>-scrollback.log text=0L#811c9dc5 caret=0:0 status="Opened 1 scrollback lines as a rendered log"
-editor | ctrl+k e | focus=side status="Revealed main.rs in Explorer" tree=./+,.vscode/,docs/,main.rs > main.rs
+editor | ctrl+k e | focus=side status="Revealed main.rs in Explorer"
 editor | ctrl+k enter | status="No test runner detected in this workspace (is its extension enabled?)"
 editor | ctrl+k f | status="Format on Save: on"
 editor | ctrl+k h | status="Call hierarchy: no language server for this file"
@@ -473,7 +473,7 @@ selection | ctrl+k ctrl+s | +list("KeyboardShortcuts " @0 > "Move Line Up  ·  A
 selection | ctrl+k ctrl+shift+\ | groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs] sel=-
 selection | ctrl+k ctrl+t | +list("ColorTheme " @0 > "✔ Dark 2026")
 selection | ctrl+k d | tabs=main.rs,*terminal-<pid>-<pane>-scrollback.log text=0L#811c9dc5 caret=0:0 sel=- status="Opened 1 scrollback lines as a rendered log"
-selection | ctrl+k e | focus=side status="Revealed main.rs in Explorer" tree=./+,.vscode/,docs/,main.rs > main.rs
+selection | ctrl+k e | focus=side status="Revealed main.rs in Explorer"
 selection | ctrl+k enter | status="No test runner detected in this workspace (is its extension enabled?)"
 selection | ctrl+k f | status="Format on Save: on"
 selection | ctrl+k h | status="Call hierarchy: no language server for this file"
@@ -650,7 +650,7 @@ explorer | alt+shift+f9 | +prompt("Add Logpoint · line 5" "")
 explorer | alt+shift+i | -
 explorer | alt+shift+left | -
 explorer | alt+shift+right | status="Opened <root>/main.rs"
-explorer | alt+shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=.,.vscode,docs
+explorer | alt+shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=docs,main.rs
 explorer | alt+up | tree=./+,.vscode/,docs/,main.rs > docs
 explorer | alt+w | -
 explorer | alt+x | -
@@ -706,13 +706,13 @@ explorer | ctrl+alt+shift+k | -
 explorer | ctrl+alt+shift+l | -
 explorer | ctrl+alt+shift+left | -
 explorer | ctrl+alt+shift+n | -
-explorer | ctrl+alt+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=.,.vscode,docs,main.rs
-explorer | ctrl+alt+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.
+explorer | ctrl+alt+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
+explorer | ctrl+alt+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | ctrl+alt+shift+right | status="Opened <root>/main.rs"
 explorer | ctrl+alt+shift+s | -
 explorer | ctrl+alt+shift+t | -
 explorer | ctrl+alt+shift+u | -
-explorer | ctrl+alt+shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=.,.vscode,docs
+explorer | ctrl+alt+shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=docs,main.rs
 explorer | ctrl+alt+shift+w | -
 explorer | ctrl+alt+u | -
 explorer | ctrl+alt+up | tree=./+,.vscode/,docs/,main.rs > docs
@@ -845,8 +845,8 @@ explorer | ctrl+shift+m | focus=panel panel=Problems
 explorer | ctrl+shift+n | +prompt("New Folder in ." "")
 explorer | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
 explorer | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
-explorer | ctrl+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=.,.vscode,docs,main.rs
-explorer | ctrl+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.
+explorer | ctrl+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
+explorer | ctrl+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | ctrl+shift+r | side=Remote
 explorer | ctrl+shift+s | status="Saved <root>/main.rs"
 explorer | ctrl+shift+space | -
@@ -895,7 +895,7 @@ explorer | shift+tab | -
 explorer | shift+cmd+\ | -
 explorer | shift+cmd+t | focus=panel
 explorer | shift+down | -
-explorer | shift+end | tree=./+,.vscode/,docs/,main.rs > main.rs marked=.,.vscode,docs,main.rs
+explorer | shift+end | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
 explorer | shift+f10 | +menu("New File" > "New File")
 explorer | shift+f11 | -
 explorer | shift+f12 | -
@@ -904,13 +904,13 @@ explorer | shift+f5 | status="Debug session stopped"
 explorer | shift+f7 | -
 explorer | shift+f8 | status="Screencast Mode on: the keys you press show at the bottom (Shift+F8 to stop)" +screencast
 explorer | shift+f9 | +prompt("Add Conditional Breakpoint · line 5" "")
-explorer | shift+home | tree=./+,.vscode/,docs/,main.rs > . marked=.
+explorer | shift+home | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | shift+insert | status="Explorer clipboard is empty"
 explorer | shift+left | -
-explorer | shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=.,.vscode,docs,main.rs
-explorer | shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.
+explorer | shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
+explorer | shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | shift+right | status="Opened <root>/main.rs"
-explorer | shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=.,.vscode,docs
+explorer | shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=docs,main.rs
 explorer | space | -
 explorer | tab | -
 explorer | u | -

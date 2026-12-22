@@ -222,6 +222,7 @@ impl FileTree {
         self.selected = 0;
         self.anchor = 0;
         self.scroll = 0;
+        self.center_pending = false;
         self.marked.clear();
     }
 
@@ -266,6 +267,18 @@ impl FileTree {
         self.anchor = final_idx;
         self.marked.clear();
         self.make_selected_visible();
+        true
+    }
+
+    /// Expand every ancestor of `target` and select its row as
+    /// [`Self::reveal_path`] does, then center that row in the tree
+    /// viewport. When the tree has not been painted yet the centering is
+    /// deferred until the next draw supplies the viewport height.
+    pub fn reveal_path_centered(&mut self, target: &Path) -> bool {
+        if !self.reveal_path(target) {
+            return false;
+        }
+        self.center_selected();
         true
     }
 
@@ -398,12 +411,16 @@ impl FileTree {
     }
 
     /// Put the selected row in the middle of the visible viewport when
-    /// possible, clamped at the top and bottom of the tree.
+    /// possible, clamped at the top and bottom of the tree. If the tree has
+    /// not been painted yet (`last_inner.height == 0`), the next draw does
+    /// the centering once it knows the viewport.
     pub fn center_selected(&mut self) {
         let viewport = self.last_inner.height as usize;
         if viewport == 0 {
+            self.center_pending = true;
             return;
         }
+        self.center_pending = false;
         let max_scroll = self.nodes.len().saturating_sub(viewport);
         self.scroll = self.selected.saturating_sub(viewport / 2).min(max_scroll);
     }

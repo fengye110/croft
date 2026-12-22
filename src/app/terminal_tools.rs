@@ -1420,7 +1420,7 @@ impl App {
             Ok(()) => {
                 // `explorer.autoReveal` analogue, as quick-open does: sync
                 // the tree to the landed file without stealing editor focus.
-                self.tree.reveal_path(abs);
+                self.tree.reveal_path_centered(abs);
                 let range = end_line.filter(|&e| e > line).and_then(|end| {
                     let last = self.editor.lines.len().checked_sub(1)?;
                     let end0 = (end as usize - 1).min(last);

@@ -200,6 +200,15 @@ pub struct FileTree {
     /// The Explorer's `/` name search while it is open; its query is painted
     /// on the EXPLORER header line.
     search: Option<TreeSearch>,
+    /// The editor's active file, mirrored by the app for the active-row
+    /// highlight: the file row and its parent folder row wear the accent
+    /// band even while the tree does not have the keyboard. `None` when the
+    /// active editor tab has no path.
+    active_file: Option<PathBuf>,
+    /// Set when [`Self::center_selected`] runs before the tree has been
+    /// painted (`last_inner.height == 0`); the next draw centers the
+    /// selection once it knows the viewport height.
+    center_pending: bool,
     pub anchor: usize,
     pub marked: BTreeSet<PathBuf>,
     /// While the user is mid-drag, the index of the directory row currently
@@ -252,6 +261,8 @@ impl FileTree {
             last_scrollbar: Rect::default(),
             sticky: DrawnRows::default(),
             search: None,
+            active_file: None,
+            center_pending: false,
             anchor: 0,
             marked: BTreeSet::new(),
             drag_target: None,

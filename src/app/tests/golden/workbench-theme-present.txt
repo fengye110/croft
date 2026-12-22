@@ -10,7 +10,7 @@ caret: row 3 col 43
 01|  · ▏▾ □ golden                    ▕ src › · main.rs                                                                    |
 02|    ▏  ▾ □ src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 03|▎ F ▏  ▏   · greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
-04|    ▏  ▏   · main.rs               ▕    2                                                                         ⢻⣿⡟⠃  |
+04|    ▎  ▏   · main.rs               ▕    2                                                                         ⢻⣿⡟⠃  |
 05|  ? ▏    · notes.txt               ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
 06|    ▏    · README.md               ▕    4                                                                         ⡠⠛⠛⠛⠛⠛|
 07|  Y ▏                              ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
@@ -174,20 +174,12 @@ r02 c000-000 fg=reset bg=#192b2a
 r02 c001-001 fg=reset bg=#192b2b
 r02 c002-002 fg=reset bg=#192b2c
 r02 c003-003 fg=reset bg=#192c2c
-r02 c004-004 fg=#2f4545 bg=#1a2d2c
-r02 c005-005 fg=reset bg=#1a2d2c
-r02 c006-006 fg=reset bg=#1a2e2d
-r02 c007-008 fg=#8a9695 bg=#1a2e2d
-r02 c009-010 fg=#b7a886 bg=#1a2e2e
-r02 c011-011 fg=#dce0df bg=#1a2e2e
-r02 c012-013 fg=#dce0df bg=#1a2f2f
-r02 c014-021 fg=reset bg=#1a2f2f
-r02 c022-025 fg=reset bg=#1a2e2e
-r02 c026-027 fg=reset bg=#1a2e2d
-r02 c028-029 fg=reset bg=#1a2d2c
-r02 c030-031 fg=reset bg=#192c2c
-r02 c032-033 fg=reset bg=#192b2b
-r02 c034-034 fg=reset bg=#182b2a
+r02 c004-004 fg=#2f4545 bg=#152020
+r02 c005-006 fg=reset bg=#152020
+r02 c007-008 fg=#8a9695 bg=#152020
+r02 c009-010 fg=#b7a886 bg=#152020
+r02 c011-013 fg=#dce0df bg=#152020
+r02 c014-034 fg=reset bg=#152020
 r02 c035-035 fg=#2d4242 bg=#182a29
 r02 c036-036 fg=#5cd6c8 bg=#0d201f
 r02 c037-037 fg=#5ed5c7 bg=#0d201e
@@ -328,24 +320,13 @@ r03 c117-119 fg=reset bg=#1d1e20
 r04 c000-000 fg=reset bg=#192b2a
 r04 c001-002 fg=reset bg=#192b2b
 r04 c003-003 fg=reset bg=#192c2c
-r04 c004-004 fg=#2e4445 bg=#2a3d3d
-r04 c005-006 fg=reset bg=#2b3e3d
-r04 c007-008 fg=#484e4d bg=#2b3f3e
-r04 c009-009 fg=reset bg=#2b3f3e
-r04 c010-010 fg=reset bg=#2b3f3f
-r04 c011-012 fg=#dea584 bg=#2b3f3f
-r04 c013-015 fg=#dce0df bg=#2b3f3f
-r04 c016-017 fg=#dce0df bg=#2b4040
-r04 c018-018 fg=#dce0df bg=#2b3f40
-r04 c019-019 fg=#dce0df bg=#2b3f3f
-r04 c020-023 fg=reset bg=#2b3f3f
-r04 c024-026 fg=reset bg=#2b3f3e
-r04 c027-028 fg=reset bg=#2b3e3d
-r04 c029-029 fg=reset bg=#2b3d3d
-r04 c030-030 fg=reset bg=#2a3d3d
-r04 c031-032 fg=reset bg=#2a3c3c
-r04 c033-033 fg=reset bg=#2a3c3b
-r04 c034-034 fg=reset bg=#293b3b
+r04 c004-004 fg=#4fb1a6 bg=#1a2d2c
+r04 c005-006 fg=reset bg=#1a2d2c
+r04 c007-008 fg=#484e4d bg=#1a2d2c
+r04 c009-010 fg=reset bg=#1a2d2c
+r04 c011-012 fg=#dea584 bg=#1a2d2c
+r04 c013-019 fg=#dce0df bg=#1a2d2c
+r04 c020-034 fg=reset bg=#1a2d2c
 r04 c035-035 fg=#2d4242 bg=#182a29
 r04 c036-036 fg=reset bg=#0d201e
 r04 c037-037 fg=#484e4d bg=#0c1f1e

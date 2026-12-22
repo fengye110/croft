@@ -540,6 +540,187 @@ fn croft_loch_unboxed_surface_type_ramp_and_focus_selection() {
     );
 }
 
+/// The editor's active file and the folder holding it keep their accent
+/// bands even while the tree does not have the keyboard, on both surfaces and
+/// boxed themes, without masking a focused selection.
+#[test]
+fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
+    use crate::gradient::{POPUP_SEL_BG, rgb_color};
+    use crate::theme::tones;
+    use crate::widgets::surface::ROW_BAR;
+    let (tmp, mut tree) = fixture();
+    let src = tmp.path().join("src");
+    let lib = src.join("lib.rs");
+    expand(&mut tree, &src);
+    let lib_idx = tree.row_of(&lib).unwrap();
+    let src_idx = tree.row_of(&src).unwrap();
+    let main_idx = tree.row_of(&tmp.path().join("main.rs")).unwrap();
+    tree.set_active_file(Some(lib.clone()));
+    assert_eq!(tree.active_file(), Some(lib.as_path()));
+
+    let loch = crate::theme::Theme::LOCH;
+    let t = tones(loch).unwrap();
+    let area = Rect::new(0, 0, 36, 10);
+    let unfocused = ViewCx {
+        theme: loch,
+        focused: false,
+        pointer: None,
+    };
+    // Even when the inactive selection sits on the active folder, the accent
+    // active bands mark both the file and its parent folder.
+    tree.selected = src_idx;
+    let mut buf = Buffer::empty(area);
+    tree.draw(&unfocused, area, &mut buf);
+    let lib_cell = find_needle_cell(&buf, area, "lib.rs");
+    let src_cell = find_needle_cell(&buf, area, "src");
+    let main_cell = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[lib_cell].bg, active_file_fill(t), "active file band");
+    assert_eq!(buf[(area.x, lib_cell.1)].symbol(), ROW_BAR);
+    assert_eq!(buf[(area.x, lib_cell.1)].fg, t.accent());
+    assert_eq!(
+        buf[src_cell].bg,
+        active_folder_fill(t),
+        "active folder band"
+    );
+    assert_eq!(
+        buf[(area.x, src_cell.1)].symbol(),
+        " ",
+        "the folder row has no bar"
+    );
+    assert_eq!(buf[main_cell].bg, t.chrome(), "plain rows stay on chrome");
+
+    // A focused selection elsewhere is the stronger mark; the active rows
+    // still keep their bands.
+    tree.selected = main_idx;
+    let focused = ViewCx {
+        focused: true,
+        ..unfocused
+    };
+    let mut buf = Buffer::empty(area);
+    tree.draw(&focused, area, &mut buf);
+    let main_cell = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[main_cell].bg, t.band_on(t.chrome));
+    assert_eq!(buf[(area.x, main_cell.1)].symbol(), ROW_BAR);
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "lib.rs")].bg,
+        active_file_fill(t)
+    );
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "src")].bg,
+        active_folder_fill(t)
+    );
+
+    // Selecting the active file focuses the selection band instead.
+    tree.selected = lib_idx;
+    let mut buf = Buffer::empty(area);
+    tree.draw(&focused, area, &mut buf);
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "lib.rs")].bg,
+        t.band_on(t.chrome)
+    );
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "src")].bg,
+        active_folder_fill(t)
+    );
+
+    // Boxed themes keep their own selection/mark fills for the active rows.
+    tree.selected = 0;
+    let dark = crate::theme::Theme::DARK_BLUE;
+    let dark_cx = ViewCx {
+        theme: dark,
+        focused: false,
+        pointer: None,
+    };
+    let mut buf = Buffer::empty(area);
+    tree.draw(&dark_cx, area, &mut buf);
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "lib.rs")].bg,
+        dark.ui(Color::Rgb(0x09, 0x4d, 0x77))
+    );
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "src")].bg,
+        dark.ui(Color::Rgb(0x07, 0x33, 0x55))
+    );
+
+    let black = crate::theme::Theme::BLACK;
+    let black_cx = ViewCx {
+        theme: black,
+        focused: false,
+        pointer: None,
+    };
+    let mut buf = Buffer::empty(area);
+    tree.draw(&black_cx, area, &mut buf);
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "lib.rs")].bg,
+        rgb_color(POPUP_SEL_BG)
+    );
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "src")].bg,
+        black.ui(Color::Rgb(0x18, 0x35, 0x32))
+    );
+
+    // A compact folder row showing the file's parent gets the folder band.
+    let (tmp, mut compact) = maven_fixture();
+    let app = tmp.path().join("src/main/java/com/acme/App.java");
+    expand(&mut compact, &tmp.path().join("src"));
+    compact.set_active_file(Some(app));
+    let area = Rect::new(0, 0, 50, 8);
+    let mut buf = Buffer::empty(area);
+    compact.draw(&unfocused, area, &mut buf);
+    let folder = find_needle_cell(&buf, area, "com/acme");
+    assert_eq!(buf[folder].bg, active_folder_fill(t));
+}
+
+/// `reveal_path_centered` centers immediately when the viewport is known,
+/// defers the centering to the first draw when the tree has not been painted
+/// yet, and leaves the selection alone when the target is outside the tree.
+#[test]
+fn reveal_path_centered_centers_now_and_defers_until_painted() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    for i in 0..30 {
+        fs::write(root.join(format!("f{i:02}.txt")), "").unwrap();
+    }
+    let mut tree = FileTree::new(root.to_path_buf());
+
+    tree.last_inner = Rect::new(0, 1, 30, 5);
+    let first = root.join("f15.txt");
+    assert!(tree.reveal_path_centered(&first));
+    let idx = tree.row_of(&first).unwrap();
+    assert_eq!(tree.selected_path(), Some(first.as_path()));
+    assert_eq!(
+        tree.scroll,
+        idx.saturating_sub(2)
+            .min(tree.nodes.len().saturating_sub(5)),
+        "centered in the known 5-row viewport"
+    );
+
+    tree.scroll = 0;
+    tree.last_inner = Rect::default();
+    let second = root.join("f22.txt");
+    assert!(tree.reveal_path_centered(&second));
+    assert_eq!(tree.scroll, 0, "no viewport yet: centering waits for draw");
+    let area = Rect::new(0, 0, 30, 9);
+    let mut buf = Buffer::empty(area);
+    tree.draw(&ViewCx::default(), area, &mut buf);
+    let visible = tree.last_inner.height as usize;
+    let idx2 = tree.row_of(&second).unwrap();
+    let expected = idx2
+        .saturating_sub(visible / 2)
+        .min(tree.nodes.len().saturating_sub(visible));
+    assert_eq!(tree.selected, idx2);
+    assert_eq!(
+        tree.scroll, expected,
+        "the first draw applies the deferred centering"
+    );
+
+    let before_selected = tree.selected;
+    let before_scroll = tree.scroll;
+    assert!(!tree.reveal_path_centered(Path::new("/definitely/outside/x.txt")));
+    assert_eq!(tree.selected, before_selected);
+    assert_eq!(tree.scroll, before_scroll);
+}
+
 /// Croft Loch draws a thin guide under each ancestor folder (never a
 /// box glyph, which the side bar's seam test counts), brighter down the
 /// selected row's parent; the root's level has none.
@@ -2120,6 +2301,7 @@ fn a_click_on_the_pinned_band_never_meets_the_row_under_it() {
 #[test]
 fn redrawing_the_file_tree_makes_no_heap_allocations() {
     let (_tmp, mut tree) = deep_fixture();
+    tree.set_active_file(Some(tree.root.join("outer/inner/f00.rs")));
     let area = Rect::new(0, 0, 32, 16);
     let mut buf = Buffer::empty(area);
     let cx = ViewCx {

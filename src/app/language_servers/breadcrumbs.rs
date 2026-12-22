@@ -278,7 +278,7 @@ impl App {
         match self.editor.open_preview(path) {
             Ok(()) => {
                 self.sync_open_file_poll_mtime();
-                self.tree.reveal_path(path);
+                self.tree.reveal_path_centered(path);
                 self.focus_pane(Pane::Editor);
                 self.status = format!("Opened {}", self.status_path(path));
             }

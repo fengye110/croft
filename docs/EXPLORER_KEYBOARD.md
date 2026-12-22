@@ -1,11 +1,12 @@
-# Explorer 键盘导航与搜索（j/k/h/l、o、Ctrl+O、/ 搜索）
+# Explorer 键盘导航与搜索（j/k/h/l、o、Ctrl+O、/ 搜索、活动文件高亮与自动展开居中）
 
-本文记录 Explorer 文件树的 `j`/`k`/`h`/`l` 导航、`o` 折叠文件所在文件夹、`Ctrl+O` 激活，以及 `/` 名称搜索（含折叠目录内匹配、首个匹配居中、`n`/`p` 步进与 `Esc` 取消）的行为、实现与回归验证。
+本文记录 Explorer 文件树的 `j`/`k`/`h`/`l` 导航、`o` 折叠文件所在文件夹、`Ctrl+O` 激活、`/` 名称搜索（含折叠目录内匹配、首个匹配居中、`n`/`p` 步进与 `Esc` 取消），以及打开文件自动展开所在目录并居中、活动文件与所在目录高亮（含鼠标点击文件）的行为、实现与回归验证。
 
 > 修订说明：上一版实现了 `j`/`k`、普通 `o` 折叠文件所在目录、`Ctrl+O` 激活与旧的首字母 typeahead。本次按新需求改为：
 > 1. 移除旧的首字母 typeahead；普通字母键不再作为首字母跳转，改为按 `/` 进入搜索输入模式。
 > 2. `/` 搜索按子串（不区分大小写）匹配文件/目录显示名，匹配范围包含折叠目录内的隐藏项；查询实时显示在 `EXPLORER` 标题栏（`EXPLORER /<query>`），首个匹配自动展开、选中并居中；输入态支持 Backspace 编辑，Enter 确认后 `n` 下一个、`p` 上一个（回绕），`Esc` 取消搜索模式。
 > 3. 新增 `h` 折叠选中文件夹、`l` 展开选中文件夹；`j`/`k` 继续上下移动一行。`o`/`Ctrl+O`/`Enter` 行为保持不变。
+> 4. 选中文件时 `h` 折叠文件所在目录并选中该目录行；打开文件时自动展开所在目录并在 Explorer 视口中居中；当前打开的文件行及其父目录行持续高亮（树未聚焦时也可见），点击文件同样更新高亮。
 
 相关代码与文档：
 
@@ -21,7 +22,7 @@
 
 ## 1. 需求
 
-1. Explorer 聚焦时，`j` / `k` 上下移动选中行；`h` 折叠当前选中的文件夹；`l` 展开当前选中的文件夹。
+1. Explorer 聚焦时，`j` / `k` 上下移动选中行；`h` 折叠当前选中的文件夹（选中文件时折叠文件所在的直接父文件夹并选中该文件夹行）；`l` 展开当前选中的文件夹。
 2. 普通无修饰 `o`：选中的是文件时不打开文件，折叠该文件所在直接父文件夹并选中该文件夹行；选中的是文件夹时无动作。
 3. `Ctrl+O` 承担 Enter 式激活（打开文件并聚焦编辑器；文件夹展开/折叠）；`Enter` / `Ctrl+Enter` 行为不变。
 4. `/` 进入搜索模式：
@@ -30,6 +31,8 @@
    - 首个匹配自动展开并居中显示；
    - 回车确认后，`n` 跳到下一个匹配、`p` 跳到上一个匹配（到两端回绕）；
    - `Esc` 取消搜索模式并清除标题栏搜索词。
+5. 打开文件（点击/Enter Explorer、Go to File、切换标签、搜索结果、终端链接、启动 `--open-file` 等）时，如果它位于折叠目录中，自动展开其所有父目录（含折叠的根行与 compact 链），并将该文件行在 Explorer 视口中居中显示。
+6. 当前打开的文件行及其所在目录行使用强调色带高亮，树失去键盘焦点（编辑器聚焦）时仍保持可见；通过鼠标点击 Explorer 文件打开后同样高亮新文件及其目录。
 
 ## 2. 行为定义
 
@@ -39,10 +42,11 @@
 - 仅当 `KeyCode` 为小写 `'j'`/`'k'`/`'h'`/`'l'` 且没有任何修饰键（`key.modifiers.is_empty()`）时触发：
   - `j` → `FileTree::move_down()`（下移一行，到底部停止）；
   - `k` → `FileTree::move_up()`（上移一行，到顶部停止）；
-  - `h` → `FileTree::collapse_selected()`（选中的是已展开文件夹时折叠它；文件或已折叠文件夹无动作）；
+  - 选中节点是已展开文件夹：`h` → `FileTree::collapse_selected()`（折叠它并保持选中该文件夹）；已折叠文件夹或空树无动作。
+  - 选中节点是文件：`h` → `FileTree::collapse_selected_file_folder()`（折叠该文件所在的直接父目录，把 `selected`/`anchor` 移到该父目录行，清空 `marked` 并滚动使其可见）；文件直接位于工作区根下时折叠根行并选中根行。
   - `l` → `FileTree::expand_selected()`（选中的是已折叠文件夹时展开并加载子项；文件或已展开文件夹无动作）。
 - `j`/`k` 与方向键 `↑`/`↓` 一致：重置 anchor、清空多选标记（`marked`）。
-- `h`/`l` 不改变选中行本身；与 `←`/`→` 的文件夹折叠/展开对应（`→` 在选中文件时仍执行预览）。
+- 在文件夹上按 `h`/`l` 不改变选中行本身；在文件上按 `h` 会把选区移到文件所在的父文件夹行（与 `o` 一致，但 `h` 在文件夹上折叠文件夹本身，而 `o` 在文件夹上无动作）。与 `←`/`→` 的差别：`←` 在文件上无动作，`→` 在选中文件时仍执行预览。
 - 带 `CONTROL` / `ALT` / `SUPER` 的 `j`/`k`/`h`/`l` 不触发；`Shift`+字母也不触发（旧的首字母 typeahead 已移除）。
 
 ### 2.2 普通 `o`
@@ -88,6 +92,22 @@
   - 其它普通树按键不被拦截，继续按原逻辑工作（例如 `j`/`k`/`h`/`l`/`o`/`Enter`/`Ctrl+O`）；在确认态再次按 `/` 会重新开始一个空查询的新搜索。
 - 搜索状态生命周期：`set_root`（切换/重新加载工作区根）会清空 `search`；`cancel_search` 也清空。搜索选中/展开不会修改任何文件内容。
 
+### 2.5 活动文件/目录高亮与自动展开居中
+
+- 同步来源：`Editor::path`（活动标签的文件路径）。`App::sync_explorer_active_file()` 将它与 `FileTree::active_file()` 比较：
+  - 不同则更新 `FileTree::active_file`（`None` 表示当前标签没有路径，清除高亮）；
+  - 新路径存在时调用 `FileTree::reveal_path_centered(path)`：展开其所属工作区根与所有祖先目录（支持折叠根和 compact 折叠链），选中该文件行，并把该行放到树视口中间（`selected - viewport/2`，按 `max_scroll` 夹紧）；
+  - 相同则直接返回，不做任何展开、选中或滚动，因此用户手动折叠活动文件所在目录或滚动树之后，后台同步不会重新弹开或把视图拉回。
+- 同步调用点：`sync_explorer_panels()`（每个后台 tick）与 `render_explorer_sections()`（绘制前，保证延迟输入帧也同步）；所有文件切换（点击/Enter、Go to File、切换标签、搜索结果、终端链接、启动恢复等）最终都在下一 tick 或重绘前经同一方法收敛。`set_root` 清空 `active_file` 与待居中状态。
+- 延迟居中：若树尚未绘制（`last_inner.height == 0`，如首帧或侧栏隐藏），`center_selected()` 仅置位 `center_pending`；`FileTree::draw` 在首次知道 `visible_height` 时执行居中并清除该标志。
+- 高亮行：
+  - 活动文件行：`!node.is_dir && node.path == active_file`；
+  - 活动目录行：`node.is_dir && node.shows(active_file.parent())`（`Node::shows` 兼容 compact 折叠链行）；只高亮直接父目录，不逐个高亮全部祖先。
+- 高亮样式：
+  - `surfaces` 主题（默认 Dark 2026 / Croft Loch 等）：活动文件行用 `lerp(chrome, accent, 0.18)` 整行底色并在最左 padding 列绘制 `ROW_BAR`（`▎`，前景 accent）；活动目录行用更淡的 `lerp(chrome, accent, 0.10)` 底色、不加 bar；
+  - boxed/gradient 主题（Croft Dark Blue / Croft Black 等）：活动文件行用该主题的 `sel_bg`，活动目录行用 `mark_bg`；
+  - 优先级：拖放目标 > 树聚焦的选中行（`paint_selected_row`，accent 24% band + bar） > 活动文件行 > 活动目录行 > 未聚焦选中行（neutral 7% lift） > marked > hover。因此树未聚焦时（例如点击文件后焦点交给编辑器），活动文件和目录仍保持明显的高亮；树聚焦且选中别的行时，焦点选区仍是最强的标记。
+
 ## 3. 实现要点
 
 1. `src/widgets/file_tree.rs`：新增私有 `TreeSearch { query, input }` 与 `FileTree::search: Option<TreeSearch>` 字段并在构造函数初始化；`roots.rs::set_root` 清空搜索。
@@ -117,10 +137,23 @@
    - `src/app/tests/vim.rs`：新增 `vim_ctrl_w_leaves_explorer_search_input_alone`，验证 Vim 模式下搜索输入态 `Ctrl+W` 不武装窗口前缀且下一个字符仍进入查询。
    - `src/app/tests/golden/key-ledger.txt`：`explorer | d`、`explorer | n` 与 `explorer | ctrl+d d` 的效果改为不再触发旧首字母跳转（`ctrl+d d` 只保留 compare-anchor 状态）；新增 `# not pressed | F1 Explorer | Type | typing, not a chord`。
 11. `docs/explorer_keyboard_pty_test.py`：真实 PTY 流程覆盖 `/deep` 命中未展开 compact 链中的 `deep` 目录并展开显示 `target.txt`、`/delta` 确认并 `l` 展开后 `n` 前进到 `delta-file.txt` 并由 `Ctrl+O` 打开（`delta-file-opened`）、重新折叠 `delta/deep` 后 `/target` 命中隐藏项、`/needleX` 搜索输入态按 `Ctrl+W` 后下一字符 `y` 仍追加为 `/needleXy` 再 Backspace 回退，以及 `/alpha`、`l`/`j`/`o`/`l`、`Ctrl+O`、`k`/`h`/`l`、`n`/`p` 循环、`Esc` 取消等既有流程。
+12. 活动文件同步与高亮：
+   - `src/widgets/file_tree.rs`：`FileTree` 新增 `active_file: Option<PathBuf>`、`center_pending: bool` 并在构造函数初始化；
+   - `src/widgets/file_tree/decorations.rs`：`set_active_file` / `active_file`；
+   - `src/widgets/file_tree/navigation.rs`：新增 `reveal_path_centered`；`center_selected` 在 `last_inner.height == 0` 时置 `center_pending`；`collapse_all`/`roots.rs::set_root` 清除待居中状态；
+   - `src/widgets/file_tree/drawing.rs`：`ACTIVE_FILE_TINT = 0.18`、`ACTIVE_FOLDER_TINT = 0.10`、`active_file_fill`/`active_folder_fill`、`paint_active_row`；绘制时按上述优先级选择活动带；`draw` 在 `center_pending` 时按首次绘制的视口居中；
+   - `src/app/explorer.rs`：`sync_explorer_active_file`、`sync_explorer_panels` 与 `render_explorer_sections` 调用、`h` 键先尝试 `collapse_selected_file_folder()` 再回落到 `collapse_selected()`；
+   - 显式打开/定位文件的调用点（`search.rs` 的 Go to File 选择、`terminal_tools.rs` 的终端链接`open_at`、`breadcrumbs.rs` 的 `open_crumb_file`、`editor_tabs.rs` 的 `reopen_closed_tab`/`reveal_in_explorer`）统一改为 `reveal_path_centered`，确保即使打开的正是已激活文件也会展开并居中；
+   - `docs/vim_pty_test.py`：`RealCroftPty` 新增逐格 SGR 前景/背景记录（`style_grid`、`_apply_sgr`、`cell_style`），供真实 PTY 颜色断言；
+   - `docs/explorer_keyboard_pty_test.py`：新增 `run_active_file_reveal_and_highlight`，用真实 Ctrl+P、`h`/`l`、SGR 鼠标点击与颜色断言验证启动定位、Go to File 打开折叠目录文件后自动展开并居中、`h` 在文件上折叠父目录、点击文件后高亮移动到新文件及其目录。
 
 ## 4. 边界与风险
 
-- **`h`/`l` 的文件语义**：选中文件时 `h`/`l` 无动作；若要折叠文件所在目录使用普通 `o`，要预览文件使用 `→`/Enter/`Ctrl+O`。
+- **`h`/`l` 的文件语义**：选中文件时 `h` 折叠该文件所在直接父目录并选中父目录行（与 `o` 相同）；`l` 在文件上无动作；若要折叠目录本身（且不改变选区）在目录上按 `o` 无效、按 `h` 折叠；要预览/打开文件使用 `→`/Enter/`Ctrl+O`。
+- **活动文件同步只在路径变化时展开/居中**：`sync_explorer_active_file` 以 `Editor::path` 是否变化为触发条件；用户手动折叠活动文件所在目录或滚动视图后，不会因为后续 tick/重绘而被强制展开或拉回居中。切换到另一文件再切回时才会重新展开并居中。
+- **活动目录高亮范围**：仅直接父目录行高亮，不把全部祖先目录都染色；compact 行通过 `Node::shows` 匹配父目录。
+- **居中夹紧与首帧**：目标行靠近树顶/底部时居中会被 `0..=max_scroll` 夹紧；树尚未绘制时（`last_inner.height == 0`）把居中推迟到首次 `draw`。
+- **鼠标点击文件**：点击文件后焦点转到编辑器，树的选中行与活动文件行重合；活动文件样式优先于未聚焦的灰色选中，因此编辑器中当前文件在 Explorer 中仍然明显高亮。
 - **修饰键识别**：`Ctrl+O` 要求 `modifiers == CONTROL`；`Ctrl+Shift+O`、`Alt+O`、`Super+O` 不触发。`j`/`k`/`h`/`l`/`o`/`/` 要求无修饰键。
 - **搜索输入优先**：`/` 进入输入态后，`h`/`l`/`j`/`k`/`n`/`p` 等字符作为查询内容输入，不触发树动作；`Backspace` 编辑查询而不是移到回收站；`Esc` 优先取消搜索而不是清除多选。
 - **逐字符搜索的增量效果**：每输入一个字符立即重算并展开首个匹配的祖先。若中途某前缀匹配了隐藏项而后继续输入变成无匹配，之前展开的目录不会自动折叠（搜索不会撤销用户的展开状态）；这是实时搜索的正常行为。无任何前缀匹配时不会展开目录。
@@ -136,16 +169,15 @@
 - **构建**：`cargo build --bin croft` 成功。
 - **真实 PTY**（最新二进制，真实字节流）：
   - `python3 docs/explorer_keyboard_pty_test.py` → `EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0。
-  - 覆盖：初始只显示 `delta` 的 compact 链通过 `/deep` 命中被折叠的 `deep` 目录，展开并显示隐藏的 `target.txt`，`h` 折叠后 `/target` 仍能命中隐藏目标（`omega/echo.txt` 保持折叠）；`/delta` 确认后 `l` 展开（路径变为 `delta/deep`），按 `n` 前进到根文件 `delta-file.txt` 并由 `Ctrl+O` 打开验证编辑器内容 `delta-file-opened`（不卡在原行）；`/needleX` 输入态发送 `Ctrl+W` 后输入 `y`，标题变为 `EXPLORER /needleXy`，两次 Backspace 回到 `/needle`（Vim 窗口前缀不抢输入），首个匹配 `needle-match.txt` 居中显示；Enter 确认后 Esc 取消、`/alpha` 定位、`l` 展开 `alpha`/`j`/普通 `o` 折叠且不打开/`l` 再展开、`j` 后 `Ctrl+O` 打开并验证编辑器获得键盘、`k`/`h` 折叠/`l` 展开、`/target` 后 Enter、`n` 切到 `zebra-target.txt` 并由 `Ctrl+O` 打开、`p` 切回 `delta/deep/target.txt` 并由 `Ctrl+O` 打开、`Esc` 清除 `/target`；所有文件内容未被修改，退出码 0。
+  - 既有流程覆盖：初始只显示 `delta` 的 compact 链通过 `/deep` 命中被折叠的 `deep` 目录，展开并显示隐藏的 `target.txt`，`h` 折叠后 `/target` 仍能命中隐藏目标（`omega/echo.txt` 保持折叠）；`/delta` 确认后 `l` 展开（路径变为 `delta/deep`），按 `n` 前进到根文件 `delta-file.txt` 并由 `Ctrl+O` 打开验证编辑器内容 `delta-file-opened`（不卡在原行）；`/needleX` 输入态发送 `Ctrl+W` 后输入 `y`，标题变为 `EXPLORER /needleXy`，两次 Backspace 回到 `/needle`（Vim 窗口前缀不抢输入），首个匹配 `needle-match.txt` 居中显示；Enter 确认后 Esc 取消、`/alpha` 定位、`l` 展开 `alpha`/`j`/普通 `o` 折叠且不打开/`l` 再展开、`j` 后 `Ctrl+O` 打开并验证编辑器获得键盘、`k`/`h` 折叠/`l` 展开、`/target` 后 Enter、`n` 切到 `zebra-target.txt` 并由 `Ctrl+O` 打开、`p` 切回 `delta/deep/target.txt` 并由 `Ctrl+O` 打开、`Esc` 清除 `/target`；所有文件内容未被修改，退出码 0。
+  - 新增 `run_active_file_reveal_and_highlight` 覆盖：`--open-file` 启动打开 `beta/bravo.txt` 后自动展开 `beta`、`bravo.txt` 行活动高亮（`#1f3038` + 左侧 `▎`）且 `beta` 行目录高亮（`#1c262b`）、普通行保持 `#191a1b`；`Ctrl+P` 打开未展开 compact 链中的 `delta/deep/target.txt` 后目录自动展开、`target.txt` 行位于树视口正中、父目录行同步高亮；聚焦树后选中文件按 `h` 折叠所在目录并选中目录行、`l` 展开，`j` 选回文件再按 `h` 再次折叠；真实 SGR 鼠标点击展开 `gamma` 后点击 `clicked.txt`，编辑器打开、目录自动展开居中、活动高亮移动到 `clicked.txt` 与 `gamma`；所有文件内容未被修改，退出码 0。
 - **定向单元测试**：
-  - `cargo test --bin croft -- --test-threads=4 widgets::file_tree`：**40 passed, 0 failed**（含新增的 `slash_search_matches_compact_chain_middle_directory`、`slash_search_step_after_expanding_compact_folder_match` 以及 3 个 `/` 搜索单元测试）。
-  - `cargo test --bin croft -- --test-threads=4 app::tests::explorer`：**58 passed, 0 failed**（含新的 `tree_slash_search_centers_first_match_and_n_p_escape`、`tree_slash_search_collapsed_folders_expands_only_matches`、`tree_h_l_collapse_and_expand_selected_folders`，以及更新后的 `j`/`k`/`o`/`Ctrl+O` 用例）。
-  - `cargo test --bin croft -- --test-threads=4 vim_ctrl_w`：**10 passed, 0 failed**（含新增 `vim_ctrl_w_leaves_explorer_search_input_alone`）。
-  - `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`：**15 passed, 0 failed**（F1 Explorer 新增 `Type` 搜索说明与 `h`/`l` 说明通过）。
-  - `cargo test --bin croft -- --test-threads=4 every_palette_chord_is_on_the_f1_sheet_and_in_the_docs`：通过。
-  - `cargo test --bin croft -- --test-threads=4 every_f1_row_with_a_key_predicate_names_keys_its_predicate_takes`：通过。
-  - `cargo test --bin croft -- --test-threads=4 every_app_keybinding_predicate_is_documented_in_f1`：通过。
-  - `cargo test --bin croft -- --test-threads=4 the_ledger_lists_every_hint_it_does_not_press_and_why`：通过。
-  - `cargo test --bin croft -- --test-threads=4 every_advertised_chord_does_what_the_ledger_says_in_the_explorer`：通过（更新 `explorer | d`、`explorer | n`、`explorer | ctrl+d d` 后）。
+  - `cargo test --bin croft -- --test-threads=4 widgets::file_tree`：**42 passed, 0 failed**（新增 `active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes`、`reveal_path_centered_centers_now_and_defers_until_painted`；`redrawing_the_file_tree_makes_no_heap_allocations` 在设置活动文件后仍为 0 分配）。
+  - `cargo test --bin croft -- --test-threads=4 app::tests::explorer`：**59 passed, 0 failed**（更新 `tree_h_l_collapse_and_expand_selected_folders` 验证文件上 `h` 折叠父目录、根文件上 `h` 折叠根行、`l`/修饰键无动作；新增 `opening_nested_file_expands_centers_and_tracks_the_active_file`）。
+  - `cargo test --bin croft -- --test-threads=4 vim_ctrl_w`：**10 passed, 0 failed**。
+  - `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`：**15 passed, 0 failed**（更新 F1 Explorer 中 `h`/`l` 说明）。
+  - `cargo test --bin croft -- --test-threads=4 app::tests::golden`：**28 passed, 0 failed**（刷新活动文件行 `▎`/强调色带与目录色带的 workbench 及各主题/确认框、命令面板、Quick Open、设置编辑器等背景场景 golden）。
+  - key-ledger：`the_ledger_lists_every_hint_it_does_not_press_and_why`、`every_advertised_chord_does_what_the_ledger_says_in_the_explorer`、`every_advertised_chord_does_what_the_ledger_says_in_the_editor`、`every_advertised_chord_does_what_the_ledger_says_over_a_selection` 均通过（Explorer 初始自动定位活动文件后选区 anchor 随文件同步，更新了对应 11 行 Explorer 标记/选择结果及 editor/selection 的 `ctrl+k e` 行）。
+  - 另外运行了 `app::tests::key_ledger`、`app::tests::vim`、`app::tests::palette`、`app::tests::navigation`、`app::tests::search`、`app::tests::tabs`、`app::tests::files`、`app::tests::scm`、`app::tests::problems`、`app::tests::editor_view`、`app::tests::misc`、`app::tests::testing`、`app::tests::codeql`、`app::tests::tick` 等相关模块；本次改动相关断言均通过，其余失败为当前仓库基线与本机环境既有项（`expire_vim_remap` 调用序、dtach/browser-relay 状态、分配预算等，未改动相关文件）。
 - **脚本检查**：
-  - `python3 scripts/check_doc_ownership.py`、`python3 scripts/release.py check`（分支范围）通过；`python3 scripts/move_items.py --target file_tree --check` 中新增 `TreeSearch` 的缺失提示已通过清单登记消除（仍有仓库既有的基线报错）。
+  - `python3 scripts/check_doc_ownership.py 340971a88 HEAD`、`python3 scripts/release.py check 340971a88 HEAD` 通过；`python3 scripts/move_items.py --target file_tree --check` 仅剩仓库既有的基线报错（`label_cow`、`FILTER_MATCH_FG`、`push_name_spans`、`render`），本次新增方法未引入新的缺失登记。

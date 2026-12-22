@@ -8,6 +8,50 @@ use super::*;
 /// with the file-type icon at the start of the row.
 pub(super) const AGENT_DOT: char = '\u{b7}';
 
+/// How far the active file's row moves from the side bar's chrome toward the
+/// accent while it is not the focused selection, and how far the row of the
+/// folder holding it moves. Both stay below the selected row's quarter-strength
+/// band so a focused keyboard selection still reads as the stronger mark.
+pub(super) const ACTIVE_FILE_TINT: f32 = 0.18;
+pub(super) const ACTIVE_FOLDER_TINT: f32 = 0.10;
+
+/// The fill a `surfaces` theme lays on the active file's row.
+pub(super) fn active_file_fill(t: crate::theme::Tones) -> Color {
+    crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+        t.chrome,
+        t.accent,
+        ACTIVE_FILE_TINT,
+    ))
+}
+
+/// The fill a `surfaces` theme lays on the active file's parent folder row.
+pub(super) fn active_folder_fill(t: crate::theme::Tones) -> Color {
+    crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+        t.chrome,
+        t.accent,
+        ACTIVE_FOLDER_TINT,
+    ))
+}
+
+/// Paint a row's active band on a `surfaces` theme. The active file also
+/// gets the accent `ROW_BAR` in its leading cell, the same mark a focused
+/// selection uses; the folder row keeps just the quieter tint.
+fn paint_active_row(buf: &mut Buffer, row: Rect, t: crate::theme::Tones, fill: Color, bar: bool) {
+    let row = row.intersection(buf.area);
+    if row.width == 0 || row.height == 0 {
+        return;
+    }
+    buf.set_style(row, Style::default().bg(fill));
+    if bar {
+        for y in row.top()..row.bottom() {
+            let cell = &mut buf[(row.x, y)];
+            cell.set_symbol(crate::widgets::surface::ROW_BAR);
+            cell.set_fg(t.accent());
+            cell.set_bg(fill);
+        }
+    }
+}
+
 /// Paints styled text segments across one row of a [`Buffer`] within a fixed
 /// column budget, matching `Buffer::set_line` without allocating `Span`s or
 /// `String`s (#2062).
@@ -226,7 +270,11 @@ impl FileTree {
             0
         };
         let mut scroll_pos = if self.scroll < total { self.scroll } else { 0 };
-        if sel_pos < scroll_pos {
+        if self.center_pending {
+            self.center_pending = false;
+            let max_scroll = total.saturating_sub(visible_height);
+            scroll_pos = sel_pos.saturating_sub(visible_height / 2).min(max_scroll);
+        } else if sel_pos < scroll_pos {
             scroll_pos = sel_pos;
         } else if sel_pos >= scroll_pos + visible_height {
             scroll_pos = sel_pos + 1 - visible_height;
@@ -261,11 +309,16 @@ impl FileTree {
         // root badge and note counts all in the muted ink.
         let mark_fg = tones.map_or_else(|| cx.theme.ui(Color::Gray), |t| t.muted());
         let drop_bg = cx.theme.ui(Color::Rgb(0x2c, 0x60, 0x2e));
+        let active_file = self.active_file.as_deref();
+        let active_folder = active_file.and_then(Path::parent);
         for (row, idx) in (scroll_pos..end).enumerate() {
             let node = &self.nodes[idx];
             let is_selected = idx == self.selected;
             let is_marked = self.marked.contains(&node.path);
             let is_drop_target = self.drag_target == Some(idx);
+            let is_active_file =
+                active_file.is_some_and(|p| !node.is_dir && p == node.path.as_path());
+            let is_active_folder = node.is_dir && active_folder.is_some_and(|p| node.shows(p));
             let y = inner.y + row as u16;
             let row_rect = Rect {
                 x: inner.x,
@@ -273,25 +326,40 @@ impl FileTree {
                 width: row_width,
                 height: 1,
             };
+            let full_row_rect = Rect {
+                x: area.x,
+                width: row_width.saturating_add(inner.x - area.x),
+                ..row_rect
+            };
             if let Some(t) = tones {
                 // Croft Loch: the one selected-row anatomy, the band with the
                 // accent bar standing in the pane's left padding column so
                 // the names keep their column; greyed while another pane has
                 // the keyboard. Marked rows wear a softer tint of the band,
-                // hover a neutral lift.
+                // hover a neutral lift. The active file and its folder keep
+                // an accent tint even while the editor, not the tree, has
+                // the keyboard; a focused selection stays the stronger mark.
                 if is_drop_target {
                     buf.set_style(row_rect, Style::default().bg(drop_bg));
+                } else if is_selected && cx.focused {
+                    crate::widgets::surface::paint_selected_row(
+                        buf,
+                        full_row_rect,
+                        t,
+                        t.chrome,
+                        true,
+                    );
+                } else if is_active_file {
+                    paint_active_row(buf, full_row_rect, t, active_file_fill(t), true);
+                } else if is_active_folder {
+                    paint_active_row(buf, full_row_rect, t, active_folder_fill(t), false);
                 } else if is_selected {
                     crate::widgets::surface::paint_selected_row(
                         buf,
-                        Rect {
-                            x: area.x,
-                            width: row_width.saturating_add(inner.x - area.x),
-                            ..row_rect
-                        },
+                        full_row_rect,
                         t,
                         t.chrome,
-                        cx.focused,
+                        false,
                     );
                 } else if is_marked {
                     let tint = crate::gradient::lerp_rgb(t.chrome, t.accent, 0.12);
@@ -323,9 +391,9 @@ impl FileTree {
                 };
                 let line_style = if is_drop_target {
                     Style::default().bg(drop_bg)
-                } else if is_selected {
+                } else if is_selected || is_active_file {
                     Style::default().bg(sel_bg)
-                } else if is_marked {
+                } else if is_marked || is_active_folder {
                     Style::default().bg(mark_bg)
                 } else if let Some(bg) =
                     crate::widgets::hover::row_hover_bg(row_rect, pointer, cx.theme)

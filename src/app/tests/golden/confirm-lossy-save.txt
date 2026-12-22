@@ -10,7 +10,7 @@ caret: hidden
 01|  · ▏▾ □ golden                    ▕ src › · main.rs                            |
 02|    ▏  ▾ □ src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 03|▎ F ▏  ▏   · greeting.rs           ▕    1  //! A tiny greeter.                  |
-04|    ▏  ▏   · main.rs               ▕    2                                       |
+04|    ▎  ▏   · main.rs               ▕    2                                       |
 05|  ? ▏    · notes.txt               ▕    3  use std::fmt;                        |
 06|    ▔ ! SAVE WOULD LOSE DATA ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔    |
 07|  Y ▏ windows-1252 cannot represent ア in notes.txt.                       ▕    |
@@ -70,12 +70,12 @@ r01 c044-044 fg=reset bg=#121314
 r01 c045-051 fg=#dddddd bg=#121314
 r01 c052-079 fg=reset bg=#121314
 r02 c000-003 fg=reset bg=#191a1b
-r02 c004-004 fg=#2a2b2c bg=#191a1b
-r02 c005-006 fg=reset bg=#191a1b
-r02 c007-008 fg=#8c8c8c bg=#191a1b
-r02 c009-010 fg=#b8a382 bg=#191a1b
-r02 c011-013 fg=#dddddd bg=#191a1b
-r02 c014-034 fg=reset bg=#191a1b
+r02 c004-004 fg=#2a2b2c bg=#1c262b
+r02 c005-006 fg=reset bg=#1c262b
+r02 c007-008 fg=#8c8c8c bg=#1c262b
+r02 c009-010 fg=#b8a382 bg=#1c262b
+r02 c011-013 fg=#dddddd bg=#1c262b
+r02 c014-034 fg=reset bg=#1c262b
 r02 c035-035 fg=#2a2b2c bg=#191a1b
 r02 c036-079 fg=#2a2b2c bg=#121314
 r03 c000-000 fg=#3994bc bg=#191a1b
@@ -99,13 +99,13 @@ r03 c077-077 fg=reset bg=#121314
 r03 c078-078 fg=reset bg=#434344
 r03 c079-079 fg=reset bg=#121314
 r04 c000-003 fg=reset bg=#191a1b
-r04 c004-004 fg=#2a2b2c bg=#292a2b
-r04 c005-006 fg=reset bg=#292a2b
-r04 c007-008 fg=#515252 bg=#292a2b
-r04 c009-010 fg=reset bg=#292a2b
-r04 c011-012 fg=#dea584 bg=#292a2b
-r04 c013-019 fg=#dddddd bg=#292a2b
-r04 c020-034 fg=reset bg=#292a2b
+r04 c004-004 fg=#3994bc bg=#1f3038
+r04 c005-006 fg=reset bg=#1f3038
+r04 c007-008 fg=#515252 bg=#1f3038
+r04 c009-010 fg=reset bg=#1f3038
+r04 c011-012 fg=#dea584 bg=#1f3038
+r04 c013-019 fg=#dddddd bg=#1f3038
+r04 c020-034 fg=reset bg=#1f3038
 r04 c035-035 fg=#2a2b2c bg=#191a1b
 r04 c036-036 fg=reset bg=#121314
 r04 c037-041 fg=#515252 bg=#121314

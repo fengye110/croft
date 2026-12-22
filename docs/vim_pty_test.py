@@ -137,6 +137,10 @@ class RealCroftPty:
         self.rows = rows
         self.cols = cols
         self.grid = [[" "] * cols for _ in range(rows)]
+        # Per-cell SGR state, for PTY checks of painted colours (`cell_style`).
+        self.style_grid = [[("default", "default")] * cols for _ in range(rows)]
+        self.cur_fg = "default"
+        self.cur_bg = "default"
         self.cur_r = 0
         self.cur_c = 0
         self.last_ch = " "
@@ -205,20 +209,31 @@ class RealCroftPty:
                         self.cur_c = max(0, min(self.cols - 1, c))
                     elif cmd == "J" and params in ("2", "3"):
                         self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                        self.style_grid = [
+                            [("default", self.cur_bg)] * self.cols
+                            for _ in range(self.rows)
+                        ]
                         self.cur_r = 0
                         self.cur_c = 0
                     elif cmd == "K":
                         for c in range(self.cur_c, self.cols):
                             self.grid[self.cur_r][c] = " "
+                            self.style_grid[self.cur_r][c] = ("default", self.cur_bg)
                     elif cmd == "b":
                         cnt = int(params) if params.isdigit() else 1
                         for _ in range(cnt):
                             if 0 <= self.cur_r < self.rows and 0 <= self.cur_c < self.cols:
                                 self.grid[self.cur_r][self.cur_c] = self.last_ch
+                                self.style_grid[self.cur_r][self.cur_c] = (
+                                    self.cur_fg,
+                                    self.cur_bg,
+                                )
                                 self.cur_c = min(self.cols - 1, self.cur_c + 1)
                     elif cmd == "C":
                         cnt = int(params) if params.isdigit() else 1
                         self.cur_c = min(self.cols - 1, self.cur_c + cnt)
+                    elif cmd == "m":
+                        self._apply_sgr(params)
                     i = j + 1
                     continue
                 elif nxt in ("]", "P", "_"):
@@ -250,9 +265,61 @@ class RealCroftPty:
             elif ch >= " ":
                 if 0 <= self.cur_r < self.rows and 0 <= self.cur_c < self.cols:
                     self.grid[self.cur_r][self.cur_c] = ch
+                    self.style_grid[self.cur_r][self.cur_c] = (
+                        self.cur_fg,
+                        self.cur_bg,
+                    )
                     self.last_ch = ch
                     self.cur_c = min(self.cols - 1, self.cur_c + 1)
             i += 1
+
+    def _apply_sgr(self, params: str) -> None:
+        """Track the SGR state this PTY paints with ('default', ansiN, '#rrggbb')."""
+        codes = (
+            [int(p) if p.isdigit() else 0 for p in params.split(";")]
+            if params
+            else [0]
+        )
+        i = 0
+        while i < len(codes):
+            code = codes[i]
+            if code == 0:
+                self.cur_fg = "default"
+                self.cur_bg = "default"
+            elif code == 39:
+                self.cur_fg = "default"
+            elif code == 49:
+                self.cur_bg = "default"
+            elif 30 <= code <= 37:
+                self.cur_fg = f"ansi{code - 30}"
+            elif 90 <= code <= 97:
+                self.cur_fg = f"ansi{code - 90 + 8}"
+            elif 40 <= code <= 47:
+                self.cur_bg = f"ansi{code - 40}"
+            elif 100 <= code <= 107:
+                self.cur_bg = f"ansi{code - 100 + 8}"
+            elif code in (38, 48) and i + 1 < len(codes):
+                is_fg = code == 38
+                mode = codes[i + 1]
+                if mode == 2 and i + 4 < len(codes):
+                    color = f"#{codes[i + 2]:02x}{codes[i + 3]:02x}{codes[i + 4]:02x}"
+                    if is_fg:
+                        self.cur_fg = color
+                    else:
+                        self.cur_bg = color
+                    i += 4
+                elif mode == 5 and i + 2 < len(codes):
+                    color = f"ansi{codes[i + 2]}"
+                    if is_fg:
+                        self.cur_fg = color
+                    else:
+                        self.cur_bg = color
+                    i += 2
+            i += 1
+
+    def cell_style(self, col: int, row: int) -> tuple[str, str]:
+        """Last SGR (fg, bg) recorded for a 0-based cell; 'default' or '#rrggbb'."""
+        return self.style_grid[row][col]
 
     def screen_text(self) -> str:
         return "\n".join("".join(row).rstrip() for row in self.grid)
