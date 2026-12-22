@@ -1115,6 +1115,14 @@ fn workbench_at_256_colours() {
 #[test]
 fn workbench_at_16_colours() {
     let (_fixture, mut app) = workbench(crate::theme::Theme::default());
+    // A red git decoration on the active file makes the 16-colour golden
+    // verify the fitted row ink (name, icon and badge) on the ANSI band,
+    // not just the band fill.
+    let main = app.tree.root.join("src/main.rs");
+    app.tree.git_decorations = std::sync::Arc::new(std::collections::HashMap::from([(
+        main,
+        crate::git::GitDecoration::Deleted,
+    )]));
     check_scene(
         "workbench-16",
         &mut app,

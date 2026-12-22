@@ -767,22 +767,31 @@ fn active_and_selected_bands_keep_dim_name_inks_legible() {
 
 /// 16-colour terminals fit a surfaces theme's dark accent band to the same
 /// ANSI Black as the panel chrome. The Explorer must still show a visible
-/// band (ANSI Blue) for the active file, its folder, and a focused selection,
-/// with readable text, while truecolor keeps the theme's own tint.
+/// band (ANSI Blue) for the active file, its folder, an unfocused selection
+/// and a focused selection, with every ink on the band readable (including
+/// ignored names, git decorations, icons and chevrons), while truecolor keeps
+/// the theme's own tint.
 #[test]
 fn ansi16_highlight_bands_use_visible_ansi_fill() {
-    use crate::color_depth::ColorDepth;
+    use crate::color_depth::{ColorDepth, MIN_TEXT_CONTRAST};
+    use crate::git::GitDecoration as D;
     use crate::theme::{Theme, contrast_ratio};
     use crate::widgets::surface::ROW_BAR;
-    fn ansi_rgb(c: Color) -> (u8, u8, u8) {
-        match c {
-            Color::Black => (0, 0, 0),
-            Color::Blue => (0, 0, 238),
-            Color::Cyan => (0, 205, 205),
-            Color::Gray => (229, 229, 229),
-            Color::White => (255, 255, 255),
-            other => panic!("unexpected fitted colour {other:?}"),
-        }
+    fn check(buf: &Buffer, x: u16, y: u16, what: &str) {
+        let cell = &buf[(x, y)];
+        let fg = ColorDepth::Ansi16
+            .shown_rgb(cell.fg)
+            .unwrap_or_else(|| panic!("{what}: fg {:?} has no RGB", cell.fg));
+        let bg = ColorDepth::Ansi16
+            .shown_rgb(cell.bg)
+            .unwrap_or_else(|| panic!("{what}: bg {:?} has no RGB", cell.bg));
+        let ratio = contrast_ratio(fg, bg);
+        assert!(
+            ratio >= MIN_TEXT_CONTRAST,
+            "{what} ({:?} on {:?}) is only {ratio:.2}:1",
+            cell.fg,
+            cell.bg
+        );
     }
     let (tmp, mut tree) = fixture();
     let src = tmp.path().join("src");
@@ -790,7 +799,7 @@ fn ansi16_highlight_bands_use_visible_ansi_fill() {
     expand(&mut tree, &src);
     let src_idx = tree.row_of(&src).unwrap();
     let main_idx = tree.row_of(&tmp.path().join("main.rs")).unwrap();
-    tree.set_active_file(Some(lib));
+    tree.set_active_file(Some(lib.clone()));
     tree.selected = src_idx;
     tree.color_depth = ColorDepth::Ansi16;
     let cx = ViewCx {
@@ -798,32 +807,52 @@ fn ansi16_highlight_bands_use_visible_ansi_fill() {
         focused: false,
         pointer: None,
     };
-    let area = Rect::new(0, 0, 36, 10);
+    let area = Rect::new(0, 0, 40, 10);
 
-    // Active rows while the editor has focus.
+    // Active rows while the editor has focus: visible band and readable
+    // name, icon, folder chevron/icon and bar.
     let mut buf = Buffer::empty(area);
     tree.draw(&cx, area, &mut buf);
     ColorDepth::Ansi16.fit_buffer(&mut buf);
-    for needle in ["lib.rs", "src"] {
-        let cell = find_needle_cell(&buf, area, needle);
-        assert_eq!(buf[cell].bg, Color::Blue, "{needle} active band is visible");
-        assert!(
-            contrast_ratio(ansi_rgb(buf[cell].fg), ansi_rgb(buf[cell].bg)) >= 4.5,
-            "{needle} name is unreadable on the 16-colour band: {:?}/{:?}",
-            buf[cell].fg,
-            buf[cell].bg
-        );
+    let (lib_x, lib_y) = find_needle_cell(&buf, area, "lib.rs");
+    for (x, what) in [(lib_x, "lib.rs name"), (lib_x - 2, "lib.rs icon")] {
+        assert_eq!(buf[(x, lib_y)].bg, Color::Blue, "{what} band");
+        check(&buf, x, lib_y, what);
     }
-    let lib_cell = find_needle_cell(&buf, area, "lib.rs");
-    assert_eq!(buf[(area.x, lib_cell.1)].symbol(), ROW_BAR);
-    assert_eq!(buf[(area.x, lib_cell.1)].fg, Color::Cyan);
-    assert_eq!(buf[(area.x, lib_cell.1)].bg, Color::Blue);
+    assert_eq!(buf[(area.x, lib_y)].symbol(), ROW_BAR);
+    assert_eq!(buf[(area.x, lib_y)].fg, Color::Cyan);
+    assert_eq!(buf[(area.x, lib_y)].bg, Color::Blue);
+    check(&buf, area.x, lib_y, "active-file bar");
+    let (src_x, src_y) = find_needle_cell(&buf, area, "src");
+    for (x, what) in [
+        (src_x, "src name"),
+        (src_x - 2, "src icon"),
+        (src_x - 4, "src chevron"),
+    ] {
+        assert_eq!(buf[(x, src_y)].bg, Color::Blue, "{what} band");
+        check(&buf, x, src_y, what);
+    }
+    assert_eq!(
+        buf[(area.x, src_y)].bg,
+        Color::Black,
+        "the barless folder band leaves the pane frame cell on chrome"
+    );
     let plain = find_needle_cell(&buf, area, "main.rs");
     assert_eq!(buf[plain].bg, Color::Black, "plain rows stay on ANSI black");
 
+    // Unfocused selection on another row: visible band, no bar, readable.
+    tree.selected = main_idx;
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let (main_x, main_y) = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[(main_x, main_y)].bg, Color::Blue);
+    assert_eq!(buf[(area.x, main_y)].symbol(), " ", "no bar unfocused");
+    check(&buf, main_x, main_y, "unfocused selected name");
+    check(&buf, main_x - 2, main_y, "unfocused selected icon");
+
     // A focused selection on another row also gets the visible band + bar;
     // the active file and folder keep theirs.
-    tree.selected = main_idx;
     let focused = ViewCx {
         focused: true,
         ..cx
@@ -835,10 +864,54 @@ fn ansi16_highlight_bands_use_visible_ansi_fill() {
     assert_eq!(buf[main_cell].bg, Color::Blue);
     assert!(buf[main_cell].modifier.contains(Modifier::BOLD));
     assert_eq!(buf[(area.x, main_cell.1)].symbol(), ROW_BAR);
+    check(&buf, area.x, main_cell.1, "focused-selection bar");
+    check(&buf, main_cell.0, main_cell.1, "focused-selection name");
+    check(&buf, main_cell.0 - 2, main_cell.1, "focused-selection icon");
     assert_eq!(buf[find_needle_cell(&buf, area, "lib.rs")].bg, Color::Blue);
     assert_eq!(buf[find_needle_cell(&buf, area, "src")].bg, Color::Blue);
 
+    // Ignored and git-decorated files keep a readable name, icon and badge
+    // against the ANSI band (fitted red alone would be ~1.6:1 on Blue).
+    tree.selected = src_idx;
+    tree.ignored = Arc::new(HashSet::from([lib.clone()]));
+    tree.git_decorations = Arc::default();
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let (x, y) = find_needle_cell(&buf, area, "lib.rs");
+    assert_eq!(buf[(x, y)].bg, Color::Blue);
+    check(&buf, x, y, "ignored active-file name");
+    check(&buf, x - 2, y, "ignored active-file icon");
+    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+    tree.ignored = Arc::default();
+    for dec in [
+        D::Deleted,
+        D::Conflicted,
+        D::Modified,
+        D::Untracked,
+        D::Added,
+        D::Renamed,
+    ] {
+        tree.git_decorations = Arc::new(HashMap::from([(lib.clone(), dec)]));
+        let mut buf = Buffer::empty(area);
+        tree.draw(&cx, area, &mut buf);
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        let (x, y) = find_needle_cell(&buf, area, "lib.rs");
+        assert_eq!(buf[(x, y)].bg, Color::Blue);
+        check(&buf, x, y, "decorated active-file name");
+        check(&buf, x - 2, y, "decorated active-file icon");
+        let badge = &buf[(area.width - 3, y)];
+        assert_eq!(
+            badge.symbol(),
+            dec.letter().to_string().as_str(),
+            "{dec:?} badge"
+        );
+        check(&buf, area.width - 3, y, "git decoration badge");
+    }
+    tree.git_decorations = Arc::default();
+
     // Truecolor keeps the theme's RGB band instead of the ANSI fallback.
+    tree.selected = main_idx;
     tree.color_depth = ColorDepth::TrueColor;
     let t = crate::theme::tones(Theme::from_id("dark-2026")).unwrap();
     let mut buf = Buffer::empty(area);
@@ -847,6 +920,128 @@ fn ansi16_highlight_bands_use_visible_ansi_fill() {
         buf[find_needle_cell(&buf, area, "main.rs")].bg,
         focused_selection_fill(t)
     );
+}
+
+/// Light surfaces themes flip the 16-colour band to a light ANSI fill with
+/// dark inks: ANSI Blue would leave their dark names and red git marks
+/// unreadable. The band must also stay distinct from the fitted chrome.
+#[test]
+fn ansi16_light_surfaces_bands_use_light_fill_and_dark_ink() {
+    use crate::color_depth::{ColorDepth, MIN_TEXT_CONTRAST};
+    use crate::git::GitDecoration as D;
+    use crate::theme::{contrast_ratio, test_light_surfaces_theme, tones};
+    use crate::widgets::surface::ROW_BAR;
+    fn check(buf: &Buffer, x: u16, y: u16, what: &str) {
+        let cell = &buf[(x, y)];
+        let fg = ColorDepth::Ansi16
+            .shown_rgb(cell.fg)
+            .unwrap_or_else(|| panic!("{what}: fg {:?} has no RGB", cell.fg));
+        let bg = ColorDepth::Ansi16
+            .shown_rgb(cell.bg)
+            .unwrap_or_else(|| panic!("{what}: bg {:?} has no RGB", cell.bg));
+        let ratio = contrast_ratio(fg, bg);
+        assert!(
+            ratio >= MIN_TEXT_CONTRAST,
+            "{what} ({:?} on {:?}) is only {ratio:.2}:1",
+            cell.fg,
+            cell.bg
+        );
+    }
+    let light = test_light_surfaces_theme();
+    let t = tones(light).expect("the paper fixture is a surfaces theme");
+    assert_eq!(t.lift, (0, 0, 0), "fixture must be a light surfaces theme");
+    let (tmp, mut tree) = fixture();
+    let src = tmp.path().join("src");
+    let lib = src.join("lib.rs");
+    expand(&mut tree, &src);
+    let src_idx = tree.row_of(&src).unwrap();
+    let main_idx = tree.row_of(&tmp.path().join("main.rs")).unwrap();
+    tree.set_active_file(Some(lib.clone()));
+    tree.selected = src_idx;
+    tree.color_depth = ColorDepth::Ansi16;
+    tree.git_decorations = Arc::new(HashMap::from([(lib.clone(), D::Deleted)]));
+    let cx = ViewCx {
+        theme: light,
+        focused: false,
+        pointer: None,
+    };
+    let area = Rect::new(0, 0, 40, 10);
+
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let plain = find_needle_cell(&buf, area, "main.rs");
+    let chrome_bg = ColorDepth::Ansi16.fit(t.chrome());
+    assert_eq!(
+        buf[plain].bg, chrome_bg,
+        "plain rows sit on the chrome slot"
+    );
+    let (x, y) = find_needle_cell(&buf, area, "lib.rs");
+    let expected_band = if chrome_bg == Color::White {
+        Color::Gray
+    } else {
+        Color::White
+    };
+    assert_ne!(buf[(x, y)].bg, chrome_bg, "the band differs from chrome");
+    assert_eq!(
+        buf[(x, y)].bg,
+        expected_band,
+        "light band uses the light ANSI slot distinct from chrome"
+    );
+    check(&buf, x, y, "light active-file name (red git decoration)");
+    check(&buf, x - 2, y, "light active-file icon");
+    let badge = &buf[(area.width - 3, y)];
+    assert_eq!(badge.symbol(), "D");
+    check(&buf, area.width - 3, y, "light git decoration badge");
+    let (src_x, src_y) = find_needle_cell(&buf, area, "src");
+    assert_eq!(buf[(src_x, src_y)].bg, buf[(x, y)].bg);
+    for (cx16, what) in [
+        (src_x, "light folder name"),
+        (src_x - 2, "light folder icon"),
+        (src_x - 4, "light folder chevron"),
+    ] {
+        check(&buf, cx16, src_y, what);
+    }
+    check(&buf, area.x, y, "light active-file bar");
+
+    // Ignored names and icons also stay readable on the light band.
+    tree.git_decorations = Arc::default();
+    tree.ignored = Arc::new(HashSet::from([lib.clone()]));
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let (x, y) = find_needle_cell(&buf, area, "lib.rs");
+    check(&buf, x, y, "light ignored name");
+    check(&buf, x - 2, y, "light ignored icon");
+    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+
+    // Focused selection gets the same light band and a readable bar.
+    tree.ignored = Arc::default();
+    tree.selected = main_idx;
+    let focused = ViewCx {
+        focused: true,
+        ..cx
+    };
+    let mut buf = Buffer::empty(area);
+    tree.draw(&focused, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let main_cell = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[main_cell].bg, expected_band);
+    assert_ne!(buf[main_cell].bg, chrome_bg);
+    assert_eq!(buf[(area.x, main_cell.1)].symbol(), ROW_BAR);
+    check(
+        &buf,
+        main_cell.0,
+        main_cell.1,
+        "light focused selection name",
+    );
+    check(
+        &buf,
+        main_cell.0 - 2,
+        main_cell.1,
+        "light focused selection icon",
+    );
+    check(&buf, area.x, main_cell.1, "light focused selection bar");
 }
 
 /// `reveal_path_centered` centers immediately when the viewport is known,

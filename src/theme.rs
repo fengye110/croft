@@ -1563,6 +1563,34 @@ fn intern(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
 }
 
+/// A light `surfaces` theme (the `paper` fixture from the manifest tests)
+/// for widgets' 16-colour contrast tests.
+#[cfg(test)]
+pub(crate) fn test_light_surfaces_theme() -> Theme {
+    const MANIFEST: &str = r##"
+id = "paper-test"
+name = "Paper Test"
+api_version = 1
+
+[[themes]]
+id = "paper"
+label = "Paper"
+background = "#fafafa"
+accent = "#3366cc"
+selection = "#cce0ff"
+search = "#f0f0f0"
+button = "#3366cc"
+surfaces = true
+raised = "#ffffff"
+hairline = "#d8d8d8"
+osk_key = "#e8e8e8"
+osk_special = "#d8d8d8"
+osk_armed = "#3366cc"
+"##;
+    let m = crate::lsp::manifest::parse(MANIFEST).expect("light surfaces fixture parses");
+    Theme::from_decl(&m.themes[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

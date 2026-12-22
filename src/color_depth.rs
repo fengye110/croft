@@ -38,6 +38,9 @@ const ANSI16: [(Color, (u8, u8, u8)); 16] = [
 /// otherwise quantize to the same palette slot.
 const MIN_FG_CONTRAST: f64 = 3.0;
 
+/// WCAG AA contrast for body text painted over a fitted row band.
+pub(crate) const MIN_TEXT_CONTRAST: f64 = 4.5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorDepth {
     TrueColor,
@@ -165,6 +168,72 @@ impl ColorDepth {
             {
                 cell.fg = fixed;
             }
+        }
+    }
+
+    /// The RGB a terminal at this depth paints for `color` after fitting;
+    /// `None` for `Color::Reset` or terminal-owned slots.
+    pub(crate) fn shown_rgb(self, color: Color) -> Option<(u8, u8, u8)> {
+        fitted_rgb(self.fit(color))
+    }
+
+    /// Fit `fg` to this depth and, for a cell on `bg`, choose the closest
+    /// colour at this depth that keeps at least `min_contrast` against `bg`
+    /// as this depth paints both. A near-neutral ink prefers a neutral
+    /// candidate so grey text does not acquire a hue merely to clear the
+    /// threshold. Used by surfaces rows that adopt a named ANSI band in
+    /// 16-colour mode, where the regular truecolor ink lift cannot predict
+    /// the final fitted contrast.
+    pub(crate) fn readable_fg_against(self, fg: Color, bg: Color, min_contrast: f64) -> Color {
+        let fitted = self.fit(fg);
+        let Some(bg_rgb) = self.shown_rgb(bg) else {
+            return fitted;
+        };
+        let Some(fg_rgb) = self.shown_rgb(fg) else {
+            return fitted;
+        };
+        if crate::theme::contrast_ratio(fg_rgb, bg_rgb) >= min_contrast {
+            return fitted;
+        }
+        let neutral_orig = {
+            let max = fg_rgb.0.max(fg_rgb.1).max(fg_rgb.2);
+            let min = fg_rgb.0.min(fg_rgb.1).min(fg_rgb.2);
+            max - min <= 24
+        };
+        let mut best: Option<(u32, Color)> = None;
+        let mut best_neutral: Option<(u32, Color)> = None;
+        let mut consider = |cand: Color, cand_rgb: (u8, u8, u8)| {
+            if crate::theme::contrast_ratio(cand_rgb, bg_rgb) < min_contrast {
+                return;
+            }
+            let d = distance(fg_rgb, cand_rgb);
+            if best.is_none_or(|(best_d, _)| d < best_d) {
+                best = Some((d, cand));
+            }
+            if cand_rgb.0 == cand_rgb.1
+                && cand_rgb.1 == cand_rgb.2
+                && best_neutral.is_none_or(|(best_d, _)| d < best_d)
+            {
+                best_neutral = Some((d, cand));
+            }
+        };
+        match self {
+            Self::TrueColor => {}
+            Self::Ansi16 => {
+                for &(cand, cand_rgb) in &ANSI16 {
+                    consider(cand, cand_rgb);
+                }
+            }
+            Self::Ansi256 => {
+                for i in 16..=255u8 {
+                    consider(Color::Indexed(i), palette_256(i));
+                }
+            }
+        }
+        if neutral_orig {
+            best_neutral.or(best).map_or(fitted, |(_, color)| color)
+        } else {
+            best.map_or(fitted, |(_, color)| color)
         }
     }
 

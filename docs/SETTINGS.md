@@ -743,8 +743,11 @@ croft picks the depth on its own:
   fine pane and side-bar hairlines lift to ANSI dark grey so borders stay
   visible instead of merging into the background. Because a surfaces theme's
   accent-tinted row bands would fade into that black chrome, the Explorer's
-  active-file, active-folder, and focused-selection rows use an ANSI blue
-  background on 16-colour terminals.
+  active-file, active-folder, focused-selection, and unfocused-selection rows
+  use a visible ANSI band on 16-colour terminals (ANSI blue on dark themes, a
+  light ANSI slot distinct from the chrome on light themes), and their names,
+  git decorations, icons and markers are re-fitted against that band to stay
+  readable.
 
 When the guess is wrong, for example inside an ssh session or `screen` that
 drops `COLORTERM`, set it yourself:

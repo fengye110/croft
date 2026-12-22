@@ -72,6 +72,7 @@ class RealCroftPty:
         rows: int = 30,
         cols: int = 120,
         zen: bool = True,
+        env_overrides: dict[str, str | None] | None = None,
     ):
         self.home = Path(tempfile.mkdtemp(prefix="croft-real-vim-home-"))
         self.xdg_config = self.home / ".config"
@@ -110,6 +111,11 @@ class RealCroftPty:
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["SHELL"] = "/bin/sh"
+        for key, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
 
         # `--zen` starts focused on the editor with the Explorer sidebar and
         # the bottom panel hidden (src/cli.rs). Tests that need the Explorer

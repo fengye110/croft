@@ -56,15 +56,33 @@ pub(super) fn legible_row_ink(fg: Color, bg: Color, t: crate::theme::Tones) -> C
     crate::gradient::rgb_color((r, g, b))
 }
 
-/// Fill an emphasized row's band at the terminal's colour depth. Surfaces
-/// themes tint the band toward the accent, but on a 16-colour terminal those
-/// dark tints quantize to ANSI Black along with the panel chrome, leaving
-/// only the bar and bold name visible. ANSI Blue keeps the row clearly marked
-/// under the fitted light text; truecolor and 256-colour terminals keep the
-/// theme's own tint.
-fn emphasized_row_bg(depth: crate::color_depth::ColorDepth, fill: Color) -> Color {
-    if depth == crate::color_depth::ColorDepth::Ansi16 {
+/// The ANSI background a `surfaces` row band uses on a 16-colour terminal,
+/// where the accent tint would quantize to ANSI Black with the panel chrome.
+/// Dark themes take ANSI Blue under light text; light themes take the light
+/// ANSI fill distinct from the fitted chrome (White on a grey panel, or Grey
+/// on a white one) so dark text and the accent bar stay readable.
+fn ansi16_row_bg(t: crate::theme::Tones) -> Color {
+    if t.lift == (0x00, 0x00, 0x00) {
+        if crate::color_depth::ColorDepth::Ansi16.fit(t.chrome()) == Color::White {
+            Color::Gray
+        } else {
+            Color::White
+        }
+    } else {
         Color::Blue
+    }
+}
+
+/// Fill an emphasized row's band at the terminal's colour depth. Truecolor
+/// and 256-colour terminals keep the theme's own tint; 16-colour terminals
+/// use [`ansi16_row_bg`].
+fn emphasized_row_bg(
+    depth: crate::color_depth::ColorDepth,
+    fill: Color,
+    t: crate::theme::Tones,
+) -> Color {
+    if depth == crate::color_depth::ColorDepth::Ansi16 {
+        ansi16_row_bg(t)
     } else {
         fill
     }
@@ -382,30 +400,39 @@ impl FileTree {
                     buf.set_style(row_rect, Style::default().bg(drop_bg));
                 } else if is_selected && cx.focused {
                     let fill = focused_selection_fill(t);
-                    emphasized_bg = Some(fill);
-                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    let bg = emphasized_row_bg(self.color_depth, fill, t);
+                    emphasized_bg = Some(bg);
                     paint_row_band(buf, full_row_rect, t, bg, true);
                 } else if is_active_file {
                     let fill = active_file_fill(t);
-                    emphasized_bg = Some(fill);
-                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    let bg = emphasized_row_bg(self.color_depth, fill, t);
+                    emphasized_bg = Some(bg);
                     paint_row_band(buf, full_row_rect, t, bg, true);
                 } else if is_active_folder {
                     // The folder band has no bar to stand in the pane's
                     // leading column, so it starts at the content inset and
                     // leaves the pane frame cell on chrome.
                     let fill = active_folder_fill(t);
-                    emphasized_bg = Some(fill);
-                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    let bg = emphasized_row_bg(self.color_depth, fill, t);
+                    emphasized_bg = Some(bg);
                     paint_row_band(buf, row_rect, t, bg, false);
                 } else if is_selected {
-                    crate::widgets::surface::paint_selected_row(
-                        buf,
-                        full_row_rect,
-                        t,
-                        t.chrome,
-                        false,
-                    );
+                    if self.color_depth == crate::color_depth::ColorDepth::Ansi16 {
+                        // The unfocused neutral lift fits to the same ANSI
+                        // black as the chrome on a 16-colour terminal; paint
+                        // the visible band without a bar instead.
+                        let bg = ansi16_row_bg(t);
+                        emphasized_bg = Some(bg);
+                        paint_row_band(buf, row_rect, t, bg, false);
+                    } else {
+                        crate::widgets::surface::paint_selected_row(
+                            buf,
+                            full_row_rect,
+                            t,
+                            t.chrome,
+                            false,
+                        );
+                    }
                 } else if is_marked {
                     let tint = crate::gradient::lerp_rgb(t.chrome, t.accent, 0.12);
                     buf.set_style(
@@ -452,9 +479,25 @@ impl FileTree {
             // On a highlighted band, lift dim name and git-status inks just
             // enough to stay legible without losing their hue; icons keep
             // their own colours like git decorations do everywhere else.
-            let row_ink = |fg: Color| match (tones, emphasized_bg) {
-                (Some(t), Some(bg)) => legible_row_ink(fg, bg, t),
-                _ => fg,
+            // In 16-colour mode the band is a named ANSI fill, so the ink is
+            // chosen against that fitted background instead; every glyph on
+            // the band follows it.
+            let row_ink = |fg: Color| match emphasized_bg {
+                Some(bg) if self.color_depth == crate::color_depth::ColorDepth::Ansi16 => self
+                    .color_depth
+                    .readable_fg_against(fg, bg, crate::color_depth::MIN_TEXT_CONTRAST),
+                Some(bg) => match tones {
+                    Some(t) => legible_row_ink(fg, bg, t),
+                    None => fg,
+                },
+                None => fg,
+            };
+            let band_ink = |fg: Color| {
+                if self.color_depth == crate::color_depth::ColorDepth::Ansi16 {
+                    row_ink(fg)
+                } else {
+                    fg
+                }
             };
             // A changed row's status sits at the right edge (#1513): the
             // file's letter, or a dot on a folder with changes inside. The
@@ -504,10 +547,10 @@ impl FileTree {
                 } else {
                     icons::FOLDER_CLOSED
                 };
-                let chev_style = Style::default().fg(mark_fg);
+                let chev_style = Style::default().fg(band_ink(mark_fg));
                 painter.put_char(chev, chev_style);
                 painter.put(" ", chev_style);
-                let icon_style = Style::default().fg(self.folder_icon_fg(cx, icon.color));
+                let icon_style = Style::default().fg(band_ink(self.folder_icon_fg(cx, icon.color)));
                 painter.put_char(icon.glyph, icon_style);
                 painter.put(" ", icon_style);
                 // Bold marks a folder on a boxed theme. Croft Loch keeps
@@ -524,7 +567,7 @@ impl FileTree {
                 // stay findable without expanding every folder. Only while
                 // collapsed: expanded, the file's own dot is on screen.
                 if !node.expanded && self.hides_agent_touched(&node.path) {
-                    let dot_style = Style::default().fg(mark_fg);
+                    let dot_style = Style::default().fg(band_ink(mark_fg));
                     painter.put(" ", dot_style);
                     painter.put_char(AGENT_DOT, dot_style);
                 }
@@ -536,7 +579,7 @@ impl FileTree {
                 {
                     // `Gray`, the dim the theme maps for light grounds;
                     // `DarkGray` is a named colour `Theme::ui` passes through.
-                    let badge_style = Style::default().fg(mark_fg);
+                    let badge_style = Style::default().fg(band_ink(mark_fg));
                     painter.put("  ", badge_style);
                     painter.put(badge, badge_style);
                 }
@@ -544,7 +587,7 @@ impl FileTree {
                 let suffix = borrowed_suffix(&node.path, &name);
                 let icon = icons::for_path(&name, &suffix);
                 painter.put("  ", Style::default());
-                let icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
+                let icon_style = Style::default().fg(band_ink(cx.theme.icon_fg(icon.color)));
                 painter.put_char(icon.glyph, icon_style);
                 painter.put(" ", icon_style);
                 let name_style = if is_active_file || (is_selected && cx.focused) {
@@ -565,12 +608,12 @@ impl FileTree {
                         Some(_) => crate::gradient::rgb_color(cx.theme.ansi()[3]),
                         None => cx.theme.ui(Color::Yellow),
                     };
-                    let dot_style = Style::default().fg(dot);
+                    let dot_style = Style::default().fg(band_ink(dot));
                     painter.put(" ", dot_style);
                     painter.put_char(AGENT_DOT, dot_style);
                 }
                 if let Some(&n) = self.note_counts.get(&node.path) {
-                    let note_style = Style::default().fg(mark_fg);
+                    let note_style = Style::default().fg(band_ink(mark_fg));
                     painter.put(" \u{270e}", note_style);
                     painter.put_usize(n, note_style);
                 }

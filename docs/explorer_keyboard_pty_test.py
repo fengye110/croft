@@ -14,8 +14,8 @@ real key bytes / escape sequences:
   * opening a file (startup, Go to File, or a real Explorer click) expands the
     folder holding it, centers its row, and paints the active file row plus its
     parent folder row with the accent band even while the editor has focus;
-    at 16 colours the same rows keep a visible ANSI blue band and after a
-    real click;
+    with TERM=xterm and no COLORTERM (16 colours) the same rows, plus focused
+    and unfocused selected rows, keep a visible ANSI blue band;
   * / opens Explorer name search, shows the query on the EXPLORER header line,
     centers the first substring match (including names in an unopened compact
     folder chain), keeps Ctrl+W in the query field under vim mode, and
@@ -155,9 +155,12 @@ def row_cell_style(tui: vt.RealCroftPty, y: int, needle: str) -> tuple[str, str]
 
 
 def wait_active_file_highlight(
-    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
+    tui: vt.RealCroftPty,
+    needle: str,
+    bg: str = ACTIVE_FILE_BG,
+    timeout: float = 3.0,
 ) -> tuple[int, str]:
-    """Wait for `needle`'s row to carry the active-file band and accent bar."""
+    """Wait for `needle`'s row to carry the active-file band `bg` and bar."""
     left, _ = panel_bounds(tui)
     deadline = time.monotonic() + timeout
     last = ""
@@ -169,38 +172,13 @@ def wait_active_file_highlight(
             last = tui.screen_text()
             continue
         line = tui.screen_text().splitlines()[y]
-        _, bg = row_cell_style(tui, y, needle)
-        if bg == ACTIVE_FILE_BG and line[left] == "\u258e":
+        _, cell_bg = row_cell_style(tui, y, needle)
+        if cell_bg == bg and line[left] == "\u258e":
             return y, inner
         last = tui.screen_text()
     raise AssertionError(
         f"{needle!r} did not get the active-file band/bar "
-        f"({ACTIVE_FILE_BG}, \u258e):\n{last[-900:]}"
-    )
-
-
-def wait_ansi16_active_highlight(
-    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
-) -> tuple[int, str]:
-    """Wait for `needle`'s 16-colour active row to wear ANSI blue + the bar."""
-    left, _ = panel_bounds(tui)
-    deadline = time.monotonic() + timeout
-    last = ""
-    while time.monotonic() < deadline:
-        tui.pump(0.05)
-        try:
-            y, inner = find_tree_row(tui, needle)
-        except AssertionError:
-            last = tui.screen_text()
-            continue
-        line = tui.screen_text().splitlines()[y]
-        _, bg = row_cell_style(tui, y, needle)
-        if bg == ANSI16_ACTIVE_BG and line[left] == "\u258e":
-            return y, inner
-        last = tui.screen_text()
-    raise AssertionError(
-        f"{needle!r} did not get the 16-colour active band/bar "
-        f"({ANSI16_ACTIVE_BG}, \u258e):\n{last[-900:]}"
+        f"({bg}, \u258e):\n{last[-900:]}"
     )
 
 
@@ -694,7 +672,7 @@ def run_ansi16_active_file_highlight(croft_bin: str) -> None:
             ws,
             open_file=bravo,
             zen=False,
-            config={"color_depth": "16"},
+            env_overrides={"TERM": "xterm", "COLORTERM": None},
         )
         try:
             tui.wait_ready("NORMAL", timeout=8.0)
@@ -703,7 +681,9 @@ def run_ansi16_active_file_highlight(croft_bin: str) -> None:
 
             # Startup --open-file: bravo.txt and its parent beta wear a
             # visible ANSI blue band; unchanged rows stay on ANSI black.
-            bravo_y, _ = wait_ansi16_active_highlight(tui, "bravo.txt")
+            bravo_y, _ = wait_active_file_highlight(
+                tui, "bravo.txt", bg=ANSI16_ACTIVE_BG
+            )
             beta_y, _ = find_tree_row(tui, "beta")
             assert beta_y == bravo_y - 1, (
                 f"bravo.txt must sit directly under beta:\n{tui.screen_text()}"
@@ -726,10 +706,53 @@ def run_ansi16_active_file_highlight(croft_bin: str) -> None:
             clicked_y, _ = find_tree_row(tui, "clicked.txt")
             sgr_left_click(tui, left + 5, clicked_y + 1)
             tui.wait_contains("ansi16-clicked-highlight", timeout=4.0)
-            clicked_y, _ = wait_ansi16_active_highlight(tui, "clicked.txt")
+            clicked_y, _ = wait_active_file_highlight(
+                tui, "clicked.txt", bg=ANSI16_ACTIVE_BG
+            )
             gamma_y, _ = find_tree_row(tui, "gamma")
             assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG, (
                 "clicking a file moves the 16-colour active band to its folder"
+            )
+
+            # Focus the tree (editor -> terminal -> tree) and move the
+            # selection to bravo.txt: the focused selection also wears a
+            # visible ANSI blue band and the bar, while the editor's active
+            # file and folder keep theirs.
+            tui.send(F6, settle=0.20)
+            tui.send(F6, settle=0.35)
+            tui.pump(0.10)
+            tui.send("k", settle=0.15)  # clicked.txt -> gamma
+            tui.send("k", settle=0.20)  # gamma -> bravo.txt
+            bravo_y, _ = wait_tree_row(tui, "bravo.txt")
+            bravo_bg = row_cell_style(tui, bravo_y, "bravo.txt")[1]
+            assert bravo_bg == ANSI16_ACTIVE_BG, (
+                f"focused selection should wear {ANSI16_ACTIVE_BG}, got {bravo_bg}"
+            )
+            lines = tui.screen_text().splitlines()
+            assert lines[bravo_y][left] == "\u258e", (
+                "the focused selection row wears the accent bar"
+            )
+            clicked_y, _ = wait_active_file_highlight(
+                tui, "clicked.txt", bg=ANSI16_ACTIVE_BG
+            )
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG
+
+            # Click the editor to drop tree focus: the selected bravo.txt row
+            # stays visibly banded (without the bar), and the active rows
+            # remain highlighted.
+            sgr_left_click(tui, 80, 10)
+            tui.pump(0.20)
+            bravo_y, _ = find_tree_row(tui, "bravo.txt")
+            assert row_cell_style(tui, bravo_y, "bravo.txt")[1] == ANSI16_ACTIVE_BG, (
+                "the unfocused selection keeps its 16-colour band"
+            )
+            lines = tui.screen_text().splitlines()
+            assert lines[bravo_y][left] == "\u258f", (
+                "the unfocused selection row keeps the pane border instead of a bar"
+            )
+            clicked_y, _ = wait_active_file_highlight(
+                tui, "clicked.txt", bg=ANSI16_ACTIVE_BG
             )
 
             assert bravo.read_text() == "ansi16-bravo-highlight\n"

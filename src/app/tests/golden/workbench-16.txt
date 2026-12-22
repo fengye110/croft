@@ -10,7 +10,7 @@ caret: row 3 col 43
 01|  · ▏▾ □ golden                    ▕ src › · main.rs                                                                    |
 02|    ▏  ▾ □ src                     ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 03|▎ F ▏  ▏   · greeting.rs           ▕    1  //! A tiny greeter.                                                    ⠭⠭⠁   |
-04|    ▎  ▏   · main.rs               ▕    2                                                                         ⢻⣿⡟⠃  |
+04|    ▎  ▏   · main.rs             D ▕    2                                                                         ⢻⣿⡟⠃  |
 05|  ? ▏    · notes.txt               ▕    3  use std::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
 06|    ▏    · README.md               ▕    4                                                                         ⡠⠛⠛⠛⠛⠛|
 07|  Y ▏                              ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
@@ -81,8 +81,7 @@ r01 c052-119 fg=reset bg=black
 r02 c000-003 fg=reset bg=black
 r02 c004-004 fg=darkgray bg=black
 r02 c005-006 fg=reset bg=blue
-r02 c007-010 fg=darkgray bg=blue
-r02 c011-013 fg=gray bg=blue
+r02 c007-013 fg=gray bg=blue
 r02 c014-034 fg=reset bg=blue
 r02 c035-035 fg=darkgray bg=black
 r02 c036-119 fg=cyan bg=black
@@ -112,9 +111,11 @@ r04 c004-004 fg=cyan bg=blue
 r04 c005-006 fg=reset bg=blue
 r04 c007-008 fg=darkgray bg=blue
 r04 c009-010 fg=reset bg=blue
-r04 c011-012 fg=red bg=blue
-r04 c013-019 fg=gray bg=blue mod=BOLD
-r04 c020-034 fg=reset bg=blue
+r04 c011-012 fg=yellow bg=blue
+r04 c013-019 fg=yellow bg=blue mod=BOLD
+r04 c020-032 fg=reset bg=blue
+r04 c033-033 fg=yellow bg=blue
+r04 c034-034 fg=reset bg=blue
 r04 c035-035 fg=darkgray bg=black
 r04 c036-036 fg=reset bg=black
 r04 c037-041 fg=darkgray bg=black
