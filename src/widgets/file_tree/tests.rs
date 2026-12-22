@@ -345,7 +345,7 @@ fn focus_borders_and_hover_precedence_across_boxed_and_loch_themes() {
     };
     let mut buf = Buffer::empty(area);
     tree.draw(&loch_hover_sel, area, &mut buf);
-    assert_eq!(buf[(area.x + 1, inner_y)].bg, t.band_on(t.chrome));
+    assert_eq!(buf[(area.x + 1, inner_y)].bg, focused_selection_fill(t));
 }
 
 /// The Explorer header toolbar paints the 4 action pills on the root row and
@@ -485,7 +485,7 @@ fn croft_loch_unboxed_surface_type_ramp_and_focus_selection() {
         s.chrome(),
         "grey band while unfocused"
     );
-    assert_ne!(unfocused[(1, 1)].bg, t.band_on(t.chrome));
+    assert_ne!(unfocused[(1, 1)].bg, focused_selection_fill(t));
     assert_eq!(unfocused[(0, 1)].symbol(), " ", "no bar while unfocused");
     assert_eq!(unfocused[(0, 0)].symbol(), " ", "no lip while unfocused");
     assert_eq!(
@@ -503,7 +503,7 @@ fn croft_loch_unboxed_surface_type_ramp_and_focus_selection() {
     tree.draw(&focused_cx, area, &mut focused);
     assert_eq!(
         focused[(1, 1)].bg,
-        t.band_on(t.chrome),
+        focused_selection_fill(t),
         "band while focused"
     );
     assert_eq!(focused[(0, 1)].symbol(), ROW_BAR, "bar in the padding");
@@ -575,6 +575,10 @@ fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
     let src_cell = find_needle_cell(&buf, area, "src");
     let main_cell = find_needle_cell(&buf, area, "main.rs");
     assert_eq!(buf[lib_cell].bg, active_file_fill(t), "active file band");
+    assert!(
+        buf[lib_cell].modifier.contains(Modifier::BOLD),
+        "active file name is bold"
+    );
     assert_eq!(buf[(area.x, lib_cell.1)].symbol(), ROW_BAR);
     assert_eq!(buf[(area.x, lib_cell.1)].fg, t.accent());
     assert_eq!(
@@ -599,11 +603,21 @@ fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
     let mut buf = Buffer::empty(area);
     tree.draw(&focused, area, &mut buf);
     let main_cell = find_needle_cell(&buf, area, "main.rs");
-    assert_eq!(buf[main_cell].bg, t.band_on(t.chrome));
+    assert_eq!(buf[main_cell].bg, focused_selection_fill(t));
+    assert!(
+        buf[main_cell].modifier.contains(Modifier::BOLD),
+        "focused selected file name is bold"
+    );
     assert_eq!(buf[(area.x, main_cell.1)].symbol(), ROW_BAR);
     assert_eq!(
         buf[find_needle_cell(&buf, area, "lib.rs")].bg,
         active_file_fill(t)
+    );
+    assert!(
+        buf[find_needle_cell(&buf, area, "lib.rs")]
+            .modifier
+            .contains(Modifier::BOLD),
+        "the active file stays bold while another row is selected"
     );
     assert_eq!(
         buf[find_needle_cell(&buf, area, "src")].bg,
@@ -616,7 +630,7 @@ fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
     tree.draw(&focused, area, &mut buf);
     assert_eq!(
         buf[find_needle_cell(&buf, area, "lib.rs")].bg,
-        t.band_on(t.chrome)
+        focused_selection_fill(t)
     );
     assert_eq!(
         buf[find_needle_cell(&buf, area, "src")].bg,
@@ -669,6 +683,81 @@ fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
     compact.draw(&unfocused, area, &mut buf);
     let folder = find_needle_cell(&buf, area, "com/acme");
     assert_eq!(buf[folder].bg, active_folder_fill(t));
+}
+
+/// The stronger Explorer bands must keep dim name inks legible: ignored and
+/// git-status colours are lifted to at least 4.5:1 on the active file,
+/// active folder and focused-selection fills across the surfaces themes.
+#[test]
+fn active_and_selected_bands_keep_dim_name_inks_legible() {
+    use crate::git::GitDecoration as D;
+    use crate::theme::{Theme, contrast_ratio, tones};
+    fn rgb(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            other => panic!("expected an RGB cell colour, got {other:?}"),
+        }
+    }
+    let themes = [
+        Theme::from_id("dark-2026"),
+        Theme::LOCH,
+        Theme::from_id("present"),
+    ];
+    for theme in themes {
+        let t = tones(theme).unwrap();
+        let fills = [
+            active_file_fill(t),
+            active_folder_fill(t),
+            focused_selection_fill(t),
+        ];
+        let mut inks = vec![theme.ignored_fg(), t.text(), t.muted()];
+        for dec in [
+            D::Modified,
+            D::Untracked,
+            D::Added,
+            D::Deleted,
+            D::Renamed,
+            D::Conflicted,
+        ] {
+            inks.push(theme.git_decoration_fg(dec));
+        }
+        for fill in fills {
+            let (br, bg_g, bb) = rgb(fill);
+            for ink in &inks {
+                let (r, g, b) = rgb(legible_row_ink(*ink, fill, t));
+                let ratio = contrast_ratio((r, g, b), (br, bg_g, bb));
+                assert!(
+                    ratio >= 4.5,
+                    "{}: {ink:?} on {fill:?} is only {ratio:.2}:1",
+                    theme.label()
+                );
+            }
+        }
+    }
+
+    // The drawn ignored active file takes the lifted ink, not ignored_fg.
+    let (tmp, mut tree) = fixture();
+    let lib = tmp.path().join("src/lib.rs");
+    expand(&mut tree, &tmp.path().join("src"));
+    tree.ignored = Arc::new(HashSet::from([lib.clone()]));
+    tree.set_active_file(Some(lib));
+    let theme = Theme::from_id("dark-2026");
+    let cx = ViewCx {
+        theme,
+        focused: false,
+        pointer: None,
+    };
+    let area = Rect::new(0, 0, 36, 10);
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    let (x, y) = find_needle_cell(&buf, area, "lib.rs");
+    let cell = &buf[(x, y)];
+    let ratio = contrast_ratio(rgb(cell.fg), rgb(cell.bg));
+    assert!(
+        ratio >= 4.5,
+        "ignored active file name is only {ratio:.2}:1"
+    );
+    assert!(cell.modifier.contains(Modifier::BOLD));
 }
 
 /// `reveal_path_centered` centers immediately when the viewport is known,
@@ -793,7 +882,7 @@ fn croft_loch_hover_marks_and_sticky_band_use_the_tones() {
     assert_eq!(buf[(2, 2)].bg, t.hover_on(t.chrome), "hover lift");
     let marked = buf[(2, 3)].bg;
     assert_ne!(marked, t.chrome());
-    assert_ne!(marked, t.band_on(t.chrome), "softer than the band");
+    assert_ne!(marked, focused_selection_fill(t), "softer than the band");
 
     // A tall tree scrolled into a folder pins that folder on top.
     let tmp = TempDir::new().unwrap();

@@ -186,7 +186,7 @@ r04 c000-003 fg=reset bg=#000000
 r04 c004-004 fg=darkgray bg=#000000
 r04 c005-010 fg=reset bg=#264f4a
 r04 c011-012 fg=#dea584 bg=#264f4a
-r04 c013-019 fg=white bg=#264f4a
+r04 c013-019 fg=white bg=#264f4a mod=BOLD
 r04 c020-034 fg=reset bg=#264f4a
 r04 c035-035 fg=darkgray bg=#000000
 r04 c036-036 fg=#58cec1 bg=#000000

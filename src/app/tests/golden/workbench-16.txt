@@ -113,7 +113,7 @@ r04 c005-006 fg=reset bg=black
 r04 c007-008 fg=darkgray bg=black
 r04 c009-010 fg=reset bg=black
 r04 c011-012 fg=red bg=black
-r04 c013-019 fg=gray bg=black
+r04 c013-019 fg=gray bg=black mod=BOLD
 r04 c020-034 fg=reset bg=black
 r04 c035-035 fg=darkgray bg=black
 r04 c036-036 fg=reset bg=black

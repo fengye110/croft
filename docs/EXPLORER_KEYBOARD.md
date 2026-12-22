@@ -104,9 +104,10 @@
   - 活动文件行：`!node.is_dir && node.path == active_file`；
   - 活动目录行：`node.is_dir && node.shows(active_file.parent())`（`Node::shows` 兼容 compact 折叠链行）；只高亮直接父目录，不逐个高亮全部祖先。
 - 高亮样式：
-  - `surfaces` 主题（默认 Dark 2026 / Croft Loch 等）：活动文件行用 `lerp(chrome, accent, 0.18)` 整行底色并在最左 padding 列绘制 `ROW_BAR`（`▎`，前景 accent）；活动目录行用更淡的 `lerp(chrome, accent, 0.10)` 底色、不加 bar；
-  - boxed/gradient 主题（Croft Dark Blue / Croft Black 等）：活动文件行用该主题的 `sel_bg`，活动目录行用 `mark_bg`；
-  - 优先级：拖放目标 > 树聚焦的选中行（`paint_selected_row`，accent 24% band + bar） > 活动文件行 > 活动目录行 > 未聚焦选中行（neutral 7% lift） > marked > hover。因此树未聚焦时（例如点击文件后焦点交给编辑器），活动文件和目录仍保持明显的高亮；树聚焦且选中别的行时，焦点选区仍是最强的标记。
+  - `surfaces` 主题（默认 Dark 2026 / Croft Loch 等）：活动文件行用 `lerp(chrome, accent, 0.34)` 整行底色、名称 `BOLD`，并在最左 padding 列绘制 `ROW_BAR`（`▎`，前景 accent）；活动目录行用 `lerp(chrome, accent, 0.16)` 底色、不加 bar；
+  - boxed/gradient 主题（Croft Dark Blue / Croft Black 等）：活动文件行用该主题的 `sel_bg`，活动目录行用 `mark_bg`；活动文件名称同样 `BOLD`；
+  - 优先级：拖放目标 > 树聚焦的选中行（树内 `focused_selection_fill`，accent 46% band + bar，文件名称 `BOLD`） > 活动文件行 > 活动目录行 > 未聚焦选中行（neutral 7% lift，仍走全局 `paint_selected_row`） > marked > hover。因此树未聚焦时（例如点击文件后焦点交给编辑器），活动文件和目录仍保持明显的高亮；树聚焦且选中别的行时，焦点选区仍是最强的标记；
+  - 对比度：高亮带上的名称与 git 状态字经过 `legible_row_ink`（基于 `surface::legible_ink`）向 `strong` 提亮至至少 4.5:1，保留被忽略/状态色的色相但不会在活动/选中底色上变得难读；图标与 chevron 保持原有配色。
 
 ## 3. 实现要点
 
@@ -141,7 +142,7 @@
    - `src/widgets/file_tree.rs`：`FileTree` 新增 `active_file: Option<PathBuf>`、`center_pending: bool` 并在构造函数初始化；
    - `src/widgets/file_tree/decorations.rs`：`set_active_file` / `active_file`；
    - `src/widgets/file_tree/navigation.rs`：新增 `reveal_path_centered`；`center_selected` 在 `last_inner.height == 0` 时置 `center_pending`；`collapse_all`/`roots.rs::set_root` 清除待居中状态；
-   - `src/widgets/file_tree/drawing.rs`：`ACTIVE_FILE_TINT = 0.18`、`ACTIVE_FOLDER_TINT = 0.10`、`active_file_fill`/`active_folder_fill`、`paint_active_row`；绘制时按上述优先级选择活动带；`draw` 在 `center_pending` 时按首次绘制的视口居中；
+   - `src/widgets/file_tree/drawing.rs`：`ACTIVE_FILE_TINT = 0.34`、`ACTIVE_FOLDER_TINT = 0.16`、`FOCUSED_SELECTION_TINT = 0.46`、`active_file_fill`/`active_folder_fill`/`focused_selection_fill`、`legible_row_ink`、`paint_row_band`；当前文件名与树聚焦选中的文件名使用 `Modifier::BOLD`；高亮行的名称与 git 状态字走 `legible_row_ink` 保证至少 4.5:1 对比度；绘制时按上述优先级选择高亮带；`draw` 在 `center_pending` 时按首次绘制的视口居中；
    - `src/app/explorer.rs`：`sync_explorer_active_file`、`sync_explorer_panels` 与 `render_explorer_sections` 调用、`h` 键先尝试 `collapse_selected_file_folder()` 再回落到 `collapse_selected()`；
    - 显式打开/定位文件的调用点（`search.rs` 的 Go to File 选择、`terminal_tools.rs` 的终端链接`open_at`、`breadcrumbs.rs` 的 `open_crumb_file`、`editor_tabs.rs` 的 `reopen_closed_tab`/`reveal_in_explorer`）统一改为 `reveal_path_centered`，确保即使打开的正是已激活文件也会展开并居中；
    - `docs/vim_pty_test.py`：`RealCroftPty` 新增逐格 SGR 前景/背景记录（`style_grid`、`_apply_sgr`、`cell_style`），供真实 PTY 颜色断言；
@@ -170,7 +171,7 @@
 - **真实 PTY**（最新二进制，真实字节流）：
   - `python3 docs/explorer_keyboard_pty_test.py` → `EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0。
   - 既有流程覆盖：初始只显示 `delta` 的 compact 链通过 `/deep` 命中被折叠的 `deep` 目录，展开并显示隐藏的 `target.txt`，`h` 折叠后 `/target` 仍能命中隐藏目标（`omega/echo.txt` 保持折叠）；`/delta` 确认后 `l` 展开（路径变为 `delta/deep`），按 `n` 前进到根文件 `delta-file.txt` 并由 `Ctrl+O` 打开验证编辑器内容 `delta-file-opened`（不卡在原行）；`/needleX` 输入态发送 `Ctrl+W` 后输入 `y`，标题变为 `EXPLORER /needleXy`，两次 Backspace 回到 `/needle`（Vim 窗口前缀不抢输入），首个匹配 `needle-match.txt` 居中显示；Enter 确认后 Esc 取消、`/alpha` 定位、`l` 展开 `alpha`/`j`/普通 `o` 折叠且不打开/`l` 再展开、`j` 后 `Ctrl+O` 打开并验证编辑器获得键盘、`k`/`h` 折叠/`l` 展开、`/target` 后 Enter、`n` 切到 `zebra-target.txt` 并由 `Ctrl+O` 打开、`p` 切回 `delta/deep/target.txt` 并由 `Ctrl+O` 打开、`Esc` 清除 `/target`；所有文件内容未被修改，退出码 0。
-  - 新增 `run_active_file_reveal_and_highlight` 覆盖：启动时编辑器聚焦，其顶部焦点规则从正文到 minimap 列直到窗口右缘整条为 accent `#3994bc`；`--open-file` 启动打开 `beta/bravo.txt` 后自动展开 `beta`、`bravo.txt` 行活动高亮（`#1f3038` + 左侧 `▎`）且 `beta` 行目录高亮（`#1c262b`）、普通行保持 `#191a1b`；`Ctrl+P` 打开未展开 compact 链中的 `delta/deep/target.txt` 后目录自动展开、`target.txt` 行位于树视口正中、父目录行同步高亮；按 `F6` 聚焦底部终端面板时其顶部焦点规则整条保持 accent `#3994bc`（覆盖 120 列宽度的右端，不再渐隐到 hairline），再按 `F6` 聚焦树时标题右侧焦点规则同样整条为 accent；聚焦树后选中文件按 `h` 折叠所在目录并选中目录行、`l` 展开，`j` 选回文件再按 `h` 再次折叠；真实 SGR 鼠标点击展开 `gamma` 后点击 `clicked.txt`，编辑器打开、目录自动展开居中、活动高亮移动到 `clicked.txt` 与 `gamma`；所有文件内容未被修改，退出码 0。
+  - 新增 `run_active_file_reveal_and_highlight` 覆盖：启动时编辑器聚焦，其顶部焦点规则从正文到 minimap 列直到窗口右缘整条为 accent `#3994bc`；`--open-file` 启动打开 `beta/bravo.txt` 后自动展开 `beta`、`bravo.txt` 行活动高亮（`#244352` + 左侧 `▎`）且 `beta` 行目录高亮（`#1e2e35`）、普通行保持 `#191a1b`；`Ctrl+P` 打开未展开 compact 链中的 `delta/deep/target.txt` 后目录自动展开、`target.txt` 行位于树视口正中、父目录行同步高亮；按 `F6` 聚焦底部终端面板时其顶部焦点规则整条保持 accent `#3994bc`（覆盖 120 列宽度的右端，不再渐隐到 hairline），再按 `F6` 聚焦树时标题右侧焦点规则同样整条为 accent；聚焦树后选中文件按 `h` 折叠所在目录并选中目录行、`l` 展开，`j` 选回文件再按 `h` 再次折叠；真实 SGR 鼠标点击展开 `gamma` 后点击 `clicked.txt`，编辑器打开、目录自动展开居中、活动高亮移动到 `clicked.txt` 与 `gamma`；所有文件内容未被修改，退出码 0。
 - **定向单元测试**：
   - `cargo test --bin croft -- --test-threads=4 widgets::file_tree`：**42 passed, 0 failed**（新增 `active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes`、`reveal_path_centered_centers_now_and_defers_until_painted`；`redrawing_the_file_tree_makes_no_heap_allocations` 在设置活动文件后仍为 0 分配）。
   - `cargo test --bin croft -- --test-threads=4 app::tests::explorer`：**59 passed, 0 failed**（更新 `tree_h_l_collapse_and_expand_selected_folders` 验证文件上 `h` 折叠父目录、根文件上 `h` 折叠根行、`l`/修饰键无动作；新增 `opening_nested_file_expands_centers_and_tracks_the_active_file`）。

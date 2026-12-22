@@ -10,10 +10,14 @@ pub(super) const AGENT_DOT: char = '\u{b7}';
 
 /// How far the active file's row moves from the side bar's chrome toward the
 /// accent while it is not the focused selection, and how far the row of the
-/// folder holding it moves. Both stay below the selected row's quarter-strength
-/// band so a focused keyboard selection still reads as the stronger mark.
-pub(super) const ACTIVE_FILE_TINT: f32 = 0.18;
-pub(super) const ACTIVE_FOLDER_TINT: f32 = 0.10;
+/// folder holding it moves. Both stay below the selected row's band so a
+/// focused keyboard selection still reads as the stronger mark.
+pub(super) const ACTIVE_FILE_TINT: f32 = 0.34;
+pub(super) const ACTIVE_FOLDER_TINT: f32 = 0.16;
+/// The Explorer's own focused-selection band: stronger than the active-file
+/// band so keyboard selection still reads as the dominant mark while staying
+/// scoped to the tree instead of changing every list's selection fill.
+pub(super) const FOCUSED_SELECTION_TINT: f32 = 0.46;
 
 /// The fill a `surfaces` theme lays on the active file's row.
 pub(super) fn active_file_fill(t: crate::theme::Tones) -> Color {
@@ -33,10 +37,29 @@ pub(super) fn active_folder_fill(t: crate::theme::Tones) -> Color {
     ))
 }
 
-/// Paint a row's active band on a `surfaces` theme. The active file also
-/// gets the accent `ROW_BAR` in its leading cell, the same mark a focused
-/// selection uses; the folder row keeps just the quieter tint.
-fn paint_active_row(buf: &mut Buffer, row: Rect, t: crate::theme::Tones, fill: Color, bar: bool) {
+/// The fill a `surfaces` theme lays on the Explorer's focused selection row.
+pub(super) fn focused_selection_fill(t: crate::theme::Tones) -> Color {
+    crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+        t.chrome,
+        t.accent,
+        FOCUSED_SELECTION_TINT,
+    ))
+}
+
+/// Lift a row ink on `bg` just enough to clear 4.5:1 without discarding its
+/// hue; non-RGB (boxed-theme) inks pass through untouched.
+pub(super) fn legible_row_ink(fg: Color, bg: Color, t: crate::theme::Tones) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(br, bg_g, bb)) = (fg, bg) else {
+        return fg;
+    };
+    let (r, g, b) = crate::widgets::surface::legible_ink((r, g, b), (br, bg_g, bb), t);
+    crate::gradient::rgb_color((r, g, b))
+}
+
+/// Paint a row's highlighted band on a `surfaces` theme. The active file and
+/// focused selection also get the accent `ROW_BAR` in their leading cell; the
+/// active folder row keeps just the quieter tint.
+fn paint_row_band(buf: &mut Buffer, row: Rect, t: crate::theme::Tones, fill: Color, bar: bool) {
     let row = row.intersection(buf.area);
     if row.width == 0 || row.height == 0 {
         return;
@@ -331,28 +354,30 @@ impl FileTree {
                 width: row_width.saturating_add(inner.x - area.x),
                 ..row_rect
             };
+            let mut emphasized_bg: Option<Color> = None;
             if let Some(t) = tones {
                 // Croft Loch: the one selected-row anatomy, the band with the
                 // accent bar standing in the pane's left padding column so
                 // the names keep their column; greyed while another pane has
                 // the keyboard. Marked rows wear a softer tint of the band,
                 // hover a neutral lift. The active file and its folder keep
-                // an accent tint even while the editor, not the tree, has
-                // the keyboard; a focused selection stays the stronger mark.
+                // a visible accent band even while the editor, not the tree,
+                // has the keyboard; a focused selection stays the stronger
+                // mark, and active/selected file names also take bold weight.
                 if is_drop_target {
                     buf.set_style(row_rect, Style::default().bg(drop_bg));
                 } else if is_selected && cx.focused {
-                    crate::widgets::surface::paint_selected_row(
-                        buf,
-                        full_row_rect,
-                        t,
-                        t.chrome,
-                        true,
-                    );
+                    let fill = focused_selection_fill(t);
+                    emphasized_bg = Some(fill);
+                    paint_row_band(buf, full_row_rect, t, fill, true);
                 } else if is_active_file {
-                    paint_active_row(buf, full_row_rect, t, active_file_fill(t), true);
+                    let fill = active_file_fill(t);
+                    emphasized_bg = Some(fill);
+                    paint_row_band(buf, full_row_rect, t, fill, true);
                 } else if is_active_folder {
-                    paint_active_row(buf, full_row_rect, t, active_folder_fill(t), false);
+                    let fill = active_folder_fill(t);
+                    emphasized_bg = Some(fill);
+                    paint_row_band(buf, full_row_rect, t, fill, false);
                 } else if is_selected {
                     crate::widgets::surface::paint_selected_row(
                         buf,
@@ -404,6 +429,13 @@ impl FileTree {
                 };
                 buf.set_style(row_rect, line_style);
             }
+            // On a highlighted band, lift dim name and git-status inks just
+            // enough to stay legible without losing their hue; icons keep
+            // their own colours like git decorations do everywhere else.
+            let row_ink = |fg: Color| match (tones, emphasized_bg) {
+                (Some(t), Some(bg)) => legible_row_ink(fg, bg, t),
+                _ => fg,
+            };
             // A changed row's status sits at the right edge (#1513): the
             // file's letter, or a dot on a folder with changes inside. The
             // name is clipped short of it so a long name never covers it.
@@ -443,7 +475,7 @@ impl FileTree {
             let name = node.label_cow();
             // Git-ignored and changed rows colour the *name* only — icons
             // keep their color, matching VS Code's git decorations.
-            let name_fg = self.name_fg(cx, &node.path);
+            let name_fg = row_ink(self.name_fg(cx, &node.path));
 
             if node.is_dir {
                 let chev = crate::widgets::surface::chevron(cx.theme, node.expanded);
@@ -495,7 +527,12 @@ impl FileTree {
                 let icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
                 painter.put_char(icon.glyph, icon_style);
                 painter.put(" ", icon_style);
-                painter.put(&name, Style::default().fg(name_fg));
+                let name_style = if is_active_file || (is_selected && cx.focused) {
+                    Style::default().fg(name_fg).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(name_fg)
+                };
+                painter.put(&name, name_style);
                 // The agent-lane dot (#345), AFTER the name rather than
                 // before it: a leading marker would shift every name in the
                 // tree by a column as writes land, so the eye loses the
@@ -530,7 +567,7 @@ impl FileTree {
                     inner.x + row_width - 2,
                     y,
                     glyph.encode_utf8(&mut utf8),
-                    Style::default().fg(cx.theme.git_decoration_fg(dec)),
+                    Style::default().fg(row_ink(cx.theme.git_decoration_fg(dec))),
                 );
             }
         }

@@ -44,7 +44,7 @@ CTRL_P = b"\x10"
 
 # Dark 2026 (the default surfaces theme): chrome #191a1b, accent #3994bc.
 # These are the exact fills src/widgets/file_tree/drawing.rs lays on the
-# active file row (18% toward accent) and its parent folder row (10%).
+# active file row (34% toward accent) and its parent folder row (16%).
 THEME_CHROME = (0x19, 0x1A, 0x1B)
 THEME_ACCENT = (0x39, 0x94, 0xBC)
 THEME_ACCENT_HEX = "#%02x%02x%02x" % THEME_ACCENT
@@ -57,8 +57,8 @@ def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> str:
     )
 
 
-ACTIVE_FILE_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.18)
-ACTIVE_FOLDER_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.10)
+ACTIVE_FILE_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.34)
+ACTIVE_FOLDER_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.16)
 
 
 def sgr_left_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
