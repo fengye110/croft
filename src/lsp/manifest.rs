@@ -324,7 +324,8 @@ pub struct ThemeDecl {
     /// Base16-Ocean-Dark default, so a theme can recolor just a few token roles.
     /// comment / keyword / string / constant (numbers, consts, params) /
     /// function (calls, methods, properties) / type (types, namespaces) /
-    /// tag (attributes, JSX tags, builtins) / fg (plain identifiers, operators).
+    /// tag (attributes, JSX tags, builtins) / variable (identifiers; blank
+    /// inherits `syn_fg`) / fg (operators and punctuation).
     #[serde(default)]
     pub syn_comment: String,
     #[serde(default)]
@@ -339,6 +340,8 @@ pub struct ThemeDecl {
     pub syn_type: String,
     #[serde(default)]
     pub syn_tag: String,
+    #[serde(default)]
+    pub syn_variable: String,
     #[serde(default)]
     pub syn_fg: String,
     /// A high contrast theme (VS Code's `hc-black` / `hc-light`, #1548):

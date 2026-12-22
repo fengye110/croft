@@ -622,12 +622,12 @@ fn palette_style_for_name(p: &SyntaxPalette, name: &str) -> Style {
         | "property" => fg(p.function),
         "type" | "type.builtin" | "module" => fg(p.type_),
         "attribute" | "tag" | "variable.builtin" => fg(p.tag),
+        "variable" => fg(p.variable),
         "operator"
         | "punctuation"
         | "punctuation.bracket"
         | "punctuation.delimiter"
-        | "punctuation.special"
-        | "variable" => fg(p.fg),
+        | "punctuation.special" => fg(p.fg),
         // Markdown, on the theme's own roles: headings take the keyword hue in
         // bold (VS Code Dark+'s `markup.heading` is its keyword blue), code
         // the string hue (`markup.inline.raw`), quotes the comment hue, and
@@ -3071,6 +3071,22 @@ mod tests {
             palette_style_for_name(&one_dark, "variable.parameter").fg,
             palette_style_for_name(&one_dark, "number").fg
         );
+        // A theme without `syn_variable` keeps plain identifiers on its fg;
+        // a theme that names the variable ink (Vim's Identifier green) gives
+        // them their own hue without touching operators.
+        assert_eq!(
+            palette_style_for_name(&one_dark, "variable").fg,
+            palette_style_for_name(&one_dark, "operator").fg
+        );
+        let desert256 = crate::theme::Theme::from_id("desert256").syntax();
+        assert_eq!(
+            palette_style_for_name(&desert256, "variable").fg,
+            Some(rgb(0x98, 0xfb, 0x98))
+        );
+        assert_ne!(
+            palette_style_for_name(&desert256, "variable").fg,
+            palette_style_for_name(&desert256, "operator").fg
+        );
         assert_eq!(
             palette_style_for_name(&SyntaxPalette::BASE16, "type").fg,
             Some(rgb(0xeb, 0xcb, 0x8b))
@@ -3086,6 +3102,7 @@ mod tests {
         // Uncaptured bytes take the active palette's fg, never hardcoded Base16.
         let gruvbox_ish = SyntaxPalette {
             fg: (0xeb, 0xdb, 0xb2),
+            variable: (0xeb, 0xdb, 0xb2),
             ..SyntaxPalette::BASE16
         };
         let mut reg = LangRegistry::new();

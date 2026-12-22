@@ -52,13 +52,14 @@ pub const VSCODE_ANSI: [(u8, u8, u8); 16] = [
 /// trash button — the warm complement to the teal brand gradient.
 pub(crate) const BRAND_ORANGE: Color = Color::Rgb(0xe9, 0x7c, 0x41);
 
-/// The eight syntax-highlight colors a theme paints code with, shared by the
+/// The nine syntax-highlight colors a theme paints code with, shared by the
 /// tree-sitter highlighter and the LSP semantic-token overlay (both funnel
 /// through `highlight::style_for_name`). Grouped by role the way editor themes
 /// publish their palettes: comment, keyword, string, constant (numbers /
 /// booleans / consts / parameters), function (calls / methods / properties),
-/// type (types / namespaces), tag (attributes / JSX tags / builtins), and the
-/// default foreground for plain identifiers, operators, and punctuation.
+/// type (types / namespaces), tag (attributes / JSX tags / builtins), variable
+/// (identifiers that get their own ink, blank means `fg`), and the default
+/// foreground for operators and punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyntaxPalette {
     pub comment: (u8, u8, u8),
@@ -68,6 +69,7 @@ pub struct SyntaxPalette {
     pub function: (u8, u8, u8),
     pub type_: (u8, u8, u8),
     pub tag: (u8, u8, u8),
+    pub variable: (u8, u8, u8),
     pub fg: (u8, u8, u8),
 }
 
@@ -84,6 +86,7 @@ impl SyntaxPalette {
         function: (0x8f, 0xa1, 0xb3),
         type_: (0xeb, 0xcb, 0x8b),
         tag: (0xbf, 0x61, 0x6a),
+        variable: (0xc0, 0xc5, 0xce),
         fg: (0xc0, 0xc5, 0xce),
     };
 
@@ -101,6 +104,7 @@ impl SyntaxPalette {
         function: (0x7c, 0xc4, 0xe8),
         type_: (0xe8, 0xcc, 0x8c),
         tag: (0xf0, 0x8c, 0x8c),
+        variable: (0xd3, 0xd9, 0xd8),
         fg: (0xd3, 0xd9, 0xd8),
     };
 
@@ -460,6 +464,7 @@ impl Theme {
         } else {
             (0xff, 0xff, 0xff)
         };
+        let syn_fg = hex_or(&d.syn_fg, SyntaxPalette::BASE16.fg);
         Theme {
             id: intern(&d.id),
             label: intern(&d.label),
@@ -499,7 +504,10 @@ impl Theme {
                 function: hex_or(&d.syn_function, SyntaxPalette::BASE16.function),
                 type_: hex_or(&d.syn_type, SyntaxPalette::BASE16.type_),
                 tag: hex_or(&d.syn_tag, SyntaxPalette::BASE16.tag),
-                fg: hex_or(&d.syn_fg, SyntaxPalette::BASE16.fg),
+                // Blank `syn_variable` inherits THIS theme's fg, not Base16's:
+                // themes written before the role existed keep plain variables.
+                variable: hex_or(&d.syn_variable, syn_fg),
+                fg: syn_fg,
             },
         }
     }
@@ -1653,6 +1661,9 @@ mod tests {
     fn bundled_theme_roster_and_feature_flags() {
         let ids: Vec<&str> = Theme::all().iter().map(|t| t.id()).collect();
         for id in [
+            "dark-2026",
+            "desert",
+            "desert256",
             "one-dark-pro",
             "dracula",
             "monokai",
@@ -1686,7 +1697,7 @@ mod tests {
             );
             assert_eq!(
                 t.surfaces().is_some(),
-                matches!(id, "loch" | "present"),
+                matches!(id, "loch" | "present" | "dark-2026"),
                 "surfaces flag on `{id}`"
             );
             assert_eq!(
@@ -1751,6 +1762,94 @@ mod tests {
         assert_eq!(l.ansi()[7], (0x55, 0x55, 0x55));
         assert_eq!(l.tab_strip_bg(), Color::Rgb(0xf8, 0xf8, 0xf8));
         assert_eq!(l.tab_active_bg(), Color::Rgb(0xff, 0xff, 0xff));
+    }
+
+    /// Dark 2026 ships VS Code's 2026 dark palette as a layered-surfaces theme.
+    #[test]
+    fn dark_2026_ships_the_vscode_2026_palette() {
+        let t = Theme::from_id("dark-2026");
+        assert_eq!(t.label(), "Dark 2026");
+        assert!(!t.is_light());
+        assert!(!t.gradient());
+        assert_eq!(t.editor_bg_rgb(), (0x12, 0x13, 0x14));
+        assert_eq!(t.accent_rgb(), (0x39, 0x94, 0xbc));
+        assert_eq!(t.tab_strip_bg(), Color::Rgb(0x19, 0x1a, 0x1b));
+        assert_eq!(t.tab_active_bg(), t.editor_bg());
+        let s = t.surfaces().expect("Dark 2026 draws surfaces");
+        assert_eq!(
+            (s.chrome, s.raised, s.hairline, s.muted),
+            (
+                (0x19, 0x1a, 0x1b),
+                (0x20, 0x21, 0x22),
+                (0x2a, 0x2b, 0x2c),
+                (0x8c, 0x8c, 0x8c)
+            )
+        );
+        assert_eq!(
+            t.syntax(),
+            SyntaxPalette {
+                comment: (0x8b, 0x94, 0x9e),
+                keyword: (0xff, 0x7b, 0x72),
+                string: (0xa5, 0xd6, 0xff),
+                constant: (0xb5, 0xce, 0xa8),
+                function: (0x2f, 0xdb, 0xa2),
+                type_: (0x4e, 0xc9, 0xb0),
+                tag: (0x7e, 0xe7, 0x87),
+                variable: (0xbb, 0xbe, 0xbf),
+                fg: (0xbb, 0xbe, 0xbf),
+            }
+        );
+        assert_eq!(t.ansi(), VSCODE_ANSI);
+    }
+
+    /// Vim's Desert and Desert256 ship their own palettes: #333333/#ffffff
+    /// versus #000000/#cccccc, with Vim's linked syntax roles (String ->
+    /// Constant, Function -> Identifier, Tag -> Special).
+    #[test]
+    fn vim_desert_themes_ship_their_palettes() {
+        let desert = Theme::from_id("desert");
+        assert_eq!(desert.label(), "Desert");
+        assert_eq!(desert.editor_bg_rgb(), (0x33, 0x33, 0x33));
+        assert_eq!(
+            desert.syntax(),
+            SyntaxPalette {
+                comment: (0x6d, 0xce, 0xeb),
+                keyword: (0xf0, 0xe6, 0x8c),
+                string: (0xff, 0xa0, 0xa0),
+                constant: (0xff, 0xa0, 0xa0),
+                function: (0x89, 0xfb, 0x98),
+                type_: (0xbd, 0xb7, 0x6b),
+                tag: (0xff, 0xde, 0x9b),
+                variable: (0x89, 0xfb, 0x98),
+                fg: (0xff, 0xff, 0xff),
+            }
+        );
+        assert_eq!(desert.ansi()[0], (0x7f, 0x7f, 0x8c));
+        assert_eq!(desert.ansi()[15], (0xc2, 0xbf, 0xa5));
+
+        let d256 = Theme::from_id("desert256");
+        assert_eq!(d256.label(), "Desert256");
+        assert_eq!(d256.editor_bg_rgb(), (0x00, 0x00, 0x00));
+        assert_eq!(
+            d256.syntax(),
+            SyntaxPalette {
+                comment: (0x87, 0xce, 0xeb),
+                keyword: (0xf0, 0xe6, 0x8c),
+                string: (0xff, 0xa0, 0xa0),
+                constant: (0xff, 0xa0, 0xa0),
+                function: (0x98, 0xfb, 0x98),
+                type_: (0xbd, 0xb7, 0x6b),
+                tag: (0xff, 0xde, 0xad),
+                variable: (0x98, 0xfb, 0x98),
+                fg: (0xcc, 0xcc, 0xcc),
+            }
+        );
+        assert_eq!(d256.ansi()[0], (0x00, 0x00, 0x00));
+        assert_eq!(d256.ansi()[9], (0xff, 0x00, 0x00));
+        assert_ne!(desert.syntax(), d256.syntax());
+        assert_ne!(desert.ansi(), d256.ansi());
+        assert_eq!(desert.tab_active_bg(), desert.editor_bg());
+        assert_eq!(d256.tab_active_bg(), d256.editor_bg());
     }
 
     /// `Theme::ui` is the identity on plain dark themes and maps dark chrome

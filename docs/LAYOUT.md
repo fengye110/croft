@@ -90,7 +90,7 @@ The gear's Color Theme picker offers:
 * **Croft Present:** Croft Loch's layered obsidian surfaces bathed in a subtle dual-corner ambient radial glow (cool teal top-left, warm amber bottom-right) across every pane background, with the teal-to-amber brand gradient along the focused pane's top edge.
 * **Croft Dark (Blue)** (`#1e222e`).
 * **Croft Light.**
-* **Ten editor-inspired dark themes:** One Dark Pro, Dracula, Monokai, Nord, Gruvbox Dark, Tokyo Night, Catppuccin Mocha, Solarized Dark, GitHub Dark, Darcula.
+* **Thirteen editor-inspired dark themes:** Dark 2026, Desert, Desert256, One Dark Pro, Dracula, Monokai, Nord, Gruvbox Dark, Tokyo Night, Catppuccin Mocha, Solarized Dark, GitHub Dark, Darcula.
 * **High Contrast** and **High Contrast Light**, for low vision: pure black or white behind pure white or black text.
   * Every chrome grey resolves to one of the two, and every other chrome color is lifted to 7:1.
 

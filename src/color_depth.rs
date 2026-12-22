@@ -10,7 +10,33 @@
 //! them (#2661): see [`underline_colors_supported`].
 
 use ratatui::buffer::Buffer;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
+
+/// xterm's default RGB for the 16 ANSI colours, in SGR order: black, red,
+/// green, yellow, blue, magenta, cyan, white, then their bright variants.
+const ANSI16: [(Color, (u8, u8, u8)); 16] = [
+    (Color::Black, (0, 0, 0)),
+    (Color::Red, (205, 0, 0)),
+    (Color::Green, (0, 205, 0)),
+    (Color::Yellow, (205, 205, 0)),
+    (Color::Blue, (0, 0, 238)),
+    (Color::Magenta, (205, 0, 205)),
+    (Color::Cyan, (0, 205, 205)),
+    (Color::Gray, (229, 229, 229)),
+    (Color::DarkGray, (127, 127, 127)),
+    (Color::LightRed, (255, 0, 0)),
+    (Color::LightGreen, (0, 255, 0)),
+    (Color::LightYellow, (255, 255, 0)),
+    (Color::LightBlue, (92, 92, 255)),
+    (Color::LightMagenta, (255, 0, 255)),
+    (Color::LightCyan, (0, 255, 255)),
+    (Color::White, (255, 255, 255)),
+];
+
+/// The minimum contrast ratio a replacement foreground must keep against the
+/// fitted background when a pair that was distinct in truecolor would
+/// otherwise quantize to the same palette slot.
+const MIN_FG_CONTRAST: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorDepth {
@@ -100,16 +126,117 @@ impl ColorDepth {
     /// Fit every colour of a finished frame to this depth, before ratatui
     /// writes it out. One pass covers the chrome, syntax colours and the
     /// cells terminal panes copied from their programs.
+    ///
+    /// Fitting foreground and background independently can collapse two
+    /// colours that were distinct in truecolor onto the same small-palette
+    /// slot (for example a dark theme's status-bar navy and its grey labels
+    /// both become ANSI bright black), leaving the text invisible. When that
+    /// happens the foreground moves to the nearest palette colour that still
+    /// keeps contrast against the fitted background.
     pub fn fit_buffer(self, buffer: &mut Buffer) {
         if self == Self::TrueColor {
             return;
         }
         for cell in &mut buffer.content {
-            cell.fg = self.fit(cell.fg);
-            cell.bg = self.fit(cell.bg);
+            let (orig_fg, orig_bg) = (cell.fg, cell.bg);
+            let fg = self.fit(orig_fg);
+            let bg = self.fit(orig_bg);
             cell.underline_color = self.fit(cell.underline_color);
+            cell.fg = fg;
+            cell.bg = bg;
+            // Only rescue a pair that was actually legible before fitting:
+            // two equal colours were deliberately invisible (a blanked cell,
+            // a solid block) and a hidden cell stays hidden on purpose.
+            // Blank cells and fill/separator glyphs (Powerline caps, wide
+            // block elements) use the foreground as a fill too; rescuing
+            // them would add a stray half-block next to a collapsed pill
+            // instead of the seamless edge the theme intends. One-eighth
+            // seam strokes (`▁▔▏▕`) are lines, not fills, so they stay
+            // eligible: otherwise a surfaces theme loses its panel and
+            // side-bar borders on 16-colour terminals.
+            if fg == bg
+                && orig_fg != orig_bg
+                && orig_fg != Color::Reset
+                && orig_bg != Color::Reset
+                && !cell.modifier.contains(Modifier::HIDDEN)
+                && !cell.symbol().trim().is_empty()
+                && !is_fill_glyph(cell.symbol())
+                && let Some(fixed) = self.readable_fg(orig_fg, bg)
+            {
+                cell.fg = fixed;
+            }
         }
     }
+
+    /// The palette colour closest to `orig` that keeps at least
+    /// [`MIN_FG_CONTRAST`] against the already-fitted `bg`, used when both
+    /// sides of a cell quantized to the same slot. `None` when `bg` is a
+    /// terminal-themed colour whose RGB this depth cannot know.
+    fn readable_fg(self, orig: Color, bg: Color) -> Option<Color> {
+        let bg_rgb = fitted_rgb(bg)?;
+        let orig_rgb = color_rgb(orig)?;
+        let mut best: Option<(u32, Color)> = None;
+        let mut consider = |cand: Color, cand_rgb: (u8, u8, u8)| {
+            if crate::theme::contrast_ratio(cand_rgb, bg_rgb) < MIN_FG_CONTRAST {
+                return;
+            }
+            let d = distance(orig_rgb, cand_rgb);
+            if best.is_none_or(|(best_d, _)| d < best_d) {
+                best = Some((d, cand));
+            }
+        };
+        match self {
+            Self::TrueColor => return None,
+            Self::Ansi16 => {
+                for &(cand, cand_rgb) in &ANSI16 {
+                    consider(cand, cand_rgb);
+                }
+            }
+            Self::Ansi256 => {
+                for i in 16..=255u8 {
+                    consider(Color::Indexed(i), palette_256(i));
+                }
+            }
+        }
+        best.map(|(_, color)| color)
+    }
+}
+
+/// The known RGB of a colour after fitting: xterm's default for a named
+/// ANSI colour, or the standard cube/ramp for an indexed colour >= 16.
+/// Indexed 0..16 and Reset belong to the terminal's own palette and are
+/// unknowable here.
+fn fitted_rgb(c: Color) -> Option<(u8, u8, u8)> {
+    match c {
+        Color::Indexed(i) if i >= 16 => Some(palette_256(i)),
+        other => ANSI16
+            .iter()
+            .find(|(name, _)| *name == other)
+            .map(|(_, rgb)| *rgb),
+    }
+}
+
+/// The RGB to measure a pre-fit colour's distance from.
+fn color_rgb(c: Color) -> Option<(u8, u8, u8)> {
+    match c {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        Color::Indexed(i) if i >= 16 => Some(palette_256(i)),
+        other => fitted_rgb(other),
+    }
+}
+
+/// Whether `sym` is a fill or separator glyph whose foreground is a surface
+/// colour rather than text ink: Powerline separators (U+E0B0..=U+E0D4) and
+/// block elements (U+2580..=U+259F), except the one-eighth hairline strokes
+/// (`▁▔▏▕`), whose foreground is the seam line itself. The icon atlas keeps
+/// its Powerline caps as PUA tokens until after colour fitting, so both the
+/// token and its plain block fallback are covered.
+fn is_fill_glyph(sym: &str) -> bool {
+    sym.chars().any(|c| {
+        matches!(c, '\u{e0b0}'..='\u{e0d4}')
+            || (matches!(c, '\u{2580}'..='\u{259f}')
+                && !matches!(c, '\u{2581}' | '\u{2594}' | '\u{258f}' | '\u{2595}'))
+    })
 }
 
 /// The variable that carries [`underline_colors_supported`]'s answer to a
@@ -315,35 +442,65 @@ pub(crate) fn palette_256(i: u8) -> (u8, u8, u8) {
 }
 
 /// The closest of the 16 ANSI colours, by xterm's default values for them.
+///
+/// Plain RGB distance sends every bright pastel syntax ink to ANSI grey:
+/// Vim Desert's green functions and variables, yellow keywords, red strings
+/// and cyan comments all sit closer to `#7f7f7f`/`#e5e5e5` than to any of
+/// the saturated ANSI slots, so a 16-colour terminal paints the whole file
+/// monochrome. Vivid inks pick their nearest hue family first, then the
+/// closer normal/bright slot in that family. Dark and near-neutral chrome
+/// (backgrounds, muted labels, `#ebdbb2`-like inks) still take the plain
+/// nearest match and stay on the grey ramp.
 fn nearest_16(r: u8, g: u8, b: u8) -> Color {
-    const ANSI: [(Color, (u8, u8, u8)); 16] = [
-        (Color::Black, (0, 0, 0)),
-        (Color::Red, (205, 0, 0)),
-        (Color::Green, (0, 205, 0)),
-        (Color::Yellow, (205, 205, 0)),
-        (Color::Blue, (0, 0, 238)),
-        (Color::Magenta, (205, 0, 205)),
-        (Color::Cyan, (0, 205, 205)),
-        (Color::Gray, (229, 229, 229)),
-        (Color::DarkGray, (127, 127, 127)),
-        (Color::LightRed, (255, 0, 0)),
-        (Color::LightGreen, (0, 255, 0)),
-        (Color::LightYellow, (255, 255, 0)),
-        (Color::LightBlue, (92, 92, 255)),
-        (Color::LightMagenta, (255, 0, 255)),
-        (Color::LightCyan, (0, 255, 255)),
-        (Color::White, (255, 255, 255)),
-    ];
-    ANSI.iter()
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = u16::from(max) - u16::from(min);
+    if max >= 160 && chroma >= 64 {
+        if let Some(c) = nearest_16_vivid(r, g, b) {
+            return c;
+        }
+    }
+    ANSI16
+        .iter()
         .min_by_key(|(_, rgb)| distance((r, g, b), *rgb))
         .map_or(Color::Reset, |(c, _)| *c)
+}
+
+/// Pick the ANSI family at the input's hue (red, yellow, green, cyan, blue,
+/// magenta — the normal/bright pair indexes into [`ANSI16`]), then the slot
+/// in that pair closest to the original RGB. Only called for vivid colours by
+/// [`nearest_16`].
+fn nearest_16_vivid(r: u8, g: u8, b: u8) -> Option<Color> {
+    const HUES: [[usize; 2]; 6] = [[1, 9], [3, 11], [2, 10], [6, 14], [4, 12], [5, 13]];
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let chroma = max - min;
+    if chroma <= 0.0 {
+        return None;
+    }
+    let h6 = if max == rf {
+        ((gf - bf) / chroma).rem_euclid(6.0)
+    } else if max == gf {
+        (bf - rf) / chroma + 2.0
+    } else {
+        (rf - gf) / chroma + 4.0
+    };
+    let family = ((h6 + 0.5).floor() as usize) % 6;
+    HUES[family]
+        .iter()
+        .map(|&i| (distance((r, g, b), ANSI16[i].1), ANSI16[i].0))
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, c)| c)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ColorDepth, UNDERLINE_COLORS_ENV, UnderlineColorFilter, drop_underline_colors,
-        underline_colors_supported,
+        ColorDepth, MIN_FG_CONTRAST, UNDERLINE_COLORS_ENV, UnderlineColorFilter,
+        drop_underline_colors, fitted_rgb, underline_colors_supported,
     };
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -487,6 +644,191 @@ mod tests {
             for c in [Color::Reset, Color::Red, Color::Indexed(7)] {
                 assert_eq!(depth.fit(c), c, "{depth:?} {c:?}");
             }
+        }
+    }
+
+    /// 16-color fitting keeps vivid syntax hues instead of collapsing every
+    /// pastel ink into ANSI grey: Vim Desert256's green functions/variables,
+    /// yellow keywords/types, red strings and cyan comments stay distinct,
+    /// while grey text and dark chrome keep the grey ramp.
+    #[test]
+    fn ansi16_keeps_vivid_syntax_hues() {
+        for (input, expected, label) in [
+            (
+                Color::Rgb(0x98, 0xfb, 0x98),
+                Color::LightGreen,
+                "Desert256 function/variable",
+            ),
+            (
+                Color::Rgb(0xf0, 0xe6, 0x8c),
+                Color::LightYellow,
+                "Desert256 keyword",
+            ),
+            (
+                Color::Rgb(0xff, 0xa0, 0xa0),
+                Color::LightRed,
+                "Desert256 string",
+            ),
+            (
+                Color::Rgb(0x87, 0xce, 0xeb),
+                Color::Cyan,
+                "Desert256 comment",
+            ),
+            (
+                Color::Rgb(0xbd, 0xb7, 0x6b),
+                Color::Yellow,
+                "Desert256 type",
+            ),
+            (Color::Rgb(0xcc, 0xcc, 0xcc), Color::Gray, "plain fg"),
+            (Color::Rgb(0xff, 0xff, 0xff), Color::White, "white"),
+            (
+                Color::Rgb(0xeb, 0xdb, 0xb2),
+                Color::Gray,
+                "near-neutral cream ink keeps grey",
+            ),
+        ] {
+            assert_eq!(ColorDepth::Ansi16.fit(input), expected, "{label}");
+        }
+        // Dark/near-neutral chrome stays on the grey ramp: backgrounds and
+        // muted labels do not turn vivid.
+        assert_eq!(
+            ColorDepth::Ansi16.fit(Color::Rgb(0x1e, 0x3a, 0x6e)),
+            Color::DarkGray
+        );
+        assert_eq!(
+            ColorDepth::Ansi16.fit(Color::Rgb(0x9a, 0xa4, 0xb8)),
+            Color::DarkGray
+        );
+    }
+
+    /// 16-colour fitting keeps the one-eighth hairline strokes a `surfaces`
+    /// theme draws pane seams and borders with. Dark 2026's #2a2b2c hairline
+    /// and #121314 canvas both quantize to ANSI black; rescuing the seam ink
+    /// turns those borders into ANSI dark grey instead of making the panel
+    /// and side-bar borders disappear.
+    #[test]
+    fn ansi16_keeps_hairline_seams_visible() {
+        let canvas = Color::Rgb(0x12, 0x13, 0x14);
+        let hairline = Color::Rgb(0x2a, 0x2b, 0x2c);
+        assert_eq!(ColorDepth::Ansi16.fit(canvas), Color::Black);
+        assert_eq!(ColorDepth::Ansi16.fit(hairline), Color::Black);
+        let strokes = ["\u{2581}", "\u{2594}", "\u{258f}", "\u{2595}"];
+        let mut buf = Buffer::empty(Rect::new(0, 0, strokes.len() as u16, 1));
+        for (i, sym) in strokes.iter().enumerate() {
+            let cell = &mut buf[(i as u16, 0)];
+            cell.set_symbol(sym);
+            cell.fg = hairline;
+            cell.bg = canvas;
+        }
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        for (i, sym) in strokes.iter().enumerate() {
+            let cell = &buf[(i as u16, 0)];
+            assert_ne!(cell.fg, cell.bg, "{sym:?} seam vanished into its surface");
+            assert_eq!(cell.fg, Color::DarkGray, "{sym:?}");
+        }
+
+        // Wider block fills stay merged with the surface they paint: only
+        // the one-eighth seam strokes are lines.
+        let mut fill = Buffer::empty(Rect::new(0, 0, 2, 1));
+        for (i, sym) in ["\u{2580}", "\u{258c}"].iter().enumerate() {
+            let cell = &mut fill[(i as u16, 0)];
+            cell.set_symbol(sym);
+            cell.fg = hairline;
+            cell.bg = canvas;
+        }
+        ColorDepth::Ansi16.fit_buffer(&mut fill);
+        for cell in &fill.content {
+            assert_eq!(cell.fg, cell.bg);
+        }
+    }
+
+    /// Fitting fg and bg independently used to collapse One Dark Pro's
+    /// status-bar navy and its muted/dim label greys onto the same ANSI
+    /// bright black, making the labels vanish. A pair that was distinct in
+    /// truecolor must stay distinct and readable after fitting.
+    #[test]
+    fn fit_buffer_keeps_collapsed_foreground_readable() {
+        let bg = Color::Rgb(0x1e, 0x3a, 0x6e);
+        let labels = [
+            Color::Rgb(0x9a, 0xa4, 0xb8), // muted
+            Color::Rgb(0x50, 0x64, 0x8c), // dim
+        ];
+        assert_eq!(ColorDepth::Ansi16.fit(bg), Color::DarkGray);
+        for label in labels {
+            assert_eq!(ColorDepth::Ansi16.fit(label), Color::DarkGray);
+        }
+        let mut buf = Buffer::empty(Rect::new(0, 0, labels.len() as u16, 1));
+        for (i, label) in labels.into_iter().enumerate() {
+            let cell = &mut buf[(i as u16, 0)];
+            cell.set_symbol("x");
+            cell.fg = label;
+            cell.bg = bg;
+        }
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        let bg_rgb = fitted_rgb(Color::DarkGray).unwrap();
+        for cell in &buf.content {
+            assert_ne!(cell.fg, cell.bg, "label collapsed into status bar");
+            let fg_rgb = fitted_rgb(cell.fg).expect("fitted fg has known RGB");
+            assert!(
+                crate::theme::contrast_ratio(fg_rgb, bg_rgb) >= MIN_FG_CONTRAST,
+                "label {:?} lacks contrast on {:?}",
+                cell.fg,
+                cell.bg
+            );
+        }
+
+        // The same rescue applies to the 256-colour palette when two
+        // distinct RGBs land on the same cube slot.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+        let bg = Color::Rgb(0x1e, 0x3a, 0x6e);
+        let fg = Color::Rgb(0x1e, 0x3a, 0x6f);
+        assert_eq!(ColorDepth::Ansi256.fit(bg), ColorDepth::Ansi256.fit(fg));
+        buf[(0, 0)].set_symbol("x");
+        buf[(0, 0)].fg = fg;
+        buf[(0, 0)].bg = bg;
+        ColorDepth::Ansi256.fit_buffer(&mut buf);
+        assert_ne!(buf[(0, 0)].fg, buf[(0, 0)].bg);
+
+        // Equal colours are intentional invisibility (a fill block, a blanked
+        // cell) and must not be rescued; nor is a hidden password cell.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buf[(0, 0)].fg = bg;
+        buf[(0, 0)].bg = bg;
+        buf[(1, 0)].fg = Color::Rgb(0x9a, 0xa4, 0xb8);
+        buf[(1, 0)].bg = bg;
+        buf[(1, 0)].modifier = Modifier::HIDDEN;
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        assert_eq!(buf[(0, 0)].fg, buf[(0, 0)].bg);
+        assert_eq!(buf[(1, 0)].fg, buf[(1, 0)].bg);
+
+        // Fill/separator glyphs (Powerline caps, block elements) and blank
+        // cells keep their collapsed foreground so no stray half-block is
+        // painted beside a pill; ordinary text and icon tokens are rescued.
+        let selection = Color::Rgb(0x3e, 0x44, 0x51);
+        let cells: [(&str, bool); 5] = [
+            ("\u{e0b4}", false),
+            ("\u{258c}", false),
+            ("x", true),
+            (" ", false),
+            ("\u{ea87}", true),
+        ];
+        let mut buf = Buffer::empty(Rect::new(0, 0, cells.len() as u16, 1));
+        for (i, (sym, _)) in cells.iter().enumerate() {
+            let cell = &mut buf[(i as u16, 0)];
+            cell.set_symbol(sym);
+            cell.fg = selection;
+            cell.bg = bg;
+        }
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        for (i, (sym, rescued)) in cells.iter().enumerate() {
+            let cell = &buf[(i as u16, 0)];
+            assert_eq!(
+                cell.fg != cell.bg,
+                *rescued,
+                "{sym:?} rescue state on {:?}/{:?}",
+                cell.fg,
+                cell.bg
+            );
         }
     }
 

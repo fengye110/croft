@@ -1512,7 +1512,7 @@ fn free_snippet_key(report: &Report, base: String) -> String {
 
 /// Match a VS Code `workbench.colorTheme` label against croft's bundled themes
 /// (case-insensitively by display label, plus VS Code's built-in display names
-/// for croft's Light and High Contrast themes).
+/// for croft's Light, Dark 2026, and High Contrast themes).
 fn bundled_theme_id(label: &str) -> Option<&'static str> {
     let trimmed = label.trim();
     let themes = crate::theme::Theme::all();
@@ -1526,6 +1526,8 @@ fn bundled_theme_id(label: &str) -> Option<&'static str> {
         || trimmed.eq_ignore_ascii_case("Light Modern")
     {
         Some("light")
+    } else if trimmed.eq_ignore_ascii_case("2026 Dark") {
+        Some("dark-2026")
     } else if trimmed.eq_ignore_ascii_case("Default High Contrast") {
         Some("hc-black")
     } else if trimmed.eq_ignore_ascii_case("Default High Contrast Light") {
@@ -1545,7 +1547,7 @@ fn bundled_theme_id(label: &str) -> Option<&'static str> {
 /// `croft theme-import` and croft's `theme` setting follows the converted id.
 /// When no installed extension matches, croft checks its bundled themes (such
 /// as Monokai, Solarized Dark, One Dark Pro, Dracula, Nord, GitHub Dark,
-/// Light Modern, and High Contrast) and selects that built-in id directly.
+/// Light Modern, Dark 2026, and High Contrast) and selects that built-in id directly.
 /// Other VS Code built-in themes (Dark+, Abyss, ...) live inside the app
 /// bundle and are not shipped by croft, so the key stays unmapped and a
 /// warning says how to import the file by hand.
@@ -3349,6 +3351,8 @@ mod tests {
             ("Dracula", "dracula"),
             ("Nord", "nord"),
             ("GitHub Dark", "github-dark"),
+            ("Dark 2026", "dark-2026"),
+            ("2026 Dark", "dark-2026"),
             ("Default Light Modern", "light"),
             ("Light Modern", "light"),
             ("Default High Contrast", "hc-black"),

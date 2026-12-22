@@ -193,6 +193,8 @@ struct ThemeDecl {
     #[serde(default)]
     syn_tag: String,
     #[serde(default)]
+    syn_variable: String,
+    #[serde(default)]
     syn_fg: String,
     #[serde(default)]
     high_contrast: bool,
@@ -666,6 +668,8 @@ fn emit_manifest(out: &mut String, m: &Manifest) {
             emit_str(out, &t.syn_type);
             out.push_str(", syn_tag: ");
             emit_str(out, &t.syn_tag);
+            out.push_str(", syn_variable: ");
+            emit_str(out, &t.syn_variable);
             out.push_str(", syn_fg: ");
             emit_str(out, &t.syn_fg);
             write!(out, ", high_contrast: {}", t.high_contrast).unwrap();

@@ -725,7 +725,10 @@ To add a language or fix a translation:
 
 Themes are written in 24-bit colour. On a terminal that only understands 256
 or 16 colours, croft converts every colour to the nearest one the terminal
-can show. No stray escape codes or wrong colours.
+can show. No stray escape codes or wrong colours. If two colours that were
+distinct on screen would collapse onto the same palette slot, the foreground
+takes the nearest palette colour that stays readable against the background,
+so theme labels never disappear.
 
 croft picks the depth on its own:
 
@@ -734,7 +737,11 @@ croft picks the depth on its own:
   WezTerm, Ghostty, VS Code, tmux and others) or `TERM` does (kitty,
   alacritty, foot and others).
 - Otherwise 256 colours when `TERM` contains `256color`.
-- Else 16.
+- Else 16. On 16 colours, bright syntax colours keep their hue family (green
+  identifiers, yellow keywords/types, red strings, cyan comments) instead of
+  collapsing to grey; dark chrome and grey text stay on the grey ramp, and
+  fine pane and side-bar hairlines lift to ANSI dark grey so borders stay
+  visible instead of merging into the background.
 
 When the guess is wrong, for example inside an ssh session or `screen` that
 drops `COLORTERM`, set it yourself:

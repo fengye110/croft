@@ -136,14 +136,122 @@ syn_type = "#e8cc8c"
 syn_tag = "#f08c8c"
 syn_fg = "#d3d9d8"
 
-# --- Ten dark themes inspired by popular editors (VS Code, Zed, Neovim,
-# PyCharm). Each carries its editor's real code palette via the `syn_*` fields
-# (comment / keyword / string / constant / function / type / tag / fg) so
+# --- Thirteen dark themes inspired by popular editors (VS Code, Vim, Zed,
+# Neovim, PyCharm). Each carries its editor's real code palette via the `syn_*` fields
+# (comment / keyword / string / constant / function / type / tag / variable / fg) so
 # switching the theme actually recolors the editor, not just the background.
 # gradient = false so each uses croft's flat accent look rather than the teal
 # brand gradient. Each also ships its editor's real 16-color `ansi` terminal
 # palette (black,red,green,yellow,blue,magenta,cyan,white, then bright), so the
 # integrated terminal's colors follow the theme too, not just the editor.
+
+# --- VS Code's Dark 2026 (the default dark theme from VS Code 1.113): a
+# #121314 editor over #191A1B side bars, panel and status bar, #202122
+# widgets, #2A2B2C seams and #3994BC focus accents, plus the 2026 syntax
+# palette (grey comments, red structural keywords, light-blue strings, teal
+# types, bright-green functions, green tags, pale-green numbers, orange
+# variables and parameters). It uses croft's layered `surfaces` look to mirror the
+# editor/chrome/widget tiers instead of boxed panes.
+[[themes]]
+id = "dark-2026"
+label = "Dark 2026"
+background = "#121314"
+accent = "#3994bc"
+selection = "#276782"
+search = "#191a1b"
+button = "#297aa0"
+gradient = false
+surfaces = true
+chrome = "#191a1b"
+raised = "#202122"
+hairline = "#2a2b2c"
+fg_muted = "#8c8c8c"
+osk_key = "#333536"
+osk_special = "#202122"
+osk_armed = "#297aa0"
+tab_strip = "#191a1b"
+tab_inactive = "#191a1b"
+tab_active = "#121314"
+tab_hover = "#202122"
+tab_close_pill = "#333536"
+syn_comment = "#8b949e"
+syn_keyword = "#ff7b72"
+syn_string = "#a5d6ff"
+syn_constant = "#b5cea8"
+syn_function = "#2fdba2"
+syn_type = "#4ec9b0"
+syn_tag = "#7ee787"
+syn_fg = "#bbbebf"
+ansi = ["#000000","#cd3131","#0dbc79","#e5e510","#2472c8","#bc3fbc","#11a8cd","#e5e5e5","#666666","#f14c4c","#23d18b","#f5f543","#3b8eea","#d670d6","#29b8db","#e5e5e5"]
+
+# --- Vim's Desert (Hans Fugal): #333333 charcoal over white text with sky-blue
+# comments, khaki statements and types, pale-pink constants (Vim links String,
+# Number and Boolean to Constant), mint identifiers/functions (variables share
+# the Identifier ink via `syn_variable`), brown-red preprocessor keywords and
+# soft-orange special/tag ink. The 16-color terminal palette is desert.vim's own
+# `g:terminal_ansi_colors`. Tab chrome uses the file's #4d4d4d/#666666 greys
+# (rather than its light TabLine) so croft's white tab labels stay readable.
+[[themes]]
+id = "desert"
+label = "Desert"
+background = "#333333"
+accent = "#f0e68c"
+selection = "#6b8e24"
+search = "#4d4d4d"
+button = "#cd853f"
+gradient = false
+osk_key = "#4d4d4d"
+osk_special = "#333333"
+osk_armed = "#cd853f"
+tab_strip = "#4d4d4d"
+tab_inactive = "#4d4d4d"
+tab_active = "#333333"
+tab_hover = "#666666"
+tab_close_pill = "#cd853f"
+syn_comment = "#6dceeb"
+syn_keyword = "#f0e68c"
+syn_string = "#ffa0a0"
+syn_constant = "#ffa0a0"
+syn_function = "#89fb98"
+syn_type = "#bdb76b"
+syn_tag = "#ffde9b"
+syn_variable = "#89fb98"
+syn_fg = "#ffffff"
+ansi = ["#7f7f8c","#cd5c5c","#9acd32","#bdb76b","#75a0ff","#eeee00","#cd853f","#666666","#8a7f7f","#ff0000","#89fb98","#f0e68c","#6dceeb","#ffde9b","#ffa0a0","#c2bfa5"]
+
+# --- Vim's Desert256 (Henry So, Jr.): the black-canvas desert variant — a
+# #000000 editor over #cccccc text — with slightly cooler sky-blue comments
+# (#87ceeb), brighter mint identifiers/functions/variables (#98fb98), peach
+# specials (#ffdead) and the same khaki/pink/brown-red syntax palette. It
+# declares no terminal colors in Vim, so it ships Vim's default 16-color xterm
+# palette.
+[[themes]]
+id = "desert256"
+label = "Desert256"
+background = "#000000"
+accent = "#f0e68c"
+selection = "#6b8e23"
+search = "#4d4d4d"
+button = "#cd853f"
+gradient = false
+osk_key = "#333333"
+osk_special = "#1a1a1a"
+osk_armed = "#cd853f"
+tab_strip = "#4d4d4d"
+tab_inactive = "#4d4d4d"
+tab_active = "#000000"
+tab_hover = "#666666"
+tab_close_pill = "#cd853f"
+syn_comment = "#87ceeb"
+syn_keyword = "#f0e68c"
+syn_string = "#ffa0a0"
+syn_constant = "#ffa0a0"
+syn_function = "#98fb98"
+syn_type = "#bdb76b"
+syn_tag = "#ffdead"
+syn_variable = "#98fb98"
+syn_fg = "#cccccc"
+ansi = ["#000000","#cd0000","#00cd00","#cdcd00","#0000ee","#cd00cd","#00cdcd","#e5e5e5","#7f7f7f","#ff0000","#00ff00","#ffff00","#5c5cff","#ff00ff","#00ffff","#ffffff"]
 
 [[themes]]
 id = "one-dark-pro"
