@@ -740,6 +740,141 @@ fn quick_open_prefixes_route_to_pickers_and_go_to_line() {
     );
 }
 
+/// Go to File's `>` prefix hands off to the Command Palette, whose painted
+/// `>` can be deleted with Backspace to return to Go to File carrying the
+/// remaining query; the palette opened directly keeps its empty-Backspace
+/// no-op.
+#[test]
+fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("alpha.txt"), "a\n").unwrap();
+    std::fs::write(tmp.path().join("beta.txt"), "b\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    // Ctrl+P, then `>`: the finder hands over to the palette, marked as
+    // reached through Go to File's mode prefix.
+    quick_open_typing(&mut app, ">");
+    assert!(app.file_finder.is_none(), "`>` leaves Go to File");
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(palette.query, "");
+    assert!(palette.return_to_file_finder);
+
+    // Backspace deletes the painted `>` and returns to Go to File.
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.command_palette.is_none(),
+        "Backspace deletes the `>` prefix"
+    );
+    assert!(app.file_finder.is_some(), "and returns to Go to File");
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // Typed text deletes before the prefix: delete the query to empty, then
+    // one more Backspace returns to an empty Go to File.
+    quick_open_typing(&mut app, ">");
+    type_keys(&mut app, "abc");
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.command_palette.is_some(), "query text deletes first");
+    }
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // At the start of a non-empty query, Backspace deletes the prefix and
+    // carries the remaining text into Go to File, where it filters the list
+    // with the caret at the end.
+    quick_open_typing(&mut app, ">");
+    type_keys(&mut app, "alpha");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.command_palette.is_none());
+    assert!(app.file_finder.is_some());
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(finder.query, "alpha");
+    assert_eq!(finder.cursor, "alpha".chars().count());
+    assert_eq!(
+        finder
+            .results
+            .iter()
+            .map(|r| r.entry.rel.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha.txt"],
+        "the carried query filters Go to File"
+    );
+
+    // A modified Backspace (Ctrl/Alt/Super) does not delete the mode prefix.
+    app.close_file_finder();
+    quick_open_typing(&mut app, ">");
+    type_keys(&mut app, "abc");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.command_palette.is_some(),
+        "Ctrl+Backspace keeps the palette open"
+    );
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "abc");
+    assert!(app.file_finder.is_none());
+    app.command_palette = None;
+
+    // A carried query that itself starts with a mode prefix follows the
+    // normal Quick Open routing: `>foo` re-enters the palette with `foo`.
+    quick_open_typing(&mut app, ">");
+    type_keys(&mut app, ">foo");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.file_finder.is_none(),
+        "the carried `>` prefix switches again"
+    );
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(palette.query, "foo");
+    assert!(palette.return_to_file_finder);
+    app.command_palette = None;
+
+    // A pasted prefixed query carries its tail into the palette; deleting
+    // past the start still returns to a Go to File with nothing left.
+    app.close_file_finder();
+    quick_open_typing(&mut app, "");
+    app.handle_paste(">toggle");
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "toggle");
+    for _ in 0..6 {
+        app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+            .unwrap();
+    }
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // Ctrl+Shift+P opens the palette directly: an empty Backspace stays put.
+    app.close_file_finder();
+    app.handle_key(key(
+        KeyCode::Char('p'),
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(app.command_palette.is_some());
+    assert!(!app.command_palette.as_ref().unwrap().return_to_file_finder);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.command_palette.is_some(),
+        "a directly opened palette stays open"
+    );
+    assert!(app.file_finder.is_none());
+}
+
 /// #472: `alpha:236-239` in Cmd+P finds `alpha.rs`, lands on line 236 with
 /// 236-239 selected and cursor at head, respects user-extended selections,
 /// clamps saturated/out-of-range lines, clears secondary carets, handles
@@ -1212,7 +1347,11 @@ fn quick_open_theme_and_scrim_rendering() {
         if matches!(lit[(x, status)].fg, ratatui::style::Color::Rgb(..)) {
             assert!(
                 luma(dimmed[(x, status)].fg) <= luma(lit[(x, status)].fg),
-                "nothing behind the card gets brighter ({x})"
+                "nothing behind the card gets brighter ({x}): dimmed {:?} {:?} / lit {:?} {:?}",
+                dimmed[(x, status)].symbol(),
+                dimmed[(x, status)].fg,
+                lit[(x, status)].symbol(),
+                lit[(x, status)].fg,
             );
         }
     }

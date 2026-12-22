@@ -110,7 +110,8 @@ impl Card {
 
 /// What a card's input row and footer say.
 pub struct Input<'a> {
-    /// The accent glyph before the query (`>` for commands, `›` for files).
+    /// The accent glyph before the query, when the input has one (`>` for
+    /// commands; empty for Go to File, which keeps only the blank column).
     pub glyph: &'a str,
     pub query: &'a str,
     /// The caret, in chars into `query`.

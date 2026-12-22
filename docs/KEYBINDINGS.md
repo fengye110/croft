@@ -38,7 +38,7 @@ Per platform:
 | `Cmd+Opt+←` / `Cmd+Opt+→` | Focus the left / right editor group (or click a column) |
 | `Ctrl+p` / `Cmd+p` | Quick Open: fuzzy-search workspace files and open one. Append `:236` for a line, `:236:7` for a column, `:236-239` to select those lines |
 | `Ctrl+p` / `Cmd+p`, then `#` | Go to Symbol in Workspace; Enter opens the definition |
-| `Ctrl+p` / `Cmd+p`, then `>`, `@` or `:` | The first character picks the mode: `>` runs commands, `@` goes to a symbol in the open file, `:12` goes to line 12 |
+| `Ctrl+p` / `Cmd+p`, then `>`, `@` or `:` | The first character picks the mode: `>` runs commands, `@` goes to a symbol in the open file, `:12` goes to line 12. Go to File draws no prompt glyph; in the Command Palette reached with `>`, plain Backspace at the start of the query deletes the `>` prefix and returns to Go to File with the remaining text. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md) |
 | `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding |
 | `Ctrl+Shift+e` / `Cmd+Shift+e` | Jump to the Explorer sidebar |
 | `Ctrl+Shift+f` / `Cmd+Shift+f` | Jump to the Search sidebar |

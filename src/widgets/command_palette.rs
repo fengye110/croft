@@ -80,6 +80,11 @@ pub struct CommandPalette {
     /// The user's menu commands (`menu.json`), listed first while the query
     /// is empty and marked with a star.
     pub pinned: Vec<Command>,
+    /// Opened by typing `>` in Go to File: the painted `>` prompt acts as a
+    /// deletable mode prefix, so Backspace at the start of the query returns
+    /// to Go to File with the remaining query rather than doing nothing.
+    /// False for the palette opened directly (Ctrl+Shift+P, menu, welcome).
+    pub return_to_file_finder: bool,
     pub selected: usize,
     pub scroll: usize,
     pub last_rect: Rect,
@@ -100,6 +105,7 @@ impl CommandPalette {
             hidden: Vec::new(),
             hint_overrides: Vec::new(),
             pinned: Vec::new(),
+            return_to_file_finder: false,
             selected: 0,
             scroll: 0,
             last_rect: Rect::default(),

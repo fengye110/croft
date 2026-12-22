@@ -261,3 +261,21 @@ timer-sensitive tests are load flakes, unrelated to the icon work.
 - **影响边界**：仅 F1 面板显示文本；无生产逻辑/键位路由改动。
 - **复现/回归**：
   `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`（通过）。
+
+### SSH 会话下 `quick_open_theme_and_scrim_rendering` 的既有 scrim 断言失败
+
+- **现象**：`app::tests::palette::quick_open_theme_and_scrim_rendering` 失败：
+  `nothing behind the card gets brighter (18): dimmed " " Rgb(111, 72, 28) / lit " " Rgb(18, 19, 20)`；
+  本次改动前该测试逻辑与状态栏渲染未动。
+- **根因**：当前 shell 带有 `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY`，`App::new`
+  将会话判为 remote 且没有持久化标记，状态栏因此绘制橙底深字的
+  `⚠ Persistence off: install dtach` pill；`dim_backdrop` 把深色前景与压暗的
+  橙色背景混合后，前景亮度反而升高，触发测试里“卡片外不能变亮”的检查。
+  本地/无 SSH 环境没有该 pill，测试通过；与本需求无关。
+- **修复/预防**：运行该测试或全量测试前清除 SSH 环境变量：
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY cargo test ...`；不改生产行为
+  或测试期望。
+- **影响边界**：仅测试运行环境。
+- **复现/回归**：
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY cargo test --bin croft -- app::tests::palette::quick_open_theme_and_scrim_rendering`
+  （通过）。

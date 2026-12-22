@@ -579,6 +579,7 @@ impl App {
         let Some(palette) = self.command_palette.as_mut() else {
             return;
         };
+        let mut return_to_file_finder = false;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => self.close_command_palette(),
             (KeyCode::Enter, _) => self.run_command_palette_selection(),
@@ -598,12 +599,39 @@ impl App {
             (KeyCode::Right, _) => palette.move_cursor_right(),
             (KeyCode::Home, _) => palette.move_cursor_home(),
             (KeyCode::End, _) => palette.move_cursor_end(),
-            (KeyCode::Backspace, _) => palette.pop_char(),
+            (KeyCode::Backspace, m) => {
+                // The palette reached from Go to File's `>` prefix draws the
+                // `>` as a mode glyph; a plain Backspace at the start of the
+                // query deletes it and hands the remaining query back to Go
+                // to File. Modified Backspaces keep their text-delete role.
+                if m.is_empty() && palette.return_to_file_finder && palette.cursor == 0 {
+                    return_to_file_finder = true;
+                } else {
+                    palette.pop_char();
+                }
+            }
             (KeyCode::Delete, _) => palette.delete_char(),
             (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) => {
                 palette.push_char(c);
             }
             _ => {}
+        }
+        if return_to_file_finder {
+            let carried = self
+                .command_palette
+                .as_ref()
+                .map(|palette| palette.query.clone())
+                .unwrap_or_default();
+            self.close_command_palette();
+            self.open_file_finder();
+            if !carried.is_empty()
+                && let Some(finder) = self.file_finder.as_mut()
+            {
+                finder.set_query(&carried);
+            }
+            // A carried query that itself starts with a Quick Open mode prefix
+            // is routed exactly as if it had been typed in Go to File.
+            self.follow_quick_open_prefix();
         }
     }
 

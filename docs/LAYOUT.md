@@ -252,6 +252,7 @@ The collapse is also held off whenever something else on screen depends on the s
 * **Command Palette:** `Cmd`/`Ctrl`+`Shift`+`P` fuzzy-searches and runs every named command.
 * **Go to Symbol:** `Cmd`/`Ctrl`+`Shift`+`O` fuzzy-jumps within a file, or to a line with a `:` prefix.
 * **Workspace symbols:** a `#` prefix in Quick Open searches symbols across the whole workspace through the language servers.
+* **Quick Open modes:** Go to File draws no prompt glyph. A `>` prefix opens the Command Palette, whose `>` prompt can be deleted with Backspace at the start of the query to return to Go to File carrying the remaining text. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md).
 
 ## Editor
 

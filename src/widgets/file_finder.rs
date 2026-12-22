@@ -1492,8 +1492,10 @@ pub fn render_file_finder(
     let at: String = finder.query.chars().skip(cursor).take(1).collect();
     let after: String = finder.query.chars().skip(cursor + 1).collect();
     let caret_glyph = if at.is_empty() { String::from(" ") } else { at };
+    // Go to File has no mode glyph: the two cells stay blank so the query
+    // lines up with the rows' own prefix and the caret stays put.
     let prompt_line = Line::from(vec![
-        Span::styled("> ", Style::default().fg(theme.ui(picker_colours::PROMPT))),
+        Span::raw("  "),
         Span::styled(before, query_style),
         Span::styled(caret_glyph, caret_style),
         Span::styled(after, query_style),
@@ -1649,7 +1651,7 @@ fn render_finder_card(
         theme,
         t,
         &Input {
-            glyph: "\u{203a}",
+            glyph: "",
             query: &finder.query,
             cursor: finder.cursor,
             placeholder: "Search files by name \u{2014} append :line to jump",
@@ -1809,6 +1811,57 @@ mod tests {
             .collect()
     }
 
+    /// A boxed theme draws Go to File without the `>` prompt in its input row,
+    /// keeping the two-cell indent so the query and caret stay aligned with
+    /// the result rows (whose selected marker is still `> `).
+    #[test]
+    fn boxed_finder_has_no_prompt_glyph() {
+        let entries: Vec<FileEntry> = vec![entry("src/main.rs"), entry("README.md")];
+        let mut f = FileFinder::new(Arc::new(entries));
+        let area = Rect::new(0, 0, 120, 40);
+        let mut buf = Buffer::empty(area);
+        render_file_finder(
+            &mut f,
+            area,
+            &mut buf,
+            crate::theme::Theme::BLACK,
+            false,
+            false,
+        );
+        let rect = f.last_rect;
+        let title = row_text(&buf, rect, rect.y);
+        assert!(title.contains("Go to File"), "{title:?}");
+        let input = row_text(&buf, rect, rect.y + 1);
+        assert!(
+            !input.contains('>'),
+            "no prompt glyph in the input: {input:?}"
+        );
+        let selected_row = row_text(&buf, rect, rect.y + 3);
+        assert!(
+            selected_row.starts_with("\u{2502}> "),
+            "the selected row keeps its marker: {selected_row:?}"
+        );
+
+        // With a query typed the input row still has no `>` prompt, and the
+        // query starts in the same column as the rows' text.
+        f.set_query("main");
+        let mut buf = Buffer::empty(area);
+        render_file_finder(
+            &mut f,
+            area,
+            &mut buf,
+            crate::theme::Theme::BLACK,
+            false,
+            false,
+        );
+        let input = row_text(&buf, rect, rect.y + 1);
+        assert!(
+            !input.contains('>'),
+            "no prompt glyph with a query: {input:?}"
+        );
+        assert!(input.contains("main"), "the query is drawn: {input:?}");
+    }
+
     /// Croft Loch card rendering: titleless card, explorer-styled rows with icon
     /// colours, selection bar, matched-character emphasis, caret placement,
     /// empty-query placeholder/count, and empty-result message.
@@ -1840,7 +1893,11 @@ mod tests {
         assert!(!buf[(name + 4, y)].modifier.contains(Modifier::BOLD));
         assert_eq!(buf[(name + 9, y)].fg, t.muted(), "the folder");
         let input = row_text(&buf, rect, rect.y + 1);
-        assert!(input.contains("\u{203a} main"), "{input:?}");
+        assert!(
+            !input.contains('\u{203a}'),
+            "Go to File has no glyph: {input:?}"
+        );
+        assert!(input.contains("main"), "{input:?}");
         assert!(input.contains("1 match"), "{input:?}");
         assert_eq!(f.last_caret, Some((rect.x + 8, rect.y + 1)));
 
