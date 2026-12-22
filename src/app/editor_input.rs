@@ -2593,23 +2593,6 @@ impl App {
                     self.editor.cursor_col = self.vim_first_non_blank(self.editor.cursor_row);
                 }
             }
-            Motion::RightWrap => {
-                for _ in 0..n {
-                    let row = self.editor.cursor_row;
-                    let len = self.vim_line_len(row);
-                    let next = self
-                        .editor
-                        .next_grapheme_col_at(row, self.editor.cursor_col);
-                    if next < len {
-                        self.editor.cursor_col = next;
-                    } else if row + 1 < self.editor.lines.len() {
-                        self.editor.cursor_row = row + 1;
-                        self.editor.cursor_col = 0;
-                    } else {
-                        break;
-                    }
-                }
-            }
             Motion::ViewportTop | Motion::ViewportMiddle | Motion::ViewportBottom => {
                 let total = self.editor.lines.len();
                 if total == 0 {
@@ -6526,7 +6509,7 @@ impl App {
             }
             "e!" | "edit!" => self.revert_file(),
             "enew" => self.new_untitled_file(),
-            "vs" | "vsplit" => {
+            verb if is_ex_abbrev(verb, "vsplit") => {
                 self.split_editor();
                 if !arg.is_empty() {
                     let path = self.typed_path(arg);
@@ -6535,7 +6518,7 @@ impl App {
                     }
                 }
             }
-            "sp" | "split" => {
+            verb if is_ex_abbrev(verb, "split") => {
                 self.split_editor_dir(crate::app::editor_layout::SplitDir::Vertical, true);
                 if !arg.is_empty() {
                     let path = self.typed_path(arg);
@@ -8478,6 +8461,14 @@ fn split_ex_verb(text: &str) -> (&str, &str) {
         Some(i) => (&trimmed[..i], trimmed[i..].trim()),
         None => (trimmed, ""),
     }
+}
+
+/// Whether `verb` is one of Vim's Ex abbreviations for `full` (`:vs[plit]`
+/// accepts `vs`, `vsp`, `vspl`, `vspli` and `vsplit`). Two letters is the
+/// shortest abbreviation Vim allows for these commands; this keeps `:s`
+/// (substitute) and one-letter typos out of the split branches.
+fn is_ex_abbrev(verb: &str, full: &str) -> bool {
+    verb.len() >= 2 && full.starts_with(verb)
 }
 
 /// Parse an ex range like `1,5`, `.,$`, `2,$` from the front of `text`,

@@ -1728,39 +1728,16 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if let Some(path) = self.tree.activate() {
-                    // Ctrl+Enter is the primary "open in new tab" gesture — it
-                    // reaches the app on every terminal. Cmd+Enter is also
-                    // accepted but iTerm2 binds it to Toggle Fullscreen by
-                    // default and never forwards it to the app unless the user
-                    // has remapped that shortcut in iTerm Preferences →
-                    // Profiles → Keys.
-                    let in_new_tab = key.modifiers.intersects(
-                        KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::META,
-                    );
-                    let result = if in_new_tab {
-                        self.editor.open_pinned(&path)
-                    } else {
-                        self.editor.open_preview(&path)
-                    };
-                    match result {
-                        Ok(()) => {
-                            self.sync_open_file_poll_mtime();
-                            self.status = self.editor.status.clone();
-                            // Hand the keyboard to the editor, as VS Code does
-                            // on Enter. Without this every navigation key the
-                            // new tab defines is dead on arrival - arrows walk
-                            // the file list while a PDF sits frozen on page 1
-                            // and a spreadsheet never scrolls. Right-arrow
-                            // (below) is the gesture that previews *without*
-                            // leaving the tree.
-                            self.focus_pane(Pane::Editor);
-                        }
-                        Err(e) => {
-                            self.status = format!("Error: {e}");
-                        }
-                    }
-                }
+                // Ctrl+Enter is the primary "open in new tab" gesture — it
+                // reaches the app on every terminal. Cmd+Enter is also
+                // accepted but iTerm2 binds it to Toggle Fullscreen by
+                // default and never forwards it to the app unless the user
+                // has remapped that shortcut in iTerm Preferences →
+                // Profiles → Keys.
+                let in_new_tab = key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::META);
+                self.activate_tree_selection(in_new_tab);
             }
             KeyCode::Right => {
                 let selected_is_dir = self
@@ -1786,6 +1763,18 @@ impl App {
             KeyCode::Left => {
                 self.tree.collapse_selected();
             }
+            KeyCode::Char('j') if key.modifiers.is_empty() => {
+                self.tree_typeahead = None;
+                self.tree.move_down();
+            }
+            KeyCode::Char('k') if key.modifiers.is_empty() => {
+                self.tree_typeahead = None;
+                self.tree.move_up();
+            }
+            KeyCode::Char('o') if key.modifiers.is_empty() => {
+                self.tree_typeahead = None;
+                self.activate_tree_selection(false);
+            }
             KeyCode::Char(c)
                 if !key.modifiers.intersects(
                     KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
@@ -1794,6 +1783,37 @@ impl App {
                 self.apply_tree_typeahead(c, std::time::Instant::now());
             }
             _ => {}
+        }
+    }
+
+    /// Activate the selected Explorer row: open a file in the preview tab (or
+    /// a pinned tab when `in_new_tab`) and focus the editor, or expand /
+    /// collapse a folder. Shared by `Enter` and plain `o`.
+    fn activate_tree_selection(&mut self, in_new_tab: bool) {
+        let Some(path) = self.tree.activate() else {
+            return;
+        };
+        let result = if in_new_tab {
+            self.editor.open_pinned(&path)
+        } else {
+            self.editor.open_preview(&path)
+        };
+        match result {
+            Ok(()) => {
+                self.sync_open_file_poll_mtime();
+                self.status = self.editor.status.clone();
+                // Hand the keyboard to the editor, as VS Code does
+                // on Enter. Without this every navigation key the
+                // new tab defines is dead on arrival - arrows walk
+                // the file list while a PDF sits frozen on page 1
+                // and a spreadsheet never scrolls. Right-arrow
+                // (below) is the gesture that previews *without*
+                // leaving the tree.
+                self.focus_pane(Pane::Editor);
+            }
+            Err(e) => {
+                self.status = format!("Error: {e}");
+            }
         }
     }
 }

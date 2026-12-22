@@ -945,8 +945,8 @@ impl App {
     }
 
     /// Open the activity-bar gear's settings menu (VS Code's "Manage" menu):
-    /// Color Theme, Customize Layout and Command Palette. More settings
-    /// entries slot in here later.
+    /// Color Theme, Customize Layout, Command Palette and Help (F1's Keyboard
+    /// Shortcuts modal). More settings entries slot in here later.
     pub(super) fn open_settings_menu(&mut self) {
         let origin = self.settings_menu_origin();
         self.context_menu = Some(ContextMenu::flat(
@@ -961,6 +961,7 @@ impl App {
                     String::from("Command Palette"),
                     MenuAction::ShowCommandPalette,
                 ),
+                (String::from("Help"), MenuAction::ShowShortcuts),
             ],
             self.workspace_root().to_path_buf(),
         ));

@@ -100,3 +100,164 @@ timer-sensitive tests are load flakes, unrelated to the icon work.
   (`CROFT_RELAY_KEY` under its own lock, `CROFT_TEST_SUBST_VAR`, `PATH`).
   The assertion at `src/app/tests/agents.rs:609` now prints `app.status` so a
   future recurrence names the early return (record/guest/lock/history).
+
+## 2026-12-21: key-ledger blessing rewrites unrelated Shift+Tab and Cmd+E rows
+
+- **Symptom:** while adding `search_word_under_cursor`, blessing
+  `every_advertised_chord_does_what_the_ledger_says*` rewrote the eight
+  contexts' `shift+backtab` rows to `shift+tab` and added `sel=-` to
+  `selection | cmd+e`. Re-running the eight tests without `CROFT_BLESS=1`
+  fails only on those rows.
+- **Root cause:** the current tree already (de)serializes Shift+Tab as
+  `shift+tab` rather than the older `shift+backtab` spelling kept in
+  `src/app/tests/golden/key-ledger.txt`, and toggling Vim mode with Cmd+E
+  while a selection exists now clears that selection. Both pre-date the
+  `search_word_under_cursor` work, which touches neither key spelling nor
+  selection clearing.
+- **Fix / handling:** kept only the six expected `Command Palette: 437
+  commands` → `438 commands` rows in `key-ledger.txt`, reverted the
+  unrelated bless churn in that file, and made no production change for
+  those rows.
+- **Blast radius:** the eight `every_advertised_chord_does_what_the_ledger_says*`
+  key-ledger tests fail on this baseline for those pre-existing diffs only;
+  the new command count is correct (the failure lists carry no
+  `ctrl+shift+p` diff, and `commands.txt` plus `command-palette.txt` pass).
+- **Regression:** run
+  `cargo test --bin croft -- --test-threads=4 every_advertised_chord_does_what_the_ledger_says`.
+  Once the saved ledger catches up with the existing Shift+Tab spelling and
+  Cmd+E selection clearing, these tests should pass again.
+
+## 2026-12-22: Explorer j/k + Ctrl+O 与底部面板隐藏按钮的踩坑记录
+
+### `Pane` 未实现 `Debug`，测试不能用 `assert_eq!` 断言焦点
+
+- **现象**：新增 Explorer / 面板测试中的
+  `assert_eq!(app.focus, Pane::Editor)` 编译失败：
+  `error[E0277]: app::Pane doesn't implement Debug`（5 处）。
+- **根因**：`src/app/mod.rs::Pane` 没有实现 `Debug`。
+- **修复**：测试改用 `assert!(app.focus == Pane::Editor)`（含带消息形式）；
+  未修改生产类型。
+- **影响边界**：仅测试代码；任何对 `Pane` 使用 `assert_eq!` 的新测试都会遇到。
+- **复现/回归**：把焦点断言写成 `assert_eq!(app.focus, Pane::Editor)` 后运行
+  `cargo test --bin croft` 会编译失败；运行
+  `cargo test --bin croft -- --test-threads=4 tree_o_activates`（修订前叫
+  `tree_ctrl_o`）与 `panel_hide_chevron` 可回归修复后的断言。
+
+### `open_pinned` 的“新固定标签”语义不在 `Editor::pinned`
+
+- **现象**：`tree_ctrl_o_activates_like_enter_and_enter_keeps_its_behavior`
+  （后改名 `tree_o_activates_like_enter_and_enter_keeps_its_behavior`）
+  在 `assert!(app.editor.pinned, "Ctrl+Enter opens a pinned tab")` 失败。
+- **根因**：`EditorTabs::open_pinned_with` 通过 `preview = false` 表示非预览
+  （固定）标签；`Editor::pinned` 是独立的 tab 固定标志，不由 `open_pinned`
+  设置。
+- **修复**：测试改为断言 `!app.editor.preview`（普通 `Enter` 打开时为
+  `preview == true`）。
+- **影响边界**：仅测试断言；`Ctrl+Enter` 的生产行为不变。
+- **复现/回归**：
+  `cargo test --bin croft -- --test-threads=4 tree_o_activates`。
+
+### 真实 PTY 测试 Explorer / 底部面板：不要用 `--zen`，且 F6 先经过终端
+
+- **现象**：用 `RealCroftPty` 默认的 `--zen` 启动时 Explorer 与底部面板都不
+  绘制；不传 `--zen` 时从编辑器按一次 `F6` 到的是 Terminal（底部面板默认
+  可见），随后发送 `j` 会进入 shell（屏幕出现 `/bin/sh: 1: j: not found`）。
+- **根因**：`src/cli.rs` 的 `--zen` 是“启动聚焦编辑器并隐藏 Explorer 和
+  底部面板”；`cycle_focus` 顺序为 `Editor -> Terminal -> Tree`，Terminal
+  可见时需要两次 `F6` 才到 Explorer。
+- **修复/预防**：`docs/vim_pty_test.py::RealCroftPty` 新增可选
+  `zen: bool = True`（默认保持已有套件行为）；Explorer/面板 PTY 脚本传
+  `zen=False`，并用 `wait_contains("EXPLORER ▔")` 确认树焦点后再发送树内
+  按键。
+- **影响边界**：真实 PTY UI 回归脚本；生产按键路由未改。
+- **复现/回归**：`python3 docs/explorer_keyboard_pty_test.py`、
+  `python3 docs/bottom_panel_hide_pty_test.py`；若沿用 `--zen` 会找不到
+  Explorer 或面板。
+
+### 真实 PTY Vim Suite 6 一次性时序 flake（2026-12-22）
+
+- **现象**：在一次 `python3 docs/vim_pty_test.py` 运行中，Suite 6
+  （Marks / `gf` / `Ctrl+^` / splits）失败：`first.txt` 第 2 行实际为
+  `line2_mark_MARKw`，下一行为 `ggA_ALT`（期望第 2 行为
+  `line2_mark_MARK`、`second.txt` 第 1 行为 `sec1_ALT`）。
+- **根因/状态**：同一条命令立即重跑，10/10 套件全部通过。本次代码改动不
+  涉及 Vim marks、`gf`、`Ctrl+^` 或文件切换；该次运行的脚本按键 settle
+  较短（如 `settle=0.06`），`Ctrl+^` 前后发生按键/文件切换竞态。未修改
+  脚本或生产代码。
+- **影响边界**：真实 PTY 回归脚本偶发；不影响 Vim 生产行为。
+- **复现/回归**：运行 `python3 docs/vim_pty_test.py`；若 Suite 6 失败，
+  重跑完整 10 套件确认（本次重跑通过）。
+
+### 真实 PTY 中活动栏齿轮不是 PUA 字形，而是 icon_render fallback `*`
+
+- **现象**：`docs/settings_menu_help_pty_test.py` 等待活动栏齿轮 PUA 字符
+  `\u{eb51}`（`ACTIVITY_SETTINGS`）超时；实际屏幕中 sponsor heart 显示为
+  `♥`，其下方一行齿轮显示为 `*`。
+- **根因**：`src/icon_render.rs::transform_buffer` 在 ratatui 出帧后把 PUA 图标
+  token 替换为非 PUA fallback 字符（无图片协议终端或 atlas 未就绪时）：
+  `0xEB05 => '♥'`、`0xEB51 => '*'`。`screen_text()` 看到的是 fallback，
+  不是 `icons.rs` 的常量字符。
+- **修复/预防**：真实 PTY 脚本按 fallback 字符定位活动栏图标：先找 `♥`，再在
+  其下方 1～3 行找 `*`；不要等待或匹配 PUA codepoint。
+- **影响边界**：所有复用 `RealCroftPty` 的文本屏幕断言；生产渲染不变。
+- **复现/回归**：运行 `python3 docs/settings_menu_help_pty_test.py`（通过）。
+
+### PTY 齿轮菜单快捷键提示按 keycap chips 渲染（`Ctrl + K   Ctrl + T`）
+
+- **现象**：按 `Ctrl+K Ctrl+T` / `Ctrl+Shift+P` 精确匹配真实菜单行失败，屏幕
+  实际为 `Color Theme    Ctrl + K   Ctrl + T`、`Command Palette    Ctrl + Shift + P`
+  （`Help` 行仍是 `F1`）。
+- **根因**：`menu_hint` 经 `keymap.chord_for`/`platform_shortcut_for` 返回与 F1 表
+  一致的提示；真实主题把修饰键组合按 keycap chips 绘制，每个键之间有空格。
+- **修复/预防**：脚本只按行标签查找菜单行（`Color Theme`、`Customize Layout`、
+  `Command Palette`、`Help`），并单独断言 `Help` 行含 `F1`；不要断言提示的具体
+  空格排版。
+- **影响边界**：仅真实 PTY 文本断言；菜单渲染与快捷键提示本身不变。
+- **复现/回归**：`python3 docs/settings_menu_help_pty_test.py`。
+
+### SSH 会话下 `clicking_gear_and_sponsor_heart_actions_and_palette_command` 的既有 heart 断言失败
+
+- **现象**：该测试在 sponsor heart 处失败：
+  `left: "Running remotely without a browser relay: https://github.com/sponsors/vitali87"`
+  vs `right: "Open https://github.com/sponsors/vitali87"`；本次未改动 heart 逻辑。
+- **根因**：当前 shell 带有 `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY`，`App::new`
+  将会话判为 remote（`session.is_remote == true`），`open_web_url` 走远程分支；
+  本地/无 SSH 环境下才走测试 inert 分支并显示 `Open ...`。
+- **修复/预防**：在 SSH 会话里运行该测试前清除 SSH 环境变量：
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK cargo test ...`；
+  不需要修改生产行为或测试期望。
+- **影响边界**：仅测试运行环境；远程会话的用户行为是有意设计。
+- **复现/回归**：
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK cargo test --bin croft -- --test-threads=4 clicking_gear_and_sponsor_heart_actions_and_palette_command`
+  （通过）。
+
+### `app::tests::keybindings` 并行首跑两个 Cmd+K 状态测试偶发失败
+
+- **现象**：运行 `cargo test --bin croft -- --test-threads=4 app::tests::keybindings` 时，
+  `cmd_k_leader_wait_display_modifier_passthrough_and_focus_loss`（状态栏等待文本断言）
+  与 `the_cmd_k_status_lines_are_translated` 失败，同批其余 45 项通过。
+- **根因/状态**：两个测试单独用 `--test-threads=1` 运行均通过；完整模块用
+  `--test-threads=4` 重跑为 **47 passed, 0 failed**。两测试共享渲染/全局
+  i18n 测试目录（`with_test_catalog`），并行时与同模块其它测试产生全局状态竞态；
+  与本次 Explorer `o` 键改动无关（未触及 Cmd+K、状态栏或 i18n 路径）。未改生产代码。
+- **影响边界**：仅该模块并行测试的偶发 flake。
+- **复现/回归**：
+  `cargo test --bin croft -- --test-threads=1 cmd_k_leader_wait_display_modifier_passthrough_and_focus_loss`
+  与 `cargo test --bin croft -- --test-threads=1 the_cmd_k_status_lines_are_translated`；
+  或重跑 `cargo test --bin croft -- --test-threads=4 app::tests::keybindings`。
+
+### F1 面板缺少裸 `PageUp` / `PageDown` 条目导致 `widgets::shortcuts` 既有测试失败
+
+- **现象**：`cargo test --bin croft -- --test-threads=4 widgets::shortcuts` 中
+  `every_palette_keybinding_hint_is_listed_in_the_shortcuts_panel` 失败：
+  `these palette key hints are not on the F1 panel (add a ShortcutEntry): PageUp: PageUp; PageDown: PageDown`。
+- **根因**：之前把 `PageUp` / `PageDown` 注册为命令（`command_registry.rs` 中
+  hint 为 `PageUp` / `PageDown`），并在 `docs/KEYBINDINGS.md` 已记录；但 F1 面板
+  `Editor: text` 分组只有旧写法 `PgUp / PgDn`，检查器按字面 chord 名匹配，未把
+  `PgUp` 归一化为 `PageUp`。该失败在 HEAD 即存在，与本次 Explorer `o` 改动无关。
+- **修复**：把该 F1 条目的 `keys` 从 `"PgUp / PgDn"` 改为
+  `"PageUp / PageDown"`（键位规范化后与 palette hint 一致，`key-ledger` 的广告
+  键集合不变，不产生 golden 变化）。
+- **影响边界**：仅 F1 面板显示文本；无生产逻辑/键位路由改动。
+- **复现/回归**：
+  `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`（通过）。

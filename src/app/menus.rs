@@ -110,7 +110,11 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::EditorCut => Some("⌘X"),
         MenuAction::EditorCopy => Some("⌘C"),
         MenuAction::EditorPaste => Some("⌘V"),
+        // Find in Files has no built-in chord; Shift+F10 opens the same menu
+        // and its own keys reach the row.
+        MenuAction::SearchSelection => None,
         MenuAction::ShowCommandPalette => Some("⌘⇧P"),
+        MenuAction::ShowShortcuts => Some("F1"),
         MenuAction::TerminalQuickSelect => Some("⌃⇧Space"),
         MenuAction::TerminalCopyMode => Some("⌃⇧Y"),
         MenuAction::TerminalCommandHistory => Some("⌃⇧H"),
@@ -1581,7 +1585,9 @@ impl App {
                 let text = self.clipboard_text();
                 self.paste_clipboard_into_editor(text.as_deref());
             }
+            MenuAction::SearchSelection => self.search_selection_in_files(),
             MenuAction::ShowCommandPalette => self.open_command_palette(),
+            MenuAction::ShowShortcuts => self.open_shortcuts_modal(),
             MenuAction::TerminalQuickSelect => self.open_terminal_quick_select(),
             MenuAction::TerminalCopyMode => self.open_terminal_copy_mode(),
             MenuAction::TerminalCommandHistory => self.open_command_history(),

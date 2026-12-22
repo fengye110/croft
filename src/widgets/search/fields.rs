@@ -41,6 +41,18 @@ impl SearchPanel {
         }
     }
 
+    /// Replace the query while keeping the include/exclude filters, Replace
+    /// text and search toggles (the editor-word seed path). Replacing the
+    /// text invalidates any byte-range selection into the old query, so drop
+    /// the old selection and caret and focus the Query field.
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.field = SearchField::Query;
+        self.selection = None;
+        self.field_selection = None;
+        self.carets[SearchField::Query.index()] = None;
+    }
+
     /// The focused field's caret as a char index into its text.
     pub fn caret(&self) -> usize {
         self.field_caret(self.field)

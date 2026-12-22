@@ -54,8 +54,13 @@ fn chevron_round_trip(app: &mut App, term: &mut ratatui::Terminal<ratatui::backe
     assert!(b.width > 0, "the panel paints its maximize button");
     assert_eq!(b.y, app.panel_hits.terminal_tab.y, "on the panel's tab row");
     let focus = app.panel_hits.focus_button;
+    let hide = app.panel_hits.hide_button;
     assert!(focus.width > 0 && b.x >= focus.right(), "rightmost, past ⛶");
+    assert_eq!(hide.y, b.y, "hide shares the panel's tab row");
+    assert_eq!(hide.right(), b.x, "hide sits directly left of maximize");
+    assert_eq!(focus.right(), hide.x, "focus mode sits left of hide");
     assert!(painted(term, b).contains('\u{eab7}'), "chevron-up");
+    assert!(painted(term, hide).contains('\u{eab4}'), "hide chevron-down");
 
     left_click(app, b.x + 1, b.y);
     assert!(app.terminal_maximized, "the click maximizes the panel");
@@ -606,6 +611,7 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
     let (_tmp, mut app, mut term) = app_with_terminal_panes(1);
     assert_eq!(app.panel_hits.focus_button, Rect::default(), "one terminal");
     assert!(app.panel_hits.maximize_button.width > 0);
+    assert!(app.panel_hits.hide_button.width > 0);
 
     app.split_terminal().unwrap();
     app.bottom_panel_tab = BottomPanelTab::Problems;
@@ -615,6 +621,10 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
         app.panel_hits.maximize_button.width > 0,
         "chevron stays on every tab"
     );
+    assert!(
+        app.panel_hits.hide_button.width > 0,
+        "hide chevron stays on every tab"
+    );
 
     app.show_terminal = false;
     term.draw(|f| app.render(f)).unwrap();
@@ -622,6 +632,11 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
         app.panel_hits.maximize_button,
         Rect::default(),
         "hidden panel drops chevron"
+    );
+    assert_eq!(
+        app.panel_hits.hide_button,
+        Rect::default(),
+        "hidden panel drops hide chevron"
     );
 
     // Narrow panel sweep: controls give way rather than covering a tab.
@@ -638,7 +653,11 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
             app.panel_hits.captures_tab,
         ];
         let last_tab = tabs.iter().map(|r| r.right()).max().unwrap();
-        for b in [app.panel_hits.maximize_button, app.panel_hits.focus_button] {
+        for b in [
+            app.panel_hits.maximize_button,
+            app.panel_hits.hide_button,
+            app.panel_hits.focus_button,
+        ] {
             assert!(
                 b.is_empty() || b.x > last_tab,
                 "width {w}: control {b:?} overlaps tab ending at {last_tab}"
@@ -646,6 +665,7 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
         }
         if w == 30 {
             assert_eq!(app.panel_hits.maximize_button, Rect::default(), "no room");
+            assert_eq!(app.panel_hits.hide_button, Rect::default(), "no room");
         }
     }
     assert!(app.panel_hits.focus_button.width > 0, "room for both at 70");
@@ -655,6 +675,7 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
     app.toggle_terminal_maximize();
     term.draw(|f| app.render(f)).unwrap();
     assert!(app.panel_hits.maximize_button.width > 0, "precondition");
+    assert!(app.panel_hits.hide_button.width > 0, "precondition");
     assert!(app.panel_hits.focus_button.width > 0, "precondition");
     assert!(app.panel_hits.terminal_tab.width > 0, "precondition");
 
@@ -665,8 +686,74 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
         "setup: no tab row is on screen"
     );
     assert_eq!(app.panel_hits.maximize_button, Rect::default());
+    assert_eq!(app.panel_hits.hide_button, Rect::default());
     assert_eq!(app.panel_hits.focus_button, Rect::default());
     assert_eq!(app.panel_hits.terminal_tab, Rect::default());
+}
+
+/// The down chevron left of maximize hides the whole bottom panel, exactly as
+/// `Ctrl+J` does: the panel closes, maximize clears, focus returns to the
+/// editor, and the hit rect is gone until the panel is shown again.
+#[test]
+fn panel_hide_chevron_hides_the_panel_and_restores_focus() {
+    let (_tmp, mut app, mut term) = app_with_terminal_panes(1);
+    assert!(app.show_terminal);
+    app.focus_pane(Pane::Terminal);
+    term.draw(|f| app.render(f)).unwrap();
+
+    let hide = app.panel_hits.hide_button;
+    let maximize = app.panel_hits.maximize_button;
+    assert!(hide.width > 0, "the panel paints a hide button");
+    assert_eq!(hide.y, app.panel_hits.terminal_tab.y);
+    assert_eq!(hide.right(), maximize.x, "immediately left of maximize");
+    assert!(painted(&term, hide).contains('\u{eab4}'), "down chevron");
+
+    left_click(&mut app, hide.x + 1, hide.y);
+    assert!(!app.show_terminal, "clicking hide closes the panel");
+    assert!(!app.terminal_maximized, "maximize is cleared");
+    assert!(app.focus == Pane::Editor, "focus leaves the hidden panel");
+
+    term.draw(|f| app.render(f)).unwrap();
+    assert_eq!(
+        app.panel_hits.hide_button,
+        Rect::default(),
+        "no stale hide hit rect"
+    );
+    assert_eq!(app.panel_hits.maximize_button, Rect::default());
+
+    // Toggling the panel back shows the hide button again.
+    app.toggle_terminal();
+    assert!(app.show_terminal);
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(
+        app.panel_hits.hide_button.width > 0,
+        "hide returns with the panel"
+    );
+
+    // It works on PROBLEMS too, and while the panel is maximized: hiding
+    // still clears the maximize flag.
+    app.bottom_panel_tab = BottomPanelTab::Problems;
+    app.focus_pane(Pane::Terminal);
+    app.toggle_terminal_maximize();
+    term.draw(|f| app.render(f)).unwrap();
+    let hide = app.panel_hits.hide_button;
+    let maximize = app.panel_hits.maximize_button;
+    assert!(hide.width > 0 && maximize.width > 0);
+    assert!(painted(&term, hide).contains('\u{eab4}'), "hide chevron-down");
+    assert!(
+        painted(&term, maximize).contains('\u{eab4}'),
+        "maximize turned into restore"
+    );
+    assert_eq!(hide.right(), maximize.x, "hide remains left of restore");
+
+    left_click(&mut app, hide.x + 1, hide.y);
+    assert!(!app.show_terminal);
+    assert!(
+        !app.terminal_maximized,
+        "hiding a maximized panel clears maximize"
+    );
+    assert!(app.focus == Pane::Editor);
+    assert!(app.context_menu.is_none(), "and opens no other control");
 }
 
 /// Croft Loch hangs a lone terminal's `∨ +` on the tab row, between the last
@@ -691,9 +778,10 @@ fn croft_loch_hangs_a_lone_terminals_buttons_on_the_tab_row() {
     .map(|r| r.right())
     .max()
     .unwrap();
-    let (add, caret, chevron) = (
+    let (add, caret, hide, chevron) = (
         app.panel_hits.add_buttons[0],
         app.panel_hits.profile_buttons[0],
+        app.panel_hits.hide_button,
         app.panel_hits.maximize_button,
     );
     assert_eq!((add.y, caret.y), (strip_y, strip_y), "on the tab row");
@@ -701,7 +789,12 @@ fn croft_loch_hangs_a_lone_terminals_buttons_on_the_tab_row() {
         caret.x > tabs_end && caret.right() == add.x,
         "{caret:?} {add:?}"
     );
-    assert_eq!(add.right(), chevron.x, "`+` meets the chevron's padding");
+    assert!(
+        hide.width > 0 && hide.y == strip_y,
+        "hide chevron on the tab row"
+    );
+    assert_eq!(add.right(), hide.x, "`+` meets the hide chevron's padding");
+    assert_eq!(hide.right(), chevron.x, "hide sits left of maximize");
     let pane = app.terminals[0].last_area;
     let edge: String = (pane.x..pane.right())
         .map(|x| term.backend().buffer()[(x, pane.y)].symbol().to_string())

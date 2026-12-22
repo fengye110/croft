@@ -1,6 +1,6 @@
 # Vim 模式真实 PTY 回归测试指南
 
-本文记录 Croft Vim 模式的真实终端（PTY）端到端测试思路、套件覆盖、运行方式与维护约定。测试脚本为 [`docs/vim_pty_test.py`](./vim_pty_test.py)，实现与历史缺陷记录见 [`docs/vim优化.md`](./vim优化.md) 第 6.8 节。
+本文记录 Croft Vim 模式的真实终端（PTY）端到端测试思路、套件覆盖、运行方式与维护约定。测试脚本为 [`docs/vim_pty_test.py`](./vim_pty_test.py)，实现与历史缺陷记录见 [`docs/vim优化.md`](./vim优化.md) 第 6.8～6.10 节；编辑器右键菜单的 `Find in Files` 见 [`docs/EDITOR_CONTEXT_MENU.md`](./EDITOR_CONTEXT_MENU.md)。
 
 ## 1. 测试目标与原则
 
@@ -24,7 +24,7 @@ python3 docs/vim_pty_test.py
 成功时退出码为 0，并输出：
 
 ```text
-ALL 7 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
+ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
 ```
 
 - 可通过环境变量 `CROFT_BIN=/path/to/croft` 指定被测二进制；否则自动从仓库根目录的 `cargo metadata` 解析 `target_directory`，使用其中的 `debug/croft`。
@@ -34,6 +34,12 @@ ALL 7 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
 ```bash
 cargo test --bin croft -- --test-threads=4 vim
 ```
+
+- 复用同一 `RealCroftPty` 工具的其他真实 PTY 脚本（各自有独立入口，不改变这里的 10 个 Vim 套件）：
+  - `docs/vim_vsplit_pty_test.py`：Vim Ex `:vs[plit]`（含 `:vsp` 等缩写）与 `:sp[lit]` 缩写分屏，见 `docs/VIM_VSPLIT.md`；
+  - `docs/settings_menu_help_pty_test.py`：齿轮菜单 `Help` 行（与 F1 同效），见 `docs/SETTINGS_MENU.md`；
+  - `docs/explorer_keyboard_pty_test.py`：Explorer `j`/`k`、`o` 激活，见 `docs/EXPLORER_KEYBOARD.md`；
+  - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`。
 
 ## 3. 测试环境与夹具
 
@@ -55,7 +61,7 @@ cargo test --bin croft -- --test-threads=4 vim
 
 其中 `suppress_terminal_warning` 是真实测试的关键：在 `xterm-256color` 下 croft 启动会显示 `UNSUPPORTED TERMINAL` 启动提示，任何按键只用于关闭该提示，会吞掉脚本发送的第一个键（典型症状：`2d` 状态栏只剩 `d`，`3x` 只删 1 个字符）。测试必须关闭该提示，或先发送一个哑键。
 
-- 可选 `keybindings.json`：仅套件 7 使用，用于验证用户映射。
+- 可选 `keybindings.json`：套件 7 与套件 9 使用，用于验证用户映射。
 - 启动参数 `--open-file` 让测试直接打开目标文件（路径由测试临时目录构造）。
 
 ### 3.2 终端交互
@@ -75,9 +81,9 @@ cargo test --bin croft -- --test-threads=4 vim
 - 提供 `plain_text()`（去除控制序列后的原始文本）与 `screen_text()`（网格快照）。
 - **限制**：它不是完整终端模拟器，不处理滚动、宽字符、完整 CSI 和颜色；因此屏幕断言用于辅助检查（模式、showcmd、光标形态、标签等），最终内容始终以保存后的文件为准。
 
-## 4. 七个测试套件与覆盖点
+## 4. 十个测试套件与覆盖点
 
-脚本中 `run_all_tests()` 按顺序执行 7 个套件，每个套件独立临时工作区、独立进程，验证后保存/退出并断言文件内容。
+脚本中 `run_all_tests()` 按顺序执行 10 个套件，每个套件独立临时工作区、独立进程，验证后保存/退出并断言文件内容。
 
 ### Suite 1：模式、光标形态、Insert/Replace、Undo/Redo 与 `.` 重复
 
@@ -135,13 +141,39 @@ cargo test --bin croft -- --test-threads=4 vim
 
 ### Suite 7：用户 Keymap、Leader 序列、`jk -> Esc` 与 `timeoutlen`
 
-- `config.json` 设置 `leader = " "`、`timeoutlen = 150`；`keybindings.json` 提供：
+- `config.json` 设置 `leader = ","`、`timeoutlen = 150`；`keybindings.json` 提供：
   - `jk -> <Esc>`（`vim_insert`）
   - `H -> ^`、`L -> $`（normal/visual）
   - `Q -> L`（`recursive: true`，展开后到 `$`）
   - `<leader> w -> save_file`（normal）
 - 验证递归展开 `Qa!`、`ja` 立即输出、单个 `j` 超过 150ms 后按字面量输出、`jk` 退出 Insert、`H`/`iSTART_`、`<leader> w` 直接保存。
 - 通过保存文件 `"    START_hello world!jaj\n"` 检查完整输入与超时行为。
+
+### Suite 8：Space 键模式行为（Normal / Visual 向下翻页）
+
+- 使用 100 行文件（`line001` … `line100`）在真实 PTY 中验证 Croft 的 Space 定制行为（见 `docs/vim优化.md` 6.9）：
+  - Normal 模式按 `Space`：状态栏 `Ln` 明显前进；再与打开同一文件按 `PageDown` 的结果对比，`(Ln, Col)` 必须一致。
+  - Visual 模式 `v` 后按 `Space`：模式仍为 VISUAL、光标行同步前进；随后 `d` 删除选区并保存，断言删除了跨多行内容（选区确实随翻页向下扩展）。
+  - Insert 模式 `iX Y<Esc>`：空格仍作为普通字符写入文件。
+  - Operator-pending：在 `abcdef` 上按 `d` + `Space`，保存后为 `bcdef`（只向右删除一个字符，保持标准 Vim 的 `d<Space>` 语义）。
+- 校准说明：标准 Vim 的 Normal/Visual Space 等同 `l`（右移）；Croft 按需求定制为向下翻页（`PageDown`），属于有意偏离，回归时以 Suite 8 与 6.9 文档为准。
+
+### Suite 9：`<leader>gf` 与 `search_word_under_cursor`（全局 Search）
+
+- 工作区含 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），`keybindings.json` 将 `<leader>gf` 绑定到 `search_word_under_cursor`（`when: "vim_normal"`，使用默认 leader `\`），验证内置命令与映射配置（见 `docs/vim优化.md` 6.10）。
+- 打开 `a.txt`，Normal 模式 `w` 落在 `wr32` 的词头（状态栏 Ln 1, Col 5），发送 `\gf`：
+  - 屏幕出现 `SEARCH` 侧栏与 `? wr32` 查询；
+  - 等待结果 `2 results in 2 files`，并断言 `a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 都显示；
+  - 状态栏仍为 Ln 1, Col 5，编辑器文件内容未被修改。
+- 无词场景：打开仅有空白行的 `empty.txt`，发送 `\gf`，断言状态栏显示 `No word under cursor` 且屏幕不出现 `SEARCH` 面板。
+
+### Suite 10：编辑器右键菜单 `Find in Files`（选中文字全局搜索）
+
+- 工作区 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），不依赖 keybindings；使用普通模式真实启动（见 `docs/EDITOR_CONTEXT_MENU.md`）。
+- 真实 PTY 中按 `w`、`v`、`e` 用 Vim Visual 选中 `wr32`（状态栏为 `VISUAL`）；从 `screen_text()` 读取含 `let wr32` 的那一行中 `wr32` 的 1-based 屏幕列/行，发送真实 xterm SGR 鼠标右键按下/释放事件（`\x1b[<2;col;rowM` / `m`）。
+- 右键菜单出现后断言含 `Go to Definition` 与 `Find in Files`；再从屏幕读取 `Find in Files` 行的列/行坐标，发送真实 SGR 鼠标左键点击（`\x1b[<0;col;rowM` / `m`）。
+- 断言左侧切换到 `SEARCH` 侧栏、查询显示 `? wr32`、结果 `2 results in 2 files` 且 `a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 均出现；文件内容未被修改。
+- 收尾用 `F6`（`\x1b[17~`）把焦点从 Search 侧栏切回编辑器后再退出。
 
 ## 5. 与标准 Vim 的校准记录
 
@@ -155,6 +187,9 @@ cargo test --bin croft -- --test-threads=4 vim
 | `}`/`{` | 段内 `}` 停在段尾空行；无空行时落到缓冲区最后字符 | 连续空行会跳过；空行上继续跨段 |
 | `(`/`)` | 句首/段首/空行/EOF 均是边界；句首再退到上一句/空行 | 多行无标点段落视为同一句 |
 | `gf` | 光标移到文件名后 `gf` 打开并解析 `:line` | 测试中先行 `w` 到 `second.txt:2` |
+| Normal/Visual `Space` | 标准 Vim 为 `l`（右移/扩展一格） | **Croft 有意定制为向下翻页（PageDown）**；Operator-pending `d<Space>` 仍按标准右移，Insert 仍输入空格 |
+| `search_word_under_cursor` | 标准 Vim 没有全局 Search 侧栏命令；`*`/`#` 只做编辑器内搜索 | Croft 新增的内置命令，无默认快捷键，由用户映射（如 `<leader>gf`）；取词规则同 `Ctrl+F`（单行选区优先，其次光标下/左邻完整 word），保留现有过滤与搜索选项 |
+| 编辑器右键 `Find in Files` | 标准 Vim 没有此右键菜单项 | Croft 定制：选中非空白文字后右键菜单出现该项；单行选区原样搜索，多行选区取第一条非空行；空白选区不显示；点击后填充并执行全局 Search，保留过滤/选项 |
 
 可以用如下方式快速验证标准 Vim：
 
@@ -178,7 +213,7 @@ vim -Nu NONE -n -es -c 'call cursor(1,1)' -c 'normal! 2rX' -c 'call writefile([c
 - 默认被测二进制为 debug 构建（`target/debug/croft`，或 `CROFT_BIN` 指定）；不自动构建 release。
 - 简化 VT 解析器只覆盖测试用到的序列，不是完整终端仿真；UI 大幅改版时可能需要同步扩展 `_feed_vt`。
 - 系统剪贴板禁用（`vim.use_system_clipboard: false`），不验证真实系统剪贴板/OSC 52。
-- 不覆盖 LSP 语义跳转、鼠标交互、内联图片与终端渲染样式。
+- 不覆盖 LSP 语义跳转、拖拽选字等其余鼠标交互、内联图片与终端渲染样式（Suite 10 覆盖编辑器右键菜单的 SGR 鼠标右键/左键事件）。
 - 时间驱动测试对高负载机器敏感；若出现偶发等待超时，先重跑并检查 `settle`/`pump` 与机器负载。
 
 ## 8. 关联文档

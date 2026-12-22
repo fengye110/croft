@@ -71,6 +71,7 @@ class RealCroftPty:
         keybindings: list | None = None,
         rows: int = 30,
         cols: int = 120,
+        zen: bool = True,
     ):
         self.home = Path(tempfile.mkdtemp(prefix="croft-real-vim-home-"))
         self.xdg_config = self.home / ".config"
@@ -110,7 +111,12 @@ class RealCroftPty:
         env["COLORTERM"] = "truecolor"
         env["SHELL"] = "/bin/sh"
 
-        cmd = [croft_bin, str(workspace), "--zen"]
+        # `--zen` starts focused on the editor with the Explorer sidebar and
+        # the bottom panel hidden (src/cli.rs). Tests that need the Explorer
+        # or the panel pass zen=False.
+        cmd = [croft_bin, str(workspace)]
+        if zen:
+            cmd.append("--zen")
         if open_file is not None:
             cmd.extend(["--open-file", str(open_file)])
 
@@ -289,6 +295,31 @@ class RealCroftPty:
         self.send(cmd, settle=0.03)
         self.send(b"\r", settle=wait)
 
+    def wait_status_pos(self, timeout: float = 3.0) -> tuple[int, int]:
+        """Wait until the status bar reports `Ln X, Col Y` and return them."""
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            self.pump(0.05)
+            last = self.screen_text()
+            lines = last.splitlines()
+            status = lines[-1] if lines else ""
+            m = re.search(r"Ln (\d+), Col (\d+)", status)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+        raise TimeoutError(f"status bar Ln/Col not found; screen tail:\n{last[-600:]}")
+
+    def wait_contains(self, needle: str, timeout: float = 3.0) -> str:
+        """Wait until `needle` appears on the rendered screen and return it."""
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            self.pump(0.05)
+            last = self.screen_text()
+            if needle in last:
+                return last
+        raise TimeoutError(f"{needle!r} not on screen; screen tail:\n{last[-600:]}")
+
     def plain_text(self) -> str:
         cleaned = ANSI_OSC_RE.sub(b"", bytes(self.raw_output))
         cleaned = ANSI_DCS_RE.sub(b"", cleaned)
@@ -359,7 +390,7 @@ def run_all_tests() -> None:
     # counts), Insert Ctrl shortcuts (Ctrl+h/w/u/r/o/v), Replace (R, r), Undo,
     # Redo, and `.` Repeat.
     # -------------------------------------------------------------------------
-    print("[1/7] Testing Modes, Cursor Shapes, Insert/Replace, Undo/Redo & Dot Repeat...")
+    print("[1/10] Testing Modes, Cursor Shapes, Insert/Replace, Undo/Redo & Dot Repeat...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws1-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s1.txt"
@@ -438,7 +469,7 @@ def run_all_tests() -> None:
     # W/B/E/ge/gE, 0/^/$/_/g_/|, gg/G/{n}G/{N}%, f/t/F/T/;/,, {/}, (/), %,
     # [[/]]/[{/]}/[(/]), H/M/L, Ctrl+d/u/f/b/e/y, zz/zt/zb)
     # -------------------------------------------------------------------------
-    print("[2/7] Testing All Standard Motions & Viewport Scrolling...")
+    print("[2/10] Testing All Standard Motions & Viewport Scrolling...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws2-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s2.txt"
@@ -508,7 +539,7 @@ def run_all_tests() -> None:
     # (iw, aw, iW, aW, i"/a", i'/a', i`/a`, i(/a(, i[/a[, i{/a{, i</a<,
     # ip/ap, is/as, it/at — including empty `()` / `""` / `<b></b>`!)
     # -------------------------------------------------------------------------
-    print("[3/7] Testing Operators, Text Objects, Case/Indent/Comment & Empty Delimiters...")
+    print("[3/10] Testing Operators, Text Objects, Case/Indent/Comment & Empty Delimiters...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws3-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s3.rs"
@@ -581,7 +612,7 @@ def run_all_tests() -> None:
     # gp / gP), Visual / Visual Line / Visual Block (`Ctrl+v`), `gv`, Macros
     # (`qa...q`, `@a`, `@@`)
     # -------------------------------------------------------------------------
-    print("[4/7] Testing Registers, Linewise Put Cursor, Visual / V-Line / V-Block & Macros...")
+    print("[4/10] Testing Registers, Linewise Put Cursor, Visual / V-Line / V-Block & Macros...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws4-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s4.txt"
@@ -639,7 +670,7 @@ def run_all_tests() -> None:
     # (`%s`, ranges, `\1`, `&`, `:s///gc` interactive confirm), cmdline editing
     # & history & Tab completion, `:sort`, `:%y`, `:set`
     # -------------------------------------------------------------------------
-    print("[5/7] Testing Search/Incsearch, Ex Substitute (:s///gc), Cmdline & :sort/:set...")
+    print("[5/10] Testing Search/Incsearch, Ex Substitute (:s///gc), Cmdline & :sort/:set...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws5-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s5.txt"
@@ -692,7 +723,7 @@ def run_all_tests() -> None:
     # `gf`, `Ctrl+o`/`Ctrl+i`, `Ctrl+^` (`Ctrl+6` / `:b#`), Tabs (`gt`/`gT`),
     # Splits (`Ctrl+w s/v/h/j/k/l/o`, `:vs`, `:only`)
     # -------------------------------------------------------------------------
-    print("[6/7] Testing Marks (Local & Global), gf, Jump List, Ctrl+^, Tabs & Splits...")
+    print("[6/10] Testing Marks (Local & Global), gf, Jump List, Ctrl+^, Tabs & Splits...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws6-") as ws_str:
         ws = Path(ws_str)
         f1 = ws / "first.txt"
@@ -738,14 +769,14 @@ def run_all_tests() -> None:
     # (`jk -> <Esc>`, `ja` flush, `timeoutlen` flush, `H -> ^`, `L -> $`,
     # `<leader> w -> save_file`, recursive mapping)
     # -------------------------------------------------------------------------
-    print("[7/7] Testing User Keymaps, Leader Sequences, jk->Esc & Timeoutlen in Real PTY...")
+    print("[7/10] Testing User Keymaps, Leader Sequences, jk->Esc & Timeoutlen in Real PTY...")
     with tempfile.TemporaryDirectory(prefix="croft-vim-ws7-") as ws_str:
         ws = Path(ws_str)
         f = ws / "s7.txt"
         f.write_text("    hello world\n")
         cfg = {
             "vim": {
-                "leader": " ",
+                "leader": ",",
                 "timeoutlen": 150,
             }
         }
@@ -768,14 +799,202 @@ def run_all_tests() -> None:
             # `H` -> `^` (first non-blank), `iSTART_` + `jk`
             tui.send("HiSTART_", settle=0.05)
             tui.send("jk", settle=0.06)
-            # `<leader> w` (` w`) saves the file!
-            tui.send(" w", settle=0.10)
+            # `<leader> w` (`,w`) saves the file!
+            tui.send(",w", settle=0.10)
             assert f.read_text() == "    START_hello world!jaj\n", f"Saved via <leader>w mismatch: {f.read_text()!r}"
             assert tui.quit_and_wait() == 0
         finally:
             tui.close()
 
-    print("ALL 7 REAL-ENVIRONMENT PTY VIM SUITES PASSED!")
+    # -------------------------------------------------------------------------
+    # Suite 8: Croft customization — Space pages down in Normal and Visual
+    # modes (like PageDown), while Insert keeps a literal space and
+    # Operator-pending keeps the standard `d<Space>` right motion.
+    # -------------------------------------------------------------------------
+    print("[8/10] Testing Space PageDown in Normal/Visual vs Insert/Operator-Pending...")
+    with tempfile.TemporaryDirectory(prefix="croft-vim-ws8-") as ws_str:
+        ws = Path(ws_str)
+        f = ws / "s8.txt"
+
+        def open_pty() -> RealCroftPty:
+            tui = RealCroftPty(croft_bin, ws, f)
+            tui.wait_ready("NORMAL")
+            return tui
+
+        f.write_text("".join(f"line{i:03d}\n" for i in range(1, 101)))
+
+        # 1) Normal Space pages down and lands exactly where PageDown lands.
+        tui = open_pty()
+        try:
+            tui.send(" ", settle=0.05)
+            space_pos = tui.wait_status_pos()
+            assert space_pos[0] > 1, f"Normal Space did not page down: {space_pos}"
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+
+        tui = open_pty()
+        try:
+            tui.send(b"\x1b[6~", settle=0.05)  # xterm PageDown
+            page_pos = tui.wait_status_pos()
+            assert space_pos == page_pos, f"Normal Space {space_pos} != PageDown {page_pos}"
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+
+        # 2) Visual Space pages down AND extends the selection from its anchor.
+        tui = open_pty()
+        try:
+            tui.send("v", settle=0.04)
+            tui.send(" ", settle=0.05)
+            vis_pos = tui.wait_status_pos()
+            tui.wait_contains("VISUAL")
+            assert vis_pos == space_pos, f"Visual Space {vis_pos} != Normal Space {space_pos}"
+            tui.send("d", settle=0.05)
+            tui.ex("w", wait=0.15)
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+        lines = f.read_text().splitlines()
+        assert "line001" not in lines, f"Visual Space did not extend across lines: {lines[:5]!r}"
+        assert len(lines) < 95, f"Visual Space deletion too small: {len(lines)} lines left"
+        assert lines[-1] == "line100", f"tail after Visual Space delete: {lines[-3:]!r}"
+
+        # 3) Insert Space is still an ordinary space character.
+        f.write_text("abcdef\n")
+        tui = open_pty()
+        try:
+            tui.send("iX Y", settle=0.05)
+            tui.send(b"\x1b", settle=0.05)
+            tui.ex("w", wait=0.15)
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+        assert f.read_text() == "X Yabcdef\n", f"Insert Space mismatch: {f.read_text()!r}"
+
+        # 4) Operator-pending Space keeps standard Motion::Right: `d<Space>` deletes one char.
+        f.write_text("abcdef\n")
+        tui = open_pty()
+        try:
+            tui.send("d", settle=0.04)
+            tui.send(" ", settle=0.05)
+            tui.ex("w", wait=0.15)
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+        assert f.read_text() == "bcdef\n", f"d<Space> mismatch: {f.read_text()!r}"
+
+    # -------------------------------------------------------------------------
+    # Suite 9: `search_word_under_cursor` mapped to `<leader>gf` fills the
+    # global SEARCH side bar from the word under the Vim cursor and runs it;
+    # no word keeps the panel closed and reports a status message.
+    # -------------------------------------------------------------------------
+    print("[9/10] Testing <leader>gf -> search_word_under_cursor in Real PTY...")
+    with tempfile.TemporaryDirectory(prefix="croft-vim-ws9-") as ws_str:
+        ws = Path(ws_str)
+        f = ws / "a.txt"
+        f.write_text("let wr32 = 1;\n")
+        (ws / "b.txt").write_text("wr32 and more\n")
+        keybindings = [
+            {
+                "key": "<leader>gf",
+                "command": "search_word_under_cursor",
+                "when": "vim_normal",
+            }
+        ]
+
+        tui = RealCroftPty(croft_bin, ws, f, keybindings=keybindings)
+        try:
+            tui.wait_ready("NORMAL")
+            # `w` lands on the `w` of `wr32` (Ln 1, Col 5), then `<leader>gf`
+            # uses the default `\` leader and opens the global Search side bar.
+            tui.send("w", settle=0.06)
+            assert tui.wait_status_pos() == (1, 5), "cursor should land on wr32"
+            tui.send("\\gf", settle=0.10)
+            screen = tui.wait_contains("2 results in 2 files", timeout=5.0)
+            assert "SEARCH" in screen, f"the Search side bar must open:\n{screen}"
+            assert "? wr32" in screen, f"the query must be the word under cursor:\n{screen}"
+            assert "a.txt:1: let wr32 = 1;" in screen, screen
+            assert "b.txt:1: wr32 and more" in screen, screen
+            assert tui.wait_status_pos() == (1, 5), "the editor caret stays put"
+            assert f.read_text() == "let wr32 = 1;\n", "search must not edit the file"
+            # Focus is in the Search side bar, where Esc clears the query
+            # before leaving; F6 cycles tree -> editor so `:qa!` reaches the
+            # Vim command line and the process exits cleanly.
+            tui.send(b"\x1b[17~", settle=0.15)
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+
+        # No word under the caret: report it and do not open Search.
+        g = ws / "empty.txt"
+        g.write_text("   \n")
+        tui = RealCroftPty(croft_bin, ws, g, keybindings=keybindings)
+        try:
+            tui.wait_ready("NORMAL")
+            tui.send("\\gf", settle=0.10)
+            tui.wait_contains("No word under cursor")
+            assert "SEARCH" not in tui.screen_text(), "no word must not open Search"
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+
+    # -------------------------------------------------------------------------
+    # Suite 10: Editor right-click "Find in Files" on selected text.
+    # A real SGR mouse right-click on a Visual selection opens the editor menu;
+    # clicking the Find in Files row (also a real mouse click) seeds and runs
+    # the global SEARCH side bar from the selected text.
+    # -------------------------------------------------------------------------
+    print("[10/10] Testing editor right-click Find in Files on a selection in Real PTY...")
+
+    def screen_cell(screen: str, needle: str, within: str | None = None) -> tuple[int, int]:
+        """1-based (col, row) of `needle` on the rendered screen."""
+        for i, line in enumerate(screen.splitlines()):
+            if within is not None and within not in line:
+                continue
+            pos = line.find(needle)
+            if pos >= 0:
+                return pos + 1, i + 1
+        raise AssertionError(f"{needle!r} not on screen:\n{screen}")
+
+    with tempfile.TemporaryDirectory(prefix="croft-vim-ws10-") as ws_str:
+        ws = Path(ws_str)
+        f = ws / "a.txt"
+        f.write_text("let wr32 = 1;\n")
+        (ws / "b.txt").write_text("wr32 and more\n")
+
+        tui = RealCroftPty(croft_bin, ws, f)
+        try:
+            tui.wait_ready("NORMAL")
+            # Select wr32 in Vim Visual mode: w -> word start, v -> Visual, e -> word end.
+            tui.send("w", settle=0.05)
+            tui.send("v", settle=0.05)
+            tui.send("e", settle=0.08)
+            screen = tui.screen_text()
+            assert "VISUAL" in screen, f"selection should be Visual:\n{screen}"
+            col, row = screen_cell(screen, "wr32", within="let wr32")
+            col += 1  # inside the selected word
+            # Real SGR mouse right-click opens the editor's context menu.
+            tui.send(f"\x1b[<2;{col};{row}M\x1b[<2;{col};{row}m", settle=0.20)
+            screen = tui.wait_contains("Find in Files", timeout=3.0)
+            assert "Go to Definition" in screen, f"editor menu expected:\n{screen}"
+            fc, fr = screen_cell(screen, "Find in Files")
+            fc += 3
+            # Real SGR left-click on the menu row runs Find in Files.
+            tui.send(f"\x1b[<0;{fc};{fr}M\x1b[<0;{fc};{fr}m", settle=0.20)
+            screen = tui.wait_contains("2 results in 2 files", timeout=5.0)
+            assert "SEARCH" in screen, f"the Search side bar must open:\n{screen}"
+            assert "? wr32" in screen, f"query must be the selected text:\n{screen}"
+            assert "a.txt:1: let wr32 = 1;" in screen, screen
+            assert "b.txt:1: wr32 and more" in screen, screen
+            assert f.read_text() == "let wr32 = 1;\n", "search must not edit the file"
+            # Focus is in the Search side bar; F6 returns to the editor for :qa!.
+            tui.send(b"\x1b[17~", settle=0.15)
+            assert tui.quit_and_wait() == 0
+        finally:
+            tui.close()
+
+    print("ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!")
 
 
 if __name__ == "__main__":

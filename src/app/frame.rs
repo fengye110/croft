@@ -1461,11 +1461,18 @@ impl App {
                         .unwrap_or(strip.x);
                         let x0 = tabs_end + 1;
                         // The buttons keep one blank column at their right
-                        // edge; ending the slot one cell into the chevron
-                        // lays that column on the chevron's own padding, so
-                        // `+` sits two cells from the chevron's glyph, the
-                        // same step as between `∨` and `+`.
-                        let x1 = self.panel_hits.maximize_button.x + 1;
+                        // edge; ending the slot one cell into the leftmost
+                        // panel control (the hide chevron when there is room
+                        // for it, otherwise maximize) lays that column on the
+                        // chevron's own padding, so `+` sits two cells from
+                        // the chevron's glyph, the same step as between `∨`
+                        // and `+`.
+                        let left_control = if self.panel_hits.hide_button.is_empty() {
+                            self.panel_hits.maximize_button.x
+                        } else {
+                            self.panel_hits.hide_button.x
+                        };
+                        let x1 = left_control + 1;
                         Rect::new(x0, strip.y, x1.saturating_sub(x0), 1)
                     })
                     .filter(|slot| {

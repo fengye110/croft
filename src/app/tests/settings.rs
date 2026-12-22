@@ -544,6 +544,10 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
             MenuEntry::Item {
                 action: MenuAction::ShowCommandPalette,
                 ..
+            },
+            MenuEntry::Item {
+                action: MenuAction::ShowShortcuts,
+                ..
             }
         ]
     ));
@@ -557,13 +561,18 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
         .collect();
     assert_eq!(
         labels,
-        ["Color Theme", "Customize Layout", "Command Palette"],
-        "the gear menu lists Command Palette last"
+        ["Color Theme", "Customize Layout", "Command Palette", "Help"],
+        "the gear menu lists Command Palette then Help last"
     );
     assert_eq!(
         platform_shortcut_for(&MenuAction::ShowCommandPalette, false).as_deref(),
         Some("Ctrl+Shift+P"),
         "off macOS the Command Palette row advertises Ctrl+Shift+P"
+    );
+    assert_eq!(
+        platform_shortcut_for(&MenuAction::ShowShortcuts, false).as_deref(),
+        Some("F1"),
+        "off macOS the Help row advertises F1"
     );
     // Selecting Color Theme replaces the gear menu with the searchable theme
     // picker (#1036).
@@ -606,6 +615,47 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
         app.command_palette.is_some(),
         "the Command Palette row opens the command palette"
     );
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.command_palette.is_none(),
+        "Esc closes the command palette before the Help check"
+    );
+
+    // Choosing the appended Help row closes the gear menu and opens the same
+    // Keyboard Shortcuts modal as F1.
+    draw(&mut app, 120, 40);
+    left_click(&mut app, gear.x, gear.y);
+    assert!(app.context_menu.is_some(), "gear menu reopens");
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.context_menu.is_none(),
+        "choosing Help closes the gear menu"
+    );
+    assert!(
+        app.shortcuts_modal.is_some(),
+        "the Help row opens the Keyboard Shortcuts modal"
+    );
+    assert_eq!(app.status, "Shortcuts: Esc to close");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.shortcuts_modal.is_none(), "Esc closes the Help modal");
+    // F1 opens the exact same modal and status text.
+    app.handle_key(key(KeyCode::F(1), KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.shortcuts_modal.is_some(),
+        "F1 opens the same Keyboard Shortcuts modal"
+    );
+    assert_eq!(app.status, "Shortcuts: Esc to close");
+    app.handle_key(key(KeyCode::F(1), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.shortcuts_modal.is_none(), "F1 closes it again");
 }
 
 /// #1036: the Color Theme picker groups themes into Dark / Light / High

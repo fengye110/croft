@@ -165,7 +165,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
 | 数字增减 | `Ctrl+a` / `Ctrl+x`（含 Visual `g Ctrl+a`） | 增减光标处数字 | `editor.bump_number()`（本身已按 Vim 规则实现！） |
 | 标记（Marks） | `m{a-zA-Z}`、`'{mark}`、`` `{mark} ``、`''` / `` `` `` / `'.` / `'^` / `'<` / `'>` | 文件内/跨文件书签跳转 | 可参考或扩展现有 `bookmarks` |
 | 窗口与 Tab | `Ctrl+w h/j/k/l/w/W/p/v/s/q/c/o/=/+/-/</>`、`gt` / `gT` / `{n}gt` | 分屏焦点切换、新建/关闭其他分屏、调整大小、切 Tab | `focus_editor_group` / `split_editor*` / `editor.select()` |
-| Ex 范围与命令 | `[range]`（`%`、`1,10`、`.,$`、`'<,'>`）配合 `:s`/`:d`/`:y`（如 `:%y+`）/`:m`/`:t`/`:g`/`:v`/`:norm`、`:noh`、`:w <file>`、`:wa`、`:wqa`/`:xa`、`:e`/`:e!`、`:enew`、`:bd`/`:bn`/`:bp`/`:b#`、`:vs`/`:sp`/`:only`、`:sort`、`:set`、`:reg`/`:marks`/`:jumps` | 批量替换、全局过滤、范围执行 Normal 命令、全选复制、重载、分屏、排序 | `save_as` / `revert_file` / `save_all` / `new_untitled_file` / `split_editor*` / `sort_lines` |
+| Ex 范围与命令 | `[range]`（`%`、`1,10`、`.,$`、`'<,'>`）配合 `:s`/`:d`/`:y`（如 `:%y+`）/`:m`/`:t`/`:g`/`:v`/`:norm`、`:noh`、`:w <file>`、`:wa`、`:wqa`/`:xa`、`:e`/`:e!`、`:enew`、`:bd`/`:bn`/`:bp`/`:b#`、`:vs[plit]`/`:sp[lit]`（含 `:vsp`、`:spl` 等缩写）/`:only`、`:sort`、`:set`、`:reg`/`:marks`/`:jumps` | 批量替换、全局过滤、范围执行 Normal 命令、全选复制、重载、分屏、排序 | `save_as` / `revert_file` / `save_all` / `new_untitled_file` / `split_editor*` / `sort_lines` |
 | 常用 `g` / `z` 前缀 | `gj`/`gk`/`g0`/`g^`/`g$`/`gm`、`gv`、`gi`、`ga`/`g8`、`gp`/`gP`（粘贴后光标置末尾）、`&`/`g&`（重复上次 `:s`）、`g<C-g>`、`Ctrl+g`、`Ctrl+l`、`@:`（重复上次 Ex 命令）、`zh`/`zl`/`zH`/`zL`/`zs`/`ze`（水平滚动） | 软换行移动、重选选区、信息回显、水平滚屏 | `wrap_move_vertical` / `scroll_left_by` / `scroll_right_by` |
 
 #### P2：生态与深度体验增强
@@ -514,7 +514,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
    - 快捷编辑：`D`、`C`、`Y`、`S`、`s`、`X`、`r{c}`、`R`、`J`、`gJ`、`~`。
    - 缩进与折叠：`>>`、`<<`、`>`/`<`（含 Visual），`za`/`zc`/`zo`/`zC`/`zO`/`zM`/`zR`。
    - 括号/注释/大小写/数字：`%`、`gcc`/`gc`、`gu`/`gU`/`g~`、`Ctrl+a`/`Ctrl+x`（受 `handle_keys` 控制）。
-   - 基础 Ex 命令补充：`:noh`、`:wa`、`:wqa`/`:xa`、`:e!`、`:vs`、`:sp`、`:sort`。
+   - 基础 Ex 命令补充：`:noh`、`:wa`、`:wqa`/`:xa`、`:e!`、`:vs[plit]`（含 `:vsp` 等缩写）、`:sp[lit]`、`:sort`。
    - 光标形态切换（DECSCUSR）+ 状态栏 `showcmd` 显示。
 
 ### Phase 2：类 VSCodeVim 映射系统（核心需求）
@@ -698,7 +698,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
 
 ### 6.8 真实 PTY 端到端测试与段落/句子移动修复（2026-12-21）
 
-- **测试方式**：`cargo build --bin croft` 后运行真实 PTY 脚本 [`docs/vim_pty_test.py`](./vim_pty_test.py)（完整测试思路、七个套件覆盖、维护约定见 [`docs/VIM_TESTING.md`](./VIM_TESTING.md)），在真实 Linux PTY 中启动 `croft <workspace> --zen --open-file <file>`，用真实终端字节流驱动并校验屏幕/落盘文件（不依赖单元测试）。
+- **测试方式**：`cargo build --bin croft` 后运行真实 PTY 脚本 [`docs/vim_pty_test.py`](./vim_pty_test.py)（完整测试思路、十个套件覆盖、维护约定见 [`docs/VIM_TESTING.md`](./VIM_TESTING.md)），在真实 Linux PTY 中启动 `croft <workspace> --zen --open-file <file>`，用真实终端字节流驱动并校验屏幕/落盘文件（不依赖单元测试）。
 - **环境坑（UNSUPPORTED TERMINAL 弹窗）**：在 `TERM=xterm-256color` 且未启用 inline-image 协议时，croft 启动会弹出 `UNSUPPORTED TERMINAL` 提示，任何按键都用于关闭弹窗，会吞掉脚本发送的第一个键（表现为 `2d` 只显示 `d`、`3x` 只删 1 字符）。真实测试配置中需设置 `"suppress_terminal_warning": true`（或先发一个哑键关闭弹窗）。
 - **测试脚本期望与标准 Vim 的校准**（用本机 `vim -Nu NONE -es` 验证）：
   - `yw` 包含词后尾随空格（`"PRE_hello "`），不含空格应使用 `ye`。
@@ -714,4 +714,64 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
   - 修复（`src/app/editor_input.rs::vim_sentence` + 新增 `vim_sentence_bounds`）：统一生成有序边界点：各段首非空白、`.'/'!'/'?'`（可跟闭引号/括号 `)]"'`）后经空白到达的下一个非空白、有后续段落时的空行块首行 `(row, 0)`、以及文件末尾最后一行最后字符。`)` 取严格大于当前光标的下一边界；`(` 取严格小于当前光标的上一边界（光标在句中时正好回当前句首，位于边界时再退到前一句/上一空行）；无可去边界时原地不动。所有边界 `sort_unstable + dedup`，列 clamp 到 `vim_max_normal_col` 以保护空白行/末尾。
   - 已与真实 Vim 核对：从段中 `}` 停段尾空行；空行 `}` 跨段；EOF 落最后字符；多行无标点段落视为同一句；`(`/`)` 从句中回本句首/去下一句首，句首再回上一句首/上一空行，count 通过 `vim_apply_motion_inner` 反复调用单步实现。
 - **风险/边界**：段落/句子文本对象 `ip/ap`、`is/as` 仍使用独立的 span 辅助函数，本轮的边界模型未改动它们；如果后续真实 PTY 测试发现 `dip`/`das` 与 motion 不一致，再对齐到同一边界模型。`vim_sentence_bounds` 对 `e.g.` 这类缩写不做特殊豁免（与多数简化实现一致）。
-- **回归方式**：`python3 docs/vim_pty_test.py`（真实 PTY 7 个套件，成功时输出 `ALL 7 REAL-ENVIRONMENT PTY VIM SUITES PASSED!`）；以及 `cargo test --bin croft -- --test-threads=4 vim`。
+- **回归方式**：`python3 docs/vim_pty_test.py`（真实 PTY 10 个套件，成功时输出 `ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!`）；以及 `cargo test --bin croft -- --test-threads=4 vim`。
+
+### 6.10 新增内置命令 `search_word_under_cursor`：将光标下单词填入全局 Search 并执行（2026-12-21）
+
+- **需求**：之前仅靠配置无法把光标下的 word 填入左侧全局 `SEARCH` 面板并执行搜索（`show_search` 只打开面板并全选已有 query，`*` 仅是编辑器内搜索）。新增内置命令 `search_word_under_cursor`，便于用户配置 `<leader>gf` 等映射。
+- **命令定义**：
+  - `Command::SearchWordUnderCursor`，id `search_word_under_cursor`，title `"Search: Search Word Under Cursor"`，无默认快捷键（`hint: ""`，palette-only，由用户自行绑定）。
+  - `keybindings.json` 映射示例：
+    ```json
+    [
+      { "key": "<leader>gf", "command": "search_word_under_cursor", "when": "vim_normal" }
+    ]
+    ```
+    （也可用 `vim_normal || vim_any_visual` 在 Visual 下用单行选区搜索。）
+  - `config.json` 的 `vim.normal_mode_key_bindings` 同理：`{ "before": ["<leader>", "g", "f"], "commands": ["search_word_under_cursor"] }`。
+- **行为定义**：
+  - **取词规则**（与 Ctrl+F 的 `editor_find_seed` 一致）：
+    1. 非空且不含换行的编辑器选区优先（支持 Visual 单行选区；多行选区回退下一步）；
+    2. 否则取光标当前列的完整 word（`word_string_at`）；
+    3. 否则尝试光标左邻一列（光标紧跟在单词末尾时的常见情况）；
+    4. 仍取不到 word：状态栏提示 `No word under cursor`，不修改 Search 面板的 query / 结果 / 焦点。
+  - **打开并执行搜索**：取到 word 后关闭编辑器内 find bar；调用 `set_sidebar_view(SidebarView::Search)`（若侧栏隐藏会自动展开并聚焦 Tree）；只替换全局搜索的 query 并聚焦 Query 字段，随后 `select_all_query()`（方便直接改写新词）并调用 `submit_search_query()` 用现有 worker 执行搜索。
+  - **保留状态**：只替换 `query`，**保留** 现有 `include`、`exclude`、`replace`、`opts`（Aa / ab / .* / Preserve Case）、`replace_open`、`details_open` 等状态；不调用 `SearchPanel::seed`（该函数会 wholesale 清空 include/exclude，仅适用于终端命令 seed）。
+  - **与 `*`/`#` 的关系**：不改变 Vim 原生 `*`/`#`/`g*`/`g#` 的编辑器内搜索高亮与跳转行为；`search_word_under_cursor` 专用于全局 Search 侧栏。
+- **实现位置**：
+  - `src/command_registry.rs`：Search 命令组（`ShowSearch` / `ReplaceInFiles` 附近）新增 `SearchWordUnderCursor` 行。
+  - `src/app/commands.rs`：`Cmd::SearchWordUnderCursor => self.search_word_under_cursor()`。
+  - `src/widgets/search/fields.rs`：新增 `SearchPanel::set_query(&mut self, query: String)`，替换 query、清空 query 的旧选区与 caret（避免旧字节范围落到更短文本上越界）、把 `field` 切到 `Query`、清空 `field_selection`；不触碰 include/exclude/opts/replace。
+  - `src/app/search.rs`：把 `editor_find_seed` 的取词逻辑抽成 `editor_search_seed(&self) -> String` 供两处复用；新增 `search_word_under_cursor(&mut self)` 实现取词、关闭 find bar、切换侧栏、设 query 并提交。
+  - `docs/KEYBINDINGS.md`：搜索快捷键附近补充该命令及配置示例（无默认快捷键）。
+- **边界与风险**：
+  - 命令会把焦点从编辑器移到 Search 侧栏（这是“打开并执行全局搜索”的预期行为）；Vim 模式状态保持不变，后续按键由 Search 面板处理。
+  - 取词基于编辑器的 `word_at` 规则（字母/数字/下划线），不包含 `-` 连接符等；与 Vim `*` 的 keyword 规则可能有差异。
+  - 侧栏处于隐藏（`show_tree == false`）时 `set_sidebar_view` 会展开它；若此前离开 Search 时扫描处于 `Cancelled`，`set_sidebar_view` 内的 `resume_cancelled_search()` 可能先用旧 query 发起一次扫描，随后新 query 的 `submit_search_query()` 会递增 run 并丢弃旧结果——功能正确，仅多一次短暂扫描请求。
+  - 无词时不改变面板状态，也不关闭已打开的编辑器内 find bar。
+  - 多行选区不整段作为 query，回退到光标下 word；全局搜索 query 仍受原有单行匹配语义约束。
+- **测试与验证（已完成）**：
+  - 单元测试（`src/app/tests/search.rs::search_word_under_cursor_seeds_the_global_search_panel`）：`SearchWordUnderCursor` 在 `ALL_COMMANDS` 与 `from_id` 中；光标在词中取完整 word；光标位于词尾后取左邻 word；单行选区优先、多行选区回退光标下 word；无词提示 `No word under cursor` 且不破坏已有 query/opts/include/exclude/sidebar；验证 `include`/`exclude`/`replace`/`opts` 保留、编辑器内 find bar 关闭、新 query 全选并递增 search run。
+  - 真实 PTY Suite 9（`docs/vim_pty_test.py`）：工作区 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），`keybindings.json` 将 `<leader>gf`（默认 leader `\`）绑定到 `search_word_under_cursor`；`w` 把光标移到 `wr32` 词头（Ln 1, Col 5），发送 `\gf` 后等待左侧出现 `SEARCH`、`? wr32` 与 `2 results in 2 files`，断言 `a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 均出现、编辑器光标/文件内容不变；再用仅有空白行的 `empty.txt` 发送 `\gf`，断言状态栏 `No word under cursor` 且屏幕无 `SEARCH`。`docs/VIM_TESTING.md` 已同步（套件数 9、Suite 9 覆盖说明、校准表、计数）与本文件 6.8 的套件计数。
+  - Golden：用 `CROFT_BLESS=1` 更新了 `src/app/tests/golden/commands.txt`（插入 `SearchWordUnderCursor` 行、其后位置号顺延）、`command-palette.txt` 与 `key-ledger.txt` 中的命令数（437 → 438）；`key-ledger.txt` 仅保留这 6 行命令数变化，其他 bless 副作用已还原。
+
+### 6.9 Space 键在 Normal / Visual 改为向下翻页（2026-12-21）
+
+- **需求**：在 Vim 模式下把 Space 改为翻页，仅 Normal 与 Visual（含 VisualLine / VisualBlock）生效；Operator-pending、Insert/Replace、Command/Search 保持原有行为。
+- **行为定义**：
+  - **Normal**：Space 清空挂起 count 并执行 `VimAction::Page(PageMove::PageDown)`，等价于 Croft 的 `PageDown` / `Ctrl+f` 翻页动作；`{count}<Space>` 与 `{count}<PageDown>` 一致，只翻一页（沿用 PageDown 忽略 count 的规则）。
+  - **Visual / VisualLine / VisualBlock**：Space 同样发出 `Page(PageMove::PageDown)`；`run_page_command` 末尾调用 `vim_after_view_command()` 同步选区，效果为选区向下翻一页（锚点不变、光标下移）。
+  - **Operator-pending**：保留 `on_operator_pending_char` 的 `' ' => Motion::Right`，`d<Space>` / `c<Space>` 仍是标准 Vim 的向右 motion。
+  - **Insert/Replace**：Space 仍是普通空格字符；**Command/Search**：命令行中的空格输入不变。
+- **实现**：`src/vim.rs::on_normal_char` 的 `' '` 分支由 `resolve_motion(Motion::RightWrap)` 改为 `clear_pending()` + `VimAction::Page(PageMove::PageDown)`。Normal 与 Visual 都从 `on_key_normal_like` 落到 `on_normal_char`，Operator-pending 独立走 `on_operator_pending_char`，因此这一处改动即可覆盖目标范围。`Motion::RightWrap` 不再有构造点，同步移除该 variant 及 `src/app/editor_input.rs::vim_apply_motion_inner` 的对应分支，避免 dead_code 警告。
+- **风险/边界**：
+  - 标准 Vim 的 Normal/Visual Space 等同 `l`（右移）；此改动是 Croft 的有意定制，后续做标准 Vim 对照或测试校准时不应再按 `l` 预期 Space。
+  - 若 `vim.leader` 配置为空格且存在 `<leader>...` 映射，Vim remap 引擎会先缓冲/匹配空格作为映射前缀，不会触发翻页（沿用现有映射优先级）。
+  - `Visual`、`VisualLine`、`VisualBlock` 共用 `on_normal_char` 分支，都会翻页并保持各自选区锚点；如将来只需其中某一种，需要单独拆分支。
+  - Operator-pending 的 `d<Space>` 保持 `Motion::Right`，不会误触发翻页；PageDown 键在 operator-pending 下原本就是取消挂起命令，Space 改走 Page 动作后行为与 PageDown 一致（不经过 `on_operator_pending_char` 以外的分支）。
+- **测试计划**：在 `docs/vim_pty_test.py` 新增 Suite 8（100 行文件、真实 PTY）：
+  1. Normal `Space` 后状态栏 `Ln` 明显前进，且与 `PageDown` 键得到的 `(Ln, Col)` 一致。
+  2. Visual `v` + `Space` 后模式保持 VISUAL、光标行同步前进；随后 `d` 删掉选区并保存，确认删除了跨多行内容（证明选区真实扩展）。
+  3. Insert `iX Y<Esc>` 保存后空格仍作为字符写入。
+  4. Operator-pending `d` + `Space` 仍只向右删除一个字符。
+  5. 同步更新 `docs/VIM_TESTING.md`（套件数、Suite 8 覆盖说明、标准 Vim 校准表新增 Space 行）与本文件 6.8 的套件计数。

@@ -281,6 +281,10 @@ struct PanelHitAreas {
     /// rows back. Rightmost on the panel's tab row, on every tab, since it
     /// sizes the whole panel.
     maximize_button: Rect,
+    /// The panel's hide button: the down chevron immediately left of
+    /// `maximize_button`. Clicking hides the whole panel, as `Ctrl+J` does.
+    /// Shown on every tab, on the panel's tab row.
+    hide_button: Rect,
     /// The focus-mode (`⛶`) button at the right of the panel's tab row
     /// (#1980): it maximizes the ACTIVE terminal across the panel, or restores
     /// the split. One button for the panel rather than one per pane, because
@@ -325,6 +329,7 @@ impl PanelHitAreas {
             captures_tab,
             terminal_tab,
             maximize_button,
+            hide_button,
             focus_button,
             add_buttons,
             profile_buttons,
@@ -342,6 +347,7 @@ impl PanelHitAreas {
             captures_tab,
             terminal_tab,
             maximize_button,
+            hide_button,
             focus_button,
             rail,
         ] {
@@ -1017,8 +1023,13 @@ enum MenuAction {
     EditorCut,
     EditorCopy,
     EditorPaste,
+    /// Editor right-click: seed the global Search side bar with the selected
+    /// editor text and run it ("Find in Files").
+    SearchSelection,
     /// Editor right-click (#1117): open the Command Palette.
     ShowCommandPalette,
+    /// Settings gear → "Help": open the Keyboard Shortcuts modal, same as F1.
+    ShowShortcuts,
     /// Terminal pane right-click: enter quick-select hint mode on the pane.
     TerminalQuickSelect,
     /// Terminal pane right-click: enter copy mode (keyboard selection with

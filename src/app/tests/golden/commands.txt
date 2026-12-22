@@ -227,294 +227,295 @@
 224 | FocusBreadcrumbs | breadcrumbs_focus_and_select | View: Focus and Select Breadcrumbs |  | Cmd+Shift+. | Ctrl+Shift+. |
 225 | ShowSearch | show_search | View: Show Search |  | Cmd+Shift+F | Ctrl+Shift+F |
 226 | ReplaceInFiles | replace_in_files | Search: Replace in Files |  | Cmd+Shift+H | Ctrl+Shift+H |
-227 | SearchToggleMatchCase | search_toggle_match_case | Search: Toggle Match Case |  | Alt+C | Alt+C |
-228 | SearchToggleWholeWord | search_toggle_whole_word | Search: Toggle Match Whole Word |  | Alt+W | Alt+W |
-229 | SearchToggleRegex | search_toggle_regex | Search: Toggle Use Regular Expression |  | Alt+R | Alt+R |
-230 | SearchTogglePreserveCase | search_toggle_preserve_case | Search: Toggle Preserve Case |  | Alt+P | Alt+P |
-231 | SearchToggleDetails | search_toggle_details | Search: Toggle Search Details |  | Alt+D | Alt+D |
-232 | ShowSourceControl | show_source_control | View: Show Source Control |  | Cmd+Shift+S | Ctrl+Shift+S |
-233 | AddWorkspaceFolder | add_workspace_folder | Workspaces: Add Folder to Workspace |  |  |  |
-234 | RemoveWorkspaceFolder | remove_workspace_folder | Workspaces: Remove Folder from Workspace |  |  |  |
-235 | SaveWorkspaceAs | save_workspace_as | Workspaces: Save Workspace As |  |  |  |
-236 | OpenWorkspaceFromFile | open_workspace_from_file | Workspaces: Open Workspace from File |  |  |  |
-237 | ReopenAsHex | reopen_as_hex | File: Reopen as Hex |  |  |  |
-238 | ReopenAsPreview | reopen_as_preview | File: Reopen as Preview |  |  |  |
-239 | ReopenAsText | reopen_as_text | File: Reopen as Text |  |  |  |
-240 | NotebookRunAll | notebook_run_all | Notebook: Run All Cells |  |  |  |
-241 | NotebookInterrupt | notebook_interrupt | Notebook: Interrupt Kernel |  |  |  |
-242 | NotebookRestart | notebook_restart | Notebook: Restart Kernel |  |  |  |
-243 | NotebookSelectKernel | notebook_select_kernel | Notebook: Select Kernel |  |  |  |
-244 | RestartLanguageServers | restart_language_servers | Language Servers: Restart All | restart language server, restart ts server, restart lsp |  |  |
-245 | RestartLanguageServersForFile | restart_language_servers_for_file | Language Servers: Restart for This File | restart language server, restart ts server, restart lsp |  |  |
-246 | TestingRunWithCoverage | testing_run_with_coverage | Testing: Run All Tests with Coverage |  |  |  |
-247 | CoverageClear | coverage_clear | Coverage: Clear |  |  |  |
-248 | TestingInstallCoverageTool | testing_install_coverage_tool | Testing: Install Coverage Tool |  |  |  |
-249 | TestingShowCoverageReport | testing_show_coverage_report | Testing: Show Coverage Report |  |  |  |
-250 | DeveloperShowMemoryUsage | developer_show_memory_usage | Developer: Show Memory Usage |  |  |  |
-251 | ToggleScreencastMode | toggle_screencast_mode | Developer: Toggle Screencast Mode |  | Shift+F8 | Shift+F8 |
-252 | RunTestAtCursorWithCoverage | run_test_at_cursor_with_coverage | Testing: Run Test at Cursor with Coverage |  |  |  |
-253 | TestingToggleWatchAll | testing_toggle_watch_all | Testing: Toggle Watch All Tests |  |  |  |
-254 | TestingGoToFirstFailure | testing_go_to_first_failure | Testing: Go to First Failure |  |  |  |
-255 | TestingCancelRun | testing_cancel_run | Testing: Cancel Test Run |  |  |  |
-256 | HexFindNext | hex_find_next | Hex: Find Next |  | F3 | F3 |
-257 | SheetInsertRowBelow | sheet_insert_row_below | Sheet: Insert Row Below |  |  |  |
-258 | SheetDeleteRow | sheet_delete_row | Sheet: Delete Row |  |  |  |
-259 | SheetInsertColRight | sheet_insert_col_right | Sheet: Insert Column Right |  |  |  |
-260 | SheetDeleteCol | sheet_delete_col | Sheet: Delete Column |  |  |  |
-261 | MediaOpenExternal | media_open_external | Media: Open in System Player |  |  |  |
-262 | ShowRunDebug | show_run_debug | View: Show Run and Debug |  | Cmd+Shift+D | Ctrl+Shift+D |
-263 | ShowRemote | show_remote | View: Show Remote |  | Cmd+Shift+R | Ctrl+Shift+R |
-264 | ShowExtensions | show_extensions | View: Show Extensions |  | Cmd+Shift+X | Ctrl+Shift+X |
-265 | CompareExtensionsWithVscode | compare_extensions_with_vscode | Extensions: Compare with VS Code |  |  |  |
-266 | ShowTesting | show_testing | View: Show Testing |  | Cmd+K B | Ctrl+K B |
-267 | ShowCodeQL | show_codeql | View: Show CodeQL |  |  |  | codeql
-268 | CodeqlRunQuery | codeql_run_query | CodeQL: Run Query on Selected Database |  |  |  | codeql
-269 | CodeqlRunQuerySuite | codeql_run_query_suite | CodeQL: Run Query Suite |  |  |  | codeql
-270 | CodeqlRemoveDatabase | codeql_remove_database | CodeQL: Remove Database |  |  |  | codeql
-271 | CodeqlRenameDatabase | codeql_rename_database | CodeQL: Rename Database |  |  |  | codeql
-272 | CodeqlSortDatabases | codeql_sort_databases | CodeQL: Sort Databases |  |  |  | codeql
-273 | CodeqlRevealDatabase | codeql_reveal_database | CodeQL: Reveal Database in Explorer |  |  |  | codeql
-274 | CodeqlUpgradeDatabase | codeql_upgrade_database | CodeQL: Upgrade Database |  |  |  | codeql
-275 | CodeqlClearCache | codeql_clear_cache | CodeQL: Clear Cache |  |  |  | codeql
-276 | CodeqlTrimCache | codeql_trim_cache | CodeQL: Trim Cache |  |  |  | codeql
-277 | CodeqlTrimCacheToOverlay | codeql_trim_cache_to_overlay_base | CodeQL: Trim Cache to Overlay Base |  |  |  | codeql
-278 | CodeqlAddDatabaseSource | codeql_add_database_source | CodeQL: Add Database Source to Workspace |  |  |  | codeql
-279 | CodeqlDeleteUnusedDatabases | codeql_delete_unused_databases | CodeQL: Delete Unused Databases |  |  |  | codeql
-280 | CodeqlRemoveHistory | codeql_remove_history | CodeQL: Remove Query History Entry |  |  |  | codeql
-281 | CodeqlRenameHistory | codeql_rename_history | CodeQL: Rename Query History Entry |  |  |  | codeql
-282 | CodeqlSortHistory | codeql_sort_history | CodeQL: Sort Query History |  |  |  | codeql
-283 | CodeqlViewQuery | codeql_view_query | CodeQL: View Query |  |  |  | codeql
-284 | CodeqlCreateQuery | codeql_create_query | CodeQL: Create Query |  |  |  | codeql
-285 | CodeqlRunPack | codeql_run_pack | CodeQL: Run Queries in Pack |  |  |  | codeql
-286 | CodeqlRunQueryOnDatabases | codeql_run_query_on_databases | CodeQL: Run Query on Multiple Databases |  |  |  | codeql
-287 | CodeqlCancelQueue | codeql_cancel_queue | CodeQL: Cancel Queued Queries |  |  |  | codeql
-288 | CodeqlCopyVersion | codeql_copy_version_information | CodeQL: Copy Version Information |  |  |  | codeql
-289 | CodeqlDownloadCli | codeql_download_cli | CodeQL: Download CLI |  |  |  | codeql
-290 | CodeqlCheckCliUpdates | codeql_check_for_cli_updates | CodeQL: Check for CLI Updates |  |  |  | codeql
-291 | CodeqlInstallPackDependencies | codeql_install_pack_dependencies | CodeQL: Install Pack Dependencies |  |  |  | codeql
-292 | CodeqlDownloadPacks | codeql_download_packs | CodeQL: Download Packs |  |  |  | codeql
-293 | CodeqlRunPublishedPack | codeql_run_published_pack | CodeQL: Run Queries in Published Pack |  |  |  | codeql
-294 | CodeqlQuickQuery | codeql_quick_query | CodeQL: Quick Query |  |  |  | codeql
-295 | CodeqlCompareResults | codeql_compare_query_results | CodeQL: Compare Query Results |  |  |  | codeql
-296 | CodeqlShowEvaluatorLog | codeql_show_evaluator_log | CodeQL: Show Evaluator Log (Raw JSON) |  |  |  | codeql
-297 | CodeqlShowEvaluatorLogSummary | codeql_show_evaluator_log_summary | CodeQL: Show Evaluator Log (Summary Text) |  |  |  | codeql
-298 | CodeqlShowEvaluatorLogViewer | codeql_show_evaluator_log_viewer | CodeQL: Show Evaluator Log (Viewer) |  |  |  | codeql
-299 | CodeqlShowQueryLog | codeql_show_query_log | CodeQL: Show Query Log |  |  |  | codeql
-300 | CodeqlComparePerformance | codeql_compare_performance | CodeQL: Compare Performance |  |  |  | codeql
-301 | CodeqlPreviewQueryHelp | codeql_preview_query_help | CodeQL: Preview Query Help |  |  |  | codeql
-302 | CodeqlExportResults | codeql_export_results | CodeQL: Export Results |  |  |  | codeql
-303 | CodeqlSetUpController | codeql_set_up_controller_repository | CodeQL: Set Up Controller Repository |  |  |  | codeql
-304 | CodeqlAddVariantRepo | codeql_add_variant_analysis_repository | CodeQL: Add Variant Analysis Repository |  |  |  | codeql
-305 | CodeqlAddVariantList | codeql_add_variant_analysis_list | CodeQL: Add Variant Analysis Repository List |  |  |  | codeql
-306 | CodeqlAddVariantOwner | codeql_add_variant_analysis_owner | CodeQL: Add Variant Analysis Owner |  |  |  | codeql
-307 | CodeqlVariantCodeSearch | codeql_add_repositories_with_code_search | CodeQL: Add Repositories with GitHub Code Search |  |  |  | codeql
-308 | CodeqlOpenVariantConfig | codeql_open_variant_analysis_config | CodeQL: Open Variant Analysis Config File |  |  |  | codeql
-309 | CodeqlOpenVariantOnGithub | codeql_open_variant_analysis_on_github | CodeQL: Open Variant Analysis Repository on GitHub |  |  |  | codeql
-310 | CodeqlRunVariantAnalysis | codeql_run_variant_analysis | CodeQL: Run Variant Analysis |  |  |  | codeql
-311 | CodeqlOpenVariantResults | codeql_open_variant_analysis_results | CodeQL: Open Variant Analysis Results |  |  |  | codeql
-312 | CodeqlExportVariantResults | codeql_export_variant_analysis_results | CodeQL: Export Variant Analysis Results |  |  |  | codeql
-313 | CodeqlCopyVariantRepoList | codeql_copy_variant_repo_list | CodeQL: Copy Variant Analysis Repository List |  |  |  | codeql
-314 | CodeqlViewVariantLogs | codeql_view_variant_logs | CodeQL: View Variant Analysis Logs |  |  |  | codeql
-315 | CodeqlRunTests | codeql_run_tests | CodeQL: Run Tests |  |  |  | codeql
-316 | CodeqlDebugQuery | codeql_debug_query | CodeQL: Debug Query |  |  |  | codeql
-317 | CodeqlDebugSelection | codeql_debug_selection | CodeQL: Debug Selection |  |  |  | codeql
-318 | CodeqlResultsUp | codeql_results_up | CodeQL: Previous Result |  |  |  | codeql
-319 | CodeqlResultsDown | codeql_results_down | CodeQL: Next Result |  |  |  | codeql
-320 | CodeqlResultsLeft | codeql_results_left | CodeQL: Previous Result Column |  |  |  | codeql
-321 | CodeqlResultsRight | codeql_results_right | CodeQL: Next Result Column |  |  |  | codeql
-322 | SheetSortByColumn | sheet_sort_by_column | Sheet: Sort by Column |  |  |  |
-323 | CodeqlQuickEval | codeql_quick_eval | CodeQL: Quick Evaluation |  |  |  | codeql
-324 | CodeqlQuickEvalCount | codeql_quick_eval_count | CodeQL: Quick Evaluation Count |  |  |  | codeql
-325 | CodeqlViewAst | codeql_view_ast | CodeQL: View AST |  |  |  | codeql
-326 | CodeqlOpenModelEditor | codeql_open_model_editor | CodeQL: Open Model Editor |  |  |  | codeql
-327 | CodeqlModelEndpoint | codeql_model_endpoint | CodeQL: Model Endpoint |  |  |  | codeql
-328 | CodeqlOpenReferencedFile | codeql_open_referenced_file | CodeQL: Open Referenced File |  |  |  | codeql
-329 | CodeqlViewAlertsCsv | codeql_view_alerts_csv | CodeQL: View Alerts (CSV) |  |  |  | codeql
-330 | CodeqlViewAlertsSarif | codeql_view_alerts_sarif | CodeQL: View Alerts (SARIF) |  |  |  | codeql
-331 | CodeqlViewResultsCsv | codeql_view_results_csv | CodeQL: View Results (CSV) |  |  |  | codeql
-332 | CodeqlShowResultSet | codeql_show_result_set | CodeQL: Show Result Set |  |  |  | codeql
-333 | CodeqlViewCfg | codeql_view_cfg | CodeQL: View CFG |  |  |  | codeql
-334 | CodeqlRunAllQueries | codeql_run_all_queries | CodeQL: Run All Queries in Workspace |  |  |  | codeql
-335 | CodeqlRunSelectedQueries | codeql_run_selected_queries | CodeQL: Run Queries in Selected Files |  |  |  | codeql
-336 | CodeqlCancelRunningQuery | codeql_cancel_running_query | CodeQL: Cancel Running Query |  |  |  | codeql
-337 | CodeqlAcceptTestOutput | codeql_accept_test_output | CodeQL: Accept Test Output |  |  |  | codeql
-338 | CodeqlFocusSideBar | codeql_focus_side_bar | CodeQL: Focus Side Bar |  |  |  | codeql
-339 | CodeqlOpenResultsDirectory | codeql_open_results_directory | CodeQL: Open Query Results Directory |  |  |  | codeql
-340 | RunTestAtCursor | run_test_at_cursor | Testing: Run Test at Cursor |  | Cmd+K Enter | Ctrl+K Enter |
-341 | TestingRunAll | testing_run_all | Testing: Run All Tests |  |  |  |
-342 | TestingRunFile | testing_run_file | Testing: Run Tests in Current File |  |  |  |
-343 | TestingRerunFailed | testing_rerun_failed | Testing: Rerun Failed Tests |  |  |  |
-344 | TestingRerunLast | testing_rerun_last | Testing: Rerun Last Run |  |  |  |
-345 | DebugTestAtCursor | debug_test_at_cursor | Testing: Debug Test at Cursor |  | Cmd+K Shift+Enter | Ctrl+K Shift+Enter |
-346 | ToggleSideBar | toggle_side_bar | View: Toggle Primary Side Bar | layout | Cmd+B | Ctrl+B | layout
-347 | ToggleAutoHideSideBar | toggle_auto_hide_side_bar | View: Toggle Auto-Hide Side Bar | layout |  |  | layout
-348 | ToggleSecondarySideBar | toggle_secondary_side_bar | View: Toggle Secondary Side Bar | layout | Cmd+Opt+B | Ctrl+Alt+B | layout
-349 | ToggleZenMode | toggle_zen_mode | View: Toggle Zen Mode | layout | Cmd+K Z | Ctrl+K Z | layout
-350 | ToggleCenteredLayout | toggle_centered_layout | View: Toggle Centered Layout | layout |  |  | layout
-351 | ToggleTerminal | toggle_terminal | View: Toggle Terminal | layout | Ctrl+J | Ctrl+J | layout
-352 | ToggleActivityBar | toggle_activity_bar | View: Toggle Activity Bar Visibility | layout |  |  | layout
-353 | ToggleStatusBar | toggle_status_bar | View: Toggle Status Bar Visibility | layout |  |  | layout
-354 | ToggleSideBarPosition | toggle_side_bar_position | View: Toggle Primary Side Bar Position | layout |  |  | layout
-355 | SetPanelAlignment | set_panel_alignment | View: Set Panel Alignment… | layout |  |  | layout
-356 | SetQuickInputPosition | set_quick_input_position | View: Set Quick Input Position… | layout |  |  | layout
-357 | CustomizeLayout | customize_layout | View: Customize Layout… | layout |  |  | layout
-358 | FocusTerminal | focus_terminal | Terminal: Focus Terminal |  | Cmd+Shift+T | Super+Shift+T | skips-the-shell
-359 | ShowProblems | show_problems | View: Show Problems |  | Cmd+Shift+M | Ctrl+Shift+M |
-360 | ShowOutput | show_output | View: Show Output |  | Cmd+Shift+U | Ctrl+Shift+U |
-361 | OutputSelectChannel | output_select_channel | Output: Select Channel… |  |  |  |
-362 | ShowPorts | show_ports | View: Show Ports |  |  |  |
-363 | ShowCaptures | show_captures | View: Show Captures |  |  |  |
-364 | ToggleMinimap | toggle_minimap | View: Toggle Minimap | layout | Cmd+Opt+M | Ctrl+Alt+M | layout
-365 | ToggleMinimapSide | toggle_minimap_side | View: Toggle Minimap Side |  | Cmd+K Shift+M | Ctrl+K Shift+M |
-366 | ProblemsCheckProject | problems_check_project | Problems: Check Whole Project |  |  |  |
-367 | ProblemsToggleProjectAuto | problems_toggle_project_auto | Problems: Whole-Project Check Auto-Run (Auto / On / Off) |  |  |  |
-368 | ProblemsToggleScope | problems_toggle_scope | Problems: Toggle Scope (Open Files / Whole Project) |  |  |  |
-369 | DiffToggleIgnoreWhitespace | diff_toggle_ignore_whitespace | Diff: Toggle Ignore Whitespace |  |  |  |
-370 | NewTerminal | new_terminal | Terminal: Create New Terminal |  | Cmd+T | Ctrl+Shift+T | skips-the-shell
-371 | RunSelectedText | run_selected_text | Send Selection/Line to Terminal |  | Alt+X | Alt+X | skips-the-shell
-372 | FocusNextTerminal | focus_next_terminal | Terminal: Focus Next Terminal |  | Cmd+] | Super+] | skips-the-shell
-373 | FocusPreviousTerminal | focus_previous_terminal | Terminal: Focus Previous Terminal |  | Cmd+[ | Super+[ | skips-the-shell
-374 | TerminalClear | terminal_clear | Terminal: Clear |  | Cmd+K K | Ctrl+K K | skips-the-shell
-375 | TerminalRename | terminal_rename | Terminal: Rename |  | Cmd+K R | Ctrl+K R | skips-the-shell
-376 | TerminalKill | terminal_kill | Terminal: Kill the Active Terminal Instance |  |  |  | skips-the-shell
-377 | TerminalSplit | terminal_split | Terminal: Split Terminal |  |  |  | skips-the-shell
-378 | TerminalNewWithProfile | terminal_new_with_profile | Terminal: Create New Terminal (With Profile) |  |  |  | skips-the-shell
-379 | TerminalQuickSelect | terminal_quick_select | Terminal: Quick Select |  | Ctrl+Shift+Space | Ctrl+Shift+Space | skips-the-shell
-380 | TerminalCopyMode | terminal_copy_mode | Terminal: Enter Copy Mode |  | Ctrl+Shift+Y | Ctrl+Shift+Y | skips-the-shell
-381 | TerminalCommandHistory | terminal_command_history | Terminal: Show Command History |  | Ctrl+Shift+H | Ctrl+Shift+H | skips-the-shell
-382 | TerminalOpenScrollback | terminal_open_scrollback | Terminal: Open Scrollback in Editor |  | Cmd+K D | Ctrl+K D | skips-the-shell
-383 | StartDebugging | start_debugging | Debug: Start Debugging |  | F5 | F5 |
-384 | SelectDebugConfig | select_debug_config | Debug: Select and Start Debugging |  |  |  |
-385 | AddDebugConfig | add_debug_config | Debug: Add Configuration… |  |  |  |
-386 | StopDebugging | stop_debugging | Debug: Stop Debugging |  | Shift+F5 | Shift+F5 |
-387 | PauseDebugging | pause_debugging | Debug: Pause |  | F6 | F6 |
-388 | SwitchDebugSession | switch_debug_session | Debug: Switch Session |  | Cmd+Opt+Shift+G | Ctrl+Alt+Shift+G |
-389 | RestartDebugging | restart_debugging | Debug: Restart |  | Shift+Cmd+F5 | Shift+Ctrl+F5 |
-390 | ToggleBreakpoint | toggle_breakpoint | Debug: Toggle Breakpoint |  | F9 | F9 |
-391 | EditBreakpointCondition | edit_breakpoint_condition | Debug: Add Conditional Breakpoint |  | Shift+F9 | Shift+F9 |
-392 | EditLogpoint | edit_logpoint | Debug: Add Logpoint |  | Shift+Alt+F9 | Shift+Alt+F9 |
-393 | ShowIncomingCalls | show_incoming_calls | Calls: Show Incoming Calls |  | Cmd+K H | Ctrl+K H |
-394 | ShowOutgoingCalls | show_outgoing_calls | Calls: Show Outgoing Calls |  | Cmd+K Shift+H | Ctrl+K Shift+H |
-395 | ShowSupertypes | show_supertypes | Types: Show Supertypes |  | Cmd+K Shift+U | Ctrl+K Shift+U |
-396 | ShowSubtypes | show_subtypes | Types: Show Subtypes |  | Cmd+K Shift+D | Ctrl+K Shift+D |
-397 | ToggleCodeLens | toggle_code_lens | Editor: Toggle CodeLens |  |  |  |
-398 | RunCodeLens | run_code_lens | Editor: Run CodeLens on This Line |  | Cmd+K Shift+E | Ctrl+K Shift+E |
-399 | DebugAddHitCountBreakpoint | debug_add_hit_count_breakpoint | Debug: Add Hit Count Breakpoint |  |  |  |
-400 | DebugAddFunctionBreakpoint | debug_add_function_breakpoint | Debug: Add Function Breakpoint |  |  |  |
-401 | DebugRemoveFunctionBreakpoints | debug_remove_function_breakpoints | Debug: Remove All Function Breakpoints |  |  |  |
-402 | DebugRunToCursor | debug_run_to_cursor | Debug: Run to Cursor |  | Ctrl+F10 | Ctrl+F10 |
-403 | DebugBreakOnValueChange | debug_break_on_value_change | Debug: Break When Value Changes |  |  |  |
-404 | DebugRemoveDataBreakpoints | debug_remove_data_breakpoints | Debug: Remove All Data Breakpoints |  |  |  |
-405 | OpenSearchEditor | open_search_editor | Search: Open Results in Editor |  | Cmd+K Shift+F | Ctrl+K Shift+F |
-406 | RerunSearchEditor | rerun_search_editor | Search Editor: Rerun |  | Cmd+K Shift+R | Ctrl+K Shift+R |
-407 | RebaseAbort | rebase_abort | Rebase: Abort |  |  |  |
-408 | GitContinueOperation | git_continue_operation | Git: Continue Rebase, Cherry-Pick or Revert |  |  |  |
-409 | GitSkipOperation | git_skip_operation | Git: Skip Commit (Rebase, Cherry-Pick or Revert) |  |  |  |
-410 | GitAbortOperation | git_abort_operation | Git: Abort Merge, Rebase, Cherry-Pick, Revert or Bisect |  |  |  |
-411 | GitCreateTag | git_create_tag | Git: Create Tag |  |  |  |
-412 | GitPushTags | git_push_tags | Git: Push Tags |  |  |  |
-413 | GitDeleteRemoteTag | git_delete_remote_tag | Git: Delete Remote Tag |  |  |  |
-414 | GitCommit | git_commit | Git: Commit |  |  |  |
-415 | GitPush | git_push | Git: Push |  |  |  |
-416 | GitPull | git_pull | Git: Pull |  |  |  |
-417 | GitSync | git_sync | Git: Sync |  |  |  |
-418 | GitCheckoutTo | git_checkout_to | Git: Checkout to… |  |  |  |
-419 | GitStash | git_stash | Git: Stash |  |  |  |
-420 | GitShowSourceControlActions | git_show_source_control_actions | Git: Show Source Control Actions |  | Cmd+K Shift+A | Ctrl+K Shift+A |
-421 | GitShowCommitActions | git_show_commit_actions | Git: Show Commit Actions |  | Cmd+K Shift+C | Ctrl+K Shift+C |
-422 | GitOpenChanges | git_open_changes | Git: Open Changes |  | Enter in Source Control | Enter in Source Control |
-423 | GitStageChanges | git_stage_changes | Git: Stage Changes |  | S in Source Control | S in Source Control |
-424 | GitUnstageChanges | git_unstage_changes | Git: Unstage Changes |  | U in Source Control | U in Source Control |
-425 | GitDiscardChanges | git_discard_changes | Git: Discard Changes |  | D in Source Control | D in Source Control |
-426 | GitRefresh | git_refresh | Git: Refresh |  | R in Source Control | R in Source Control |
-427 | GitInitializeRepository | git_initialize_repository | Git: Initialize Repository |  | Enter in Source Control | Enter in Source Control |
-428 | ToggleTerminalSuggestions | toggle_terminal_suggestions | Terminal: Toggle Command Suggestions |  |  |  | skips-the-shell
-429 | ToggleScreenReader | toggle_screen_reader | Accessibility: Toggle Screen Reader Mode |  |  |  |
-430 | OpenKeyboardShortcuts | open_keyboard_shortcuts | Preferences: Open Keyboard Shortcuts |  | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
-431 | SwitchProfile | switch_profile | Profiles: Switch Profile |  |  |  |
-432 | ToggleInlineSuggestions | toggle_inline_suggestions | Editor: Toggle Inline Suggestions |  | Cmd+K Shift+G | Ctrl+K Shift+G |
-433 | StepOver | step_over | Debug: Step Over |  | F10 | F10 |
-434 | ShowContextMenu | show_context_menu | View: Show Context Menu |  | Shift+F10 | Shift+F10 |
-435 | ContinueDebugging | continue | Debug: Continue |  | F5 | F5 |
-436 | StepInto | step_into | Debug: Step Into |  | F11 | F11 |
-437 | StepOut | step_out | Debug: Step Out |  | Shift+F11 | Shift+F11 |
-438 | StepIntoTarget | step_into_target | Debug: Step Into Target |  |  |  |
-439 | ToggleRaisedExceptions | toggle_raised_exceptions | Debug: Toggle Break on Raised Exceptions |  | Alt+F9 | Alt+F9 |
-440 | AttachPythonProcess | attach_python_process | Debug: Attach to Python Process |  | Ctrl+F5 | Ctrl+F5 |
-441 | RunTask | run_task | Tasks: Run Task |  |  |  |
-442 | RunBuildTask | run_build_task | Tasks: Run Build Task |  | Cmd+Shift+B | Ctrl+Shift+B |
-443 | RerunLastTask | rerun_last_task | Tasks: Rerun Last Task |  |  |  |
-444 | ColorTheme | color_theme | Preferences: Color Theme |  | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
-445 | KeyboardShortcuts | keyboard_shortcuts | Help: Keyboard Shortcuts Reference |  | F1 | F1 |
-446 | UpdateCroft | update_croft | Help: Update croft (Relaunch or Rebuild) |  | Cmd+Shift+F9 | Ctrl+Shift+F9 |
-447 | OpenSettings | open_settings | Preferences: Open Settings |  |  |  |
-448 | OpenSettingsEditor | open_settings_editor | Preferences: Open Settings (UI) |  |  |  |
-449 | OpenSettingsJson | open_settings_json | Preferences: Open Settings (JSON) |  |  |  |
-450 | OpenWorkspaceSettingsJson | open_workspace_settings_json | Preferences: Open Workspace Settings (JSON) |  |  |  |
-451 | OpenWorkspaceSettingsLocalJson | open_workspace_settings_local_json | Preferences: Open Workspace Settings — Local (JSON) |  |  |  |
-452 | OpenUserMenu | open_user_menu | User Menu: Open |  | Cmd+K Shift+J | Ctrl+K Shift+J |
-453 | OpenUserMenuJson | open_user_menu_json | Preferences: Open User Menu (JSON) |  |  |  |
-454 | OpenKeybindingsJson | open_keybindings_json | Preferences: Open Keyboard Shortcuts (JSON) |  |  |  |
-455 | ConfigureSnippets | configure_snippets | Preferences: Configure User Snippets |  |  |  |
-456 | OpenTriggersJson | open_triggers_json | Preferences: Open Terminal Triggers (JSON) |  |  |  |
-457 | OpenAgentsJson | open_agents_json | Preferences: Open Agent Lanes (JSON) |  |  |  |
-458 | OpenMatchersJson | open_matchers_json | Preferences: Open Problem Matchers (JSON) |  |  |  |
-459 | ToggleTerminalTimestamps | toggle_terminal_timestamps | Terminal: Toggle Timestamps |  |  |  | skips-the-shell
-460 | ToggleLogHighlight | toggle_log_highlight | Log: Toggle Highlighting (tailspin) |  |  |  |
-461 | CollapseTerminalPane | collapse_terminal_pane | Terminal: Collapse Pane |  | Cmd+K [ | Ctrl+K [ | skips-the-shell
-462 | RestoreTerminalPanes | restore_terminal_panes | Terminal: Restore All Collapsed Panes |  | Cmd+K ] | Ctrl+K ] | skips-the-shell
-463 | ToggleSecretRedaction | toggle_secret_redaction | Terminal: Toggle Secret Redaction |  |  |  | skips-the-shell
-464 | RevealRedactedSecrets | reveal_redacted_secrets | Terminal: Reveal Redacted Secrets for 10s |  |  |  | skips-the-shell
-465 | SearchFromTerminal | search_from_terminal | Terminal: Search & Replace from Last grep/rg |  |  |  | skips-the-shell
-466 | SessionParticipants | session_participants | Session: Participants |  | Cmd+K A | Ctrl+K A |
-467 | SessionDetach | session_detach | Session: Detach |  | Cmd+K Shift+Q | Ctrl+K Shift+Q |
-468 | CollabCancelStream | collab_cancel_stream | Collab: Cancel AI Stream |  | Cmd+K X | Ctrl+K X |
-469 | AskNavigator | navigator_ask | Navigator: Ask About Line or Selection |  | Cmd+K Q | Ctrl+K Q |
-470 | AskNavigatorAboutCapture | captures_ask_navigator | Captures: Ask Navigator About This Line |  |  |  |
-471 | OpenWorkspaceOnSshHost | remote_open_workspace_on_ssh_host | Remote: Open Workspace on This Pane's Host |  |  |  |
-472 | ScrubHistory | scm_scrub_history | Source Control: Scrub History |  |  |  |
-473 | DebugInstallDelve | debug_install_delve | Debug: Install Go Debugger (delve) |  |  |  |
-474 | RemoteSyncConfigNow | remote_sync_config_now | Remote: Sync Config Now |  |  |  |
-475 | DropToLocal | drop_to_local | Remote: Drop to Local |  | Cmd+K L | Ctrl+K L |
-476 | StopAutoApprove | agents_stop_auto_approve | Agents: Stop Auto-Approving |  |  |  |
-477 | ScrubOpenHere | scm_scrub_open_here | Source Control: Open Scrubbed File Here |  |  |  |
-478 | ScrubDiffToWorkingTree | scm_scrub_diff_working_tree | Source Control: Diff Scrubbed File to Working Tree |  |  |  |
-479 | FleetRun | terminal_fleet_run | Terminal: Fleet Run |  |  |  | skips-the-shell
-480 | OpenAsSymbolTab | editor_open_symbol_tab | Editor: Open Symbol as Its Own Tab |  | Cmd+K Shift+V | Ctrl+K Shift+V |
-481 | LoadReviewThreads | review_load_threads | Review: Load PR Comments for This File |  |  |  |
-482 | ReviewAddComment | review_add_comment | Review: Add Comment on This Line |  |  |  |
-483 | ReviewSubmit | review_submit | Review: Submit Review |  |  |  |
-484 | ReviewToggleResolved | review_toggle_resolved | Review: Resolve or Unresolve Thread |  |  |  |
-485 | ReviewDiscardPending | review_discard_pending | Review: Discard Pending Comments |  |  |  |
-486 | ExportCommentsToPr | scm_export_comments_to_pr | Source Control: Export Comments to Pull Request |  |  |  |
-487 | NoteAdd | note_add | Notes: Add Note on This Line |  | Cmd+K N | Ctrl+K N |
-488 | NoteDelete | note_delete | Notes: Delete Note |  |  |  |
-489 | ToggleSessionRecording | session_toggle_recording | Session: Record Terminal as Asciicast |  |  |  |
-490 | NewWorktreeLane | agent_new_worktree_lane | Agent: New Worktree Lane |  | Cmd+K Shift+L | Ctrl+K Shift+L |
-491 | ReviewPullRequest | review_pull_request | Source Control: Review Pull Request |  |  |  |
-492 | CloseWorktreeLane | agent_close_worktree_lane | Agent: Close Worktree Lane |  |  |  |
-493 | DiffWorktreeLane | agent_diff_worktree_lane | Agent: Diff Lane Against Its Base |  |  |  |
-494 | MarkAgentLaneReviewed | agents_mark_reviewed | Agents: Mark Changed Files Reviewed |  |  |  |
-495 | ShowAgentLane | agents_show_lane | Agents: Show Changed Files |  |  |  |
-496 | OpenAgentLaneSection | agents_open_lane | Agents: Open Agent Lane |  |  |  |
-497 | MarkAgentFileReviewed | agents_mark_file_reviewed | Agents: Mark This File Reviewed |  |  |  |
-498 | DiffAgentFileSinceReview | agents_diff_since_review | Agents: Diff This File Since Review |  |  |  |
-499 | PickAgentLaneFile | agents_pick_changed_file | Agents: Review a Changed File… |  |  |  |
-500 | FixProblemWithNavigator | problems_fix_navigator | Problems: Fix With Navigator |  |  |  |
-501 | SendHttpRequest | http_send_request | HTTP: Send Request Under Caret |  | Cmd+Enter | Ctrl+Enter |
-502 | CopyHttpRequestAsCurl | http_copy_curl | HTTP: Copy Request as curl |  |  |  |
-503 | SwitchHttpEnvironment | http_switch_environment | HTTP: Switch Environment |  |  |  |
-504 | YieldToNavigator | navigator_yield | Navigator: Yield the Turn |  | Cmd+K Y | Ctrl+K Y |
-505 | ToggleNavigator | navigator_toggle | Navigator: Activate or Deactivate |  |  |  |
-506 | ChooseNavigatorModel | navigator_choose_model | Navigator: Choose Model |  |  |  |
-507 | ClearNavigatorNotes | navigator_clear_notes | Navigator: Clear Comments |  |  |  |
-508 | NewNavigatorConversation | navigator_new_conversation | Navigator: New Conversation |  |  |  |
-509 | ShowNavigatorThinking | navigator_show_thinking | Navigator: Show Thinking |  |  |  |
-510 | ToggleProactiveNavigator | navigator_toggle_proactive | Navigator: Toggle Proactive Comments |  |  |  |
-511 | NextComment | navigator_next_comment | Navigator: Next Comment |  | F4 | F4 |
-512 | IgnoreComment | navigator_ignore_comment | Navigator: Ignore Comment |  | Shift+F4 | Shift+F4 |
-513 | CompareActiveFileWithSaved | compare_active_file_with_saved | File: Compare Active File with Saved |  | Cmd+K Cmd+D | Ctrl+K Ctrl+D |
-514 | CompareActiveFileWithClipboard | compare_active_file_with_clipboard | File: Compare Active File with Clipboard |  | Cmd+K Cmd+C | Ctrl+K Ctrl+C |
+227 | SearchWordUnderCursor | search_word_under_cursor | Search: Search Word Under Cursor |  |  |  |
+228 | SearchToggleMatchCase | search_toggle_match_case | Search: Toggle Match Case |  | Alt+C | Alt+C |
+229 | SearchToggleWholeWord | search_toggle_whole_word | Search: Toggle Match Whole Word |  | Alt+W | Alt+W |
+230 | SearchToggleRegex | search_toggle_regex | Search: Toggle Use Regular Expression |  | Alt+R | Alt+R |
+231 | SearchTogglePreserveCase | search_toggle_preserve_case | Search: Toggle Preserve Case |  | Alt+P | Alt+P |
+232 | SearchToggleDetails | search_toggle_details | Search: Toggle Search Details |  | Alt+D | Alt+D |
+233 | ShowSourceControl | show_source_control | View: Show Source Control |  | Cmd+Shift+S | Ctrl+Shift+S |
+234 | AddWorkspaceFolder | add_workspace_folder | Workspaces: Add Folder to Workspace |  |  |  |
+235 | RemoveWorkspaceFolder | remove_workspace_folder | Workspaces: Remove Folder from Workspace |  |  |  |
+236 | SaveWorkspaceAs | save_workspace_as | Workspaces: Save Workspace As |  |  |  |
+237 | OpenWorkspaceFromFile | open_workspace_from_file | Workspaces: Open Workspace from File |  |  |  |
+238 | ReopenAsHex | reopen_as_hex | File: Reopen as Hex |  |  |  |
+239 | ReopenAsPreview | reopen_as_preview | File: Reopen as Preview |  |  |  |
+240 | ReopenAsText | reopen_as_text | File: Reopen as Text |  |  |  |
+241 | NotebookRunAll | notebook_run_all | Notebook: Run All Cells |  |  |  |
+242 | NotebookInterrupt | notebook_interrupt | Notebook: Interrupt Kernel |  |  |  |
+243 | NotebookRestart | notebook_restart | Notebook: Restart Kernel |  |  |  |
+244 | NotebookSelectKernel | notebook_select_kernel | Notebook: Select Kernel |  |  |  |
+245 | RestartLanguageServers | restart_language_servers | Language Servers: Restart All | restart language server, restart ts server, restart lsp |  |  |
+246 | RestartLanguageServersForFile | restart_language_servers_for_file | Language Servers: Restart for This File | restart language server, restart ts server, restart lsp |  |  |
+247 | TestingRunWithCoverage | testing_run_with_coverage | Testing: Run All Tests with Coverage |  |  |  |
+248 | CoverageClear | coverage_clear | Coverage: Clear |  |  |  |
+249 | TestingInstallCoverageTool | testing_install_coverage_tool | Testing: Install Coverage Tool |  |  |  |
+250 | TestingShowCoverageReport | testing_show_coverage_report | Testing: Show Coverage Report |  |  |  |
+251 | DeveloperShowMemoryUsage | developer_show_memory_usage | Developer: Show Memory Usage |  |  |  |
+252 | ToggleScreencastMode | toggle_screencast_mode | Developer: Toggle Screencast Mode |  | Shift+F8 | Shift+F8 |
+253 | RunTestAtCursorWithCoverage | run_test_at_cursor_with_coverage | Testing: Run Test at Cursor with Coverage |  |  |  |
+254 | TestingToggleWatchAll | testing_toggle_watch_all | Testing: Toggle Watch All Tests |  |  |  |
+255 | TestingGoToFirstFailure | testing_go_to_first_failure | Testing: Go to First Failure |  |  |  |
+256 | TestingCancelRun | testing_cancel_run | Testing: Cancel Test Run |  |  |  |
+257 | HexFindNext | hex_find_next | Hex: Find Next |  | F3 | F3 |
+258 | SheetInsertRowBelow | sheet_insert_row_below | Sheet: Insert Row Below |  |  |  |
+259 | SheetDeleteRow | sheet_delete_row | Sheet: Delete Row |  |  |  |
+260 | SheetInsertColRight | sheet_insert_col_right | Sheet: Insert Column Right |  |  |  |
+261 | SheetDeleteCol | sheet_delete_col | Sheet: Delete Column |  |  |  |
+262 | MediaOpenExternal | media_open_external | Media: Open in System Player |  |  |  |
+263 | ShowRunDebug | show_run_debug | View: Show Run and Debug |  | Cmd+Shift+D | Ctrl+Shift+D |
+264 | ShowRemote | show_remote | View: Show Remote |  | Cmd+Shift+R | Ctrl+Shift+R |
+265 | ShowExtensions | show_extensions | View: Show Extensions |  | Cmd+Shift+X | Ctrl+Shift+X |
+266 | CompareExtensionsWithVscode | compare_extensions_with_vscode | Extensions: Compare with VS Code |  |  |  |
+267 | ShowTesting | show_testing | View: Show Testing |  | Cmd+K B | Ctrl+K B |
+268 | ShowCodeQL | show_codeql | View: Show CodeQL |  |  |  | codeql
+269 | CodeqlRunQuery | codeql_run_query | CodeQL: Run Query on Selected Database |  |  |  | codeql
+270 | CodeqlRunQuerySuite | codeql_run_query_suite | CodeQL: Run Query Suite |  |  |  | codeql
+271 | CodeqlRemoveDatabase | codeql_remove_database | CodeQL: Remove Database |  |  |  | codeql
+272 | CodeqlRenameDatabase | codeql_rename_database | CodeQL: Rename Database |  |  |  | codeql
+273 | CodeqlSortDatabases | codeql_sort_databases | CodeQL: Sort Databases |  |  |  | codeql
+274 | CodeqlRevealDatabase | codeql_reveal_database | CodeQL: Reveal Database in Explorer |  |  |  | codeql
+275 | CodeqlUpgradeDatabase | codeql_upgrade_database | CodeQL: Upgrade Database |  |  |  | codeql
+276 | CodeqlClearCache | codeql_clear_cache | CodeQL: Clear Cache |  |  |  | codeql
+277 | CodeqlTrimCache | codeql_trim_cache | CodeQL: Trim Cache |  |  |  | codeql
+278 | CodeqlTrimCacheToOverlay | codeql_trim_cache_to_overlay_base | CodeQL: Trim Cache to Overlay Base |  |  |  | codeql
+279 | CodeqlAddDatabaseSource | codeql_add_database_source | CodeQL: Add Database Source to Workspace |  |  |  | codeql
+280 | CodeqlDeleteUnusedDatabases | codeql_delete_unused_databases | CodeQL: Delete Unused Databases |  |  |  | codeql
+281 | CodeqlRemoveHistory | codeql_remove_history | CodeQL: Remove Query History Entry |  |  |  | codeql
+282 | CodeqlRenameHistory | codeql_rename_history | CodeQL: Rename Query History Entry |  |  |  | codeql
+283 | CodeqlSortHistory | codeql_sort_history | CodeQL: Sort Query History |  |  |  | codeql
+284 | CodeqlViewQuery | codeql_view_query | CodeQL: View Query |  |  |  | codeql
+285 | CodeqlCreateQuery | codeql_create_query | CodeQL: Create Query |  |  |  | codeql
+286 | CodeqlRunPack | codeql_run_pack | CodeQL: Run Queries in Pack |  |  |  | codeql
+287 | CodeqlRunQueryOnDatabases | codeql_run_query_on_databases | CodeQL: Run Query on Multiple Databases |  |  |  | codeql
+288 | CodeqlCancelQueue | codeql_cancel_queue | CodeQL: Cancel Queued Queries |  |  |  | codeql
+289 | CodeqlCopyVersion | codeql_copy_version_information | CodeQL: Copy Version Information |  |  |  | codeql
+290 | CodeqlDownloadCli | codeql_download_cli | CodeQL: Download CLI |  |  |  | codeql
+291 | CodeqlCheckCliUpdates | codeql_check_for_cli_updates | CodeQL: Check for CLI Updates |  |  |  | codeql
+292 | CodeqlInstallPackDependencies | codeql_install_pack_dependencies | CodeQL: Install Pack Dependencies |  |  |  | codeql
+293 | CodeqlDownloadPacks | codeql_download_packs | CodeQL: Download Packs |  |  |  | codeql
+294 | CodeqlRunPublishedPack | codeql_run_published_pack | CodeQL: Run Queries in Published Pack |  |  |  | codeql
+295 | CodeqlQuickQuery | codeql_quick_query | CodeQL: Quick Query |  |  |  | codeql
+296 | CodeqlCompareResults | codeql_compare_query_results | CodeQL: Compare Query Results |  |  |  | codeql
+297 | CodeqlShowEvaluatorLog | codeql_show_evaluator_log | CodeQL: Show Evaluator Log (Raw JSON) |  |  |  | codeql
+298 | CodeqlShowEvaluatorLogSummary | codeql_show_evaluator_log_summary | CodeQL: Show Evaluator Log (Summary Text) |  |  |  | codeql
+299 | CodeqlShowEvaluatorLogViewer | codeql_show_evaluator_log_viewer | CodeQL: Show Evaluator Log (Viewer) |  |  |  | codeql
+300 | CodeqlShowQueryLog | codeql_show_query_log | CodeQL: Show Query Log |  |  |  | codeql
+301 | CodeqlComparePerformance | codeql_compare_performance | CodeQL: Compare Performance |  |  |  | codeql
+302 | CodeqlPreviewQueryHelp | codeql_preview_query_help | CodeQL: Preview Query Help |  |  |  | codeql
+303 | CodeqlExportResults | codeql_export_results | CodeQL: Export Results |  |  |  | codeql
+304 | CodeqlSetUpController | codeql_set_up_controller_repository | CodeQL: Set Up Controller Repository |  |  |  | codeql
+305 | CodeqlAddVariantRepo | codeql_add_variant_analysis_repository | CodeQL: Add Variant Analysis Repository |  |  |  | codeql
+306 | CodeqlAddVariantList | codeql_add_variant_analysis_list | CodeQL: Add Variant Analysis Repository List |  |  |  | codeql
+307 | CodeqlAddVariantOwner | codeql_add_variant_analysis_owner | CodeQL: Add Variant Analysis Owner |  |  |  | codeql
+308 | CodeqlVariantCodeSearch | codeql_add_repositories_with_code_search | CodeQL: Add Repositories with GitHub Code Search |  |  |  | codeql
+309 | CodeqlOpenVariantConfig | codeql_open_variant_analysis_config | CodeQL: Open Variant Analysis Config File |  |  |  | codeql
+310 | CodeqlOpenVariantOnGithub | codeql_open_variant_analysis_on_github | CodeQL: Open Variant Analysis Repository on GitHub |  |  |  | codeql
+311 | CodeqlRunVariantAnalysis | codeql_run_variant_analysis | CodeQL: Run Variant Analysis |  |  |  | codeql
+312 | CodeqlOpenVariantResults | codeql_open_variant_analysis_results | CodeQL: Open Variant Analysis Results |  |  |  | codeql
+313 | CodeqlExportVariantResults | codeql_export_variant_analysis_results | CodeQL: Export Variant Analysis Results |  |  |  | codeql
+314 | CodeqlCopyVariantRepoList | codeql_copy_variant_repo_list | CodeQL: Copy Variant Analysis Repository List |  |  |  | codeql
+315 | CodeqlViewVariantLogs | codeql_view_variant_logs | CodeQL: View Variant Analysis Logs |  |  |  | codeql
+316 | CodeqlRunTests | codeql_run_tests | CodeQL: Run Tests |  |  |  | codeql
+317 | CodeqlDebugQuery | codeql_debug_query | CodeQL: Debug Query |  |  |  | codeql
+318 | CodeqlDebugSelection | codeql_debug_selection | CodeQL: Debug Selection |  |  |  | codeql
+319 | CodeqlResultsUp | codeql_results_up | CodeQL: Previous Result |  |  |  | codeql
+320 | CodeqlResultsDown | codeql_results_down | CodeQL: Next Result |  |  |  | codeql
+321 | CodeqlResultsLeft | codeql_results_left | CodeQL: Previous Result Column |  |  |  | codeql
+322 | CodeqlResultsRight | codeql_results_right | CodeQL: Next Result Column |  |  |  | codeql
+323 | SheetSortByColumn | sheet_sort_by_column | Sheet: Sort by Column |  |  |  |
+324 | CodeqlQuickEval | codeql_quick_eval | CodeQL: Quick Evaluation |  |  |  | codeql
+325 | CodeqlQuickEvalCount | codeql_quick_eval_count | CodeQL: Quick Evaluation Count |  |  |  | codeql
+326 | CodeqlViewAst | codeql_view_ast | CodeQL: View AST |  |  |  | codeql
+327 | CodeqlOpenModelEditor | codeql_open_model_editor | CodeQL: Open Model Editor |  |  |  | codeql
+328 | CodeqlModelEndpoint | codeql_model_endpoint | CodeQL: Model Endpoint |  |  |  | codeql
+329 | CodeqlOpenReferencedFile | codeql_open_referenced_file | CodeQL: Open Referenced File |  |  |  | codeql
+330 | CodeqlViewAlertsCsv | codeql_view_alerts_csv | CodeQL: View Alerts (CSV) |  |  |  | codeql
+331 | CodeqlViewAlertsSarif | codeql_view_alerts_sarif | CodeQL: View Alerts (SARIF) |  |  |  | codeql
+332 | CodeqlViewResultsCsv | codeql_view_results_csv | CodeQL: View Results (CSV) |  |  |  | codeql
+333 | CodeqlShowResultSet | codeql_show_result_set | CodeQL: Show Result Set |  |  |  | codeql
+334 | CodeqlViewCfg | codeql_view_cfg | CodeQL: View CFG |  |  |  | codeql
+335 | CodeqlRunAllQueries | codeql_run_all_queries | CodeQL: Run All Queries in Workspace |  |  |  | codeql
+336 | CodeqlRunSelectedQueries | codeql_run_selected_queries | CodeQL: Run Queries in Selected Files |  |  |  | codeql
+337 | CodeqlCancelRunningQuery | codeql_cancel_running_query | CodeQL: Cancel Running Query |  |  |  | codeql
+338 | CodeqlAcceptTestOutput | codeql_accept_test_output | CodeQL: Accept Test Output |  |  |  | codeql
+339 | CodeqlFocusSideBar | codeql_focus_side_bar | CodeQL: Focus Side Bar |  |  |  | codeql
+340 | CodeqlOpenResultsDirectory | codeql_open_results_directory | CodeQL: Open Query Results Directory |  |  |  | codeql
+341 | RunTestAtCursor | run_test_at_cursor | Testing: Run Test at Cursor |  | Cmd+K Enter | Ctrl+K Enter |
+342 | TestingRunAll | testing_run_all | Testing: Run All Tests |  |  |  |
+343 | TestingRunFile | testing_run_file | Testing: Run Tests in Current File |  |  |  |
+344 | TestingRerunFailed | testing_rerun_failed | Testing: Rerun Failed Tests |  |  |  |
+345 | TestingRerunLast | testing_rerun_last | Testing: Rerun Last Run |  |  |  |
+346 | DebugTestAtCursor | debug_test_at_cursor | Testing: Debug Test at Cursor |  | Cmd+K Shift+Enter | Ctrl+K Shift+Enter |
+347 | ToggleSideBar | toggle_side_bar | View: Toggle Primary Side Bar | layout | Cmd+B | Ctrl+B | layout
+348 | ToggleAutoHideSideBar | toggle_auto_hide_side_bar | View: Toggle Auto-Hide Side Bar | layout |  |  | layout
+349 | ToggleSecondarySideBar | toggle_secondary_side_bar | View: Toggle Secondary Side Bar | layout | Cmd+Opt+B | Ctrl+Alt+B | layout
+350 | ToggleZenMode | toggle_zen_mode | View: Toggle Zen Mode | layout | Cmd+K Z | Ctrl+K Z | layout
+351 | ToggleCenteredLayout | toggle_centered_layout | View: Toggle Centered Layout | layout |  |  | layout
+352 | ToggleTerminal | toggle_terminal | View: Toggle Terminal | layout | Ctrl+J | Ctrl+J | layout
+353 | ToggleActivityBar | toggle_activity_bar | View: Toggle Activity Bar Visibility | layout |  |  | layout
+354 | ToggleStatusBar | toggle_status_bar | View: Toggle Status Bar Visibility | layout |  |  | layout
+355 | ToggleSideBarPosition | toggle_side_bar_position | View: Toggle Primary Side Bar Position | layout |  |  | layout
+356 | SetPanelAlignment | set_panel_alignment | View: Set Panel Alignment… | layout |  |  | layout
+357 | SetQuickInputPosition | set_quick_input_position | View: Set Quick Input Position… | layout |  |  | layout
+358 | CustomizeLayout | customize_layout | View: Customize Layout… | layout |  |  | layout
+359 | FocusTerminal | focus_terminal | Terminal: Focus Terminal |  | Cmd+Shift+T | Super+Shift+T | skips-the-shell
+360 | ShowProblems | show_problems | View: Show Problems |  | Cmd+Shift+M | Ctrl+Shift+M |
+361 | ShowOutput | show_output | View: Show Output |  | Cmd+Shift+U | Ctrl+Shift+U |
+362 | OutputSelectChannel | output_select_channel | Output: Select Channel… |  |  |  |
+363 | ShowPorts | show_ports | View: Show Ports |  |  |  |
+364 | ShowCaptures | show_captures | View: Show Captures |  |  |  |
+365 | ToggleMinimap | toggle_minimap | View: Toggle Minimap | layout | Cmd+Opt+M | Ctrl+Alt+M | layout
+366 | ToggleMinimapSide | toggle_minimap_side | View: Toggle Minimap Side |  | Cmd+K Shift+M | Ctrl+K Shift+M |
+367 | ProblemsCheckProject | problems_check_project | Problems: Check Whole Project |  |  |  |
+368 | ProblemsToggleProjectAuto | problems_toggle_project_auto | Problems: Whole-Project Check Auto-Run (Auto / On / Off) |  |  |  |
+369 | ProblemsToggleScope | problems_toggle_scope | Problems: Toggle Scope (Open Files / Whole Project) |  |  |  |
+370 | DiffToggleIgnoreWhitespace | diff_toggle_ignore_whitespace | Diff: Toggle Ignore Whitespace |  |  |  |
+371 | NewTerminal | new_terminal | Terminal: Create New Terminal |  | Cmd+T | Ctrl+Shift+T | skips-the-shell
+372 | RunSelectedText | run_selected_text | Send Selection/Line to Terminal |  | Alt+X | Alt+X | skips-the-shell
+373 | FocusNextTerminal | focus_next_terminal | Terminal: Focus Next Terminal |  | Cmd+] | Super+] | skips-the-shell
+374 | FocusPreviousTerminal | focus_previous_terminal | Terminal: Focus Previous Terminal |  | Cmd+[ | Super+[ | skips-the-shell
+375 | TerminalClear | terminal_clear | Terminal: Clear |  | Cmd+K K | Ctrl+K K | skips-the-shell
+376 | TerminalRename | terminal_rename | Terminal: Rename |  | Cmd+K R | Ctrl+K R | skips-the-shell
+377 | TerminalKill | terminal_kill | Terminal: Kill the Active Terminal Instance |  |  |  | skips-the-shell
+378 | TerminalSplit | terminal_split | Terminal: Split Terminal |  |  |  | skips-the-shell
+379 | TerminalNewWithProfile | terminal_new_with_profile | Terminal: Create New Terminal (With Profile) |  |  |  | skips-the-shell
+380 | TerminalQuickSelect | terminal_quick_select | Terminal: Quick Select |  | Ctrl+Shift+Space | Ctrl+Shift+Space | skips-the-shell
+381 | TerminalCopyMode | terminal_copy_mode | Terminal: Enter Copy Mode |  | Ctrl+Shift+Y | Ctrl+Shift+Y | skips-the-shell
+382 | TerminalCommandHistory | terminal_command_history | Terminal: Show Command History |  | Ctrl+Shift+H | Ctrl+Shift+H | skips-the-shell
+383 | TerminalOpenScrollback | terminal_open_scrollback | Terminal: Open Scrollback in Editor |  | Cmd+K D | Ctrl+K D | skips-the-shell
+384 | StartDebugging | start_debugging | Debug: Start Debugging |  | F5 | F5 |
+385 | SelectDebugConfig | select_debug_config | Debug: Select and Start Debugging |  |  |  |
+386 | AddDebugConfig | add_debug_config | Debug: Add Configuration… |  |  |  |
+387 | StopDebugging | stop_debugging | Debug: Stop Debugging |  | Shift+F5 | Shift+F5 |
+388 | PauseDebugging | pause_debugging | Debug: Pause |  | F6 | F6 |
+389 | SwitchDebugSession | switch_debug_session | Debug: Switch Session |  | Cmd+Opt+Shift+G | Ctrl+Alt+Shift+G |
+390 | RestartDebugging | restart_debugging | Debug: Restart |  | Shift+Cmd+F5 | Shift+Ctrl+F5 |
+391 | ToggleBreakpoint | toggle_breakpoint | Debug: Toggle Breakpoint |  | F9 | F9 |
+392 | EditBreakpointCondition | edit_breakpoint_condition | Debug: Add Conditional Breakpoint |  | Shift+F9 | Shift+F9 |
+393 | EditLogpoint | edit_logpoint | Debug: Add Logpoint |  | Shift+Alt+F9 | Shift+Alt+F9 |
+394 | ShowIncomingCalls | show_incoming_calls | Calls: Show Incoming Calls |  | Cmd+K H | Ctrl+K H |
+395 | ShowOutgoingCalls | show_outgoing_calls | Calls: Show Outgoing Calls |  | Cmd+K Shift+H | Ctrl+K Shift+H |
+396 | ShowSupertypes | show_supertypes | Types: Show Supertypes |  | Cmd+K Shift+U | Ctrl+K Shift+U |
+397 | ShowSubtypes | show_subtypes | Types: Show Subtypes |  | Cmd+K Shift+D | Ctrl+K Shift+D |
+398 | ToggleCodeLens | toggle_code_lens | Editor: Toggle CodeLens |  |  |  |
+399 | RunCodeLens | run_code_lens | Editor: Run CodeLens on This Line |  | Cmd+K Shift+E | Ctrl+K Shift+E |
+400 | DebugAddHitCountBreakpoint | debug_add_hit_count_breakpoint | Debug: Add Hit Count Breakpoint |  |  |  |
+401 | DebugAddFunctionBreakpoint | debug_add_function_breakpoint | Debug: Add Function Breakpoint |  |  |  |
+402 | DebugRemoveFunctionBreakpoints | debug_remove_function_breakpoints | Debug: Remove All Function Breakpoints |  |  |  |
+403 | DebugRunToCursor | debug_run_to_cursor | Debug: Run to Cursor |  | Ctrl+F10 | Ctrl+F10 |
+404 | DebugBreakOnValueChange | debug_break_on_value_change | Debug: Break When Value Changes |  |  |  |
+405 | DebugRemoveDataBreakpoints | debug_remove_data_breakpoints | Debug: Remove All Data Breakpoints |  |  |  |
+406 | OpenSearchEditor | open_search_editor | Search: Open Results in Editor |  | Cmd+K Shift+F | Ctrl+K Shift+F |
+407 | RerunSearchEditor | rerun_search_editor | Search Editor: Rerun |  | Cmd+K Shift+R | Ctrl+K Shift+R |
+408 | RebaseAbort | rebase_abort | Rebase: Abort |  |  |  |
+409 | GitContinueOperation | git_continue_operation | Git: Continue Rebase, Cherry-Pick or Revert |  |  |  |
+410 | GitSkipOperation | git_skip_operation | Git: Skip Commit (Rebase, Cherry-Pick or Revert) |  |  |  |
+411 | GitAbortOperation | git_abort_operation | Git: Abort Merge, Rebase, Cherry-Pick, Revert or Bisect |  |  |  |
+412 | GitCreateTag | git_create_tag | Git: Create Tag |  |  |  |
+413 | GitPushTags | git_push_tags | Git: Push Tags |  |  |  |
+414 | GitDeleteRemoteTag | git_delete_remote_tag | Git: Delete Remote Tag |  |  |  |
+415 | GitCommit | git_commit | Git: Commit |  |  |  |
+416 | GitPush | git_push | Git: Push |  |  |  |
+417 | GitPull | git_pull | Git: Pull |  |  |  |
+418 | GitSync | git_sync | Git: Sync |  |  |  |
+419 | GitCheckoutTo | git_checkout_to | Git: Checkout to… |  |  |  |
+420 | GitStash | git_stash | Git: Stash |  |  |  |
+421 | GitShowSourceControlActions | git_show_source_control_actions | Git: Show Source Control Actions |  | Cmd+K Shift+A | Ctrl+K Shift+A |
+422 | GitShowCommitActions | git_show_commit_actions | Git: Show Commit Actions |  | Cmd+K Shift+C | Ctrl+K Shift+C |
+423 | GitOpenChanges | git_open_changes | Git: Open Changes |  | Enter in Source Control | Enter in Source Control |
+424 | GitStageChanges | git_stage_changes | Git: Stage Changes |  | S in Source Control | S in Source Control |
+425 | GitUnstageChanges | git_unstage_changes | Git: Unstage Changes |  | U in Source Control | U in Source Control |
+426 | GitDiscardChanges | git_discard_changes | Git: Discard Changes |  | D in Source Control | D in Source Control |
+427 | GitRefresh | git_refresh | Git: Refresh |  | R in Source Control | R in Source Control |
+428 | GitInitializeRepository | git_initialize_repository | Git: Initialize Repository |  | Enter in Source Control | Enter in Source Control |
+429 | ToggleTerminalSuggestions | toggle_terminal_suggestions | Terminal: Toggle Command Suggestions |  |  |  | skips-the-shell
+430 | ToggleScreenReader | toggle_screen_reader | Accessibility: Toggle Screen Reader Mode |  |  |  |
+431 | OpenKeyboardShortcuts | open_keyboard_shortcuts | Preferences: Open Keyboard Shortcuts |  | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
+432 | SwitchProfile | switch_profile | Profiles: Switch Profile |  |  |  |
+433 | ToggleInlineSuggestions | toggle_inline_suggestions | Editor: Toggle Inline Suggestions |  | Cmd+K Shift+G | Ctrl+K Shift+G |
+434 | StepOver | step_over | Debug: Step Over |  | F10 | F10 |
+435 | ShowContextMenu | show_context_menu | View: Show Context Menu |  | Shift+F10 | Shift+F10 |
+436 | ContinueDebugging | continue | Debug: Continue |  | F5 | F5 |
+437 | StepInto | step_into | Debug: Step Into |  | F11 | F11 |
+438 | StepOut | step_out | Debug: Step Out |  | Shift+F11 | Shift+F11 |
+439 | StepIntoTarget | step_into_target | Debug: Step Into Target |  |  |  |
+440 | ToggleRaisedExceptions | toggle_raised_exceptions | Debug: Toggle Break on Raised Exceptions |  | Alt+F9 | Alt+F9 |
+441 | AttachPythonProcess | attach_python_process | Debug: Attach to Python Process |  | Ctrl+F5 | Ctrl+F5 |
+442 | RunTask | run_task | Tasks: Run Task |  |  |  |
+443 | RunBuildTask | run_build_task | Tasks: Run Build Task |  | Cmd+Shift+B | Ctrl+Shift+B |
+444 | RerunLastTask | rerun_last_task | Tasks: Rerun Last Task |  |  |  |
+445 | ColorTheme | color_theme | Preferences: Color Theme |  | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
+446 | KeyboardShortcuts | keyboard_shortcuts | Help: Keyboard Shortcuts Reference |  | F1 | F1 |
+447 | UpdateCroft | update_croft | Help: Update croft (Relaunch or Rebuild) |  | Cmd+Shift+F9 | Ctrl+Shift+F9 |
+448 | OpenSettings | open_settings | Preferences: Open Settings |  |  |  |
+449 | OpenSettingsEditor | open_settings_editor | Preferences: Open Settings (UI) |  |  |  |
+450 | OpenSettingsJson | open_settings_json | Preferences: Open Settings (JSON) |  |  |  |
+451 | OpenWorkspaceSettingsJson | open_workspace_settings_json | Preferences: Open Workspace Settings (JSON) |  |  |  |
+452 | OpenWorkspaceSettingsLocalJson | open_workspace_settings_local_json | Preferences: Open Workspace Settings — Local (JSON) |  |  |  |
+453 | OpenUserMenu | open_user_menu | User Menu: Open |  | Cmd+K Shift+J | Ctrl+K Shift+J |
+454 | OpenUserMenuJson | open_user_menu_json | Preferences: Open User Menu (JSON) |  |  |  |
+455 | OpenKeybindingsJson | open_keybindings_json | Preferences: Open Keyboard Shortcuts (JSON) |  |  |  |
+456 | ConfigureSnippets | configure_snippets | Preferences: Configure User Snippets |  |  |  |
+457 | OpenTriggersJson | open_triggers_json | Preferences: Open Terminal Triggers (JSON) |  |  |  |
+458 | OpenAgentsJson | open_agents_json | Preferences: Open Agent Lanes (JSON) |  |  |  |
+459 | OpenMatchersJson | open_matchers_json | Preferences: Open Problem Matchers (JSON) |  |  |  |
+460 | ToggleTerminalTimestamps | toggle_terminal_timestamps | Terminal: Toggle Timestamps |  |  |  | skips-the-shell
+461 | ToggleLogHighlight | toggle_log_highlight | Log: Toggle Highlighting (tailspin) |  |  |  |
+462 | CollapseTerminalPane | collapse_terminal_pane | Terminal: Collapse Pane |  | Cmd+K [ | Ctrl+K [ | skips-the-shell
+463 | RestoreTerminalPanes | restore_terminal_panes | Terminal: Restore All Collapsed Panes |  | Cmd+K ] | Ctrl+K ] | skips-the-shell
+464 | ToggleSecretRedaction | toggle_secret_redaction | Terminal: Toggle Secret Redaction |  |  |  | skips-the-shell
+465 | RevealRedactedSecrets | reveal_redacted_secrets | Terminal: Reveal Redacted Secrets for 10s |  |  |  | skips-the-shell
+466 | SearchFromTerminal | search_from_terminal | Terminal: Search & Replace from Last grep/rg |  |  |  | skips-the-shell
+467 | SessionParticipants | session_participants | Session: Participants |  | Cmd+K A | Ctrl+K A |
+468 | SessionDetach | session_detach | Session: Detach |  | Cmd+K Shift+Q | Ctrl+K Shift+Q |
+469 | CollabCancelStream | collab_cancel_stream | Collab: Cancel AI Stream |  | Cmd+K X | Ctrl+K X |
+470 | AskNavigator | navigator_ask | Navigator: Ask About Line or Selection |  | Cmd+K Q | Ctrl+K Q |
+471 | AskNavigatorAboutCapture | captures_ask_navigator | Captures: Ask Navigator About This Line |  |  |  |
+472 | OpenWorkspaceOnSshHost | remote_open_workspace_on_ssh_host | Remote: Open Workspace on This Pane's Host |  |  |  |
+473 | ScrubHistory | scm_scrub_history | Source Control: Scrub History |  |  |  |
+474 | DebugInstallDelve | debug_install_delve | Debug: Install Go Debugger (delve) |  |  |  |
+475 | RemoteSyncConfigNow | remote_sync_config_now | Remote: Sync Config Now |  |  |  |
+476 | DropToLocal | drop_to_local | Remote: Drop to Local |  | Cmd+K L | Ctrl+K L |
+477 | StopAutoApprove | agents_stop_auto_approve | Agents: Stop Auto-Approving |  |  |  |
+478 | ScrubOpenHere | scm_scrub_open_here | Source Control: Open Scrubbed File Here |  |  |  |
+479 | ScrubDiffToWorkingTree | scm_scrub_diff_working_tree | Source Control: Diff Scrubbed File to Working Tree |  |  |  |
+480 | FleetRun | terminal_fleet_run | Terminal: Fleet Run |  |  |  | skips-the-shell
+481 | OpenAsSymbolTab | editor_open_symbol_tab | Editor: Open Symbol as Its Own Tab |  | Cmd+K Shift+V | Ctrl+K Shift+V |
+482 | LoadReviewThreads | review_load_threads | Review: Load PR Comments for This File |  |  |  |
+483 | ReviewAddComment | review_add_comment | Review: Add Comment on This Line |  |  |  |
+484 | ReviewSubmit | review_submit | Review: Submit Review |  |  |  |
+485 | ReviewToggleResolved | review_toggle_resolved | Review: Resolve or Unresolve Thread |  |  |  |
+486 | ReviewDiscardPending | review_discard_pending | Review: Discard Pending Comments |  |  |  |
+487 | ExportCommentsToPr | scm_export_comments_to_pr | Source Control: Export Comments to Pull Request |  |  |  |
+488 | NoteAdd | note_add | Notes: Add Note on This Line |  | Cmd+K N | Ctrl+K N |
+489 | NoteDelete | note_delete | Notes: Delete Note |  |  |  |
+490 | ToggleSessionRecording | session_toggle_recording | Session: Record Terminal as Asciicast |  |  |  |
+491 | NewWorktreeLane | agent_new_worktree_lane | Agent: New Worktree Lane |  | Cmd+K Shift+L | Ctrl+K Shift+L |
+492 | ReviewPullRequest | review_pull_request | Source Control: Review Pull Request |  |  |  |
+493 | CloseWorktreeLane | agent_close_worktree_lane | Agent: Close Worktree Lane |  |  |  |
+494 | DiffWorktreeLane | agent_diff_worktree_lane | Agent: Diff Lane Against Its Base |  |  |  |
+495 | MarkAgentLaneReviewed | agents_mark_reviewed | Agents: Mark Changed Files Reviewed |  |  |  |
+496 | ShowAgentLane | agents_show_lane | Agents: Show Changed Files |  |  |  |
+497 | OpenAgentLaneSection | agents_open_lane | Agents: Open Agent Lane |  |  |  |
+498 | MarkAgentFileReviewed | agents_mark_file_reviewed | Agents: Mark This File Reviewed |  |  |  |
+499 | DiffAgentFileSinceReview | agents_diff_since_review | Agents: Diff This File Since Review |  |  |  |
+500 | PickAgentLaneFile | agents_pick_changed_file | Agents: Review a Changed File… |  |  |  |
+501 | FixProblemWithNavigator | problems_fix_navigator | Problems: Fix With Navigator |  |  |  |
+502 | SendHttpRequest | http_send_request | HTTP: Send Request Under Caret |  | Cmd+Enter | Ctrl+Enter |
+503 | CopyHttpRequestAsCurl | http_copy_curl | HTTP: Copy Request as curl |  |  |  |
+504 | SwitchHttpEnvironment | http_switch_environment | HTTP: Switch Environment |  |  |  |
+505 | YieldToNavigator | navigator_yield | Navigator: Yield the Turn |  | Cmd+K Y | Ctrl+K Y |
+506 | ToggleNavigator | navigator_toggle | Navigator: Activate or Deactivate |  |  |  |
+507 | ChooseNavigatorModel | navigator_choose_model | Navigator: Choose Model |  |  |  |
+508 | ClearNavigatorNotes | navigator_clear_notes | Navigator: Clear Comments |  |  |  |
+509 | NewNavigatorConversation | navigator_new_conversation | Navigator: New Conversation |  |  |  |
+510 | ShowNavigatorThinking | navigator_show_thinking | Navigator: Show Thinking |  |  |  |
+511 | ToggleProactiveNavigator | navigator_toggle_proactive | Navigator: Toggle Proactive Comments |  |  |  |
+512 | NextComment | navigator_next_comment | Navigator: Next Comment |  | F4 | F4 |
+513 | IgnoreComment | navigator_ignore_comment | Navigator: Ignore Comment |  | Shift+F4 | Shift+F4 |
+514 | CompareActiveFileWithSaved | compare_active_file_with_saved | File: Compare Active File with Saved |  | Cmd+K Cmd+D | Ctrl+K Ctrl+D |
+515 | CompareActiveFileWithClipboard | compare_active_file_with_clipboard | File: Compare Active File with Clipboard |  | Cmd+K Cmd+C | Ctrl+K Ctrl+C |
 # Customize Layout, in the popup's order
 layout | CustomizeLayout
 layout | ToggleActivityBar

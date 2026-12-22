@@ -2491,6 +2491,10 @@ impl App {
                     self.toggle_terminal_maximize();
                     return;
                 }
+                if rect_contains(self.panel_hits.hide_button, m.column, m.row) {
+                    self.toggle_terminal();
+                    return;
+                }
                 if rect_contains(self.panel_hits.focus_button, m.column, m.row) {
                     self.focus_pane(Pane::Terminal);
                     self.toggle_terminal_pane_maximize();

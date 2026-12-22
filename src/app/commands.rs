@@ -1628,6 +1628,7 @@ impl App {
             Cmd::FocusBreadcrumbs => self.focus_breadcrumbs(),
             Cmd::ShowSearch => self.set_sidebar_view(SidebarView::Search),
             Cmd::ReplaceInFiles => self.open_replace_in_files(),
+            Cmd::SearchWordUnderCursor => self.search_word_under_cursor(),
             // Run from the palette the side bar may be hidden, so it is
             // revealed first: a toggle flipped out of sight is a toggle the
             // user cannot confirm.

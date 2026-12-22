@@ -265,6 +265,7 @@ pub const TRANSLATABLE: &[&str] = &[
     "Enter or Escape, close",
     "Escape, cancel. L, show the log",
     "Go to line",
+    "Help",
     "Jump to Directory",
     "Keyboard Shortcuts",
     "Merge Branch",

@@ -31,7 +31,7 @@ caret: hidden
 22|    ▏       ▏                                                                                              ▕    ━       |
 23|    ▏       ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁            |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▴  |
+25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                           ▾  ▴  |
 26|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔All ▾▔▔▔Grouped▔▔|
 27|    ▏                              ▕ ▾ · main.rs src  1                                                                 |
 28|    ▏                              ▕    ! unused variable: `count` rust-analyzer [Ln 21, Col 9]                         |
@@ -496,8 +496,8 @@ r25 c069-069 fg=reset bg=#0e1011
 r25 c070-076 fg=#7d8786 bg=#0e1011
 r25 c077-077 fg=reset bg=#0e1011
 r25 c078-087 fg=#7d8786 bg=#0e1011
-r25 c088-115 fg=reset bg=#0e1011
-r25 c116-118 fg=#7d8786 bg=#0e1011
+r25 c088-112 fg=reset bg=#0e1011
+r25 c113-118 fg=#7d8786 bg=#0e1011
 r25 c119-119 fg=reset bg=#0e1011
 r26 c000-003 fg=reset bg=#0e1011
 r26 c004-004 fg=#23282a bg=#0e1011

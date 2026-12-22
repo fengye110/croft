@@ -28,5 +28,7 @@ New File goes in <ws>
   Copy  =>  EditorCopy
   Paste  =>  EditorPaste
   ---
+  Find in Files  =>  SearchSelection
+  ---
   Command Palette  =>  ShowCommandPalette
 keys: Editor

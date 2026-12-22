@@ -413,6 +413,60 @@ impl App {
         self.search.open_replace();
     }
 
+    /// Search: Search Word Under Cursor: seed the global Search side bar
+    /// with a one-line editor selection or the word under the caret and run
+    /// it. The include/exclude filters, Replace text and search toggles stay
+    /// as they are; with no word under the caret the panel is left alone.
+    pub(super) fn search_word_under_cursor(&mut self) {
+        let query = self.editor_search_seed();
+        if !self.search_in_files(query) {
+            self.status = String::from("No word under cursor");
+        }
+    }
+
+    /// The selected editor text as a global-search query: a one-line
+    /// selection verbatim when it has non-whitespace text; for a multi-line
+    /// selection the first line with non-whitespace text, since the Search
+    /// input is single-line and the workspace scan matches line by line.
+    /// `None` when nothing searchable is selected.
+    pub(super) fn editor_selection_search_query(&self) -> Option<String> {
+        let text = self.editor.selection_text();
+        if text.is_empty() {
+            return None;
+        }
+        if !text.contains('\n') {
+            return (!text.trim().is_empty()).then_some(text);
+        }
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::to_string)
+    }
+
+    /// Editor right-click "Find in Files": seed and run the global Search
+    /// side bar with the selected editor text.
+    pub(super) fn search_selection_in_files(&mut self) {
+        let Some(query) = self.editor_selection_search_query() else {
+            self.status = String::from("No text selected");
+            return;
+        };
+        self.search_in_files(query);
+    }
+
+    /// Replace the global Search query with `query`, open the side bar and
+    /// run it, keeping the include/exclude filters, Replace text and search
+    /// toggles. False (and the panel is left alone) for an empty query.
+    fn search_in_files(&mut self, query: String) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        self.close_editor_find();
+        self.set_sidebar_view(SidebarView::Search);
+        self.search.set_query(query);
+        self.search.select_all_query();
+        self.submit_search_query();
+        true
+    }
+
     /// Re-run the search after a field edit, but only when the edited field
     /// actually affects the result set. Editing the Replace text changes
     /// nothing about which files match, so it must not clear / re-scan.
@@ -1691,10 +1745,10 @@ impl App {
         }
     }
 
-    /// What Ctrl+F puts in the find bar: a one-line selection, else the
-    /// whole word under the caret or just left of it (#1278; the half of
-    /// the word before the caret made typing build `loadOrsave`).
-    pub(super) fn editor_find_seed(&self) -> String {
+    /// A one-line selection, else the whole word under the editor caret or
+    /// just left of it (empty when there is none). Shared by Ctrl+F's find
+    /// seed and the global `search_word_under_cursor` command.
+    pub(super) fn editor_search_seed(&self) -> String {
         let selection = self.editor.selection_text();
         if !selection.is_empty() && !selection.contains('\n') {
             return selection;
@@ -1707,6 +1761,13 @@ impl App {
                     .and_then(|c| self.editor.word_string_at(row, c))
             })
             .unwrap_or_default()
+    }
+
+    /// What Ctrl+F puts in the find bar: a one-line selection, else the
+    /// whole word under the caret or just left of it (#1278; the half of
+    /// the word before the caret made typing build `loadOrsave`).
+    pub(super) fn editor_find_seed(&self) -> String {
+        self.editor_search_seed()
     }
 
     /// Ctrl+F on an open find bar, as in VS Code: take a one-line selection

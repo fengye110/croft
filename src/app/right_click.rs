@@ -811,6 +811,15 @@ impl App {
             menu.items.push(MenuEntry::Separator);
             menu.items.extend(clipboard);
         }
+        // Selected text can be searched across the workspace from the menu,
+        // after the clipboard group and before the palette row.
+        if self.editor_selection_search_query().is_some() {
+            menu.items.push(MenuEntry::Separator);
+            menu.items.push(MenuEntry::item(
+                "Find in Files",
+                MenuAction::SearchSelection,
+            ));
+        }
         menu.items.push(MenuEntry::Separator);
         menu.items.push(MenuEntry::item(
             "Command Palette",

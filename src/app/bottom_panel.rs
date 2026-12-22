@@ -1844,10 +1844,11 @@ impl App {
     }
 
     /// The panel's own controls at the right end of its tab row (#1980), right
-    /// to left: grow / restore the panel (`Ctrl+Shift+J`), then terminal focus
-    /// mode (`Cmd+K M`). Both act on every pane at once, so they sit above the
-    /// panes rather than in each pane's header. Neither is painted over a tab:
-    /// on a row too narrow for both, focus mode goes first.
+    /// to left: grow / restore the panel (`Ctrl+Shift+J`), hide the whole
+    /// panel (`Ctrl+J`), then terminal focus mode (`Cmd+K M`). All act on
+    /// every pane at once, so they sit above the panes rather than in each
+    /// pane's header. None is painted over a tab: on a row too narrow for
+    /// them, the controls give way right to left.
     pub(super) fn paint_panel_actions(
         &mut self,
         buf: &mut ratatui::buffer::Buffer,
@@ -1875,10 +1876,12 @@ impl App {
         } else {
             PANEL_MAXIMIZE_LABEL
         });
+        self.panel_hits.hide_button = place(PANEL_HIDE_LABEL);
         // With one terminal there is nothing to focus against.
         if self.bottom_panel_tab == BottomPanelTab::Terminal
             && self.terminals.len() > 1
             && !self.panel_hits.maximize_button.is_empty()
+            && !self.panel_hits.hide_button.is_empty()
         {
             self.panel_hits.focus_button = place(if self.terminal_pane_maximized {
                 TERMINAL_RESTORE_LABEL

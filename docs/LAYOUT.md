@@ -66,7 +66,7 @@ The icon strip down the far left.
 * **File menu:** clicking the File icon opens a popup anchored to its right edge with **Open File…**, **Open Folder…**, a separator, and **Exit** (`Ctrl+Q`). While the menu is open the File icon shows as selected. Open File and Open Folder open the shared path picker described below; Exit runs through the same unsaved-changes check as `Ctrl+Q`.
 * **Path picker:** a centered modal with an editable path field and live auto-complete. Typing an absolute, `~`-prefixed, or relative path lists matching candidates below the field (prefix/exact matches first, then fuzzy matches); empty input shows only the current folder's entries. Long paths scroll horizontally in the field with a leading `…`, and row labels (icon + name) win over the right-aligned path trail, with CJK widths measured in terminal cells. Open File lists files and folders, while Open Folder lists directories only, and switching folders clears the old rows until the new listing arrives (`Listing…`). ↑/↓ choose, Left/Right and Home/End move the input caret, Tab / Shift+Tab fills the highlighted suggestion then walks suggestions (wrapping), Enter/click completes an incomplete suggestion or opens a `Current folder` row, and Enter after Tab on a directory path browses into it instead of closing; Ctrl+Enter or the primary button confirms (an invalid Open Folder path shows a notice and keeps the picker open). The top-right `×` clears the input, the footer has **Cancel** and **Open File** / **Select Folder** buttons, and Esc or clicking outside closes the picker. Open File opens any file on disk in a pinned tab; Select Folder re-roots the workspace to the chosen directory without closing open tabs.
 * **Bottom:** a pink sponsor heart above a settings gear.
-* **Gear menu:** opens **Color Theme**, **Customize Layout**, and **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), with each row's shortcut hint beside it.
+* **Gear menu:** opens **Color Theme**, **Customize Layout**, **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), and **Help** (same as `F1`), with each row's shortcut hint beside it.
 * **Heart:** opens croft's [GitHub Sponsors page](https://github.com/sponsors/vitali87) in your browser, as does "Help: Sponsor croft" in the Command Palette.
 * On a terminal too short for both, the heart gives way first.
 
@@ -478,6 +478,7 @@ A pane whose foreground process is a coding agent (claude, codex, aider, gemini,
 * **Reorder:** drag a pane's name pill to reorder panes.
 * **Maximize:** the `⛶` button at the right end of the panel's tab row or `Cmd`/`Ctrl`+`K` `M` maximizes one pane across the panel.
   * The rest wait in a right-edge rail you can shuffle through or drag into a new order.
+* **Hide the panel:** the down chevron immediately left of the up/restore chevron on the panel's tab row hides the whole bottom panel, as `Cmd`/`Ctrl`+`J` does.
 * **Undo close:** a closed pane stays undoable for 10s. `Cmd`/`Ctrl`+`K` `Shift+T` brings it back, process intact.
 * **Saved layout:** the whole pane layout (directories, names, focus) is saved per workspace and restored on the next launch.
 * **Host accents:** `host_accents` rules in config.json dress panes on matching hosts. Production shells get a red border, warning pill, and badge watermark.

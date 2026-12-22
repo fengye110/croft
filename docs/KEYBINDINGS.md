@@ -42,6 +42,7 @@ Per platform:
 | `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding |
 | `Ctrl+Shift+e` / `Cmd+Shift+e` | Jump to the Explorer sidebar |
 | `Ctrl+Shift+f` / `Cmd+Shift+f` | Jump to the Search sidebar |
+| Right-click selected text → **Find in Files** | Search the selected editor text across the workspace: fills the Search sidebar query and runs it, keeping the current filters and toggles. A multi-line selection searches its first non-blank line; a whitespace-only selection offers no row. Also on the same menu opened by Shift+F10. See [EDITOR_CONTEXT_MENU.md](EDITOR_CONTEXT_MENU.md) |
 | `Ctrl+Shift+s` / `Cmd+Shift+s` | Jump to Source Control. `Ctrl+Shift+s` needs a terminal that reports `Shift` (kitty, Ghostty, WezTerm, Alacritty); others save instead. See [LINUX.md](LINUX.md#the-command-modifier) |
 | `Ctrl+Shift+b` / `Cmd+Shift+b` | Run the build task detected from `.vscode/tasks.json`, Makefile, justfile, package.json, Cargo.toml, pyproject.toml, go.mod or CMakeLists.txt. Saves unsaved editors first (off: `"disable_save_before_debug": true`). Also "Tasks: Run Task", "Tasks: Rerun Last Task" |
 | `Ctrl+Shift+d` / `Cmd+Shift+d` | Jump to Run and Debug |
@@ -53,11 +54,12 @@ Per platform:
 | `Cmd+Shift+t` | Focus the terminal pane, showing the panel and its TERMINAL tab (palette: "Terminal: Focus Terminal") |
 | `Ctrl+Alt+s` / `Cmd+Opt+s` | Save All: save every tab with unsaved edits, in every split. Tabs that cannot be saved safely are left and counted in the status line |
 | `Ctrl+Shift+h` / `Cmd+Shift+h` | Replace in Files: open the Search sidebar with its Replace row focused. In the terminal pane `Ctrl+Shift+h` stays command history; `Cmd+Shift+h` works there too |
+| No default shortcut | Search: Search Word Under Cursor: fill the Search sidebar query with the word under the editor caret (or a one-line selection) and run the search, keeping the current filters and toggles. Bind it in `keybindings.json`, e.g. `{"key": "<leader>gf", "command": "search_word_under_cursor", "when": "vim_normal"}` |
 | Click a pinned row in the Explorer's sticky band | Select that ancestor directory and scroll it to the top (right-click opens its context menu) |
 | Click activity-bar icons | Switch between Explorer, Search, Source Control, Run and Debug, Remote, Extensions, and Testing |
 | Click the File activity icon (top of the activity bar) | Open the File menu: **Open File…**, **Open Folder…**, and **Exit** (same unsaved-changes guard as `Ctrl+Q`) |
 | Path picker (Open File… / Open Folder…) | Type a path for live auto-complete: ↑/↓ choose, Left/Right and Home/End move the input caret (long paths scroll horizontally to keep the caret visible); Tab / Shift+Tab fills the highlighted suggestion first and then walks the list (wrapping at both ends) while putting each selected path into the input; Enter/click completes an incomplete suggestion without changing the current folder, Enter opens a file suggestion already filled into the input, and Enter confirms a user-typed path ending in `/` (including `/`) immediately; a directory path just filled by Tab opens for browsing instead (so Tab then Enter never re-roots the workspace by accident — use `Ctrl+Enter` / `Select Folder` to confirm it); Enter/click on a `Current folder` row opens it (first row is `..` for the parent folder, default selection skips `..` to the first real entry); `Ctrl+Enter` confirms the typed path or current folder, keeping the picker open with a notice for a missing path or a non-folder; Backspace on an empty input goes to the parent folder; Esc or click outside cancels; wheel scrolls, and the footer `Cancel` / `Open File` / `Select Folder` buttons work |
-| Click the settings gear | Open the gear menu: **Color Theme** picker (Croft Black, Croft Loch, Croft Present, Croft Dark Blue, Croft Light, ten editor-inspired dark themes, High Contrast, High Contrast Light), **Customize Layout**, or **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`) |
+| Click the settings gear | Open the gear menu: **Color Theme** picker (Croft Black, Croft Loch, Croft Present, Croft Dark Blue, Croft Light, ten editor-inspired dark themes, High Contrast, High Contrast Light), **Customize Layout**, **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), or **Help** (same as `F1`) |
 | Click the sponsor heart (just above the gear) | Open croft's GitHub Sponsors page in the browser (palette: "Help: Sponsor croft") |
 | Click the layout icons (top-right of the editor / welcome) | Toggle the primary side bar, toggle the panel, or open the **Customize Layout** popup |
 | Drag a seam | Resize the sidebar, the split between editor columns, or the editor/terminal split |
@@ -417,8 +419,8 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 
 | Keys | Action |
 |------|--------|
-| `↑` / `↓` | Move selection |
-| `Enter` | Open a file and focus the editor; on a folder, expand or collapse it |
+| `↑` / `↓` / `j` / `k` | Move selection. Plain `j` / `k` move down / up; names starting with j/k still type-ahead via `Shift+J` / `Shift+K` |
+| `Enter` / `o` | Open a file and focus the editor; on a folder, expand or collapse it. Plain `o` activates like `Enter`; `Shift+O` still type-ahead reaches names starting with o |
 | `→` | Preview a file without leaving the tree; on a folder, expand it |
 | Click a file | Open it in the preview tab and focus the editor; double-click pins the tab. Clicking a folder expands it and keeps focus in the tree |
 | `←` | Collapse a folder |
@@ -1204,7 +1206,8 @@ Disabling takes effect immediately: a disabled PDF/CSV viewer opens that file ty
 | `Cmd+K` `K` | Clear the active terminal's screen and scrollback |
 | `Cmd+K` `M` | Maximize the active terminal across the panel; press again to restore the even split |
 | Click the up chevron (right end of the panel's tab row) | Grow the whole panel over the editor, as `Ctrl+Shift+j` does; the down chevron restores it. Shown on every panel tab |
-| Click the `⛶` button (right end of the panel's tab row, left of the chevron) | Maximize the active pane to the panel's full width; the other terminals move to a rail down the right edge. Shown with two or more terminals |
+| Click the down chevron (left of the up chevron on the panel's tab row) | Hide the whole bottom panel, as `Ctrl+J` does. Shown on every panel tab |
+| Click the `⛶` button (right end of the panel's tab row, left of the chevrons) | Maximize the active pane to the panel's full width; the other terminals move to a rail down the right edge. Shown with two or more terminals |
 | Click the `‹` button (left of `-`) | Collapse that pane to a one-column strip. The pane keeps running, and `-` still closes |
 | Click a collapsed strip | Give that pane its width back |
 | Right-click a collapsed strip | Open the pane menu on the folded pane, which has **Expand Terminal** |

@@ -2280,6 +2280,11 @@ pub(super) const PANEL_MAXIMIZE_LABEL: &str = " \u{eab7} ";
 /// while the panel is maximized.
 pub(super) const PANEL_RESTORE_LABEL: &str = " \u{eab4} ";
 
+/// Codicon chevron-down (U+EAB4), on the panel's tab row immediately left of
+/// the maximize/restore chevron: hide the whole bottom panel, as `Ctrl+J`
+/// does. Shown on every panel tab.
+pub(super) const PANEL_HIDE_LABEL: &str = " \u{eab4} ";
+
 /// Codicon chevron-left (Nerd Fonts `cod-chevron_left` = U+EAB5): fold this
 /// pane to a strip and hand its width to the panes still expanded (#313).
 ///

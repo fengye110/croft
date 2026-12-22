@@ -129,8 +129,6 @@ pub enum Motion {
     DownFirstNonBlank,
     /// `-` — first non-blank of the previous line.
     UpFirstNonBlank,
-    /// `<Space>` — right one cell, wrapping to the next line.
-    RightWrap,
     /// `W` — next WORD (whitespace-delimited run).
     WordForwardBig,
     /// `B` — previous WORD.
@@ -2527,7 +2525,13 @@ impl VimState {
         }
 
         if c == ' ' {
-            return self.resolve_motion(Motion::RightWrap);
+            // Croft customization: Space pages down in Normal and Visual
+            // modes (same action as PageDown / Ctrl+f). Operator-pending
+            // keeps its standard `Motion::Right` arm in
+            // `on_operator_pending_char`; Insert/Command/Search own their
+            // literal space handling.
+            self.clear_pending();
+            return VimKeyResult::Consumed(vec![VimAction::Page(PageMove::PageDown)]);
         }
         if c == '|' {
             let n = self.take_count().max(1);

@@ -31,7 +31,7 @@ caret: hidden
 22|    ▏       │   disable inlay hints            false                                      default          │    ━       |
 23|    ▏       │   disable inline blame           false                                      default          │            |
 24|    ▏       │   disable inline values          false                                      default          │▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏       │   disable log highlight          false                                      default          │         ▴  |
+25|    ▏       │   disable log highlight          false                                      default          │      ▾  ▴  |
 26|    ▏       │   disable paste reindent         false                                      default          │▔▔▔Grouped▔▔|
 27|    ▏       │   disable proactive navigator    false                                      default          │            |
 28|    ▏       │   disable quick suggestions      false                                      default          │            |
@@ -386,8 +386,8 @@ r25 c013-013 fg=reset bg=#151819
 r25 c014-105 fg=#ecf0f1 bg=#151819
 r25 c106-106 fg=reset bg=#151819
 r25 c107-107 fg=#4fb1a6 bg=#151819
-r25 c108-115 fg=reset bg=#0e1011
-r25 c116-118 fg=#7d8786 bg=#0e1011
+r25 c108-112 fg=reset bg=#0e1011
+r25 c113-118 fg=#7d8786 bg=#0e1011
 r25 c119-119 fg=reset bg=#0e1011
 r26 c000-003 fg=reset bg=#0e1011
 r26 c004-004 fg=#23282a bg=#0e1011

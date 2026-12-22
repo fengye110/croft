@@ -2541,6 +2541,7 @@ fn terminal_panel_chrome_hit_areas_restore_and_close_chord() {
     term.draw(|f| app.render(f)).unwrap();
     let hits = &app.panel_hits;
     assert!(!hits.terminal_tab.is_empty() && !hits.maximize_button.is_empty());
+    assert!(!hits.hide_button.is_empty());
     assert!(!hits.focus_button.is_empty());
     assert!(!hits.rail.is_empty() && hits.rail_rows.len() == 3);
     assert_eq!(hits.add_buttons.len(), 3);

@@ -1344,6 +1344,14 @@ commands! {
         title: "Search: Replace in Files",
         hint: "Cmd+Shift+H",
     }
+    /// Search: Search Word Under Cursor: seed the global Search side bar
+    /// with a one-line selection or the word under the editor caret and
+    /// run it. Palette-only; users bind it (e.g. `<leader>gf` in Vim mode).
+    SearchWordUnderCursor {
+        id: "search_word_under_cursor",
+        title: "Search: Search Word Under Cursor",
+        hint: "",
+    }
     /// The Search side bar's `Aa` / `ab` / `.*` toggles and its `...`
     /// include / exclude row, from the keyboard (#860).
     SearchToggleMatchCase {

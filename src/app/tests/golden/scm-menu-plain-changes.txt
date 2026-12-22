@@ -31,7 +31,7 @@ caret: hidden
 22|    │                              ││  20  │   println!("{greeting}");                                           │      |
 23|    │                              ││  21  │   let count = 42;                                                   │      |
 24|    │                              │└────────────────────────────────────────────────────────────────────────────┘      |
-25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                ▴  |
+25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                             ▾  ▴  |
 26|    │                              │ No problems have been detected in the workspace.                                   |
 27|    │                              │                                                                                    |
 28|    │                              │                                                                                    |
@@ -575,8 +575,8 @@ r25 c067-067 fg=reset bg=#000000
 r25 c068-074 fg=#808898 bg=#000000
 r25 c075-075 fg=reset bg=#000000
 r25 c076-085 fg=#808898 bg=#000000
-r25 c086-115 fg=reset bg=#000000
-r25 c116-118 fg=#4fb1a6 bg=#000000
+r25 c086-112 fg=reset bg=#000000
+r25 c113-118 fg=#4fb1a6 bg=#000000
 r25 c119-119 fg=reset bg=#000000
 r26 c000-003 fg=reset bg=#000000
 r26 c004-004 fg=#3f968d bg=#000000

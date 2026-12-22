@@ -2714,3 +2714,228 @@ fn remaining_panel_and_modal_boxes_navigate_with_arrows() {
     );
     assert_eq!(ui.reason.as_deref(), Some("ab!"));
 }
+
+/// `Search: Search Word Under Cursor`: seeds the global Search side bar
+/// from a one-line selection or the word under the caret (also just left of
+/// it), keeps the filters and toggles, and leaves the panel alone when
+/// there is no word.
+#[test]
+fn search_word_under_cursor_seeds_the_global_search_panel() {
+    use crate::widgets::command_palette::{ALL_COMMANDS, Command};
+    use crate::widgets::editor::EditorSelection;
+    use crate::widgets::search::SearchField;
+
+    assert!(ALL_COMMANDS.contains(&Command::SearchWordUnderCursor));
+    assert_eq!(
+        Command::from_id("search_word_under_cursor"),
+        Some(Command::SearchWordUnderCursor)
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("b.txt"), "shared_word here\n").unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "let shared_word = 1;\n");
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 7);
+    app.search.opts.case_sensitive = true;
+    app.search.opts.whole_word = true;
+    app.search.include = String::from("*.txt");
+    app.search.exclude = String::from("build/**");
+    app.search.replace = String::from("replacement");
+    app.search.select_all_query();
+    app.open_editor_find();
+    assert!(app.editor_find.is_some(), "fixture: the find bar is open");
+    let old_run = app.search.run;
+
+    app.run_command(Command::SearchWordUnderCursor);
+    assert!(app.editor_find.is_none(), "the live find bar closes");
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert!(app.focus == Pane::Tree);
+    assert_eq!(app.search.field, SearchField::Query);
+    assert_eq!(app.search.query, "shared_word");
+    assert_eq!(
+        app.search.selection_range(),
+        Some((0, 11)),
+        "the new query is selected for immediate editing"
+    );
+    assert!(app.search.run > old_run, "the global search runs");
+    assert!(app.search.opts.case_sensitive && app.search.opts.whole_word);
+    assert_eq!(app.search.include, "*.txt");
+    assert_eq!(app.search.exclude, "build/**");
+    assert_eq!(app.search.replace, "replacement");
+
+    // A caret just past the end of the word takes the word to its left.
+    let mut app = app_with_open_file(tmp.path(), "c.txt", "let shared_word = 1;\n");
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 15);
+    app.run_command(Command::SearchWordUnderCursor);
+    assert_eq!(app.search.query, "shared_word");
+
+    // A one-line selection wins over the word under the caret.
+    let mut app = app_with_open_file(tmp.path(), "d.txt", "let shared_word = 1;\n");
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 4),
+        head: (0, 10),
+    });
+    app.run_command(Command::SearchWordUnderCursor);
+    assert_eq!(app.search.query, "shared");
+
+    // A multi-line selection is not a query: fall back to the word at the caret.
+    let mut app = app_with_open_file(tmp.path(), "d.txt", "let shared_word = 1;\nsecond line\n");
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 0),
+        head: (1, 0),
+    });
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 5);
+    app.run_command(Command::SearchWordUnderCursor);
+    assert_eq!(app.search.query, "shared_word");
+
+    // No word under the caret: say so and leave the panel untouched.
+    let mut app = app_with_open_file(tmp.path(), "e.txt", "   \n");
+    app.search.query = String::from("keep_me");
+    app.search.opts.whole_word = true;
+    app.search.include = String::from("src/**");
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.focus_pane(Pane::Editor);
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 1);
+    app.run_command(Command::SearchWordUnderCursor);
+    assert_eq!(app.status, "No word under cursor");
+    assert_eq!(app.search.query, "keep_me");
+    assert!(app.search.opts.whole_word);
+    assert_eq!(app.search.include, "src/**");
+    assert_eq!(app.sidebar_view, SidebarView::Explorer);
+}
+
+/// Editor right-click "Find in Files": offered only for a searchable
+/// selection, placed after the clipboard group and before Command Palette,
+/// and it seeds/runs the global Search side bar with the selected text while
+/// keeping the filters and toggles.
+#[test]
+fn search_selection_in_files_menu_action_seeds_global_search() {
+    use crate::widgets::editor::EditorSelection;
+    use crate::widgets::search::SearchField;
+
+    fn labels(app: &App) -> Vec<String> {
+        app.context_menu
+            .as_ref()
+            .expect("a menu is open")
+            .items
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item { label, action } => Some(format!("{label}:{action:?}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("b.txt"), "shared_word more\n").unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "let shared_word = 1;\nsecond line\n");
+
+    // No selection: the editor menu does not offer Find in Files.
+    app.open_text_menu(0, 4, (10, 10));
+    assert!(
+        !labels(&app).iter().any(|l| l.starts_with("Find in Files")),
+        "{:?}",
+        labels(&app)
+    );
+
+    // A selected word: the row appears after the clipboard group and before
+    // Command Palette.
+    app.context_menu = None;
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 4),
+        head: (0, 15),
+    });
+    app.open_text_menu(0, 7, (10, 10));
+    let items = labels(&app);
+    let row = "Find in Files:SearchSelection";
+    let at = items
+        .iter()
+        .position(|l| l == row)
+        .unwrap_or_else(|| panic!("{row} missing from {items:?}"));
+    let copy = items.iter().position(|l| l == "Copy:EditorCopy").unwrap();
+    let palette = items
+        .iter()
+        .position(|l| l == "Command Palette:ShowCommandPalette")
+        .unwrap();
+    assert!(copy < at && at < palette, "{items:?}");
+
+    // Preserve the global search filters, Replace text and toggles; close a
+    // live find bar; select the new query for editing.
+    app.context_menu = None;
+    app.search.opts.case_sensitive = true;
+    app.search.opts.whole_word = true;
+    app.search.include = String::from("*.txt");
+    app.search.exclude = String::from("build/**");
+    app.search.replace = String::from("replacement");
+    app.open_editor_find();
+    assert!(app.editor_find.is_some(), "fixture: the find bar is open");
+    let old_run = app.search.run;
+
+    app.dispatch_menu_action(MenuAction::SearchSelection, tmp.path().to_path_buf());
+    assert!(app.editor_find.is_none(), "the live find bar closes");
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert!(app.focus == Pane::Tree);
+    assert_eq!(app.search.field, SearchField::Query);
+    assert_eq!(app.search.query, "shared_word");
+    assert_eq!(app.search.selection_range(), Some((0, 11)));
+    assert!(app.search.run > old_run, "the global search runs");
+    assert!(app.search.opts.case_sensitive && app.search.opts.whole_word);
+    assert_eq!(app.search.include, "*.txt");
+    assert_eq!(app.search.exclude, "build/**");
+    assert_eq!(app.search.replace, "replacement");
+
+    // Multi-line selection: the first non-whitespace line is the query.
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 4),
+        head: (1, 6),
+    });
+    app.dispatch_menu_action(MenuAction::SearchSelection, tmp.path().to_path_buf());
+    assert_eq!(app.search.query, "shared_word = 1;");
+
+    // Single-line selection is used verbatim, including its spaces.
+    let mut spaced = app_with_open_file(tmp.path(), "spaces.txt", "  foo bar  \n");
+    spaced.editor.selection = Some(EditorSelection {
+        anchor: (0, 0),
+        head: (0, 11),
+    });
+    assert_eq!(spaced.editor.selection_text(), "  foo bar  ");
+    spaced.open_text_menu(0, 0, (1, 1));
+    assert!(
+        labels(&spaced).iter().any(|l| l == row),
+        "{:?}",
+        labels(&spaced)
+    );
+    spaced.dispatch_menu_action(MenuAction::SearchSelection, tmp.path().to_path_buf());
+    assert_eq!(spaced.search.query, "  foo bar  ");
+
+    // A multi-line selection whose first line is blank takes the next
+    // non-blank line.
+    let mut leading_blank = app_with_open_file(tmp.path(), "lead.txt", "    \ntarget\nthird\n");
+    leading_blank.editor.selection = Some(EditorSelection {
+        anchor: (0, 4),
+        head: (1, 6),
+    });
+    leading_blank.dispatch_menu_action(MenuAction::SearchSelection, tmp.path().to_path_buf());
+    assert_eq!(leading_blank.search.query, "target");
+
+    // A whitespace-only selection neither offers nor runs Find in Files.
+    let mut blank = app_with_open_file(tmp.path(), "blank.txt", "    \nsecond\n");
+    let before_view = blank.sidebar_view;
+    blank.editor.selection = Some(EditorSelection {
+        anchor: (0, 0),
+        head: (0, 4),
+    });
+    blank.search.query = String::from("keep_me");
+    blank.open_text_menu(0, 0, (1, 1));
+    assert!(
+        !labels(&blank)
+            .iter()
+            .any(|l| l.starts_with("Find in Files")),
+        "{:?}",
+        labels(&blank)
+    );
+    blank.context_menu = None;
+    blank.dispatch_menu_action(MenuAction::SearchSelection, tmp.path().to_path_buf());
+    assert_eq!(blank.status, "No text selected");
+    assert_eq!(blank.search.query, "keep_me");
+    assert_eq!(blank.sidebar_view, before_view);
+}

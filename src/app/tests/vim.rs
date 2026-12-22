@@ -36,6 +36,83 @@ fn vim_ex_commands_goto_and_quit_prompting() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n");
 }
 
+/// `:vs[plit]` and `:sp[lit]` accept Vim's abbreviations: `:vsp` (and the
+/// other prefixes) make a side-by-side split, `:sp` (and its prefixes) a
+/// top/bottom split. A file argument opens in the new focused group, leaving
+/// the original group on its file, and malformed spellings stay unknown.
+#[test]
+fn vim_ex_vsplit_and_split_abbreviations() {
+    use crate::app::editor_layout::SplitDir;
+    for abbr in ["vs", "vsp", "vspl", "vspli", "vsplit"] {
+        let (mut app, _t) = vim_app("left\n");
+        app.vim_run_ex(abbr);
+        assert_eq!(app.editor_layout.leaf_count(), 2, ":{abbr} splits");
+        assert_eq!(
+            app.editor_layout.root_split_dir(),
+            Some(SplitDir::Horizontal),
+            ":{abbr} creates a side-by-side split"
+        );
+        assert_eq!(
+            app.editor_layout.active_dfs_index(),
+            1,
+            ":{abbr} focuses the new right group"
+        );
+    }
+    for abbr in ["sp", "spl", "spli", "split"] {
+        let (mut app, _t) = vim_app("left\n");
+        app.vim_run_ex(abbr);
+        assert_eq!(app.editor_layout.leaf_count(), 2, ":{abbr} splits");
+        assert_eq!(
+            app.editor_layout.root_split_dir(),
+            Some(SplitDir::Vertical),
+            ":{abbr} creates a top/bottom split"
+        );
+        assert_eq!(
+            app.editor_layout.active_dfs_index(),
+            1,
+            ":{abbr} focuses the new lower group"
+        );
+    }
+
+    let (mut app, tmp) = vim_app("left\n");
+    let left_path = app.editor.path.clone().unwrap();
+    let right_path = tmp.path().join("right.txt");
+    std::fs::write(&right_path, "right\n").unwrap();
+    app.vim_run_ex(&format!("vsp {}", right_path.display()));
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+    assert_eq!(
+        app.editor_layout.root_split_dir(),
+        Some(SplitDir::Horizontal)
+    );
+    assert_eq!(app.editor_layout.active_dfs_index(), 1);
+    assert_eq!(app.editor.path.as_deref(), Some(right_path.as_path()));
+    let left_group = app.editor_layout.group_ref_at_dfs(0).expect("left group");
+    assert_eq!(
+        left_group.editors[left_group.active_index()].path.as_deref(),
+        Some(left_path.as_path())
+    );
+
+    let (mut app, tmp) = vim_app("left\n");
+    let left_path = app.editor.path.clone().unwrap();
+    let right_path = tmp.path().join("right.txt");
+    std::fs::write(&right_path, "right\n").unwrap();
+    app.vim_run_ex(&format!("sp {}", right_path.display()));
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+    assert_eq!(app.editor_layout.root_split_dir(), Some(SplitDir::Vertical));
+    assert_eq!(app.editor_layout.active_dfs_index(), 1);
+    assert_eq!(app.editor.path.as_deref(), Some(right_path.as_path()));
+    let top_group = app.editor_layout.group_ref_at_dfs(0).expect("top group");
+    assert_eq!(
+        top_group.editors[top_group.active_index()].path.as_deref(),
+        Some(left_path.as_path())
+    );
+
+    let (mut app, _t) = vim_app("left\n");
+    app.vim_run_ex("vspx");
+    assert_eq!(app.status, "Unknown command: vspx");
+    assert_eq!(app.editor_layout.leaf_count(), 1);
+}
+
 /// Normal-mode vertical/end motions, sticky column across short lines, and
 /// unmapped/unsupported keys (`.`, #934).
 #[test]

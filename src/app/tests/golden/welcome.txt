@@ -33,7 +33,7 @@ mask: version rows 15..16 cols 36..120
 22|    ▏                              ▕                                                                                    |
 23|    ▏                              ▕                                                                                    |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                                 ▴  |
+25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▾  ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 27|    ▏                              ▕                                                                                    |
 28|    ▏                              ▕                                                                                    |
@@ -305,8 +305,8 @@ r25 c066-066 fg=reset bg=#0e1011
 r25 c067-073 fg=#7d8786 bg=#0e1011
 r25 c074-074 fg=reset bg=#0e1011
 r25 c075-084 fg=#7d8786 bg=#0e1011
-r25 c085-115 fg=reset bg=#0e1011
-r25 c116-118 fg=#7d8786 bg=#0e1011
+r25 c085-112 fg=reset bg=#0e1011
+r25 c113-118 fg=#7d8786 bg=#0e1011
 r25 c119-119 fg=reset bg=#0e1011
 r26 c000-003 fg=reset bg=#0e1011
 r26 c004-004 fg=#23282a bg=#0e1011

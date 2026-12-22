@@ -31,7 +31,7 @@ caret: row 3 col 43
 22|    ▏                              ▕   20  │   println!("{greeting}");                                          ━       |
 23|    ▏                              ▕   21  │   let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▴  |
+25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                           ▾  ▴  |
 26|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔All ▾▔▔▔Grouped▔▔|
 27|    ▏                              ▕ ▾ · main.rs src  1                                                                 |
 28|    ▏                              ▕    ! unused variable: `count` rust-analyzer [Ln 21, Col 9]                         |
@@ -1452,7 +1452,8 @@ r25 c090-091 fg=reset bg=#1b1715
 r25 c092-093 fg=reset bg=#1b1815
 r25 c094-098 fg=reset bg=#1c1815
 r25 c099-110 fg=reset bg=#1d1815
-r25 c111-115 fg=reset bg=#1c1815
+r25 c111-112 fg=reset bg=#1c1815
+r25 c113-115 fg=#8a9695 bg=#1c1815
 r25 c116-117 fg=#8a9695 bg=#1b1815
 r25 c118-118 fg=#8a9695 bg=#1b1715
 r25 c119-119 fg=reset bg=#1b1715

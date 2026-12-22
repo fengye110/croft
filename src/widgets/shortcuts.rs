@@ -293,12 +293,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         entries: &[
             ShortcutEntry {
                 keys: "Up / Down",
-                description: "Move selection",
+                description: "Move selection (also j / k)",
                 handler: "",
             },
             ShortcutEntry {
                 keys: "Enter / Right",
-                description: "Open file or expand folder",
+                description: "Open file or expand folder (also o: activate the selected file or folder)",
                 handler: "",
             },
             ShortcutEntry {
@@ -407,7 +407,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
-                keys: "PgUp / PgDn",
+                keys: "PageUp / PageDown",
                 description: "Scroll exactly one viewport",
                 handler: "",
             },
