@@ -4,6 +4,145 @@ Cross-cutting traps found while locating, building, testing or running croft.
 Each entry records the symptom, root cause, fix, blast radius and how to
 reproduce/regress.
 
+## 2026-12-22: baseline test/format traps found while landing Open Recent
+
+Four pre-existing traps surfaced while verifying File → Open Recent. The
+follow-up review pass fixed the three test failures and kept the rustfmt
+prevention rule; details and regression commands below.
+
+### Baseline `typing_with_images_on_does_not_stream_images_per_keystroke` re-sends icon images
+
+- **Symptom:** `cargo test --test cli typing_with_images_on_does_not_stream_images_per_keystroke`
+  fails with `20 keystrokes wrote 57430 bytes: images are being re-sent per
+  frame`; the other 24 CLI integration tests pass.
+- **Root cause:** this predates Open Recent: the same test fails on a clean
+  detached-HEAD worktree (`57361 bytes`). Baseline commit `8064c490e`
+  ("render icons from a bundled atlas without Nerd Fonts", 2026-12-21) added
+  the iTerm2 icon-strip picture path. On the first keystroke the file turns
+  dirty: the tab's close icon (`✕`, codicon U+EA8C) slot disappears and a text
+  `●` replaces it. `src/app/icon_strips.rs::iterm_shape_changed` treated any
+  vanished run as a shape change and called `reset_sent()`, arming the
+  `icon_strips.clear` latch; the main loop's `consume_any_image_clear` then ran
+  `terminal.clear()` (`\x1b[2J`) and `forget_sent_images()`, re-sending every
+  inline picture on screen (33 images, ~45 KB on that one key).
+- **Fix (review pass):** removed the full-screen wipe for vanished/changed
+  runs. `flush_iterm_icon_strips` now drops vanished sent keys and rewrites
+  only their still-blank cells in place with the current cell style (`?25l` +
+  save/restore cursor), which evicts iTerm2's cached cell-buffer pictures;
+  non-blank cells were already rewritten by ratatui's diff. Unchanged runs
+  keep their cache; full-screen wipes remain only for geometry changes
+  (resize / font zoom) primed in `prime_icon_strip_clear`. See
+  `docs/ICONS.md`.
+- **Blast radius:** iTerm2/WezTerm cell-buffer icon strips
+  (`src/app/icon_strips.rs`, `sgr_for_cell` in `src/app/inline_images.rs`);
+  Kitty's separate-layer strips are unaffected. The CLI budget test now
+  passes.
+- **Regression:**
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY cargo test --test cli typing_with_images_on_does_not_stream_images_per_keystroke`;
+  unit tests
+  `app::tests::icons::iterm2_vanished_run_with_text_overdraw_does_not_wipe_or_resend`,
+  `iterm2_vanished_blank_cell_is_rewritten_and_other_runs_stay_cached`,
+  `iterm2_resize_is_primed_before_the_frame_clear`,
+  `iterm2_resize_wipes_once_then_repaints_instead_of_looping`.
+
+### Baseline `Find in Files` right-click row misses its translation and menu test update
+
+- **Symptom:** `cargo test --test cli locale_template_lists_every_string_croft_translates`
+  fails with `1 string(s) croft translates are missing from the template; add
+  them to i18n::TRANSLATABLE: "Find in Files" (app/right_click.rs)`, and
+  `app::tests::menus::editor_context_menu_clipboard_and_palette_actions`
+  panics at `src/app/tests/menus.rs:325` with
+  `tail = ["---", "Find in Files", "---", "Command Palette"]` instead of
+  `["Copy", "Paste", "---", "Command Palette"]`.
+- **Root cause:** the editor right-click menu's `"Find in Files"` row
+  (`src/app/right_click.rs`) is present in this baseline but was never added
+  to `i18n::TRANSLATABLE`, and the older `tail.take(4)` assertion in the
+  menus test was not shifted for the inserted row.
+- **Fix (review pass):** added `"Find in Files"` to `i18n::TRANSLATABLE` and
+  widened the menus test tail to the six rows
+  `["Copy", "Paste", "---", "Find in Files", "---", "Command Palette"]`. Both
+  tests pass.
+- **Blast radius:** that locale-template integration test and one editor
+  context-menu assertion; runtime menus are unaffected.
+- **Regression:** run `cargo test --test cli locale_template_lists_every_string_croft_translates`
+  and `cargo test --bin croft app::tests::menus::editor_context_menu_clipboard_and_palette_actions`.
+
+### Key-ledger records `shift+backtab` while current parsing spells `shift+tab`
+
+- **Symptom:** the `every_advertised_chord_does_what_the_ledger_says_*` tests
+  fail with lines like `- editor | shift+backtab | ...` / `+ editor | shift+tab
+  | ...`, and `every_listed_chord_runs_its_command` reports
+  `dedent_lines [Shift+Tab]` as not pressed in every context.
+- **Root cause:** `src/app/tests/golden/key-ledger.txt` stores the chord
+  spelling `shift+backtab` for Shift+Tab, but the current key-event spelling
+  path (`Chord::from_event` / `spell`) emits `shift+tab`; the ledger was stale
+  relative to the baseline keymap code. `selection | cmd+e` also lacked
+  `sel=-`: toggling Vim mode with Cmd+E while a selection exists now clears
+  that selection.
+- **Fix (review pass):** rewrote the eight `shift+backtab` rows to `shift+tab`
+  and updated `selection | cmd+e` to
+  `sel=- status="vim mode on" +vim`. No production keymap change.
+- **Blast radius:** key-ledger snapshot tests only; the shortcuts themselves
+  behave the same.
+- **Regression:** run
+  `cargo test --bin croft app::tests::key_ledger`; the Open Recent-specific
+  `every_shortcut_the_menus_advertise_is_on_a_walked_menu_row` passes too.
+
+### `rustfmt` on `src/app/mod.rs` recurses into sibling modules; baseline is not fully rustfmt-clean
+
+- **Symptom:** `cargo fmt --all -- --check` reports diffs in untouched files
+  such as `src/app/editor_input.rs`; running `rustfmt src/app/mod.rs` would
+  rewrite every child module under `src/app/` (because rustfmt follows `mod`
+  declarations by default).
+- **Root cause:** the baseline tree is not fully rustfmt-1.9-clean and the
+  module file is a tree root.
+- **Fix/prevention:** format only the files worked on, with child recursion
+  disabled: `rustfmt --edition 2024 --config skip_children=true
+  src/app/mod.rs ...` (or `rustfmt --check` the same way). Do not run
+  `cargo fmt --all` or bare `rustfmt` on a module root in this tree. The
+  review pass left the unrelated baseline formatting diffs untouched and
+  verified every changed file with this command.
+- **Blast radius:** formatting churn across unrelated files; no runtime effect.
+- **Regression:** `git status --short` after formatting should list only the
+  intended files, and `rustfmt --edition 2024 --config skip_children=true
+  --check <changed files>` should be silent.
+
+### Review-pass findings in Open Recent (fixed in the same pass)
+
+- `RecentFile.version` was never checked: a store written by a newer schema
+  would be parsed and overwritten. `load_checked` now rejects a version newer
+  than `STORE_VERSION` as an error (reads as empty, writes/clear refuse);
+  regression
+  `recent::tests::future_store_versions_read_empty_and_are_never_overwritten`.
+- SSH `path: Some("")` and `None` displayed the same `[SSH: host]` row but
+  deduped apart when a pre-existing store already held the empty spelling.
+  `record_at` normalizes empty to `None` and `same_target` compares empty as
+  `None`; regression
+  `recent::tests::an_empty_ssh_path_records_as_no_path_and_dedupes`,
+  `recent::tests::a_stored_empty_ssh_path_dedupes_with_no_path`.
+- `App::new`'s test build used a pid-only temp `recent.json` path that could
+  read a stale file from an earlier run with the same pid; it now uses
+  `crate::recent::store_path()` (the test build's isolated
+  `paths::config_dir()`), still overridable via `App::recent_path`.
+- Selecting a recent row whose path exists but is not a folder/file now says
+  `Recent path is not a folder` / `Recent workspace path is not a file`
+  instead of `no longer exists`; missing targets keep the old notice.
+- Added `recent_records_re_roots_but_not_the_tour_scratch_workspace` covering
+  re-root recording and the tour's `without_terminal_sync` no-record path.
+
+### `scripts/check_arch_content.py` default base reports the removed `src/termux.rs` row
+
+- **Symptom:** `python3 scripts/check_arch_content.py` exits 1 with
+  `src/termux.rs: row gone from the tree entirely`; running it against `HEAD`
+  prints `every shortened module has a prose section; no rows dropped` (exit 0).
+- **Root cause:** the script defaults to `origin/main` (`0.2.280`), which
+  predates the 2026-12-21 removal of the Termux font installer and its
+  `docs/ARCHITECTURE.md` tree row; this branch (`develop`) correctly has the
+  row gone. The Open Recent edits only add a `recent.rs` row.
+- **Fix / handling:** no script or doc change; verify with
+  `python3 scripts/check_arch_content.py HEAD` when checking a working-tree
+  change on this branch.
+
 ## 2026-12-21: existing full-suite failures found while landing the icon work
 
 Full run: `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY cargo test` on this

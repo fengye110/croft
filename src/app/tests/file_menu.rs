@@ -1,7 +1,9 @@
-//! The File activity icon, its menu, the Open File / Open Folder path picker
-//! and the unsaved-guarded Exit row.
+//! The File activity icon, its menu, the Open File / Open Folder path picker,
+//! the Open Recent submenu and the unsaved-guarded Exit row.
 
 use super::*;
+use crate::recent::RecentTarget;
+use crate::widgets::command_palette::Command;
 use crate::widgets::path_picker::PathPickerMode;
 use std::time::Duration;
 
@@ -38,8 +40,9 @@ fn draw_and_settle(app: &mut App) {
 }
 
 /// The File icon sits at the top of the activity bar, shows its `File`
-/// tooltip, opens the File menu with the four rows, marks itself selected
-/// while the menu is open, and its menu rows dispatch the two dialogs.
+/// tooltip, opens the File menu with its five rows (including the Open Recent
+/// submenu), marks itself selected while the menu is open, and its menu rows
+/// dispatch the two dialogs.
 #[test]
 fn file_activity_icon_opens_menu_and_dispatches_items() {
     let _slot = crash_slot_lock();
@@ -59,21 +62,25 @@ fn file_activity_icon_opens_menu_and_dispatches_items() {
         .expect("clicking File opens its menu");
     assert!(app.file_menu_active(), "the File icon reads selected");
     assert!(app.activity_icon_selected(ActivityIcon::FileMenu));
-    let labels: Vec<&str> = menu
-        .items
-        .iter()
-        .map(|entry| match entry {
-            MenuEntry::Item { label, .. } => label.as_str(),
-            MenuEntry::Separator => "---",
-            _ => "?",
-        })
-        .collect();
     assert_eq!(
-        labels,
-        ["Open File\u{2026}", "Open Folder\u{2026}", "---", "Exit"]
+        menu_labels(&menu.items),
+        [
+            "Open File\u{2026}",
+            "Open Folder\u{2026}",
+            "Open Recent",
+            "---",
+            "Exit"
+        ]
     );
     assert_eq!(shortcut_for(&MenuAction::OpenFileDialog), None);
     assert_eq!(shortcut_for(&MenuAction::OpenFolderDialog), None);
+    assert_eq!(
+        shortcut_for(&MenuAction::OpenRecent(RecentTarget::Folder {
+            path: PathBuf::from("/tmp/x"),
+        })),
+        None
+    );
+    assert_eq!(shortcut_for(&MenuAction::ClearRecent), None);
     assert_eq!(shortcut_for(&MenuAction::Quit), Some("\u{2303}Q"));
     assert_eq!(
         platform_shortcut_for(&MenuAction::Quit, false).as_deref(),
@@ -1325,4 +1332,653 @@ fn path_picker_noop_edits_do_not_refresh_suggestions() {
         !picker.suggestions.is_empty(),
         "suggestions were not cleared"
     );
+}
+
+/// The Open Recent submenu inside the currently open File menu.
+fn open_recent_items(app: &App) -> &[MenuEntry] {
+    app.context_menu
+        .as_ref()
+        .expect("the File menu is open")
+        .items
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu { label, items } if label == "Open Recent" => Some(items.as_slice()),
+            _ => None,
+        })
+        .expect("the File menu carries an Open Recent submenu")
+}
+
+/// The stored workspace targets of the submenu's rows, top to bottom.
+fn recent_targets(items: &[MenuEntry]) -> Vec<RecentTarget> {
+    items
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item {
+                action: MenuAction::OpenRecent(target),
+                ..
+            } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn open_file_menu_from_icon(app: &mut App) {
+    let icon = app.sidebar_areas.activity_icons[ActivityIcon::FileMenu];
+    assert!(icon.width > 0, "the File icon is laid out");
+    left_click(app, icon.x + 1, icon.y);
+}
+
+/// Open the File menu by its icon, move down to Open Recent and open the
+/// submenu with Right. The submenu starts on Reopen Closed Editor.
+fn open_recent_submenu_by_keyboard(app: &mut App) {
+    open_file_menu_from_icon(app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.context_menu.as_ref().and_then(|m| m.open_submenu),
+        Some(2),
+        "Right opens the Open Recent submenu"
+    );
+}
+
+fn reset_recent_store(app: &mut App, dir: &Path) {
+    app.recent_path = dir.join("recent.json");
+    app.workspace_folders_path = dir.join("workspace_folders.json");
+}
+
+/// The Open Recent submenu keeps Reopen Closed Editor on top, lists stored
+/// workspaces newest first (local folders, `.code-workspace` files and SSH
+/// rows), ends with Clear Recently Opened, and opens/navigates by keyboard
+/// and mouse like the other submenus.
+#[test]
+fn open_recent_submenu_lists_workspaces_newest_first_and_navigates() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let old = tmp.path().join("old");
+    let new = tmp.path().join("new");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let ws_file = tmp.path().join("team.code-workspace");
+    crate::workspace::write_workspace_file(&ws_file, &[old.clone(), new.clone()]).unwrap();
+    let mut app = App::new(ws).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Ssh {
+            host: String::from("devbox"),
+            path: Some(String::from("/srv/app")),
+        },
+        300,
+    )
+    .unwrap();
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&old),
+        },
+        100,
+    )
+    .unwrap();
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::WorkspaceFile {
+            path: canonical(&ws_file),
+        },
+        200,
+    )
+    .unwrap();
+
+    draw(&mut app, 140, 40);
+    open_file_menu_from_icon(&mut app);
+    let items = open_recent_items(&app);
+    let labels = menu_labels(items);
+    assert_eq!(labels[0], "Reopen Closed Editor");
+    assert_eq!(labels[1], "---");
+    assert_eq!(labels[2], "/srv/app [SSH: devbox]");
+    assert!(
+        labels[3].ends_with("team.code-workspace"),
+        "{:?}",
+        labels[3]
+    );
+    assert!(labels[4].ends_with("old"), "{:?}", labels[4]);
+    assert_eq!(labels[5], "---");
+    assert_eq!(labels[6], "Clear Recently Opened");
+    assert_eq!(
+        recent_targets(items),
+        vec![
+            RecentTarget::Ssh {
+                host: String::from("devbox"),
+                path: Some(String::from("/srv/app")),
+            },
+            RecentTarget::WorkspaceFile {
+                path: canonical(&ws_file),
+            },
+            RecentTarget::Folder {
+                path: canonical(&old),
+            },
+        ]
+    );
+    assert!(matches!(
+        &items[0],
+        MenuEntry::Item {
+            action: MenuAction::RunCommand(Command::ReopenClosedEditor),
+            ..
+        }
+    ));
+    assert!(matches!(
+        items.last(),
+        Some(MenuEntry::Item {
+            action: MenuAction::ClearRecent,
+            ..
+        })
+    ));
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // Keyboard: submenu opens on Reopen Closed Editor, Down skips the divider
+    // to the newest row, then walks down; Left backs out, Esc closes.
+    open_recent_submenu_by_keyboard(&mut app);
+    let menu = app.context_menu.as_ref().unwrap();
+    assert_eq!(
+        menu_label(menu.cursor_entry().unwrap()),
+        "Reopen Closed Editor"
+    );
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    let menu = app.context_menu.as_ref().unwrap();
+    assert_eq!(
+        menu_label(menu.cursor_entry().unwrap()),
+        "/srv/app [SSH: devbox]"
+    );
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    let menu = app.context_menu.as_ref().unwrap();
+    assert!(
+        menu_label(menu.cursor_entry().unwrap()).ends_with("team.code-workspace"),
+        "{:?}",
+        menu_label(menu.cursor_entry().unwrap())
+    );
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.as_ref().unwrap().open_submenu.is_none());
+    assert!(app.context_menu.is_some(), "Left keeps the File menu open");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none());
+
+    // Mouse: click Open Recent in the parent, then the first child row
+    // (Reopen Closed Editor) in the floated submenu.
+    draw(&mut app, 140, 40);
+    open_file_menu_from_icon(&mut app);
+    draw(&mut app, 140, 40);
+    let rect = app.menu_rect().expect("the File menu has a rect");
+    left_click(&mut app, rect.x + 3, rect.y + 1 + 2);
+    assert_eq!(
+        app.context_menu.as_ref().and_then(|m| m.open_submenu),
+        Some(2),
+        "clicking the submenu parent opens it"
+    );
+    draw(&mut app, 140, 40);
+    let sub_rect = app.submenu_rect().expect("the submenu has a rect");
+    assert!(
+        sub_rect.x + sub_rect.width <= 140 && sub_rect.y + sub_rect.height <= 40,
+        "the submenu stays inside the frame: {sub_rect:?}"
+    );
+    left_click(&mut app, sub_rect.x + 3, sub_rect.y + 1);
+    assert!(
+        app.context_menu.is_none(),
+        "the child click closes the menu"
+    );
+    assert!(
+        app.status.contains("No closed tabs to reopen"),
+        "the Reopen row ran: {:?}",
+        app.status
+    );
+}
+
+/// Choosing a recent folder re-roots the workspace, promotes the row, treats
+/// the current root as an `Already in …` no-op, and reports a vanished folder
+/// without changing anything.
+#[test]
+fn open_recent_folder_reopens_promotes_and_reports_missing_targets() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let other = tmp.path().join("other");
+    let gone = tmp.path().join("gone");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let mut app = App::new(ws.clone()).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&ws),
+        },
+        100,
+    )
+    .unwrap();
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&other),
+        },
+        200,
+    )
+    .unwrap();
+
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none(), "Enter closes the menu");
+    assert_eq!(app.workspace_root(), canonical(&other).as_path());
+    assert!(app.status.contains("Workspace root"), "{:?}", app.status);
+    let entries = crate::recent::load(&app.recent_path);
+    assert_eq!(
+        entries.first().map(|e| e.target.clone()),
+        Some(RecentTarget::Folder {
+            path: canonical(&other)
+        })
+    );
+    assert!(
+        entries[0].opened_at_ms > 200,
+        "choosing the row promotes it"
+    );
+
+    // Choosing the current root is a no-op that still promotes it.
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.workspace_root(), canonical(&other).as_path());
+    assert!(app.status.contains("Already in"), "{:?}", app.status);
+
+    // A vanished folder reports the failure and leaves the root alone.
+    let top_stamp = crate::recent::now_ms().saturating_add(1_000_000);
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&gone),
+        },
+        top_stamp,
+    )
+    .unwrap();
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.workspace_root(),
+        canonical(&other).as_path(),
+        "a missing recent folder does not re-root"
+    );
+    assert!(app.status.contains("no longer exists"), "{:?}", app.status);
+    assert!(
+        crate::recent::load(&app.recent_path)
+            .iter()
+            .any(|e| e.target
+                == RecentTarget::Folder {
+                    path: canonical(&gone)
+                }),
+        "a missing target stays in the store for a later retry"
+    );
+
+    // A plain file recorded as a folder reports that it is not a folder.
+    let not_dir = tmp.path().join("not-a-dir.txt");
+    std::fs::write(&not_dir, "plain file\n").unwrap();
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&not_dir),
+        },
+        top_stamp + 1,
+    )
+    .unwrap();
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.workspace_root(), canonical(&other).as_path());
+    assert!(app.status.contains("not a folder"), "{:?}", app.status);
+}
+
+/// Opening a recent `.code-workspace` restores its exact folder set and
+/// records one WorkspaceFile row; a missing or malformed file changes nothing.
+#[test]
+fn open_recent_workspace_file_restores_exact_folders_and_records_once() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let start = tmp.path().join("start");
+    let a = tmp.path().join("alpha");
+    let b = tmp.path().join("beta");
+    let c = tmp.path().join("gamma");
+    for dir in [&start, &a, &b, &c] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let ws_file = tmp.path().join("team.code-workspace");
+    crate::workspace::write_workspace_file(&ws_file, &[a.clone(), b.clone()]).unwrap();
+    let mut app = App::new(start.clone()).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::WorkspaceFile {
+            path: canonical(&ws_file),
+        },
+        100,
+    )
+    .unwrap();
+
+    app.dispatch_menu_action(
+        MenuAction::OpenRecent(RecentTarget::WorkspaceFile {
+            path: canonical(&ws_file),
+        }),
+        app.workspace_root().to_path_buf(),
+    );
+    assert_eq!(app.workspace_root(), canonical(&a).as_path());
+    let roots: Vec<PathBuf> = app.roots.iter().map(Path::to_path_buf).collect();
+    assert_eq!(roots, vec![canonical(&a), canonical(&b)]);
+    let entries = crate::recent::load(&app.recent_path);
+    assert_eq!(
+        entries.iter().map(|e| e.target.clone()).collect::<Vec<_>>(),
+        vec![RecentTarget::WorkspaceFile {
+            path: canonical(&ws_file),
+        }],
+        "only the workspace-file row is recorded, not its primary folder"
+    );
+    assert!(entries[0].opened_at_ms > 100);
+
+    // A missing workspace file reports and changes nothing.
+    let missing = tmp.path().join("gone.code-workspace");
+    let root_before = app.workspace_root().to_path_buf();
+    app.dispatch_menu_action(
+        MenuAction::OpenRecent(RecentTarget::WorkspaceFile {
+            path: missing.clone(),
+        }),
+        root_before.clone(),
+    );
+    assert_eq!(app.workspace_root(), root_before.as_path());
+    assert!(app.status.contains("no longer exists"), "{:?}", app.status);
+
+    // A malformed file also leaves the root and the recent store alone.
+    let bad = tmp.path().join("bad.code-workspace");
+    std::fs::write(&bad, "{ nope").unwrap();
+    app.dispatch_menu_action(
+        MenuAction::OpenRecent(RecentTarget::WorkspaceFile {
+            path: canonical(&bad),
+        }),
+        root_before,
+    );
+    assert_eq!(app.workspace_root(), canonical(&a).as_path());
+    assert!(app.status.contains("Workspace file"), "{:?}", app.status);
+    assert_eq!(crate::recent::load(&app.recent_path).len(), 1);
+
+    // A later plain re-root records its folder, proving the pending
+    // workspace-file marker was consumed by the successful open above.
+    app.change_workspace_root(canonical(&c));
+    let entries = crate::recent::load(&app.recent_path);
+    assert_eq!(
+        entries.first().map(|e| e.target.clone()),
+        Some(RecentTarget::Folder {
+            path: canonical(&c)
+        })
+    );
+}
+
+/// The empty submenu carries Reopen Closed Editor and a non-selectable header;
+/// Reopen Closed Editor reuses the existing reopen path; Clear empties the
+/// store and the empty header returns.
+#[test]
+fn open_recent_empty_state_reopen_closed_editor_and_clear() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut app = App::new(ws.clone()).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    draw(&mut app, 140, 40);
+
+    open_file_menu_from_icon(&mut app);
+    let items = open_recent_items(&app).to_vec();
+    assert_eq!(
+        menu_labels(&items),
+        ["Reopen Closed Editor", "---", "No Recent Workspaces"]
+    );
+    assert!(matches!(
+        items.last(),
+        Some(MenuEntry::Header(label)) if label == "No Recent Workspaces"
+    ));
+    assert!(recent_targets(&items).is_empty());
+    assert!(!items.iter().any(|e| matches!(
+        e,
+        MenuEntry::Item {
+            action: MenuAction::ClearRecent,
+            ..
+        }
+    )));
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // Reopen Closed Editor from the submenu reopens a closed tab.
+    let file = ws.join("notes.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let file = canonical(&file);
+    app.editor.open_pinned(&file).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.handle_key(key(KeyCode::Char('w'), KeyModifiers::SUPER))
+        .unwrap();
+    assert_ne!(app.editor.path.as_deref(), Some(file.as_path()));
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none());
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(file.as_path()),
+        "the Reopen Closed Editor row ran the existing command"
+    );
+
+    // Populate the store, then clear it from the bottom submenu row.
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&other),
+        },
+        100,
+    )
+    .unwrap();
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    let menu = app.context_menu.as_ref().unwrap();
+    assert_eq!(
+        menu_label(menu.cursor_entry().unwrap()),
+        "Clear Recently Opened"
+    );
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none());
+    assert!(app.status.contains("Cleared"), "{:?}", app.status);
+    assert!(crate::recent::load(&app.recent_path).is_empty());
+
+    draw(&mut app, 140, 40);
+    open_file_menu_from_icon(&mut app);
+    assert_eq!(
+        menu_labels(open_recent_items(&app)),
+        ["Reopen Closed Editor", "---", "No Recent Workspaces"]
+    );
+}
+
+/// Choosing an SSH row runs the existing remote launch flow through the
+/// unsaved-changes guard; a dirty buffer raises the prompt instead of starting
+/// ssh.
+#[test]
+fn open_recent_ssh_goes_through_the_unsaved_guard() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut app = App::new(ws.clone()).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Ssh {
+            host: String::from("devbox"),
+            path: Some(String::from("/srv/app")),
+        },
+        100,
+    )
+    .unwrap();
+    let file = ws.join("notes.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    app.editor.open_pinned(&canonical(&file)).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.handle_key(key(KeyCode::Char('x'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.unsaved_count() > 0, "setup: the buffer is dirty");
+
+    draw(&mut app, 140, 40);
+    open_recent_submenu_by_keyboard(&mut app);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    let menu = app.context_menu.as_ref().unwrap();
+    assert_eq!(
+        menu_label(menu.cursor_entry().unwrap()),
+        "/srv/app [SSH: devbox]"
+    );
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none());
+    assert_eq!(
+        app.pending_unsaved,
+        Some(UnsavedExit::RemoteLaunch {
+            host: String::from("devbox"),
+            path: Some(String::from("/srv/app")),
+        })
+    );
+    assert!(app.remote_launch.is_none());
+    assert!(app.connect_dialog.is_none());
+    assert_eq!(app.workspace_root(), canonical(&ws).as_path());
+
+    app.handle_key(key(KeyCode::Char('n'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.pending_unsaved.is_none());
+    assert!(app.remote_launch.is_none());
+}
+
+/// Long recent labels are clipped to the terminal-dependent cell budget and
+/// the floated submenu stays inside a narrow frame.
+#[test]
+fn open_recent_labels_clip_and_submenu_stays_on_screen() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let long = tmp
+        .path()
+        .join("a-very-long-folder-name-for-clipping-recent-rows")
+        .join("another-long-segment")
+        .join("final-project");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&long).unwrap();
+    let mut app = App::new(ws).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+    crate::recent::record_at(
+        &app.recent_path,
+        RecentTarget::Folder {
+            path: canonical(&long),
+        },
+        100,
+    )
+    .unwrap();
+
+    draw(&mut app, 80, 24);
+    open_file_menu_from_icon(&mut app);
+    let label = open_recent_items(&app)
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Item {
+                label,
+                action: MenuAction::OpenRecent(_),
+            } => Some(label.clone()),
+            _ => None,
+        })
+        .expect("the long folder row");
+    assert!(
+        unicode_width::UnicodeWidthStr::width(label.as_str()) <= 48,
+        "{label:?} is {} cells",
+        unicode_width::UnicodeWidthStr::width(label.as_str())
+    );
+    assert!(label.contains('…'), "{label:?}");
+    assert!(label.ends_with("final-project"), "{label:?}");
+
+    draw(&mut app, 80, 24);
+    let rect = app.menu_rect().expect("the File menu has a rect");
+    left_click(&mut app, rect.x + 3, rect.y + 1 + 2);
+    draw(&mut app, 80, 24);
+    let sub_rect = app.submenu_rect().expect("the submenu has a rect");
+    assert!(
+        sub_rect.x + sub_rect.width <= 80 && sub_rect.y + sub_rect.height <= 24,
+        "the submenu stays inside an 80x24 frame: {sub_rect:?}"
+    );
+}
+
+/// Re-roots record the new primary folder once; the guided tour's
+/// terminal-less scratch re-root records nothing.
+#[test]
+fn recent_records_re_roots_but_not_the_tour_scratch_workspace() {
+    let _slot = crash_slot_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let next = tmp.path().join("next");
+    let tour = tmp.path().join("tour-scratch");
+    for dir in [&ws, &next, &tour] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut app = App::new(ws).unwrap();
+    reset_recent_store(&mut app, tmp.path());
+
+    app.change_workspace_root(canonical(&next));
+    let entries = crate::recent::load(&app.recent_path);
+    assert_eq!(
+        entries.iter().map(|e| e.target.clone()).collect::<Vec<_>>(),
+        vec![RecentTarget::Folder {
+            path: canonical(&next),
+        }]
+    );
+    let stamp = entries[0].opened_at_ms;
+
+    app.change_workspace_root_without_terminal_sync(canonical(&tour));
+    assert_eq!(app.workspace_root(), canonical(&tour).as_path());
+    let entries = crate::recent::load(&app.recent_path);
+    assert_eq!(
+        entries.len(),
+        1,
+        "the tour scratch workspace must not enter the recent list"
+    );
+    assert_eq!(
+        entries[0].target,
+        RecentTarget::Folder {
+            path: canonical(&next),
+        }
+    );
+    assert_eq!(entries[0].opened_at_ms, stamp);
 }

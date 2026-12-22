@@ -130,6 +130,15 @@ pub(super) fn new_file_in_existing_dir(
     parent.is_dir().then_some((parent, name))
 }
 
+/// The `.code-workspace` file a launch argument names under `cwd`, when it
+/// names one: what File → Open Recent records for a launch instead of the
+/// primary folder. `path` is the argument after any `:line[:col]` suffix was
+/// split off.
+pub(super) fn launch_workspace_file(cwd: &Path, path: &Path) -> Option<PathBuf> {
+    let canonical = cwd.join(path).canonicalize().ok()?;
+    (canonical.is_file() && crate::workspace::is_workspace_file(&canonical)).then_some(canonical)
+}
+
 /// [`resolve_workspace`] with the directory croft was launched from.
 pub(super) fn resolve_workspace_from(
     path: &Path,

@@ -2,6 +2,7 @@
 //! drawing, `dispatch_menu_action`, and the status-bar click menus.
 
 use super::*;
+use unicode_width::UnicodeWidthStr;
 
 /// Return the macOS-style keyboard shortcut hint to display on the right
 /// side of a context-menu row, when one exists. Mirrors the bindings in
@@ -155,9 +156,11 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         // Copy Permalink and Open on Remote (#1610): their palette commands
         // carry no chord either.
         MenuAction::CopyPermalink | MenuAction::OpenOnRemote => None,
-        // File menu: its dialog rows carry no chord; Exit advertises the
-        // Ctrl+Q chord it matches (platform_shortcut_for spells it).
+        // File menu: its dialog and recent rows carry no chord; Exit
+        // advertises the Ctrl+Q chord it matches (platform_shortcut_for
+        // spells it).
         MenuAction::OpenFileDialog | MenuAction::OpenFolderDialog => None,
+        MenuAction::OpenRecent(_) | MenuAction::ClearRecent => None,
         MenuAction::Quit => Some("⌃Q"),
         // The Customize Layout popup's rows whose palette commands carry no
         // chord. (Its side bar, panel, minimap and Zen rows have their arms
@@ -268,10 +271,10 @@ pub(super) fn menu_entry_width(
                     s.chars().count() + 2 * chips + 2
                 })
                 .unwrap_or(0);
-            label.chars().count() + shortcut
+            UnicodeWidthStr::width(label.as_str()) + shortcut
         }
-        MenuEntry::Submenu { label, .. } => label.chars().count() + 2,
-        MenuEntry::Header(label) => label.chars().count(),
+        MenuEntry::Submenu { label, .. } => UnicodeWidthStr::width(label.as_str()) + 2,
+        MenuEntry::Header(label) => UnicodeWidthStr::width(label.as_str()),
         MenuEntry::Separator => 0,
     }
 }
@@ -979,9 +982,8 @@ impl App {
         if menu.look != MenuLook::Panel {
             return self.scm_menu_layout().map(|l| l.top.rect);
         }
-        // Use char count (not byte len) so multi-byte glyphs in menu
-        // labels (e.g. the "" in "Rename", the arrow in "Compare with
-        // Selected") don't inflate the menu width past what's needed.
+        // `menu_entry_width` measures labels in terminal cells (not bytes
+        // or chars), so wide CJK glyphs size the menu to what they paint.
         // Width must also fit the shortcut hint on the right side, with
         // at least 2 cells of gap between label and shortcut.
         let widest = menu
@@ -1530,6 +1532,8 @@ impl App {
             MenuAction::OpenFolderDialog => {
                 self.open_path_picker(crate::widgets::path_picker::PathPickerMode::OpenFolder)
             }
+            MenuAction::OpenRecent(target) => self.open_recent_target(target),
+            MenuAction::ClearRecent => self.clear_recent_workspaces(),
             MenuAction::Quit => self.guard_unsaved(UnsavedExit::Quit),
             MenuAction::OpenCustomizeLayout => self.open_customize_layout_menu(),
             MenuAction::ToggleActivityBar => {

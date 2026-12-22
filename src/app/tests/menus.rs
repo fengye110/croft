@@ -309,7 +309,8 @@ fn run_menu_item_1117(app: &mut App, label: &str) {
 /// selection and never offering Cut/Paste).
 #[test]
 fn editor_context_menu_clipboard_and_palette_actions() {
-    // 1) Source buffer with selection: Cut, Copy, Paste, and Command Palette.
+    // 1) Source buffer with selection: Cut, Copy, Paste, Find in Files and
+    // Command Palette.
     let (_tmp, mut app) = editor_menu_1117(true);
     let labels: Vec<String> = menu_labels(&app.context_menu.as_ref().unwrap().items)
         .into_iter()
@@ -318,13 +319,20 @@ fn editor_context_menu_clipboard_and_palette_actions() {
     let tail: Vec<&str> = labels
         .iter()
         .rev()
-        .take(4)
+        .take(6)
         .rev()
         .map(String::as_str)
         .collect();
     assert_eq!(
         tail,
-        ["Copy", "Paste", "---", "Command Palette"],
+        [
+            "Copy",
+            "Paste",
+            "---",
+            "Find in Files",
+            "---",
+            "Command Palette"
+        ],
         "{labels:?}"
     );
     assert!(labels.contains(&String::from("Cut")), "{labels:?}");

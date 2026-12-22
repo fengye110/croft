@@ -7,8 +7,13 @@ Implementation summary:
 * `src/app/workbench.rs` adds `ActivityIcon::FileMenu` at slot 0 with the
   codicon `file` glyph, `File` tooltip, Kitty/ iTerm2 image id
   `KITTY_ID_FILE_MENU`, selected state driven by the live menu, and
-  `open_file_menu()` building the `Open File…` / `Open Folder…` / `Exit` rows.
-* `src/app/menus.rs` maps `MenuAction::{OpenFileDialog, OpenFolderDialog, Quit}`.
+  `open_file_menu()` building the `Open File…` / `Open Folder…` / `Open Recent`
+  submenu / `Exit` rows.
+* `src/app/menus.rs` maps `MenuAction::{OpenFileDialog, OpenFolderDialog,
+  OpenRecent, ClearRecent, Quit}`.
+* `src/recent.rs` owns the recent-workspace store (local folders,
+  `.code-workspace` files and SSH workspaces) and label helpers;
+  `src/app/recent.rs` owns the submenu rows, reopening and clearing.
 * `src/widgets/path_picker.rs` owns `PathPickerMode`, `PathPicker`, rendering,
   hit targets and pure listing/completion helpers; `src/app/path_picker.rs`
   owns the background `jobs::Latest` lister/completer, key/mouse/paste
@@ -20,18 +25,21 @@ Implementation summary:
   integration tests in `src/app/tests/file_menu.rs` (background jobs settled
   through `test_budget::await_spawned`). The key-ledger walker
   (`menu_row_actions` in `src/app/tests/mod.rs`) also includes the File menu's
-  `OpenFileDialog`, `OpenFolderDialog` and `Quit` rows, so
-  `shortcut_for(MenuAction::Quit) == "⌃Q"` is reached by
+  `OpenFileDialog`, `OpenFolderDialog`, `OpenRecent`, `ClearRecent` and `Quit`
+  rows, so `shortcut_for(MenuAction::Quit) == "⌃Q"` is reached by
   `every_shortcut_the_menus_advertise_is_on_a_walked_menu_row`.
 
 ## Goal
 
 Add a **File** icon at the top of the activity bar, directly above the Explorer
-icon. Clicking it opens a small menu with three actions:
+icon. Clicking it opens a small menu with these actions:
 
 1. **Open File…** — choose and open a file from any directory on disk.
 2. **Open Folder…** — choose a folder and switch the workspace to it.
-3. **Exit** — end the croft process, exactly as `Ctrl+Q` does.
+3. **Open Recent ▸** — a submenu of recently opened folders, `.code-workspace`
+   files and SSH workspaces, newest first, with **Reopen Closed Editor** at the
+   top and **Clear Recently Opened** at the bottom.
+4. **Exit** — end the croft process, exactly as `Ctrl+Q` does.
 
 The menu labels follow croft's existing English UI and go through `i18n::tr`
 like the other context-menu rows.
@@ -47,8 +55,8 @@ like the other context-menu rows.
   the Explorer's stacked-files glyph. Its tooltip reads `File`.
 * Clicking the icon opens a `MenuLook::Panel` context menu anchored to the
   icon's right edge (same origin rule as the settings gear). It lists
-  `Open File…`, `Open Folder…`, a separator, and `Exit` with the `Ctrl+Q`
-  accelerator hint.
+  `Open File…`, `Open Folder…`, the `Open Recent` submenu, a separator, and
+  `Exit` with the `Ctrl+Q` accelerator hint.
 * While the menu is open, the File icon renders in its selected/active state.
   Esc, clicking outside, or choosing a row closes the menu.
 * Choosing a row closes the menu first, then dispatches its action.
@@ -179,6 +187,89 @@ layout follows the reference dialog:
   `Ctrl+Enter` or the **Select Folder** button to choose it after browsing.
 * Choosing the workspace's current primary root is a no-op with a status
   message. Otherwise the picker closes first, then the workspace switches.
+
+### Open Recent
+
+The File menu carries a `MenuEntry::Submenu` labelled `Open Recent` directly
+after `Open Folder…`. Its children always start with **Reopen Closed Editor**
+(the existing `ReopenClosedEditor` command, showing its platform chord) and a
+separator. When the store has entries, they follow newest first, then a
+separator and **Clear Recently Opened**. When the store is empty, a
+non-selectable `No Recent Workspaces` header takes the list's place (and the
+Clear row is omitted). The submenu uses the existing panel submenu mechanics:
+`Right`/`Enter` or a click opens it, `Left`/`Esc` backs out, `↑`/`↓`,
+`Home`/`End`, `PgUp`/`PgDn` and the wheel move or scroll its rows, and a click
+or `Enter` runs the highlighted row.
+
+**What is stored.** Only workspaces are recorded — never individual files
+opened through `Open File…`, the Explorer, Quick Open, search or language
+navigation:
+
+* a local workspace folder (`Folder`, the primary root);
+* a `.code-workspace` file (`WorkspaceFile`), reopened by parsing its folder
+  list so multi-root workspaces come back exactly;
+* an SSH workspace (`Ssh { host, path? }`), launched through the existing
+  remote flow. An empty remote path (`Some("")`) is stored as `None` so it
+  dedupes with a launch that omitted the path.
+
+The store is `~/.config/croft/recent.json` (XDG config dir; in test builds
+`crate::recent::store_path()` resolves inside the test process's isolated
+`paths::config_dir()`, overridable through `App::recent_path`). Entries carry
+Unix milliseconds; opening the same target again removes the old row, inserts
+it at the top with the new timestamp, and sorting keeps the list newest first.
+At most 30 rows are kept. Reads load the file fresh whenever the File menu
+opens, so another croft window's opens show up too. Writes hold a sibling
+`.lock` file (`recent.lock`, the same `<store>.with_extension("lock")` model as
+the other stores) and use the project's owner-only atomic writer; a store that
+exists but cannot be parsed, or whose `version` is newer than the supported
+schema, is never overwritten by a record or clear (and reads as empty).
+
+**Labels.** Local folders and `.code-workspace` files collapse the home
+directory prefix to `~` (the home directory itself is just `~`). SSH rows show
+their remote path followed by ` [SSH: host]` (or just `[SSH: host]` when the
+launch named no path). Labels are clipped in the middle with `…` to a
+terminal-dependent cell budget so a long path never covers the parent menu or
+terminal; the basename and the SSH suffix stay visible when there is room,
+measured in terminal display cells (CJK safe). The menu width calculation uses
+display cells too.
+
+**Recording points.**
+
+* Launching croft records the startup workspace: `croft [folder]` and
+  `croft [file]` record their workspace folder, while
+  `croft x.code-workspace` records the workspace file.
+* Every in-app workspace change records the new workspace at the end of
+  `change_workspace_root`: `Open Folder…`, `Make Root`, zoxide jump, opening a
+  repository, and so on. `.code-workspace` opens record the file once instead
+  of adding a duplicate primary-folder row.
+  `change_workspace_root_without_terminal_sync` (the guided tour's scratch
+  workspace) records nothing.
+* `croft remote <host> [path]` records the SSH target in the CLI branch, and
+  the in-app remote flow records it when the terminal actually hands off to
+  the remote croft (after the unsaved-changes guard has passed).
+* Single-file opens never record anything.
+
+**Choosing a row.**
+
+* `Folder`: the path must still be a directory. The current primary root is a
+  no-op that promotes the row and sets the usual `Already in …` status;
+  otherwise `change_workspace_root` re-roots (restoring that primary's
+  workspace folders from `workspace_folders.json`). A missing path reports
+  `Recent folder no longer exists`; a path that exists but is not a folder
+  reports `Recent path is not a folder`.
+* `WorkspaceFile`: the file must still parse; `open_workspace_file` re-roots to
+  its first folder and installs its exact folder set. A missing primary or a
+  parse error sets the existing status message and changes nothing. A target
+  that exists but is not a file reports `Recent workspace path is not a file`.
+* `Ssh`: `request_remote_launch` starts the existing connect/install flow
+  through `guard_unsaved`, so unsaved edits prompt before leaving.
+* A missing folder or workspace file reports a status line and leaves the
+  current workspace alone.
+* **Reopen Closed Editor** calls the existing `reopen_closed_tab` command;
+  with nothing closed it keeps its `No closed tabs to reopen` status. The row
+  is not greyed out (the menu layer has no disabled-row state yet).
+* **Clear Recently Opened** empties the store (reporting a status line on
+  success or failure) and the next File-menu open shows the empty header.
 
 ### Exit
 
@@ -328,21 +419,53 @@ the hot-exit backup and sets `quit = true` as before.
   * `activity_icon_selected()` reports the File icon active while the File
     menu is open (detected from the live `ContextMenu` actions, like the gear
     menu's `settings_menu_active`).
-  * Add `open_file_menu()` constructing the menu with `MenuEntry::item` rows
-    and a separator, marking activity overlays dirty.
+  * Add `open_file_menu()` constructing the menu with `MenuEntry::item` rows,
+    the `Open Recent` `MenuEntry::Submenu`, and a separator, marking activity
+    overlays dirty.
 * `src/app/mouse_input.rs`: activity-bar click dispatch for
   `ActivityIcon::FileMenu`.
 * `src/icons.rs`: `ACTIVITY_FILE` glyph constant.
 * `src/iterm2_inline.rs` + `assets/icons/file.svg`: source SVG and stable
   Kitty image id (next free `KITTY_ID_BASE` slot, +31).
 * `src/app/mod.rs` + `src/app/menus.rs`: new `MenuAction::{OpenFileDialog,
-  OpenFolderDialog, Quit}`; `shortcut_for` arms (`None`, `None`, `⌃Q`);
-  `dispatch_menu_action` arms (`open_path_picker`, `open_path_picker`,
-  `guard_unsaved(UnsavedExit::Quit)`).
-* `src/i18n.rs`: add `Open File…`, `Open Folder…`, `Exit` to `TRANSLATABLE`
-  (and optionally the German/Spanish catalogs).
+  OpenFolderDialog, OpenRecent, ClearRecent, Quit}`; `shortcut_for` arms
+  (`None`, `None`, `None`, `None`, `⌃Q`); `dispatch_menu_action` arms
+  (`open_path_picker`, `open_path_picker`, `open_recent_target`,
+  `clear_recent_workspaces`, `guard_unsaved(UnsavedExit::Quit)`).
+* `src/i18n.rs`: add `Open File…`, `Open Folder…`, `Open Recent`,
+  `Reopen Closed Editor`, `No Recent Workspaces`, `Clear Recently Opened`,
+  `Exit` to `TRANSLATABLE` (and optionally the German/Spanish catalogs).
 * `docs/LAYOUT.md`, `docs/KEYBINDINGS.md`, `docs/ARCHITECTURE.md`: document
-  the icon, menu and picker, and the new modules.
+  the icon, menu, recent store and picker, and the new modules.
+
+### Recent workspaces
+
+* New `src/recent.rs`: `RecentTarget` (`Folder`, `WorkspaceFile`, `Ssh`),
+  `RecentEntry`, store path (`~/.config/croft/recent.json`), checked
+  load/normalize (newest first, dedupe, cap 30), `record_at`/`record`, `clear`,
+  `label`/`label_within` (home collapse, `[SSH: host]` suffix, display-cell
+  clipping), sibling lock + atomic owner-only write.
+* New `src/app/recent.rs`: `recent_submenu_items`, `open_recent_target`,
+  `clear_recent_workspaces`, `note_recent`, `note_workspace_recent`, plus
+  `App::recent_path` and one-shot `pending_recent_workspace_file`.
+* `src/app/mod.rs`: `MenuAction::{OpenRecent(RecentTarget), ClearRecent}`;
+  `App` fields and init; new module registration; `run`/`run_with_recent`
+  startup recording and remote-handoff recording.
+* `src/app/workbench.rs`: put the `Open Recent` submenu after `Open Folder…`.
+* `src/app/explorer.rs`: record at the end of `change_workspace_root_inner`
+  (unless `without_terminal_sync`); `open_workspace_file` marks the workspace
+  file so only that row is recorded.
+* `src/cli/run.rs` + `src/cli/workspace.rs`: detect a `.code-workspace` launch
+  argument, pass its target to `run_with_recent`, and record CLI
+  `croft remote` launches.
+* `src/session_cli.rs`/other `app::run` callers use the folder-recording `run`.
+* `src/main.rs`: register `mod recent;`.
+* `src/app/menus.rs`: `menu_entry_width` measures labels in display cells;
+  `shortcut_for` returns `None` for the two new actions.
+* `src/app/tests/file_menu.rs`: recent-submenu ordering, labels, reopen,
+  clear, empty state, SSH guard and missing-target cases; update existing File
+  menu expectations; `src/app/tests/mod.rs::menu_row_actions` walks the new
+  actions if they ever gain hints.
 
 ### PathPicker widget
 
@@ -390,6 +513,45 @@ the hot-exit backup and sets `quit = true` as before.
 
 * **Unsaved work on Exit** must never bypass the prompt; always go through
   `guard_unsaved`.
+* **Recent store concurrency/corruption:** two croft windows record at the
+  same time; the sibling lock serializes the read-modify-write and the atomic
+  writer prevents torn files. A store that exists but cannot be parsed or has
+  a newer `version` is returned as an empty list for reading, but recording
+  and clearing refuse to overwrite it. Recording failures are best-effort and
+  never block a workspace open; an explicit Clear reports its error in the
+  status line.
+* **Recent menu width:** long paths would make a submenu wider than the
+  screen and cover its parent. `label_cells_for_terminal` caps labels from
+  the terminal width (clamped 20–64 cells); `label_within` clips paths in the
+  middle, preserving the basename and SSH suffix when they fit, with all
+  widths measured by `UnicodeWidthStr`/`UnicodeWidthChar` so CJK folder names
+  align. `menu_entry_width` uses display widths for labels.
+* **Time ordering:** timestamps are wall-clock Unix milliseconds; equal
+  timestamps keep the newly inserted row first (stable sort), and a clamped
+  clock can put a newly opened entry below a future-dated row — the store
+  still sorts strictly by timestamp as specified.
+* **Single-file opens:** Open File…, Explorer, Quick Open and language jumps
+  do not record; a `croft some-file` launch records its workspace folder (the
+  only thing croft opens), not the file.
+* **`.code-workspace` launches:** the CLI detects the source file before
+  resolution so the row is a `WorkspaceFile`, not the primary folder;
+  `open_workspace_file` marks its pending target before re-rooting so only one
+  row is written.
+* **Remote rows:** selecting an SSH row goes through `request_remote_launch`
+  (and thus `guard_unsaved`); the row is recorded only when the handoff
+  actually starts (or before the blocking CLI launch). A failed/stale host is
+  retried by the existing remote flow and its status/dialog handles errors.
+  WSL is not a separate croft remote concept (croft running in WSL is local),
+  so no `[WSL: …]` tag is fabricated; dev containers are not recorded.
+* **Empty/corrupt/huge lists:** an empty or unreadable store shows the
+  non-selectable `No Recent Workspaces` header; a 30-row list is taller than
+  short terminals and relies on the existing submenu scrolling. The store is
+  capped at 30 on every load and write.
+* **No-op reopen:** clicking the current workspace folder promotes it and
+  shows `Already in …` without re-rooting or restarting anything.
+* **Tour / scratch:** `start_demo` changes roots through
+  `change_workspace_root_without_terminal_sync`, so the tour never pollutes
+  recent workspaces.
 * **Short terminals / shifted slots**: inserting a view slot moves every icon
   down two rows; the bottom sponsor/gear drop earlier on short bars. Existing
   activity-bar layout tests must be updated to the new expected coordinates.
@@ -426,8 +588,8 @@ the hot-exit backup and sets `quit = true` as before.
   button hit-test mapping, path expansion (`~`, relative, `..`), scrolling
   and selection bounds, clear button behavior.
 * App integration tests (new test module under `src/app/tests/`):
-  * Clicking the File activity icon opens the menu with the three rows; Esc
-    closes it; activity icon reports selected while open.
+  * Clicking the File activity icon opens the menu with the Open Recent
+    submenu; Esc closes it; activity icon reports selected while open.
   * `MenuAction::OpenFileDialog` opens the picker; typing a path shows
     multiple suggestions; Tab / Shift+Tab fills the highlighted suggestion and
     then cycles/wraps the suggestion list, putting each newly selected path
@@ -447,6 +609,35 @@ the hot-exit backup and sets `quit = true` as before.
   * Keyboard and mouse paths (suggestion click, row click, wheel, clear
     button, footer buttons, click outside, bracketed paste); async
     completion/listing poll and discard of stale answers.
+* Recent-workspace tests:
+  * `src/recent.rs`: missing/empty store, malformed store is read as empty and
+    refused on write, a future store `version` is read as empty and refused on
+    write/clear, newest-first ordering with injected timestamps,
+    dedupe/promotion on re-record (including SSH `Some("")` normalizing to
+    `None`), 30-row cap, clear, home collapse for local and workspace-file
+    paths, SSH with/without path, middle clipping keeping basename + SSH
+    suffix, CJK width safety.
+  * App tests in `src/app/tests/file_menu.rs`: File menu exposes the
+    `Open Recent` submenu with `Reopen Closed Editor`, an empty header when
+    empty, rows newest first otherwise, and a Clear row only when populated;
+    keyboard and mouse opening of the submenu; choosing a folder re-roots and
+    promotes the row; current root promotes with `Already in …`; a
+    `.code-workspace` row restores its exact folder set and records one
+    `WorkspaceFile` row; a missing target leaves the root unchanged with a
+    status notice; Clear empties the store; an SSH row with a dirty buffer
+    routes to `pending_unsaved = RemoteLaunch`; Reopen Closed Editor calls
+    the existing reopen path. Tests point `App::recent_path` at a temp file
+    so parallel suite runs never share the store.
+  * CLI/helper tests: `.code-workspace` launch argument detection and label
+    clipping budget; startup recording helpers; `App::run_with_recent`
+    signature wiring.
+  * Update existing expectations: the File menu now has five entries
+    (`Open File…`, `Open Folder…`, `Open Recent ▸`, separator, `Exit`);
+    `menu_row_actions` and the i18n/locale-template source scan see the new
+    labels; check golden snapshots if any open-menu frame changes.
+  * Review-fix regressions: `change_workspace_root` records the new primary
+    folder once, while the tour's `without_terminal_sync` scratch re-root
+    records nothing (`recent_records_re_roots_but_not_the_tour_scratch_workspace`).
 * Review-fix regressions: Open Folder missing/file paths show notices and stay
   open; Backspace clearing to an empty query skips `..`; long input scrolls
   horizontally; long path trails keep the name visible and wide CJK paths
@@ -467,6 +658,11 @@ the hot-exit backup and sets `quit = true` as before.
   (tabs stay open), Exit with unsaved changes, `Ctrl+Q` parity.
 * Commands (run with real-time output and saved logs, e.g.
   `script -qefc 'cargo test <filter>' test.log`):
-  `cargo test path_picker`, `cargo test activity_bar`,
-  `cargo test menu_actions`, `cargo test popups`, `cargo test locale_template`,
-  then `cargo test` / `cargo clippy --all-targets`.
+  `cargo test recent`, `cargo test file_menu`, `cargo test path_picker`,
+  `cargo test activity_bar`, `cargo test menu_actions`, `cargo test popups`,
+  `cargo test locale_template`, `cargo test key_ledger`, then `cargo test` /
+  `cargo clippy --all-targets`. The baseline `locale_template` /
+  `menus::editor_context_menu_clipboard_and_palette_actions` (`Find in Files`)
+  and key-ledger (`shift+backtab` vs `shift+tab`) gaps found while landing
+  Open Recent were fixed in the follow-up review pass; see `docs/bug.md`
+  (2026-12-22).

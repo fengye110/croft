@@ -463,6 +463,10 @@ fn menu_row_actions(app: &App, file: &Path) -> Vec<MenuAction> {
     all.extend([
         MenuAction::OpenFileDialog,
         MenuAction::OpenFolderDialog,
+        MenuAction::OpenRecent(crate::recent::RecentTarget::Folder {
+            path: root.join("recent"),
+        }),
+        MenuAction::ClearRecent,
         MenuAction::Quit,
     ]);
     all.extend(actions(build_tab_context_menu_items(

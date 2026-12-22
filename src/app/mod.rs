@@ -53,6 +53,7 @@ mod path_picker;
 mod perf_hud;
 mod popups;
 mod prompts;
+mod recent;
 mod remote_sessions;
 mod review;
 mod right_click;
@@ -975,6 +976,11 @@ enum MenuAction {
     OpenFileDialog,
     /// File menu: pick a folder and re-root the workspace ("Open Folder…").
     OpenFolderDialog,
+    /// File menu → Open Recent: reopen a stored folder, workspace file or SSH
+    /// workspace.
+    OpenRecent(crate::recent::RecentTarget),
+    /// File menu → Open Recent → Clear Recently Opened.
+    ClearRecent,
     /// File menu: quit through the unsaved-changes gate, like Ctrl+Q.
     Quit,
     /// Customize Layout: re-open the Customize Layout popup (so a toggle the
@@ -2150,6 +2156,10 @@ pub struct App {
     /// consumed by `change_workspace_root` INSTEAD of the automatic
     /// per-primary restore, so the file defines the arrangement exactly.
     pending_workspace_folders: Option<Vec<PathBuf>>,
+    /// The `.code-workspace` file the next `change_workspace_root` should
+    /// record for File → Open Recent instead of its primary folder. Set by
+    /// `open_workspace_file` and consumed at the end of the re-root.
+    pending_recent_workspace_file: Option<PathBuf>,
     /// Per-workspace-root last-seen HEAD oid, for gutter-baseline and
     /// commit-graph invalidation per repository (#149).
     git_head_oids: std::collections::BTreeMap<PathBuf, Option<String>>,
@@ -3212,6 +3222,9 @@ pub struct App {
     terminal_store_error: Option<String>,
     /// The persisted folder-set store (#153); a field so tests redirect it.
     pub workspace_folders_path: PathBuf,
+    /// The File → Open Recent store (`recent.json`); a field so tests redirect
+    /// it instead of sharing the process-wide test file.
+    pub recent_path: PathBuf,
     /// A pane reorder is pending a session write. `move_terminal` runs once
     /// per motion report during a drag, and the write is a full
     /// read-modify-write of the session file plus a cwd syscall per pane, so
@@ -4299,6 +4312,7 @@ impl App {
             test_root_follow: None,
             test_root_pending: None,
             pending_workspace_folders: None,
+            pending_recent_workspace_file: None,
             git_head_oids: std::collections::BTreeMap::new(),
             git,
             cursor_blink: CursorBlink::new(),
@@ -4620,6 +4634,7 @@ impl App {
             } else {
                 crate::workspace::folders_store_path()
             },
+            recent_path: crate::recent::store_path(),
             terminal_copy_mode: None,
             triggers: crate::startup_trace::after(
                 "triggers loaded",
@@ -5800,6 +5815,52 @@ pub fn run(
     zen: bool,
     workspace_folders: Vec<PathBuf>,
 ) -> Result<()> {
+    let folder = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let target = crate::recent::RecentTarget::Folder { path: folder };
+    run_with_recent_inner(
+        root,
+        restore_session,
+        open_file,
+        open_at,
+        zen,
+        workspace_folders,
+        Some(target),
+    )
+}
+
+/// [`run`] with an explicit File → Open Recent identity: a `.code-workspace`
+/// launch records the workspace file instead of its primary folder.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_recent(
+    root: PathBuf,
+    restore_session: Option<PathBuf>,
+    open_file: Option<PathBuf>,
+    open_at: Option<(usize, usize)>,
+    zen: bool,
+    workspace_folders: Vec<PathBuf>,
+    recent_target: crate::recent::RecentTarget,
+) -> Result<()> {
+    run_with_recent_inner(
+        root,
+        restore_session,
+        open_file,
+        open_at,
+        zen,
+        workspace_folders,
+        Some(recent_target),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_recent_inner(
+    root: PathBuf,
+    restore_session: Option<PathBuf>,
+    open_file: Option<PathBuf>,
+    open_at: Option<(usize, usize)>,
+    zen: bool,
+    workspace_folders: Vec<PathBuf>,
+    recent_target: Option<crate::recent::RecentTarget>,
+) -> Result<()> {
     // What building the editor reads that takes real work to make: the
     // built-in secret and agent-prompt regexes (bundled extension manifests
     // are pre-compiled at build time). Starting this off the UI thread keeps
@@ -5836,6 +5897,9 @@ pub fn run(
     #[cfg(not(test))]
     DEFER_STARTUP_TERMINAL.store(zen, std::sync::atomic::Ordering::Release);
     let mut app = App::new(root.clone())?;
+    if let Some(target) = recent_target {
+        app.note_recent(target);
+    }
     crate::startup_trace::mark("editor built");
     // Resurrect this workspace's terminal panel from the last session
     // (pane layout, cwds, names, focus) before the first frame paints.
@@ -6184,6 +6248,10 @@ pub fn run(
         return Ok(());
     }
     if let Some(remote) = app.remote_launch.take() {
+        app.note_recent(crate::recent::RecentTarget::Ssh {
+            host: remote.host.clone(),
+            path: remote.path.clone(),
+        });
         app.fs_watch.disable();
         let launch_result = if let Some(adopted) = remote.adopted {
             crate::remote::launch_only(adopted, remote.path.as_deref())
@@ -6193,7 +6261,7 @@ pub fn run(
         restore_host_terminal_state();
         match launch_result? {
             crate::remote::RemoteOutcome::ReturnToLocal => {
-                return run(root, None, None, None, false, Vec::new());
+                return run_with_recent_inner(root, None, None, None, false, Vec::new(), None);
             }
             crate::remote::RemoteOutcome::Exited => return Ok(()),
         }

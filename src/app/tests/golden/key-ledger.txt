@@ -306,7 +306,7 @@ editor | pageup | caret=0:2
 editor | r | tabs=*● main.rs text=15L#3c36005e caret=4:9
 editor | right | caret=4:9
 editor | s | tabs=*● main.rs text=15L#4b2ef75d caret=4:9
-editor | shift+backtab | tabs=*● main.rs text=15L#11abec9e caret=4:4
+editor | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:4
 editor | shift+cmd+\ | caret=8:0
 editor | shift+cmd+t | focus=panel
 editor | shift+down | caret=5:8 sel=4:8-5:8
@@ -367,7 +367,7 @@ selection | cmd+\ | groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs] sel=-
 selection | cmd+] | -
 selection | cmd+a | caret=14:13 sel=0:0-14:13 status="Selected 221 chars"
 selection | cmd+c | status="Copied 5 chars to clipboard" clip="total"
-selection | cmd+e | status="vim mode on" +vim
+selection | cmd+e | sel=- status="vim mode on" +vim
 selection | cmd+f12 | -
 selection | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1
 selection | cmd+v | tabs=*● main.rs text=15L#968f684c caret=4:12 sel=- status="Pasted 4 chars"
@@ -598,7 +598,7 @@ selection | pageup | caret=0:2 sel=-
 selection | r | tabs=*● main.rs text=15L#cb7d5fe6 caret=4:9 sel=-
 selection | right | caret=4:14 sel=-
 selection | s | tabs=*● main.rs text=15L#00c81b13 caret=4:9 sel=-
-selection | shift+backtab | tabs=*● main.rs text=15L#11abec9e caret=4:9 sel=4:4-4:9
+selection | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:9 sel=4:4-4:9
 selection | shift+cmd+\ | caret=8:0 sel=-
 selection | shift+cmd+t | focus=panel
 selection | shift+down | caret=5:13 sel=4:8-5:13
@@ -889,7 +889,7 @@ explorer | pageup | tree=./+,.vscode/,docs/,main.rs > .
 explorer | r | -
 explorer | right | status="Opened <root>/main.rs"
 explorer | s | -
-explorer | shift+backtab | -
+explorer | shift+tab | -
 explorer | shift+cmd+\ | -
 explorer | shift+cmd+t | focus=panel
 explorer | shift+down | -
@@ -1181,7 +1181,7 @@ terminal | pageup | typed=0:"\u{1b}[5~"
 terminal | r | typed=0:"r"
 terminal | right | typed=0:"\u{1b}[C"
 terminal | s | typed=0:"s"
-terminal | shift+backtab | typed=0:"\u{1b}[Z"
+terminal | shift+tab | typed=0:"\u{1b}[Z"
 terminal | shift+cmd+\ | typed=0:"\\"
 terminal | shift+cmd+t | -
 terminal | shift+down | typed=0:"\u{1b}[1;2B"
@@ -1473,7 +1473,7 @@ search | pageup | -
 search | r | search="totalr" @Query:6 hits=0@0
 search | right | -
 search | s | search="totals" @Query:6 hits=0@0
-search | shift+backtab | -
+search | shift+tab | -
 search | shift+cmd+\ | status="Search: unhandled Cmd+\\"
 search | shift+cmd+t | focus=panel search="total" hits=4@0
 search | shift+down | search="total" @Query:5 hits=4@1
@@ -1765,7 +1765,7 @@ scm | pageup | -
 scm | r | scm="Ship itr"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | right | -
 scm | s | scm="Ship its"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
-scm | shift+backtab | scm="Ship it"@7 +focus +commits StagedModified:docs/notes.md Untracked:todo.txt
+scm | shift+tab | scm="Ship it"@7 +focus +commits StagedModified:docs/notes.md Untracked:todo.txt
 scm | shift+cmd+\ | -
 scm | shift+cmd+t | focus=panel scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | shift+down | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
@@ -2060,7 +2060,7 @@ palette | pageup | -
 palette | r | ~palette("r" @1 > "Redo")
 palette | right | -
 palette | s | ~palette("s" @1 > "File: Save")
-palette | shift+backtab | -
+palette | shift+tab | -
 palette | shift+cmd+\ | -
 palette | shift+cmd+t | -
 palette | shift+down | ~palette("" @0 > "Move Line Down")
@@ -2355,7 +2355,7 @@ confirm | pageup | -
 confirm | r | -
 confirm | right | -
 confirm | s | tabs=*main.rs files=27L#afbd942b +quit -unsaved
-confirm | shift+backtab | -
+confirm | shift+tab | -
 confirm | shift+cmd+\ | -
 confirm | shift+cmd+t | -
 confirm | shift+down | -

@@ -896,9 +896,11 @@ impl App {
         (icon.x + icon.width, icon.y)
     }
 
-    /// Open the File menu: Open File…, Open Folder…, a separator, then Exit.
+    /// Open the File menu: Open File…, Open Folder…, the Open Recent submenu,
+    /// a separator, then Exit.
     pub(super) fn open_file_menu(&mut self) {
         let origin = self.file_menu_origin();
+        let recent_items = self.recent_submenu_items();
         self.context_menu = Some(ContextMenu {
             crumb: None,
             scroll: Default::default(),
@@ -909,6 +911,10 @@ impl App {
             items: vec![
                 MenuEntry::item("Open File\u{2026}", MenuAction::OpenFileDialog),
                 MenuEntry::item("Open Folder\u{2026}", MenuAction::OpenFolderDialog),
+                MenuEntry::Submenu {
+                    label: String::from("Open Recent"),
+                    items: recent_items,
+                },
                 MenuEntry::Separator,
                 MenuEntry::item("Exit", MenuAction::Quit),
             ],

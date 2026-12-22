@@ -2456,6 +2456,8 @@ impl App {
                     return;
                 }
                 self.pending_workspace_folders = Some(it.collect());
+                let recorded = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                self.pending_recent_workspace_file = Some(recorded);
                 self.change_workspace_root(primary);
             }
             Err(e) => self.status = format!("Workspace file: {e}"),
@@ -2733,6 +2735,7 @@ impl App {
         } else {
             format!("Workspace root: {display}{folders_note} (terminal busy; shell not moved)")
         };
+        self.note_workspace_recent(sync_terminals);
     }
 
     pub(super) fn is_explorer_focused(&self) -> bool {

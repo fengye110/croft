@@ -1073,3 +1073,31 @@ fn endpoint_names_a_server_from_the_list() {
         _ => panic!("expected Pair"),
     }
 }
+
+/// File → Open Recent records a `.code-workspace` launch as that workspace
+/// file, while folders, plain files and missing paths are not workspace files.
+#[test]
+fn launch_workspace_file_detects_only_code_workspace_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("alpha");
+    std::fs::create_dir_all(&a).unwrap();
+    let ws_file = dir.path().join("team.code-workspace");
+    crate::workspace::write_workspace_file(&ws_file, &[a]).unwrap();
+    let canon = ws_file.canonicalize().unwrap();
+    assert_eq!(
+        launch_workspace_file(dir.path(), &ws_file),
+        Some(canon.clone())
+    );
+    assert_eq!(
+        launch_workspace_file(dir.path(), Path::new("team.code-workspace")),
+        Some(canon)
+    );
+    assert_eq!(launch_workspace_file(dir.path(), Path::new("alpha")), None);
+    let plain = dir.path().join("notes.txt");
+    std::fs::write(&plain, "x").unwrap();
+    assert_eq!(launch_workspace_file(dir.path(), &plain), None);
+    assert_eq!(
+        launch_workspace_file(dir.path(), Path::new("missing.code-workspace")),
+        None
+    );
+}

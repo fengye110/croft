@@ -54,6 +54,13 @@ impl Cli {
             }) => {
                 crate::remote::FORCE_SOURCE_BUILD
                     .store(build, std::sync::atomic::Ordering::Relaxed);
+                let _ = crate::recent::record(
+                    &crate::recent::store_path(),
+                    crate::recent::RecentTarget::Ssh {
+                        host: host.clone(),
+                        path: path.clone(),
+                    },
+                );
                 match crate::remote::launch_croft(&host, path.as_deref(), solo)? {
                     crate::remote::RemoteOutcome::ReturnToLocal => {
                         let cwd = std::env::current_dir().context("resolving workspace path")?;
@@ -640,7 +647,12 @@ impl Cli {
                     .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
                 let cwd = std::env::current_dir().context("reading the current directory")?;
                 let (path, open_file, open_at) = split_launch_location(&path, self.open_file, &cwd);
+                let workspace_file = launch_workspace_file(&cwd, &path);
                 let (path, open_file, folders) = resolve_workspace(&path, open_file)?;
+                let recent_target = match workspace_file {
+                    Some(file) => crate::recent::RecentTarget::WorkspaceFile { path: file },
+                    None => crate::recent::RecentTarget::Folder { path: path.clone() },
+                };
                 if !self.inner_hosted
                     && open_at.is_none()
                     && folders.is_empty()
@@ -648,6 +660,7 @@ impl Cli {
                     && std::io::IsTerminal::is_terminal(&std::io::stdout())
                     && let Some(persist_on_close) = crate::cloud::auto_host_persist_on_close()
                 {
+                    let _ = crate::recent::record(&crate::recent::store_path(), recent_target);
                     return crate::cloud::run_auto_hosted(
                         &path,
                         open_file.as_deref(),
@@ -656,13 +669,14 @@ impl Cli {
                         persist_on_close,
                     );
                 }
-                crate::app::run(
+                crate::app::run_with_recent(
                     path,
                     self.restore_session,
                     open_file,
                     open_at,
                     self.zen,
                     folders,
+                    recent_target,
                 )
             }
         }
