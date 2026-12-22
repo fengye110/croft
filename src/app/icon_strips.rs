@@ -106,20 +106,6 @@ fn iterm_segments(columns: &HashMap<u16, Vec<StripGlyph>>) -> Vec<(u16, u16, &[S
     segments
 }
 
-/// Whether any run recorded as sent has vanished, moved or changed its row
-/// count, which leaves cached cell-buffer image cells behind that only a
-/// full-screen wipe can evict.
-fn iterm_shape_changed(
-    sent: &HashMap<(u16, u16), SentStrip>,
-    segments: &[(u16, u16, &[StripGlyph])],
-) -> bool {
-    sent.iter().any(|(&(x, top), s)| {
-        !segments
-            .iter()
-            .any(|&(sx, stop, run)| sx == x && stop == top && run.len() as u16 == s.rows)
-    })
-}
-
 impl App {
     /// Consume the one-shot strip eviction latch (folded into
     /// `consume_any_image_clear` by the main loop).
@@ -148,13 +134,19 @@ impl App {
 
     /// Run the iTerm2 strip pre-check right after the frame is drawn and
     /// before the main loop consumes the frame's image-clear latch. A font
-    /// zoom/resize or a vanished/moved run arms the wipe here, so the clear,
-    /// the ratatui redraw and the new picture flush all land in the same
-    /// synchronized frame. Detecting it only in [`Self::flush_icon_strip_overlays_to`]
-    /// (after both clear passes) left blank icon cells and stale pictures on
-    /// screen until a blink or input; with software cursor blinking off or a
-    /// screen reader that never happened.
-    pub(super) fn prime_icon_strip_clear(&mut self, drawn: &ratatui::buffer::Buffer) {
+    /// zoom/resize changes every picture's cell box, so the wipe is armed
+    /// here and the clear, the ratatui redraw and the new picture flush all
+    /// land in the same synchronized frame. Detecting it only in
+    /// [`Self::flush_icon_strip_overlays_to`] (after both clear passes) left
+    /// blank icon cells and stale pictures on screen until a blink or input;
+    /// with software cursor blinking off or a screen reader that never
+    /// happened.
+    ///
+    /// Vanished or moved runs do not arm a screen wipe: the post-draw flush
+    /// rewrites just their cells in place (see `flush_iterm_icon_strips`), so
+    /// ordinary icon changes (typing turns a clean tab's close icon into the
+    /// dirty dot) never repaint the whole screen or re-send every picture.
+    pub(super) fn prime_icon_strip_clear(&mut self, _drawn: &ratatui::buffer::Buffer) {
         if self.inline_protocol != InlineImageProtocol::ITerm2 || !self.icon_picture_mode() {
             return;
         }
@@ -174,15 +166,6 @@ impl App {
             if had_geometry && !self.icon_strips.sent.is_empty() {
                 self.icon_strips.reset_sent();
             }
-            return;
-        }
-        if self.icon_strips.sent.is_empty() {
-            return;
-        }
-        let columns = self.collect_icon_columns(drawn);
-        let segments = iterm_segments(&columns);
-        if iterm_shape_changed(&self.icon_strips.sent, &segments) {
-            self.icon_strips.reset_sent();
         }
     }
 
@@ -378,15 +361,58 @@ impl App {
         // an icon (text, another pane, the status bar).
         let segments = iterm_segments(columns);
 
-        // A vanished run or one whose row count changed can leave cached
-        // image cells behind. Arm one full-screen wipe and re-emit every run
-        // on the redraw instead of guessing which cells the terminal cleared.
-        // The main loop already ran `prime_icon_strip_clear` before its
-        // in-frame clear pass; this keeps direct callers (tests) correct and
-        // is a fallback for any shape change sneaking in after the pre-check.
-        if iterm_shape_changed(&self.icon_strips.sent, &segments) {
-            self.icon_strips.reset_sent();
-            return;
+        // Runs recorded as sent on the previous frame that vanished or
+        // changed their row count may leave cached cell-buffer image cells
+        // behind. Re-emit those cells in place (see `rewrite_vanished_cells`)
+        // instead of wiping the whole screen: an ordinary icon change such as
+        // the clean tab's close icon turning into the dirty dot must not cost
+        // a `2J` plus a re-send of every picture on screen. Unchanged runs
+        // keep their signatures and stay cached.
+        let vanished: Vec<((u16, u16), SentStrip)> = self
+            .icon_strips
+            .sent
+            .iter()
+            .filter(|&(&(x, top), s)| {
+                !segments
+                    .iter()
+                    .any(|&(sx, stop, run)| sx == x && stop == top && run.len() as u16 == s.rows)
+            })
+            .map(|(&key, &sent)| (key, sent))
+            .collect();
+        let mut rewrite: Vec<(u16, u16)> = Vec::new();
+        for &((x, top), s) in &vanished {
+            self.icon_strips.sent.remove(&(x, top));
+            for y in top..top.saturating_add(s.rows) {
+                // A non-blank cell was written by ratatui's diff, which
+                // already evicts the old picture there and handles wide
+                // glyphs correctly. Only a blank cell can be unchanged since
+                // the icon frame and still carry a cached picture.
+                let Some(cell) = drawn.cell((x, y)) else {
+                    continue;
+                };
+                if cell.symbol() != " " {
+                    continue;
+                }
+                rewrite.push((x, y));
+            }
+        }
+        if !rewrite.is_empty() {
+            rewrite.sort_unstable();
+            rewrite.dedup();
+            let cursor_on = self.cursor_should_be_visible();
+            let _ = write!(out, "\x1b[?25l\x1b[s");
+            for (x, y) in rewrite {
+                let Some(cell) = drawn.cell((x, y)) else {
+                    continue;
+                };
+                let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
+                let _ = out.write_all(crate::app::inline_images::sgr_for_cell(cell).as_bytes());
+                let _ = out.write_all(b" \x1b[0m");
+            }
+            let _ = write!(out, "\x1b[u");
+            if cursor_on {
+                let _ = write!(out, "\x1b[?25h");
+            }
         }
 
         let tmux = ki::detect_tmux();

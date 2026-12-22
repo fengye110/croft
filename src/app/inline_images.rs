@@ -2895,17 +2895,64 @@ pub(super) fn write_inline_images<'a>(
     let _ = out.flush();
 }
 
-/// The SGR prefix (reset + truecolor fg/bg) for one ratatui cell, used when
-/// blitting a buffer region straight to the terminal in
-/// `flush_tooltip_over_image`. The tooltip only uses RGB and reset colors, so
-/// other `Color` variants fall through to the terminal default.
+/// The SGR prefix (reset + modifiers + fg/bg) for one ratatui cell, used when
+/// blitting a buffer region straight to the terminal (tooltips over pictures
+/// and icon-strip cells being rewritten to evict a vanished picture). All
+/// `Color` variants are emitted so indexed/16-colour terminals keep the
+/// cell's colours too.
 pub(super) fn sgr_for_cell(cell: &ratatui::buffer::Cell) -> String {
+    use ratatui::style::Modifier;
+
     let mut s = String::from("\x1b[0m");
-    if let Color::Rgb(r, g, b) = cell.fg {
-        s.push_str(&format!("\x1b[38;2;{r};{g};{b}m"));
+    let mods = cell.modifier;
+    for (m, code) in [
+        (Modifier::BOLD, "1"),
+        (Modifier::DIM, "2"),
+        (Modifier::ITALIC, "3"),
+        (Modifier::UNDERLINED, "4"),
+        (Modifier::SLOW_BLINK, "5"),
+        (Modifier::RAPID_BLINK, "6"),
+        (Modifier::REVERSED, "7"),
+        (Modifier::HIDDEN, "8"),
+        (Modifier::CROSSED_OUT, "9"),
+    ] {
+        if mods.contains(m) {
+            s.push_str("\x1b[");
+            s.push_str(code);
+            s.push('m');
+        }
     }
-    if let Color::Rgb(r, g, b) = cell.bg {
-        s.push_str(&format!("\x1b[48;2;{r};{g};{b}m"));
+    for (color, is_bg) in [(cell.fg, false), (cell.bg, true)] {
+        let (base, bright, extended) = if is_bg {
+            (40u8, 100u8, "48")
+        } else {
+            (30u8, 90u8, "38")
+        };
+        if let Color::Reset = color {
+            continue;
+        }
+        let code = match color {
+            Color::Reset => unreachable!(),
+            Color::Black => format!("{base}"),
+            Color::Red => format!("{}", base + 1),
+            Color::Green => format!("{}", base + 2),
+            Color::Yellow => format!("{}", base + 3),
+            Color::Blue => format!("{}", base + 4),
+            Color::Magenta => format!("{}", base + 5),
+            Color::Cyan => format!("{}", base + 6),
+            Color::Gray => format!("{}", base + 7),
+            Color::DarkGray => format!("{bright}"),
+            Color::LightRed => format!("{}", bright + 1),
+            Color::LightGreen => format!("{}", bright + 2),
+            Color::LightYellow => format!("{}", bright + 3),
+            Color::LightBlue => format!("{}", bright + 4),
+            Color::LightMagenta => format!("{}", bright + 5),
+            Color::LightCyan => format!("{}", bright + 6),
+            Color::White => format!("{}", bright + 7),
+            Color::Indexed(idx) => format!("{extended};5;{idx}"),
+            Color::Rgb(r, g, b) => format!("{extended};2;{r};{g};{b}"),
+        };
+        s.push_str(&format!("\x1b[{code}m"));
     }
     s
 }

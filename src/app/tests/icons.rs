@@ -358,7 +358,7 @@ fn iterm2_resize_wipes_once_then_repaints_instead_of_looping() {
 }
 
 #[test]
-fn iterm2_vanished_run_arms_a_wipe_and_repaints() {
+fn iterm2_vanished_run_with_text_overdraw_does_not_wipe_or_resend() {
     icon_render::warm_atlas();
     let (_tmp, mut app) = icon_workspace();
     app.inline_protocol = InlineImageProtocol::ITerm2;
@@ -370,24 +370,26 @@ fn iterm2_vanished_run_arms_a_wipe_and_repaints() {
     app.flush_icon_strip_overlays_to(&buf, &mut first);
     assert!(!first.is_empty());
 
-    // A new frame where every icon cell was overdrawn (no valid slots left):
-    // every old run vanished and must arm the wipe.
+    // A new frame where every icon cell was overdrawn with text: ratatui's
+    // diff already writes those cells, evicting the cached pictures, so the
+    // flush only drops the strips and must not wipe the screen or re-send.
     let mut emptied = buf.clone();
     for s in &icon_render::frame_slots() {
         emptied[(s.x, s.y)].set_symbol("x");
     }
-    let mut wipe = Vec::new();
-    app.flush_icon_strip_overlays_to(&emptied, &mut wipe);
-    assert!(wipe.is_empty());
+    app.prime_icon_strip_clear(&emptied);
     assert!(
-        app.icon_strip_clear_pending(),
-        "the post-draw wipe must request another draw"
+        !app.icon_strip_clear_pending(),
+        "overdrawn picture cells must not arm a full-screen wipe"
     );
+    let mut out = Vec::new();
+    app.flush_icon_strip_overlays_to(&emptied, &mut out);
     assert!(
-        app.consume_icon_strip_image_clear(),
-        "vanished pictures must trigger a screen wipe"
+        out.is_empty(),
+        "overdrawn cells need no picture rewrite: {out:?}"
     );
     assert!(!app.icon_strip_clear_pending());
+    assert!(!app.consume_icon_strip_image_clear());
     let mut settled = Vec::new();
     app.flush_icon_strip_overlays_to(&emptied, &mut settled);
     assert!(settled.is_empty());
@@ -395,47 +397,78 @@ fn iterm2_vanished_run_arms_a_wipe_and_repaints() {
 }
 
 #[test]
-fn iterm2_shape_change_primes_clear_before_flush_and_repaints() {
+fn iterm2_vanished_blank_cell_is_rewritten_and_other_runs_stay_cached() {
     icon_render::warm_atlas();
     let (_tmp, mut app) = icon_workspace();
     app.inline_protocol = InlineImageProtocol::ITerm2;
     app.cell_pixel = Some((8, 16));
     app.focus = Pane::Tree;
     let term = draw_for_terminal(&mut app, 120, 32);
-    let buf = term.backend().buffer().clone();
-    let mut first = Vec::new();
-    app.flush_icon_strip_overlays_to(&buf, &mut first);
-    assert!(!first.is_empty());
-    assert!(!app.icon_strip_clear_pending());
-
-    // Every icon cell is overdrawn this frame: the runs vanished, so the
-    // pre-check right after drawing arms the wipe for the in-frame clear.
-    let mut emptied = buf.clone();
-    for s in &icon_render::frame_slots() {
-        emptied[(s.x, s.y)].set_symbol("x");
-    }
-    app.prime_icon_strip_clear(&emptied);
+    let before = term.backend().buffer().clone();
+    let slots = icon_render::frame_slots();
+    let before_runs = expected_iterm_runs(&slots, &before);
     assert!(
-        app.icon_strip_clear_pending(),
-        "a vanished run must arm the wipe before the clear pass"
+        before_runs.len() > 1,
+        "the frame needs several runs for the cache assertion"
     );
-    assert!(app.consume_icon_strip_image_clear());
+    let mut first = Vec::new();
+    app.flush_icon_strip_overlays_to(&before, &mut first);
+    assert!(!first.is_empty());
 
-    // The main loop wipes, forgets sent pictures and redraws; the same
-    // frame's flush must immediately paint the new runs. Before the
-    // pre-check the wipe was only armed in the flush, after both clear
-    // passes, and the frame ended with `needs_redraw = false`.
-    app.forget_sent_images();
-    let term = draw_for_terminal(&mut app, 120, 32);
-    let repainted = term.backend().buffer();
+    // Pick a one-cell-tall run (for example a tab or header action icon) and
+    // make its blank cell stop matching the slot without turning it into
+    // text: the icon vanished while ratatui's diff leaves that blank cell
+    // unchanged, exactly what can leave a cached picture behind in iTerm2.
+    let (&(x, top), _) = before_runs
+        .iter()
+        .find(|&(_, &rows)| rows == 1)
+        .expect("a one-row icon run");
+    let mut after = before.clone();
+    after[(x, top)].fg = ratatui::style::Color::Rgb(1, 2, 3);
+    let after_runs = expected_iterm_runs(&slots, &after);
+    assert!(!after_runs.contains_key(&(x, top)), "the run vanished");
+    assert_eq!(
+        after[(x, top)].symbol(),
+        " ",
+        "the cell stays blank, so ratatui may skip writing it"
+    );
+
+    app.prime_icon_strip_clear(&after);
+    assert!(
+        !app.icon_strip_clear_pending(),
+        "a vanished blank cell must not arm a full-screen wipe"
+    );
     let mut out = Vec::new();
-    app.flush_icon_strip_overlays_to(repainted, &mut out);
+    app.flush_icon_strip_overlays_to(&after, &mut out);
     let payload = String::from_utf8_lossy(&out);
     assert!(
-        payload.contains("1337;File=inline=1;"),
-        "the primed frame must repaint its strips: {payload:?}"
+        payload.contains(&format!("\x1b[{};{}H", top + 1, x + 1)) && payload.contains(" \x1b[0m"),
+        "the vanished blank cell must be rewritten in place: {payload:?}"
+    );
+    assert!(
+        payload.contains("\x1b[?25l\x1b[s") && payload.contains("\x1b[u"),
+        "the rewrite must restore the cursor: {payload:?}"
+    );
+    assert!(
+        !payload.contains("\x1b[2J"),
+        "no full-screen wipe for a vanished icon: {payload:?}"
+    );
+    assert!(
+        iterm_images(&payload).len() < before_runs.len(),
+        "unchanged runs must stay cached: sent {:?} of {}",
+        iterm_images(&payload),
+        before_runs.len()
     );
     assert!(!app.icon_strip_clear_pending());
+    assert!(!app.consume_icon_strip_image_clear());
+
+    let mut settled = Vec::new();
+    app.flush_icon_strip_overlays_to(&after, &mut settled);
+    assert!(
+        settled.is_empty(),
+        "settled frame re-sent {}",
+        settled.len()
+    );
     assert!(!app.consume_icon_strip_image_clear());
 }
 

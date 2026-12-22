@@ -174,23 +174,26 @@ selection/hover/theme background instead of leaving holes.
   (`reset_sent`) and repaints. The main loop wipes via
   `consume_any_image_clear` / `forget_sent_images` and the redraw re-emits the
   new runs — no per-frame reset loop.
-- If a run vanishes or changes row count (pop-up, resize/fold, view change),
-  `reset_sent` arms one wipe and the redraw re-emits the new runs cleanly
-  instead of leaving cached picture cells behind. A theme/colour-only change
-  with the same run shape simply re-sends that run.
-- **The wipe is primed before the frame's clear pass.** In the main loop the
-  first `draw_with_scroll` is followed by `App::prime_icon_strip_clear(drawn)`
-  and then the second `consume_any_image_clear` check. The prime performs the
-  iTerm2 geometry/shape pre-check and arms the latch there, so the wipe,
-  ratatui redraw and new-picture flush all happen in the same `?2026h` …
-  `?2026l` synchronized frame: no blank-icon frame, no wait for a cursor
-  blink. Previously the shape change was only noticed in the post-draw
-  `flush_icon_strip_overlays_to`, after both clear passes: that frame ended
-  with blank icon cells and stale pictures, `needs_redraw` was set to `false`
-  and with software cursor blinking off (or a screen reader, where blink
-  never changes) nothing ever redrew them. `flush_icon_strip_overlays_to`
-  still keeps its own geometry/shape check (direct callers/tests), and the
-  main loop additionally sets `needs_redraw = true` when
+- If a run vanishes or changes row count (pop-up, fold, a tab's close icon
+  turning into the dirty dot, view change), the post-draw flush drops the
+  vanished signature and rewrites the old run's cells in place: a cell that is
+  non-blank now was already written by ratatui's diff (which evicts the cached
+  picture cell there and handles wide glyphs), while a still-blank cell is
+  re-emitted as a space with the current cell style under the inline-image
+  cursor guard (`?25l` + save/restore) so iTerm2 drops its cached picture
+  cell. Other runs keep their signatures, so ordinary typing never wipes the
+  screen or re-sends every picture. A theme/colour-only change with the same
+  run shape simply re-sends that run.
+- **Geometry wipes are primed before the frame's clear pass.** In the main
+  loop the first `draw_with_scroll` is followed by
+  `App::prime_icon_strip_clear(drawn)` and then the second
+  `consume_any_image_clear` check. The prime performs the iTerm2 geometry
+  pre-check (font zoom/resize, which changes every picture's pixel box) and
+  arms the latch there, so the wipe, ratatui redraw and new-picture flush all
+  happen in the same `?2026h` … `?2026l` synchronized frame: no blank-icon
+  frame, no wait for a cursor blink. `flush_icon_strip_overlays_to` still
+  keeps its own geometry check (direct callers/tests), and the main loop
+  additionally sets `needs_redraw = true` when
   `App::icon_strip_clear_pending()` is still armed after the post-draw flush
   as a safety net, and its idle wait turns `needs_redraw` into a zero-timeout
   poll so that repaint never sleeps for an event.
@@ -297,19 +300,29 @@ tests green when touching the icon pipeline:
   size, `min(cell_w, cell_h) / (CELL_PX / 2)` (equal to `cell_h / CELL_PX` on
   a 1:2 cell, without shrinking every icon on a square cell). Regression:
   `icon_render::tests::glyph_masks_keep_small_glyphs_at_their_font_scale`.
-- **iTerm2 wipe armed after the frame's clear pass.** `reset_sent()` set the
-  one-shot clear latch during the post-draw flush, after both
+- **iTerm2 geometry wipe armed after the frame's clear pass.** `reset_sent()`
+  set the one-shot clear latch during the post-draw flush, after both
   `consume_any_image_clear` calls had already run; the frame then ended
   blank/stale and `needs_redraw = false` left it stuck until a blink or
   input (forever with blinking off / screen reader). Fix:
-  `App::prime_icon_strip_clear` does the geometry/shape pre-check after
+  `App::prime_icon_strip_clear` does the geometry pre-check after
   `draw_with_scroll` and before the second `consume_any_image_clear`, so the
   clear, redraw and flush happen in the same synchronized frame; plus the
   post-flush `icon_strip_clear_pending()` fallback sets `needs_redraw`.
   Regression:
-  `app::tests::icons::iterm2_shape_change_primes_clear_before_flush_and_repaints`,
-  `app::tests::icons::iterm2_resize_is_primed_before_the_frame_clear`,
-  `app::tests::icons::iterm2_vanished_run_arms_a_wipe_and_repaints`.
+  `app::tests::icons::iterm2_resize_is_primed_before_the_frame_clear`.
+- **Vanished icon wiped the whole screen and re-sent every picture.** Any
+  sent run whose shape changed (a clean tab's close icon turning into the
+  dirty dot on the first keystroke) called `reset_sent()`, arming
+  `terminal.clear()` (`2J`) and `forget_sent_images()` and re-sending every
+  picture on screen (~45 KB on the first keystroke; the #682 CLI budget test
+  failed with 57 KB for 20 keystrokes). Fix: the post-draw flush removes
+  vanished runs and rewrites only their still-blank cells in place with the
+  current style (non-blank cells were already written by ratatui's diff);
+  full-screen wipes remain only for geometry changes. Regression:
+  `app::tests::icons::iterm2_vanished_run_with_text_overdraw_does_not_wipe_or_resend`,
+  `app::tests::icons::iterm2_vanished_blank_cell_is_rewritten_and_other_runs_stay_cached`,
+  and `tests/cli.rs::typing_with_images_on_does_not_stream_images_per_keystroke`.
 
 ## Known limits and edge cases
 
@@ -339,10 +352,12 @@ tests green when touching the icon pipeline:
   cell), transform slots/fallback, recorded terminal PUA vs pop-up overwrite,
   transparent vs opaque strip composition, contiguous-run splitting, Kitty
   one-strip-per-column + stable-id deletion, iTerm2 run rectangles (no
-  full-column coverage), iTerm2 resize/vanished-run wipe-then-repaint (no
-  loop) plus pre-check priming (clear + redraw + flush in one frame), unknown
-  `cell_pixel` fallback, existing widget/app/golden suites with re-blessed
-  fixtures.
+  full-column coverage), iTerm2 resize wipe-then-repaint (no loop) plus
+  geometry pre-check priming (clear + redraw + flush in one frame),
+  vanished-run in-place cell rewrite without a screen wipe (unchanged runs
+  stay cached), unknown `cell_pixel` fallback, existing widget/app/golden
+  suites with re-blessed fixtures, and the CLI #682 keystroke-stream budget
+  (`typing_with_images_on_does_not_stream_images_per_keystroke`).
 - `cargo clippy --all-targets`, `cargo fmt --check`.
 - `python3 scripts/tests/test_icon_atlas.py` (coverage, atlas PNG dimensions,
   no web font), `python3 scripts/tests/test_web_page.py` (JS terminal model).
