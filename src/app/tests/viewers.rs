@@ -2531,7 +2531,7 @@ fn rendered_log_selection_paint_copy_wide_chars_and_zero_area() {
             let body = app.editor.log.as_ref().unwrap().last_body;
             (buf, body)
         };
-    let selected_bg = crate::theme::Theme::BLACK.selection();
+    let selected_bg = crate::theme::Theme::default().selection();
 
     // Multi-line ANSI selection + paint parity + Cmd+C.
     let run = tmp.path().join("run.log");

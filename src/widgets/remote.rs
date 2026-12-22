@@ -922,8 +922,12 @@ mod tests {
     fn selection_and_hover_theme_styling() {
         use crate::gradient::{POPUP_SEL_BG, rgb_color};
 
+        let black = ViewCx {
+            theme: crate::theme::Theme::BLACK,
+            ..ViewCx::default()
+        };
         let mut p_black = populated_panel(&["a", "b"]);
-        let buf_black = draw_panel(&mut p_black, &ViewCx::default(), 40, 10);
+        let buf_black = draw_panel(&mut p_black, &black, 40, 10);
         let sel_bg = buf_black[(p_black.last_list_area.x, p_black.last_list_area.y)].bg;
         assert_eq!(sel_bg, rgb_color(POPUP_SEL_BG));
         assert_ne!(sel_bg, Color::Rgb(0x09, 0x4d, 0x77));

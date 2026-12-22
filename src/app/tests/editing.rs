@@ -2706,7 +2706,7 @@ fn a_wide_character_clipped_at_the_right_edge_gets_no_selection_band() {
     (&mut e).render(area, &mut buf);
     let body = e.log.as_ref().unwrap().last_body;
     let last = body.x + body.width - 1;
-    let selected_bg = crate::theme::Theme::BLACK.selection();
+    let selected_bg = crate::theme::Theme::default().selection();
     assert_eq!(
         buf[(last, body.y)].symbol(),
         " ",

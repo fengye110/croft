@@ -1,7 +1,7 @@
 croft screen golden v1
 scene: workbench-16
 size: 120x40
-theme: loch
+theme: dark-2026
 colour depth: 16
 settled after: 1 frame
 caret: row 3 col 43
@@ -85,8 +85,8 @@ r02 c007-010 fg=darkgray bg=black
 r02 c011-013 fg=gray bg=black
 r02 c014-034 fg=reset bg=black
 r02 c035-035 fg=darkgray bg=black
-r02 c036-042 fg=cyan bg=black
-r02 c043-119 fg=darkgray bg=black
+r02 c036-044 fg=cyan bg=black
+r02 c045-119 fg=darkgray bg=black
 r03 c000-000 fg=cyan bg=black
 r03 c001-001 fg=reset bg=black
 r03 c002-002 fg=white bg=black
@@ -103,7 +103,9 @@ r03 c036-036 fg=reset bg=black
 r03 c037-041 fg=gray bg=black
 r03 c042-042 fg=reset bg=black
 r03 c043-061 fg=darkgray bg=black mod=ITALIC
-r03 c062-113 fg=reset bg=black
+r03 c062-111 fg=reset bg=black
+r03 c112-112 fg=reset bg=darkgray
+r03 c113-113 fg=reset bg=black
 r03 c114-116 fg=darkgray bg=black
 r03 c117-119 fg=reset bg=black
 r04 c000-003 fg=reset bg=black
@@ -117,7 +119,9 @@ r04 c020-034 fg=reset bg=black
 r04 c035-035 fg=darkgray bg=black
 r04 c036-036 fg=reset bg=black
 r04 c037-041 fg=darkgray bg=black
-r04 c042-113 fg=reset bg=black
+r04 c042-111 fg=reset bg=black
+r04 c112-112 fg=reset bg=darkgray
+r04 c113-113 fg=reset bg=black
 r04 c114-117 fg=darkgray bg=black
 r04 c118-119 fg=reset bg=black
 r05 c000-001 fg=reset bg=black
@@ -131,14 +135,16 @@ r05 c035-035 fg=darkgray bg=black
 r05 c036-036 fg=reset bg=black
 r05 c037-041 fg=darkgray bg=black
 r05 c042-042 fg=reset bg=black
-r05 c043-045 fg=lightblue bg=black mod=BOLD
+r05 c043-045 fg=lightred bg=black mod=BOLD
 r05 c046-046 fg=gray bg=black
-r05 c047-049 fg=yellow bg=black
+r05 c047-049 fg=cyan bg=black
 r05 c050-055 fg=gray bg=black
-r05 c056-113 fg=reset bg=black
+r05 c056-111 fg=reset bg=black
+r05 c112-112 fg=reset bg=darkgray
+r05 c113-113 fg=reset bg=black
 r05 c114-115 fg=gray bg=black
-r05 c116-117 fg=yellow bg=black
-r05 c118-118 fg=lightblue bg=black
+r05 c116-117 fg=cyan bg=black
+r05 c118-118 fg=lightred bg=black
 r05 c119-119 fg=gray bg=black
 r06 c000-003 fg=reset bg=black
 r06 c004-004 fg=darkgray bg=black
@@ -149,11 +155,13 @@ r06 c020-034 fg=reset bg=black
 r06 c035-035 fg=darkgray bg=black
 r06 c036-036 fg=reset bg=black
 r06 c037-041 fg=darkgray bg=black
-r06 c042-113 fg=reset bg=black
+r06 c042-111 fg=reset bg=black
+r06 c112-112 fg=reset bg=darkgray
+r06 c113-113 fg=reset bg=black
 r06 c114-114 fg=gray bg=black
-r06 c115-115 fg=lightblue bg=black
+r06 c115-115 fg=lightred bg=black
 r06 c116-116 fg=gray bg=black
-r06 c117-117 fg=lightred bg=black
+r06 c117-117 fg=lightgreen bg=black
 r06 c118-118 fg=cyan bg=black
 r06 c119-119 fg=gray bg=black
 r07 c000-001 fg=reset bg=black
@@ -166,12 +174,13 @@ r07 c036-036 fg=reset bg=black
 r07 c037-041 fg=darkgray bg=black
 r07 c042-042 fg=reset bg=black
 r07 c043-068 fg=darkgray bg=black mod=ITALIC
-r07 c069-113 fg=reset bg=black
-r07 c114-114 fg=lightblue bg=black
+r07 c069-111 fg=reset bg=black
+r07 c112-112 fg=reset bg=darkgray
+r07 c113-113 fg=reset bg=black
+r07 c114-114 fg=lightred bg=black
 r07 c115-116 fg=gray bg=black
-r07 c117-117 fg=yellow bg=black
-r07 c118-118 fg=cyan bg=black
-r07 c119-119 fg=green bg=black
+r07 c117-118 fg=cyan bg=black
+r07 c119-119 fg=lightcyan bg=black
 r08 c000-003 fg=reset bg=black
 r08 c004-004 fg=darkgray bg=black
 r08 c005-034 fg=reset bg=black
@@ -179,18 +188,19 @@ r08 c035-035 fg=darkgray bg=black
 r08 c036-036 fg=reset bg=black
 r08 c037-041 fg=darkgray bg=black
 r08 c042-042 fg=reset bg=black
-r08 c043-045 fg=lightblue bg=black mod=BOLD
+r08 c043-045 fg=lightred bg=black mod=BOLD
 r08 c046-046 fg=gray bg=black
-r08 c047-052 fg=lightblue bg=black mod=BOLD
+r08 c047-052 fg=lightred bg=black mod=BOLD
 r08 c053-053 fg=gray bg=black
-r08 c054-061 fg=yellow bg=black
+r08 c054-061 fg=cyan bg=black
 r08 c062-063 fg=gray bg=black
-r08 c064-064 fg=lightblue bg=black mod=BOLD
+r08 c064-064 fg=lightred bg=black mod=BOLD
 r08 c065-066 fg=gray bg=black
 r08 c067-067 fg=lightyellow bg=black
-r08 c068-113 fg=reset bg=black
-r08 c114-115 fg=gray bg=black
-r08 c116-116 fg=lightred bg=black
+r08 c068-111 fg=reset bg=black
+r08 c112-112 fg=reset bg=darkgray
+r08 c113-113 fg=reset bg=black
+r08 c114-116 fg=gray bg=black
 r08 c117-119 fg=reset bg=black
 r09 c000-001 fg=reset bg=black
 r09 c002-002 fg=darkgray bg=black
@@ -205,11 +215,13 @@ r09 c043-043 fg=darkgray bg=black
 r09 c044-046 fg=gray bg=black
 r09 c047-050 fg=cyan bg=black
 r09 c051-054 fg=gray bg=black
-r09 c055-055 fg=lightblue bg=black mod=BOLD
+r09 c055-055 fg=lightred bg=black mod=BOLD
 r09 c056-056 fg=gray bg=black
-r09 c057-059 fg=yellow bg=black
+r09 c057-059 fg=cyan bg=black
 r09 c060-060 fg=gray bg=black
-r09 c061-119 fg=reset bg=black
+r09 c061-111 fg=reset bg=black
+r09 c112-112 fg=reset bg=darkgray
+r09 c113-119 fg=reset bg=black
 r10 c000-003 fg=reset bg=black
 r10 c004-004 fg=darkgray bg=black
 r10 c005-034 fg=reset bg=black
@@ -221,9 +233,11 @@ r10 c043-043 fg=darkgray bg=black
 r10 c044-046 fg=gray bg=black
 r10 c047-053 fg=cyan bg=black
 r10 c054-055 fg=gray bg=black
-r10 c056-059 fg=yellow bg=black
+r10 c056-059 fg=cyan bg=black
 r10 c060-060 fg=gray bg=black
-r10 c061-119 fg=reset bg=black
+r10 c061-111 fg=reset bg=black
+r10 c112-112 fg=reset bg=darkgray
+r10 c113-119 fg=reset bg=black
 r11 c000-001 fg=reset bg=black
 r11 c002-002 fg=darkgray bg=black
 r11 c003-003 fg=reset bg=black
@@ -234,14 +248,18 @@ r11 c036-036 fg=reset bg=black
 r11 c037-041 fg=darkgray bg=black
 r11 c042-042 fg=reset bg=black
 r11 c043-043 fg=lightyellow bg=black
-r11 c044-119 fg=reset bg=black
+r11 c044-111 fg=reset bg=black
+r11 c112-112 fg=reset bg=darkgray
+r11 c113-119 fg=reset bg=black
 r12 c000-003 fg=reset bg=black
 r12 c004-004 fg=darkgray bg=black
 r12 c005-034 fg=reset bg=black
 r12 c035-035 fg=darkgray bg=black
 r12 c036-036 fg=reset bg=black
 r12 c037-041 fg=darkgray bg=black
-r12 c042-119 fg=reset bg=black
+r12 c042-111 fg=reset bg=black
+r12 c112-112 fg=reset bg=darkgray
+r12 c113-119 fg=reset bg=black
 r13 c000-001 fg=reset bg=black
 r13 c002-002 fg=darkgray bg=black
 r13 c003-003 fg=reset bg=black
@@ -251,20 +269,22 @@ r13 c035-035 fg=darkgray bg=black
 r13 c036-036 fg=reset bg=black
 r13 c037-041 fg=darkgray bg=black
 r13 c042-042 fg=reset bg=black
-r13 c043-046 fg=lightblue bg=black mod=BOLD
+r13 c043-046 fg=lightred bg=black mod=BOLD
 r13 c047-047 fg=gray bg=black
-r13 c048-050 fg=yellow bg=black
+r13 c048-050 fg=cyan bg=black
 r13 c051-052 fg=gray bg=black
-r13 c053-059 fg=yellow bg=black
+r13 c053-059 fg=cyan bg=black
 r13 c060-060 fg=gray bg=black
-r13 c061-063 fg=lightblue bg=black mod=BOLD
+r13 c061-063 fg=lightred bg=black mod=BOLD
 r13 c064-064 fg=gray bg=black
-r13 c065-072 fg=yellow bg=black
+r13 c065-072 fg=cyan bg=black
 r13 c073-074 fg=gray bg=black
-r13 c075-075 fg=lightblue bg=black mod=BOLD
+r13 c075-075 fg=lightred bg=black mod=BOLD
 r13 c076-077 fg=gray bg=black
 r13 c078-078 fg=lightyellow bg=black
-r13 c079-119 fg=reset bg=black
+r13 c079-111 fg=reset bg=black
+r13 c112-112 fg=reset bg=darkgray
+r13 c113-119 fg=reset bg=black
 r14 c000-003 fg=reset bg=black
 r14 c004-004 fg=darkgray bg=black
 r14 c005-034 fg=reset bg=black
@@ -274,31 +294,31 @@ r14 c037-041 fg=darkgray bg=black
 r14 c042-042 fg=reset bg=black
 r14 c043-043 fg=darkgray bg=black
 r14 c044-046 fg=gray bg=black
-r14 c047-048 fg=lightblue bg=black mod=BOLD
+r14 c047-048 fg=lightred bg=black mod=BOLD
 r14 c049-049 fg=gray bg=black
 r14 c050-052 fg=cyan bg=black
 r14 c053-053 fg=magenta bg=black
 r14 c054-054 fg=gray bg=black
-r14 c055-058 fg=lightred bg=black
-r14 c059-060 fg=gray bg=black
-r14 c061-061 fg=lightred bg=black
-r14 c062-064 fg=gray bg=black
-r14 c065-067 fg=lightblue bg=black mod=BOLD
+r14 c055-058 fg=lightgreen bg=black
+r14 c059-064 fg=gray bg=black
+r14 c065-067 fg=lightred bg=black mod=BOLD
 r14 c068-068 fg=gray bg=black
-r14 c069-071 fg=yellow bg=black
+r14 c069-071 fg=cyan bg=black
 r14 c072-073 fg=gray bg=black
-r14 c074-082 fg=yellow bg=black
+r14 c074-082 fg=cyan bg=black
 r14 c083-084 fg=gray bg=black
-r14 c085-085 fg=lightblue bg=black mod=BOLD
+r14 c085-085 fg=lightred bg=black mod=BOLD
 r14 c086-086 fg=gray bg=black
 r14 c087-087 fg=magenta bg=black
 r14 c088-091 fg=gray bg=black
-r14 c092-094 fg=yellow bg=black
+r14 c092-094 fg=cyan bg=black
 r14 c095-096 fg=gray bg=black
-r14 c097-102 fg=yellow bg=black
+r14 c097-102 fg=cyan bg=black
 r14 c103-103 fg=gray bg=black
 r14 c104-104 fg=magenta bg=black
-r14 c105-119 fg=reset bg=black
+r14 c105-111 fg=reset bg=black
+r14 c112-112 fg=reset bg=darkgray
+r14 c113-119 fg=reset bg=black
 r15 c000-001 fg=reset bg=black
 r15 c002-002 fg=darkgray bg=black
 r15 c003-003 fg=reset bg=black
@@ -312,29 +332,31 @@ r15 c043-043 fg=darkgray bg=black
 r15 c044-046 fg=gray bg=black
 r15 c047-047 fg=darkgray bg=black
 r15 c048-050 fg=gray bg=black
-r15 c051-053 fg=lightblue bg=black mod=BOLD
+r15 c051-053 fg=lightred bg=black mod=BOLD
 r15 c054-061 fg=gray bg=black
-r15 c062-063 fg=lightblue bg=black mod=BOLD
+r15 c062-063 fg=lightred bg=black mod=BOLD
 r15 c064-064 fg=gray bg=black
-r15 c065-068 fg=lightred bg=black
+r15 c065-068 fg=lightgreen bg=black
 r15 c069-069 fg=gray bg=black
 r15 c070-076 fg=cyan bg=black
 r15 c077-077 fg=gray bg=black
 r15 c078-078 fg=cyan bg=black
 r15 c079-079 fg=gray bg=black
-r15 c080-082 fg=green bg=black
+r15 c080-082 fg=lightcyan bg=black
 r15 c083-083 fg=gray bg=black
 r15 c084-084 fg=cyan bg=black
 r15 c085-085 fg=gray bg=black
-r15 c086-089 fg=lightblue bg=black mod=BOLD
+r15 c086-089 fg=lightred bg=black mod=BOLD
 r15 c090-090 fg=gray bg=black
 r15 c091-091 fg=cyan bg=black
 r15 c092-092 fg=gray bg=black
-r15 c093-095 fg=green bg=black
+r15 c093-095 fg=lightcyan bg=black
 r15 c096-096 fg=gray bg=black
 r15 c097-097 fg=cyan bg=black
 r15 c098-098 fg=gray bg=black
-r15 c099-119 fg=reset bg=black
+r15 c099-111 fg=reset bg=black
+r15 c112-112 fg=reset bg=darkgray
+r15 c113-119 fg=reset bg=black
 r16 c000-003 fg=reset bg=black
 r16 c004-004 fg=darkgray bg=black
 r16 c005-034 fg=reset bg=black
@@ -347,14 +369,15 @@ r16 c044-046 fg=gray bg=black
 r16 c047-047 fg=darkgray bg=black
 r16 c048-050 fg=gray bg=black
 r16 c051-057 fg=cyan bg=black
-r16 c058-058 fg=lightred bg=black
-r16 c059-060 fg=gray bg=black
-r16 c061-077 fg=green bg=black
+r16 c058-060 fg=gray bg=black
+r16 c061-077 fg=lightcyan bg=black
 r16 c078-079 fg=gray bg=black
-r16 c080-083 fg=lightred bg=black
+r16 c080-083 fg=lightgreen bg=black
 r16 c084-088 fg=gray bg=black
 r16 c089-089 fg=cyan bg=black
-r16 c090-119 fg=reset bg=black
+r16 c090-111 fg=reset bg=black
+r16 c112-112 fg=reset bg=darkgray
+r16 c113-119 fg=reset bg=black
 r17 c000-003 fg=reset bg=black
 r17 c004-004 fg=darkgray bg=black
 r17 c005-034 fg=reset bg=black
@@ -365,7 +388,9 @@ r17 c042-042 fg=reset bg=black
 r17 c043-043 fg=darkgray bg=black
 r17 c044-046 fg=gray bg=black
 r17 c047-047 fg=magenta bg=black
-r17 c048-119 fg=reset bg=black
+r17 c048-111 fg=reset bg=black
+r17 c112-112 fg=reset bg=darkgray
+r17 c113-119 fg=reset bg=black
 r18 c000-003 fg=reset bg=black
 r18 c004-004 fg=darkgray bg=black
 r18 c005-034 fg=reset bg=black
@@ -374,14 +399,18 @@ r18 c036-036 fg=reset bg=black
 r18 c037-041 fg=darkgray bg=black
 r18 c042-042 fg=reset bg=black
 r18 c043-043 fg=lightyellow bg=black
-r18 c044-119 fg=reset bg=black
+r18 c044-111 fg=reset bg=black
+r18 c112-112 fg=reset bg=darkgray
+r18 c113-119 fg=reset bg=black
 r19 c000-003 fg=reset bg=black
 r19 c004-004 fg=darkgray bg=black
 r19 c005-034 fg=reset bg=black
 r19 c035-035 fg=darkgray bg=black
 r19 c036-036 fg=reset bg=black
 r19 c037-041 fg=darkgray bg=black
-r19 c042-119 fg=reset bg=black
+r19 c042-111 fg=reset bg=black
+r19 c112-112 fg=reset bg=darkgray
+r19 c113-119 fg=reset bg=black
 r20 c000-003 fg=reset bg=black
 r20 c004-004 fg=darkgray bg=black
 r20 c005-034 fg=reset bg=black
@@ -389,13 +418,15 @@ r20 c035-035 fg=darkgray bg=black
 r20 c036-036 fg=reset bg=black
 r20 c037-041 fg=darkgray bg=black
 r20 c042-042 fg=reset bg=black
-r20 c043-044 fg=lightblue bg=black mod=BOLD
+r20 c043-044 fg=lightred bg=black mod=BOLD
 r20 c045-045 fg=gray bg=black
 r20 c046-049 fg=cyan bg=black
 r20 c050-051 fg=lightyellow bg=black
 r20 c052-052 fg=gray bg=black
 r20 c053-053 fg=lightyellow bg=black
-r20 c054-119 fg=reset bg=black
+r20 c054-111 fg=reset bg=black
+r20 c112-112 fg=reset bg=darkgray
+r20 c113-119 fg=reset bg=black
 r21 c000-003 fg=reset bg=black
 r21 c004-004 fg=darkgray bg=black
 r21 c005-034 fg=reset bg=black
@@ -405,23 +436,23 @@ r21 c037-041 fg=darkgray bg=black
 r21 c042-042 fg=reset bg=black
 r21 c043-043 fg=darkgray bg=black
 r21 c044-046 fg=gray bg=black
-r21 c047-049 fg=lightblue bg=black mod=BOLD
+r21 c047-049 fg=lightred bg=black mod=BOLD
 r21 c050-061 fg=gray bg=black
-r21 c062-069 fg=yellow bg=black
+r21 c062-069 fg=cyan bg=black
 r21 c070-070 fg=gray bg=black
 r21 c071-071 fg=magenta bg=black
 r21 c072-072 fg=gray bg=black
 r21 c073-076 fg=cyan bg=black
 r21 c077-078 fg=gray bg=black
-r21 c079-085 fg=green bg=black
+r21 c079-085 fg=lightcyan bg=black
 r21 c086-087 fg=gray bg=black
 r21 c088-094 fg=cyan bg=black
-r21 c095-096 fg=gray bg=black
-r21 c097-100 fg=lightred bg=black
-r21 c101-101 fg=gray bg=black
+r21 c095-101 fg=gray bg=black
 r21 c102-102 fg=magenta bg=black
 r21 c103-103 fg=gray bg=black
-r21 c104-119 fg=reset bg=black
+r21 c104-111 fg=reset bg=black
+r21 c112-112 fg=reset bg=darkgray
+r21 c113-119 fg=reset bg=black
 r22 c000-003 fg=reset bg=black
 r22 c004-004 fg=darkgray bg=black
 r22 c005-034 fg=reset bg=black
@@ -433,11 +464,11 @@ r22 c043-043 fg=darkgray bg=black
 r22 c044-046 fg=gray bg=black
 r22 c047-054 fg=cyan bg=black
 r22 c055-055 fg=magenta bg=black
-r22 c056-067 fg=green bg=black
+r22 c056-067 fg=lightcyan bg=black
 r22 c068-068 fg=magenta bg=black
 r22 c069-069 fg=gray bg=black
 r22 c070-111 fg=reset bg=black
-r22 c112-112 fg=yellow bg=black
+r22 c112-112 fg=yellow bg=darkgray
 r22 c113-119 fg=reset bg=black
 r23 c000-003 fg=reset bg=black
 r23 c004-004 fg=darkgray bg=black
@@ -448,13 +479,13 @@ r23 c037-041 fg=darkgray bg=black
 r23 c042-042 fg=reset bg=black
 r23 c043-043 fg=darkgray bg=black
 r23 c044-046 fg=gray bg=black
-r23 c047-049 fg=lightblue bg=black mod=BOLD
+r23 c047-049 fg=lightred bg=black mod=BOLD
 r23 c050-050 fg=gray bg=black
 r23 c051-055 fg=gray bg=black ul=yellow mod=UNDERLINED
-r23 c056-058 fg=gray bg=black
-r23 c059-060 fg=lightred bg=black
-r23 c061-061 fg=gray bg=black
-r23 c062-119 fg=reset bg=black
+r23 c056-061 fg=gray bg=black
+r23 c062-111 fg=reset bg=black
+r23 c112-112 fg=reset bg=darkgray
+r23 c113-119 fg=reset bg=black
 r24 c000-003 fg=reset bg=black
 r24 c004-004 fg=darkgray bg=black
 r24 c005-034 fg=reset bg=black
@@ -559,25 +590,17 @@ r39 c013-013 fg=black bg=black
 r39 c014-018 fg=darkgray bg=black mod=BOLD
 r39 c019-019 fg=black bg=black
 r39 c020-021 fg=reset bg=black
-r39 c022-022 fg=black bg=black
-r39 c023-023 fg=darkgray bg=black
-r39 c024-024 fg=black bg=black
-r39 c025-025 fg=darkgray bg=black
+r39 c022-025 fg=darkgray bg=black
 r39 c026-028 fg=yellow bg=black
 r39 c029-030 fg=gray bg=black
 r39 c031-032 fg=reset bg=black
 r39 c033-037 fg=darkgray bg=black
 r39 c038-072 fg=reset bg=black
-r39 c073-073 fg=black bg=black
-r39 c074-075 fg=darkgray bg=black
-r39 c076-076 fg=black bg=black
+r39 c073-076 fg=darkgray bg=black
 r39 c077-077 fg=gray bg=black
-r39 c078-078 fg=darkgray bg=black
-r39 c079-079 fg=black bg=black
-r39 c080-082 fg=darkgray bg=black
-r39 c083-083 fg=black bg=black
+r39 c078-083 fg=darkgray bg=black
 r39 c084-084 fg=gray bg=black
-r39 c085-085 fg=black bg=black
+r39 c085-085 fg=darkgray bg=black
 r39 c086-086 fg=reset bg=black
 r39 c087-097 fg=darkgray bg=black
 r39 c098-098 fg=reset bg=black

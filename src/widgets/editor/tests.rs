@@ -13493,10 +13493,14 @@ fn high_contrast_and_themed_tab_strip_and_close_pill_colors() {
 /// Two tabs on Croft Loch, `foo.rs` inactive and `bar.rs` active, the
 /// group focused or not, rendered on an 80x10 area.
 fn loch_tab_pair(focused: bool) -> (EditorTabs, Buffer) {
+    let theme = crate::theme::Theme::from_id("loch");
     let mut t = EditorTabs::new();
     t.editors[0].path = Some(PathBuf::from("/foo.rs"));
     t.add_tab_with_path(PathBuf::from("/bar.rs"));
     t.editors[1].focused = focused;
+    for ed in &mut t.editors {
+        ed.theme = theme;
+    }
     let mut buf = Buffer::empty(Rect::new(0, 0, 80, 10));
     let area = buf.area;
     (&mut t).render(area, &mut buf);
@@ -13508,7 +13512,7 @@ fn loch_tab_pair(focused: bool) -> (EditorTabs, Buffer) {
 /// beside pin when pinned), and neutral hover lift.
 #[test]
 fn loch_tabs_icon_focus_accent_dirty_dot_pinned_and_hover() {
-    let theme = crate::theme::Theme::default();
+    let theme = crate::theme::Theme::from_id("loch");
     let s = crate::theme::tones(theme).unwrap();
     let area = Rect::new(0, 0, 80, 10);
 

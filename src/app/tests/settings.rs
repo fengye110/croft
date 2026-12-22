@@ -64,7 +64,7 @@ fn gradient_box_bounds_corners_colours_and_weights() {
     }
 }
 
-/// Default theme is Croft Loch; switching themes arms an activity-image clear;
+/// Default theme is Dark 2026; switching themes arms an activity-image clear;
 /// `popup_gradient` tracks Black vs Croft Dark; iTerm2 OSC-1337 sRGB and
 /// portable OSC 10/11/110/111 host dynamic colour sequences follow the theme (#207).
 #[test]
@@ -73,8 +73,8 @@ fn theme_switch_repaint_and_host_color_sequences() {
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     assert_eq!(
         app.theme,
-        crate::theme::Theme::LOCH,
-        "fresh install defaults to Croft Loch"
+        crate::theme::Theme::from_id("dark-2026"),
+        "fresh install defaults to Dark 2026"
     );
     app.apply_theme(crate::theme::Theme::DARK_BLUE);
     assert_eq!(app.theme, crate::theme::Theme::DARK_BLUE);
@@ -290,6 +290,7 @@ fn croft_loch_chrome_titles_hairlines_and_muted_buttons() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.py"), "x = 1\n").unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.apply_theme(crate::theme::Theme::LOCH);
     app.editor.open_pinned(&tmp.path().join("a.py")).unwrap();
     if !app.explorer_views.is_visible(ExplorerView::Outline) {
         app.toggle_explorer_view(ExplorerView::Outline);

@@ -6353,24 +6353,35 @@ fn the_shell_suggestion_never_draws_over_a_popup() {
 
     let mut over = Vec::new();
     let mut covering = Vec::new();
+    // The modal scrim darkens every cell outside the card on a surfaces theme,
+    // changing the background under the terminal line too (Croft Loch's pure
+    // black canvas hid that; Dark 2026's #121314 does not). Compare against
+    // the same scrimmed base so only what the card itself painted counts.
+    let mut scrimmed = base.clone();
+    crate::widgets::surface::dim_backdrop(
+        &mut scrimmed,
+        ratatui::layout::Rect::default(),
+        app.theme,
+    );
     for p in Popup::ALL {
         let _hook = super::popups::open(&mut app, p);
         let without = draw(&mut app, false);
         let with = draw(&mut app, true);
         // Cells the pop-up drew, and cells the suggestion drew over it.
-        // A backdrop that only dims the text behind a picker is not the
-        // pop-up itself: the suggestion is dimmed with the rest of the line.
         let popup = |xy: (u16, u16)| {
-            without[xy].symbol() != base[xy].symbol() || without[xy].bg != base[xy].bg
+            without[xy].symbol() != base[xy].symbol()
+                || (without[xy].bg != base[xy].bg && without[xy].bg != scrimmed[xy].bg)
         };
         if suggestion.iter().any(|&xy| popup(xy)) {
             covering.push(p);
         }
-        // Only the suggestion's own cells: a spinner elsewhere in a pop-up
-        // may move between the two frames.
+        // Only the suggestion's own visible cells: a spinner elsewhere in a
+        // pop-up may move between the two frames, and a backdrop or shadow
+        // that changes only a blank cell's ink is not a suggestion painted on
+        // the pop-up.
         let drawn_over = suggestion
             .iter()
-            .filter(|&&xy| with[xy] != without[xy] && popup(xy))
+            .filter(|&&xy| with[xy].symbol() != without[xy].symbol() && popup(xy))
             .count();
         if drawn_over > 0 {
             over.push(format!("{p:?} ({drawn_over} cells)"));

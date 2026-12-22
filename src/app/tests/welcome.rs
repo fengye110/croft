@@ -72,6 +72,7 @@ fn welcome_panel_renders_markdown_release_card_without_underlines_slogan_or_over
     let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.apply_theme(crate::theme::Theme::LOCH);
     app.welcome.set_test_notes(vec![
         note_fixture(
             crate::release_notes::NoteKind::Feature,
@@ -611,6 +612,7 @@ fn croft_loch_start_list_geometry_hover_and_click_actions() {
     let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.apply_theme(crate::theme::Theme::LOCH);
     app.welcome.set_test_notes(long_test_note());
     app.tour_done = false;
     let (w, h) = (120u16, 50u16);

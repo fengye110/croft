@@ -3,21 +3,35 @@
 
 use super::*;
 
-/// Boot default theme + explorer gradient focus, plus Explorer filename
+/// Boot default theme + explorer focus, plus Explorer filename
 /// legibility on dark and light themes (#217).
 #[test]
 fn explorer_default_focus_and_theme_legibility() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("alpha.rs"), "").unwrap();
 
-    // Regression: the explorer auto-focuses at startup with the default brand
-    // theme's gradient focus active on the first frame.
+    // Regression: the explorer auto-focuses at startup on Dark 2026, a
+    // `surfaces` theme with a flat accent focus rather than the brand gradient.
     let boot = App::new(tmp.path().to_path_buf()).unwrap();
-    assert_eq!(boot.theme, crate::theme::Theme::LOCH);
-    assert!(boot.theme.gradient(), "the default is a brand theme");
+    assert_eq!(boot.theme, crate::theme::Theme::from_id("dark-2026"));
+    assert!(!boot.theme.gradient(), "Dark 2026 has no brand gradient");
+    assert!(
+        boot.theme.surfaces().is_some(),
+        "Dark 2026 paints layered surfaces"
+    );
     assert!(
         side_view_has_keys(&boot, SidebarView::Explorer),
         "explorer should boot focused"
+    );
+
+    // The brand-gradient focus still follows an explicitly picked brand theme.
+    let mut loch = App::new(tmp.path().to_path_buf()).unwrap();
+    loch.apply_theme(crate::theme::Theme::LOCH);
+    assert_eq!(loch.theme, crate::theme::Theme::LOCH);
+    assert!(loch.theme.gradient(), "Croft Loch keeps the brand gradient");
+    assert!(
+        side_view_has_keys(&loch, SidebarView::Explorer),
+        "explorer keeps focus after a theme switch"
     );
 
     // #217: under Croft Light, Explorer file names must be dark (not bare White);

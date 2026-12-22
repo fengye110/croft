@@ -82,7 +82,8 @@ The icon strip down the far left.
 The gear's Color Theme picker offers:
 
 * **Croft Black** (`#000000`).
-* **Croft Loch** (the default): Croft Black's canvas and teal drawn as layered surfaces.
+* **Dark 2026** (the default): VS Code's 2026 dark theme — a `#121314` editor over `#191a1b` chrome, `#202122` widgets and `#2a2b2c` seams, with bright-green functions and the rest of VS Code 2026's syntax palette.
+* **Croft Loch:** Croft Black's canvas and teal drawn as layered surfaces.
   * No line boxes around panes, and one-eighth-cell seams where regions meet.
   * The brand gradient along the focused pane's top edge.
   * A card-style Command Palette with keycap shortcuts.
@@ -90,7 +91,7 @@ The gear's Color Theme picker offers:
 * **Croft Present:** Croft Loch's layered obsidian surfaces bathed in a subtle dual-corner ambient radial glow (cool teal top-left, warm amber bottom-right) across every pane background, with the teal-to-amber brand gradient along the focused pane's top edge.
 * **Croft Dark (Blue)** (`#1e222e`).
 * **Croft Light.**
-* **Thirteen editor-inspired dark themes:** Dark 2026, Desert, Desert256, One Dark Pro, Dracula, Monokai, Nord, Gruvbox Dark, Tokyo Night, Catppuccin Mocha, Solarized Dark, GitHub Dark, Darcula.
+* **Twelve more editor-inspired dark themes:** Desert, Desert256, One Dark Pro, Dracula, Monokai, Nord, Gruvbox Dark, Tokyo Night, Catppuccin Mocha, Solarized Dark, GitHub Dark, Darcula.
 * **High Contrast** and **High Contrast Light**, for low vision: pure black or white behind pure white or black text.
   * Every chrome grey resolves to one of the two, and every other chrome color is lifted to 7:1.
 

@@ -6,8 +6,8 @@
 //! (`assets/extensions/themes/extension.toml`, baked into the binary), and a
 //! third party adds a theme by dropping another `[[themes]]` block into
 //! `~/.config/croft/extensions/`. A `Theme` is just the parsed palette;
-//! [`Theme::LOCH`] is the default and a const fallback so croft is never
-//! themeless even if every manifest is missing or unparseable.
+//! Dark 2026 is the default, and [`Theme::LOCH`] is a const fallback so croft
+//! is never themeless even if every manifest is missing or unparseable.
 //!
 //! The active theme drives every surface that paints an explicit background
 //! instead of inheriting the iTerm2 session background: the editor canvases,
@@ -296,7 +296,7 @@ impl Theme {
         ambient_glow: None,
     };
 
-    /// Croft Loch — the default: Croft Black's canvas and teal drawn as
+    /// Croft Loch: Croft Black's canvas and teal drawn as
     /// layered surfaces, and the const fallback used when no manifest theme
     /// is available. Values mirror the bundled manifest.
     pub const LOCH: Theme = Theme {
@@ -512,14 +512,16 @@ impl Theme {
         }
     }
 
-    /// The default theme: Croft Loch when present, else the first registered,
-    /// else the const fallback. Used for a fresh install and as the revert
-    /// target when the active theme's extension is disabled/removed.
+    /// The default theme: Dark 2026 when present, else Croft Loch, else the
+    /// first registered, else the const fallback. Used for a fresh install and
+    /// as the revert target when the active theme's extension is
+    /// disabled/removed.
     pub fn default_theme() -> Theme {
         let all = Theme::all();
         all.iter()
-            .find(|t| t.id == Theme::LOCH.id)
+            .find(|t| t.id == "dark-2026")
             .copied()
+            .or_else(|| all.iter().find(|t| t.id == Theme::LOCH.id).copied())
             .or_else(|| all.first().copied())
             .unwrap_or(Theme::LOCH)
     }
@@ -1401,7 +1403,7 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme::LOCH
+        Theme::default_theme()
     }
 }
 
@@ -1596,13 +1598,15 @@ mod tests {
 
     /// Bundled manifest themes match the baked-in const palettes (including
     /// historical tab-strip chrome), round-trip through `from_id`, and fall back
-    /// to Croft Loch on empty or unknown ids.
+    /// to the default (Dark 2026) on empty or unknown ids.
     #[test]
     fn registry_defaults_round_trip_and_const_parity() {
-        assert_eq!(Theme::default_theme(), Theme::LOCH);
-        assert_eq!(Theme::default(), Theme::LOCH);
-        assert_eq!(Theme::from_id(""), Theme::LOCH);
-        assert_eq!(Theme::from_id("chartreuse"), Theme::LOCH);
+        let dark_2026 = Theme::from_id("dark-2026");
+        assert_eq!(dark_2026.label(), "Dark 2026");
+        assert_eq!(Theme::default_theme(), dark_2026);
+        assert_eq!(Theme::default(), dark_2026);
+        assert_eq!(Theme::from_id(""), dark_2026);
+        assert_eq!(Theme::from_id("chartreuse"), dark_2026);
 
         for (id, expected) in [
             ("black", Theme::BLACK),

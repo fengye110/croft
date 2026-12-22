@@ -1366,7 +1366,7 @@ fn source_control_with_a_staged_and_an_unstaged_change() {
 /// The Source Control menus' scenes (#871): the `⋯` actions menu with each
 /// fly-out open and with a rebase under way, and the Commit button's
 /// dropdown, in a theme that draws plain panels (Croft Black) and in one
-/// that draws cards (Croft Loch, the default) with the row under the
+/// that draws cards (Dark 2026, the default) with the row under the
 /// pointer lifted. Moving the two menus onto the shared menu left every one
 /// unchanged but the message box's caret, hidden while a menu takes the
 /// keys. The `-keys` scenes open the `⋯` menu from the keyboard, which shows
