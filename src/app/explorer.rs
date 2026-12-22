@@ -1380,6 +1380,7 @@ impl App {
         // Keep the active-row highlight and auto-reveal in step with the
         // editor even on frames drawn before the next background tick.
         self.sync_explorer_active_file();
+        self.tree.color_depth = self.color_depth;
         self.open_editors.last_area = Rect::default();
         self.open_editors.save_all_btn = Rect::default();
         self.outline.last_area = Rect::default();

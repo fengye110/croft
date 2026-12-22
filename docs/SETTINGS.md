@@ -741,7 +741,10 @@ croft picks the depth on its own:
   identifiers, yellow keywords/types, red strings, cyan comments) instead of
   collapsing to grey; dark chrome and grey text stay on the grey ramp, and
   fine pane and side-bar hairlines lift to ANSI dark grey so borders stay
-  visible instead of merging into the background.
+  visible instead of merging into the background. Because a surfaces theme's
+  accent-tinted row bands would fade into that black chrome, the Explorer's
+  active-file, active-folder, and focused-selection rows use an ANSI blue
+  background on 16-colour terminals.
 
 When the guess is wrong, for example inside an ssh session or `screen` that
 drops `COLORTERM`, set it yourself:

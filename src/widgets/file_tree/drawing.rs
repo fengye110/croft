@@ -56,6 +56,20 @@ pub(super) fn legible_row_ink(fg: Color, bg: Color, t: crate::theme::Tones) -> C
     crate::gradient::rgb_color((r, g, b))
 }
 
+/// Fill an emphasized row's band at the terminal's colour depth. Surfaces
+/// themes tint the band toward the accent, but on a 16-colour terminal those
+/// dark tints quantize to ANSI Black along with the panel chrome, leaving
+/// only the bar and bold name visible. ANSI Blue keeps the row clearly marked
+/// under the fitted light text; truecolor and 256-colour terminals keep the
+/// theme's own tint.
+fn emphasized_row_bg(depth: crate::color_depth::ColorDepth, fill: Color) -> Color {
+    if depth == crate::color_depth::ColorDepth::Ansi16 {
+        Color::Blue
+    } else {
+        fill
+    }
+}
+
 /// Paint a row's highlighted band on a `surfaces` theme. The active file and
 /// focused selection also get the accent `ROW_BAR` in their leading cell; the
 /// active folder row keeps just the quieter tint.
@@ -369,18 +383,21 @@ impl FileTree {
                 } else if is_selected && cx.focused {
                     let fill = focused_selection_fill(t);
                     emphasized_bg = Some(fill);
-                    paint_row_band(buf, full_row_rect, t, fill, true);
+                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    paint_row_band(buf, full_row_rect, t, bg, true);
                 } else if is_active_file {
                     let fill = active_file_fill(t);
                     emphasized_bg = Some(fill);
-                    paint_row_band(buf, full_row_rect, t, fill, true);
+                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    paint_row_band(buf, full_row_rect, t, bg, true);
                 } else if is_active_folder {
                     // The folder band has no bar to stand in the pane's
                     // leading column, so it starts at the content inset and
                     // leaves the pane frame cell on chrome.
                     let fill = active_folder_fill(t);
                     emphasized_bg = Some(fill);
-                    paint_row_band(buf, row_rect, t, fill, false);
+                    let bg = emphasized_row_bg(self.color_depth, fill);
+                    paint_row_band(buf, row_rect, t, bg, false);
                 } else if is_selected {
                     crate::widgets::surface::paint_selected_row(
                         buf,

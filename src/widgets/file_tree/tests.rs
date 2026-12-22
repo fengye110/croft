@@ -765,6 +765,90 @@ fn active_and_selected_bands_keep_dim_name_inks_legible() {
     assert!(cell.modifier.contains(Modifier::BOLD));
 }
 
+/// 16-colour terminals fit a surfaces theme's dark accent band to the same
+/// ANSI Black as the panel chrome. The Explorer must still show a visible
+/// band (ANSI Blue) for the active file, its folder, and a focused selection,
+/// with readable text, while truecolor keeps the theme's own tint.
+#[test]
+fn ansi16_highlight_bands_use_visible_ansi_fill() {
+    use crate::color_depth::ColorDepth;
+    use crate::theme::{Theme, contrast_ratio};
+    use crate::widgets::surface::ROW_BAR;
+    fn ansi_rgb(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Black => (0, 0, 0),
+            Color::Blue => (0, 0, 238),
+            Color::Cyan => (0, 205, 205),
+            Color::Gray => (229, 229, 229),
+            Color::White => (255, 255, 255),
+            other => panic!("unexpected fitted colour {other:?}"),
+        }
+    }
+    let (tmp, mut tree) = fixture();
+    let src = tmp.path().join("src");
+    let lib = src.join("lib.rs");
+    expand(&mut tree, &src);
+    let src_idx = tree.row_of(&src).unwrap();
+    let main_idx = tree.row_of(&tmp.path().join("main.rs")).unwrap();
+    tree.set_active_file(Some(lib));
+    tree.selected = src_idx;
+    tree.color_depth = ColorDepth::Ansi16;
+    let cx = ViewCx {
+        theme: Theme::from_id("dark-2026"),
+        focused: false,
+        pointer: None,
+    };
+    let area = Rect::new(0, 0, 36, 10);
+
+    // Active rows while the editor has focus.
+    let mut buf = Buffer::empty(area);
+    tree.draw(&cx, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    for needle in ["lib.rs", "src"] {
+        let cell = find_needle_cell(&buf, area, needle);
+        assert_eq!(buf[cell].bg, Color::Blue, "{needle} active band is visible");
+        assert!(
+            contrast_ratio(ansi_rgb(buf[cell].fg), ansi_rgb(buf[cell].bg)) >= 4.5,
+            "{needle} name is unreadable on the 16-colour band: {:?}/{:?}",
+            buf[cell].fg,
+            buf[cell].bg
+        );
+    }
+    let lib_cell = find_needle_cell(&buf, area, "lib.rs");
+    assert_eq!(buf[(area.x, lib_cell.1)].symbol(), ROW_BAR);
+    assert_eq!(buf[(area.x, lib_cell.1)].fg, Color::Cyan);
+    assert_eq!(buf[(area.x, lib_cell.1)].bg, Color::Blue);
+    let plain = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[plain].bg, Color::Black, "plain rows stay on ANSI black");
+
+    // A focused selection on another row also gets the visible band + bar;
+    // the active file and folder keep theirs.
+    tree.selected = main_idx;
+    let focused = ViewCx {
+        focused: true,
+        ..cx
+    };
+    let mut buf = Buffer::empty(area);
+    tree.draw(&focused, area, &mut buf);
+    ColorDepth::Ansi16.fit_buffer(&mut buf);
+    let main_cell = find_needle_cell(&buf, area, "main.rs");
+    assert_eq!(buf[main_cell].bg, Color::Blue);
+    assert!(buf[main_cell].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(area.x, main_cell.1)].symbol(), ROW_BAR);
+    assert_eq!(buf[find_needle_cell(&buf, area, "lib.rs")].bg, Color::Blue);
+    assert_eq!(buf[find_needle_cell(&buf, area, "src")].bg, Color::Blue);
+
+    // Truecolor keeps the theme's RGB band instead of the ANSI fallback.
+    tree.color_depth = ColorDepth::TrueColor;
+    let t = crate::theme::tones(Theme::from_id("dark-2026")).unwrap();
+    let mut buf = Buffer::empty(area);
+    tree.draw(&focused, area, &mut buf);
+    assert_eq!(
+        buf[find_needle_cell(&buf, area, "main.rs")].bg,
+        focused_selection_fill(t)
+    );
+}
+
 /// `reveal_path_centered` centers immediately when the viewport is known,
 /// defers the centering to the first draw when the tree has not been painted
 /// yet, and leaves the selection alone when the target is outside the tree.

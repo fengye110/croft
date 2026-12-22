@@ -14,6 +14,8 @@ real key bytes / escape sequences:
   * opening a file (startup, Go to File, or a real Explorer click) expands the
     folder holding it, centers its row, and paints the active file row plus its
     parent folder row with the accent band even while the editor has focus;
+    at 16 colours the same rows keep a visible ANSI blue band and after a
+    real click;
   * / opens Explorer name search, shows the query on the EXPLORER header line,
     centers the first substring match (including names in an unopened compact
     folder chain), keeps Ctrl+W in the query field under vim mode, and
@@ -59,6 +61,10 @@ def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> str:
 
 ACTIVE_FILE_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.34)
 ACTIVE_FOLDER_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.16)
+# On a 16-colour terminal the accent tints collapse to ANSI Black with the
+# chrome, so the tree paints these bands in ANSI Blue (SGR 44, ansi4).
+ANSI16_ACTIVE_BG = "ansi4"
+ANSI16_PLAIN_BG = "ansi0"
 
 
 def sgr_left_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
@@ -170,6 +176,31 @@ def wait_active_file_highlight(
     raise AssertionError(
         f"{needle!r} did not get the active-file band/bar "
         f"({ACTIVE_FILE_BG}, \u258e):\n{last[-900:]}"
+    )
+
+
+def wait_ansi16_active_highlight(
+    tui: vt.RealCroftPty, needle: str, timeout: float = 3.0
+) -> tuple[int, str]:
+    """Wait for `needle`'s 16-colour active row to wear ANSI blue + the bar."""
+    left, _ = panel_bounds(tui)
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        try:
+            y, inner = find_tree_row(tui, needle)
+        except AssertionError:
+            last = tui.screen_text()
+            continue
+        line = tui.screen_text().splitlines()[y]
+        _, bg = row_cell_style(tui, y, needle)
+        if bg == ANSI16_ACTIVE_BG and line[left] == "\u258e":
+            return y, inner
+        last = tui.screen_text()
+    raise AssertionError(
+        f"{needle!r} did not get the 16-colour active band/bar "
+        f"({ANSI16_ACTIVE_BG}, \u258e):\n{last[-900:]}"
     )
 
 
@@ -503,6 +534,7 @@ def run() -> None:
             tui.close()
 
     run_active_file_reveal_and_highlight(croft_bin)
+    run_ansi16_active_file_highlight(croft_bin)
     print("EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!")
 
 
@@ -634,6 +666,74 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
             assert clicked.read_text() == "gamma-clicked-highlight\n"
             assert target.read_text() == "delta-target-highlight\n"
             assert root_file.read_text() == "root-highlight\n"
+            rc = tui.quit_and_wait()
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
+
+
+def run_ansi16_active_file_highlight(croft_bin: str) -> None:
+    """Real PTY at 16 colours: the active rows keep a visible ANSI blue band.
+
+    This is the depth `ColorDepth::detect` picks when TERM is a bare `xterm`
+    without COLORTERM, where the surfaces accent tints fit to ANSI Black with
+    the panel chrome and the band would otherwise disappear behind its bar.
+    """
+    with tempfile.TemporaryDirectory(prefix="croft-explorer-ansi16-pty-") as ws_str:
+        ws = Path(ws_str)
+        (ws / "beta").mkdir()
+        bravo = ws / "beta" / "bravo.txt"
+        bravo.write_text("ansi16-bravo-highlight\n")
+        (ws / "gamma").mkdir()
+        clicked = ws / "gamma" / "clicked.txt"
+        clicked.write_text("ansi16-clicked-highlight\n")
+        for i in range(18):
+            (ws / f"zz-{i:02}").mkdir()
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=bravo,
+            zen=False,
+            config={"color_depth": "16"},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("ansi16-bravo-highlight", timeout=5.0)
+            tui.wait_contains("EXPLORER", timeout=5.0)
+
+            # Startup --open-file: bravo.txt and its parent beta wear a
+            # visible ANSI blue band; unchanged rows stay on ANSI black.
+            bravo_y, _ = wait_ansi16_active_highlight(tui, "bravo.txt")
+            beta_y, _ = find_tree_row(tui, "beta")
+            assert beta_y == bravo_y - 1, (
+                f"bravo.txt must sit directly under beta:\n{tui.screen_text()}"
+            )
+            assert row_cell_style(tui, beta_y, "beta")[1] == ANSI16_ACTIVE_BG, (
+                f"beta should wear {ANSI16_ACTIVE_BG}, got "
+                f"{row_cell_style(tui, beta_y, 'beta')[1]}"
+            )
+            plain_y, _ = find_tree_row(tui, "zz-10")
+            assert row_cell_style(tui, plain_y, "zz-10")[1] == ANSI16_PLAIN_BG, (
+                "unchanged rows keep ANSI black on a 16-colour terminal"
+            )
+
+            # Real click: the highlight moves to clicked.txt and gamma, still
+            # visible after the editor takes the keyboard.
+            left, _ = panel_bounds(tui)
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            sgr_left_click(tui, left + 5, gamma_y + 1)
+            wait_tree_row(tui, "clicked.txt")
+            clicked_y, _ = find_tree_row(tui, "clicked.txt")
+            sgr_left_click(tui, left + 5, clicked_y + 1)
+            tui.wait_contains("ansi16-clicked-highlight", timeout=4.0)
+            clicked_y, _ = wait_ansi16_active_highlight(tui, "clicked.txt")
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG, (
+                "clicking a file moves the 16-colour active band to its folder"
+            )
+
+            assert bravo.read_text() == "ansi16-bravo-highlight\n"
+            assert clicked.read_text() == "ansi16-clicked-highlight\n"
             rc = tui.quit_and_wait()
             assert rc == 0, f"croft exited with {rc}"
         finally:

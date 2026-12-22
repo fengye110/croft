@@ -209,6 +209,12 @@ pub struct FileTree {
     /// painted (`last_inner.height == 0`); the next draw centers the
     /// selection once it knows the viewport height.
     center_pending: bool,
+    /// The terminal colour depth the app renders at, synced before each
+    /// draw. On a 16-colour terminal the surfaces accent bands quantize to
+    /// the same ANSI Black as the panel chrome, so the tree uses ANSI Blue
+    /// for active/selected bands instead; truecolor and 256-colour terminals
+    /// keep the theme's tint. Widget tests default to `TrueColor`.
+    pub color_depth: crate::color_depth::ColorDepth,
     pub anchor: usize,
     pub marked: BTreeSet<PathBuf>,
     /// While the user is mid-drag, the index of the directory row currently
@@ -263,6 +269,7 @@ impl FileTree {
             search: None,
             active_file: None,
             center_pending: false,
+            color_depth: crate::color_depth::ColorDepth::TrueColor,
             anchor: 0,
             marked: BTreeSet::new(),
             drag_target: None,
