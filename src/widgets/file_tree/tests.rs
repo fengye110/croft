@@ -591,6 +591,11 @@ fn active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes() {
         " ",
         "the folder row has no bar"
     );
+    assert_eq!(
+        buf[(area.x, src_cell.1)].bg,
+        t.chrome(),
+        "the barless folder band leaves the pane frame cell on chrome"
+    );
     assert_eq!(buf[main_cell].bg, t.chrome(), "plain rows stay on chrome");
 
     // A focused selection elsewhere is the stronger mark; the active rows

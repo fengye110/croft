@@ -375,9 +375,12 @@ impl FileTree {
                     emphasized_bg = Some(fill);
                     paint_row_band(buf, full_row_rect, t, fill, true);
                 } else if is_active_folder {
+                    // The folder band has no bar to stand in the pane's
+                    // leading column, so it starts at the content inset and
+                    // leaves the pane frame cell on chrome.
                     let fill = active_folder_fill(t);
                     emphasized_bg = Some(fill);
-                    paint_row_band(buf, full_row_rect, t, fill, false);
+                    paint_row_band(buf, row_rect, t, fill, false);
                 } else if is_selected {
                     crate::widgets::surface::paint_selected_row(
                         buf,

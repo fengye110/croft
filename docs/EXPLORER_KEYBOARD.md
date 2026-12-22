@@ -104,7 +104,7 @@
   - 活动文件行：`!node.is_dir && node.path == active_file`；
   - 活动目录行：`node.is_dir && node.shows(active_file.parent())`（`Node::shows` 兼容 compact 折叠链行）；只高亮直接父目录，不逐个高亮全部祖先。
 - 高亮样式：
-  - `surfaces` 主题（默认 Dark 2026 / Croft Loch 等）：活动文件行用 `lerp(chrome, accent, 0.34)` 整行底色、名称 `BOLD`，并在最左 padding 列绘制 `ROW_BAR`（`▎`，前景 accent）；活动目录行用 `lerp(chrome, accent, 0.16)` 底色、不加 bar；
+  - `surfaces` 主题（默认 Dark 2026 / Croft Loch 等）：活动文件行用 `lerp(chrome, accent, 0.34)` 整行底色、名称 `BOLD`，并在最左 padding 列绘制 `ROW_BAR`（`▎`，前景 accent）；活动目录行用 `lerp(chrome, accent, 0.16)` 底色、不加 bar，且底色只铺内容区、不覆盖 pane 左边框列（避免 256 色下边框 hairline 与底色同槽坍缩）；
   - boxed/gradient 主题（Croft Dark Blue / Croft Black 等）：活动文件行用该主题的 `sel_bg`，活动目录行用 `mark_bg`；活动文件名称同样 `BOLD`；
   - 优先级：拖放目标 > 树聚焦的选中行（树内 `focused_selection_fill`，accent 46% band + bar，文件名称 `BOLD`） > 活动文件行 > 活动目录行 > 未聚焦选中行（neutral 7% lift，仍走全局 `paint_selected_row`） > marked > hover。因此树未聚焦时（例如点击文件后焦点交给编辑器），活动文件和目录仍保持明显的高亮；树聚焦且选中别的行时，焦点选区仍是最强的标记；
   - 对比度：高亮带上的名称与 git 状态字经过 `legible_row_ink`（基于 `surface::legible_ink`）向 `strong` 提亮至至少 4.5:1，保留被忽略/状态色的色相但不会在活动/选中底色上变得难读；图标与 chevron 保持原有配色。
@@ -179,7 +179,7 @@
   - `cargo test --bin croft -- --test-threads=4 widgets::shortcuts`：**15 passed, 0 failed**（更新 F1 Explorer 中 `h`/`l` 说明）。
   - `cargo test --bin croft -- --test-threads=4 widgets::surface`：**10 passed, 0 failed**（更新 `focus_rule_pane_top_and_seams_respect_titles_and_theme`，断言焦点规则起点、中段和末端均为 accent）。
   - 焦点规则相关定向测试通过：`app::tests::layout::croft_loch_panel_tabs_underline_scrim_and_top_edge`、`app::tests::editor_view::loch_chrome_seam_minimap_column_modal_scrim_and_layout_icons`（新增断言：聚焦编辑器时 minimap 列继续为 accent，Command Palette 打开后与其余顶线一起变为 scrim 后的 hairline）、`widgets::editor::tests::loch_top_seam_and_fold_chevrons_respond_to_focus_caret_and_pointer`、`widgets::file_tree::tests::croft_loch_unboxed_surface_type_ramp_and_focus_selection`。
-  - `cargo test --bin croft -- --test-threads=4 app::tests::golden`：**28 passed, 0 failed**（刷新活动文件行 `▎`/强调色带与目录色带的 workbench 及各主题/确认框、命令面板、Quick Open、设置编辑器等背景场景 golden，以及聚焦面板顶部焦点规则从渐隐改为整条 accent、含 minimap 列连续着色的样式摘要）。
+  - `cargo test --bin croft -- --test-threads=4 app::tests::golden`：**28 passed, 0 failed**（刷新活动文件行 `▎`/强调色带与目录色带的 workbench 及各主题/确认框、命令面板、Quick Open、设置编辑器等背景场景 golden，以及聚焦面板顶部焦点规则从渐隐改为整条 accent、含 minimap 列连续着色的样式摘要）；活动目录行的色带不覆盖 pane 左边框列，因此 256 色 `workbench-256` 的边框 `▏` 保持 `idx236`/`idx234`，不与目录底色同槽坍缩成绿色。
   - key-ledger：`the_ledger_lists_every_hint_it_does_not_press_and_why`、`every_advertised_chord_does_what_the_ledger_says_in_the_explorer`、`every_advertised_chord_does_what_the_ledger_says_in_the_editor`、`every_advertised_chord_does_what_the_ledger_says_over_a_selection` 均通过（Explorer 初始自动定位活动文件后选区 anchor 随文件同步，更新了对应 11 行 Explorer 标记/选择结果及 editor/selection 的 `ctrl+k e` 行）。
   - 另外运行了 `app::tests::key_ledger`、`app::tests::vim`、`app::tests::palette`、`app::tests::navigation`、`app::tests::search`、`app::tests::tabs`、`app::tests::files`、`app::tests::scm`、`app::tests::problems`、`app::tests::editor_view`、`app::tests::misc`、`app::tests::testing`、`app::tests::codeql`、`app::tests::tick` 等相关模块；本次改动相关断言均通过，其余失败为当前仓库基线与本机环境既有项（`expire_vim_remap` 调用序、dtach/browser-relay 状态、分配预算等，未改动相关文件）。
 - **脚本检查**：

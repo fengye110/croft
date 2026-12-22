@@ -85,7 +85,7 @@ r01 c044-044 fg=reset bg=#000000
 r01 c045-051 fg=#d8dbdb bg=#000000
 r01 c052-119 fg=reset bg=#000000
 r02 c000-003 fg=reset bg=#0e1011
-r02 c004-004 fg=#23282a bg=#182a29
+r02 c004-004 fg=#23282a bg=#0e1011
 r02 c005-006 fg=reset bg=#182a29
 r02 c007-008 fg=#7d8786 bg=#182a29
 r02 c009-010 fg=#b1a17f bg=#182a29

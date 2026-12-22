@@ -174,7 +174,7 @@ r02 c000-000 fg=reset bg=#192b2a
 r02 c001-001 fg=reset bg=#192b2b
 r02 c002-002 fg=reset bg=#192b2c
 r02 c003-003 fg=reset bg=#192c2c
-r02 c004-004 fg=#2f4545 bg=#182a29
+r02 c004-004 fg=#2f4545 bg=#1a2d2c
 r02 c005-006 fg=reset bg=#182a29
 r02 c007-008 fg=#8a9695 bg=#182a29
 r02 c009-010 fg=#b7a886 bg=#182a29
