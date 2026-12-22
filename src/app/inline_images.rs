@@ -2729,8 +2729,9 @@ impl App {
     /// theme, painted after the editor: the tab-strip row in the strip's
     /// chrome, so the strip (and the layout icons on it) runs to the edge
     /// instead of stopping a canvas-black column short, and the seam under
-    /// the breadcrumbs carried across the column. The editor's rule has
-    /// eased into the hairline by its far end, so the column takes that.
+    /// the breadcrumbs carried across the column. While the editor has the
+    /// keyboard without an overlay, the column continues the focused pane's
+    /// accent top rule (or its right-end brand colour under an ambient glow).
     pub(super) fn paint_minimap_header(&self, buf: &mut ratatui::buffer::Buffer, column: Rect) {
         let Some(t) = crate::theme::tones(self.theme) else {
             return;
@@ -2746,12 +2747,13 @@ impl App {
         buf.set_style(strip_row, Style::default().bg(self.theme.tab_strip_bg()));
         let body = self.editor.last_body;
         if body.height >= 2 && body.y > column.y && body.y < column.bottom() {
-            let seam_fg = if self.theme.ambient_glow().is_some()
-                && self.theme.gradient()
-                && self.focus == Pane::Editor
-                && !self.popup_open()
-            {
-                crate::gradient::rgb_color(crate::gradient::GRAD_TR)
+            let focused = self.focus == Pane::Editor && !self.popup_open();
+            let seam_fg = if focused {
+                if self.theme.ambient_glow().is_some() && self.theme.gradient() {
+                    crate::gradient::rgb_color(crate::gradient::GRAD_TR)
+                } else {
+                    t.accent()
+                }
             } else {
                 t.hairline()
             };

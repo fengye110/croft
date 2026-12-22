@@ -246,6 +246,29 @@ def focus_tree(tui: vt.RealCroftPty) -> None:
     wait_tree_focused(tui)
 
 
+def assert_editor_focus_rule_spans_edge(tui: vt.RealCroftPty) -> None:
+    """The focused editor's top rule runs through the minimap column to the edge."""
+    tui.pump(0.10)
+    last = tui.screen_text()
+    for y, line in enumerate(last.splitlines()):
+        rule = [x for x, ch in enumerate(line) if ch == "\u2594"]
+        if len(rule) < 20 or max(rule) < tui.cols - 5:
+            continue
+        faded = [
+            (x, tui.cell_style(x, y)[0])
+            for x in rule
+            if tui.cell_style(x, y)[0] != THEME_ACCENT_HEX
+        ]
+        assert not faded, (
+            f"focused editor's top rule fades at {faded[:6]} "
+            f"(expected {THEME_ACCENT_HEX} across {rule[0]}..{rule[-1]})"
+        )
+        return
+    raise AssertionError(
+        f"editor focus rule not found across the window edge; screen:\n{last}"
+    )
+
+
 def assert_terminal_focus_rule(tui: vt.RealCroftPty, timeout: float = 3.0) -> None:
     """The focused terminal pane's top edge stays accent across its width.
 
@@ -511,6 +534,7 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
             tui.wait_ready("NORMAL", timeout=8.0)
             tui.wait_contains("beta-bravo-highlight", timeout=5.0)
             tui.wait_contains("EXPLORER", timeout=5.0)
+            assert_editor_focus_rule_spans_edge(tui)
 
             # 1. Startup: bravo.txt wears the active-file band + bar and its
             # parent folder beta wears the softer active-folder band, even

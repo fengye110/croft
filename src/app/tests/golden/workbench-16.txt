@@ -85,8 +85,7 @@ r02 c007-010 fg=darkgray bg=black
 r02 c011-013 fg=gray bg=black
 r02 c014-034 fg=reset bg=black
 r02 c035-035 fg=darkgray bg=black
-r02 c036-113 fg=cyan bg=black
-r02 c114-119 fg=darkgray bg=black
+r02 c036-119 fg=cyan bg=black
 r03 c000-000 fg=cyan bg=black
 r03 c001-001 fg=reset bg=black
 r03 c002-002 fg=white bg=black

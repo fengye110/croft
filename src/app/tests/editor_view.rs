@@ -2086,20 +2086,48 @@ fn loch_chrome_seam_minimap_column_modal_scrim_and_layout_icons() {
     let mut seam = |app: &mut App| {
         term.draw(|f| app.render(f)).unwrap();
         let body = app.editor.last_body;
-        term.backend().buffer()[(body.x, body.y)].fg
+        let buf = term.backend().buffer();
+        let body_fg = buf[(body.x, body.y)].fg;
+        let column: Vec<(String, ratatui::style::Color)> = (strip.x..strip.x + strip.width)
+            .map(|x| (buf[(x, body.y)].symbol().to_string(), buf[(x, body.y)].fg))
+            .collect();
+        (body_fg, column)
     };
-    assert_eq!(seam(&mut app), t.accent(), "the focused editor's lip");
+    let (body_fg, column) = seam(&mut app);
+    assert_eq!(body_fg, t.accent(), "the focused editor's lip");
+    for (i, (symbol, fg)) in column.iter().enumerate() {
+        assert_eq!(
+            (symbol.as_str(), *fg),
+            ("\u{2594}", t.accent()),
+            "minimap column {} continues the focused editor's rule",
+            strip.x + i as u16
+        );
+    }
     app.open_command_palette();
-    let palette_open = seam(&mut app);
+    let (palette_open, column) = seam(&mut app);
     assert_eq!(
         palette_open,
         behind_scrim(t.hairline()),
         "the palette has the keyboard"
     );
     assert_ne!(palette_open, behind_scrim(t.accent()));
+    for (i, (symbol, fg)) in column.iter().enumerate() {
+        assert_eq!(
+            (symbol.as_str(), *fg),
+            ("\u{2594}", behind_scrim(t.hairline())),
+            "minimap column {} drops to the scrimmed hairline",
+            strip.x + i as u16
+        );
+    }
     assert!(app.focus == Pane::Editor && app.editor.focused);
     app.command_palette = None;
-    assert_eq!(seam(&mut app), t.accent());
+    let (body_fg, column) = seam(&mut app);
+    assert_eq!(body_fg, t.accent());
+    assert!(
+        column
+            .iter()
+            .all(|(symbol, fg)| { symbol == "\u{2594}" && *fg == t.accent() })
+    );
 }
 
 /// An overflowing tab strip paints the "Show All Open Tabs" button, which
