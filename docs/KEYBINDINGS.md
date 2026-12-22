@@ -420,14 +420,16 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 
 | Keys | Action |
 |------|--------|
-| `↑` / `↓` / `j` / `k` | Move selection. Plain `j` / `k` move down / up; names starting with j/k still type-ahead via `Shift+J` / `Shift+K` |
+| `↑` / `↓` / `j` / `k` | Move selection down / up one row |
 | `Enter` | Open a file and focus the editor; on a folder, expand or collapse it |
 | `Ctrl`+`O` | Same activation as `Enter`: open a file and focus the editor; on a folder, expand or collapse it |
-| `o` | Collapse the selected file's folder and select that folder row (does not open the file); on a folder it does nothing. `Shift+O` still type-ahead reaches names starting with o |
-| Type a letter | Type-ahead matches only the first letter of each file/folder name, case-insensitively, from the current row to the next matching row (wrapping). If a match is inside a collapsed folder, only the folders containing a match expand |
+| `o` | Collapse the selected file's folder and select that folder row (does not open the file); on a folder it does nothing |
+| `/` | Start Explorer name search: the query is shown on the `EXPLORER` header line and matches file/folder names containing the typed text case-insensitively (including inside collapsed folders). The first match is centered in the viewport |
+| `Enter` / `n` / `p` / `Esc` (in search) | `Enter` confirms the query, then `n` / `p` jump to the next / previous match with wrap-around; `Esc` cancels search mode and clears the query from the header. Backspace edits the query while typing |
 | `→` | Preview a file without leaving the tree; on a folder, expand it |
 | Click a file | Open it in the preview tab and focus the editor; double-click pins the tab. Clicking a folder expands it and keeps focus in the tree |
-| `←` | Collapse a folder |
+| `←` / `h` | Collapse the selected folder |
+| `l` | Expand the selected folder |
 | `Shift`+`↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | Extend multi-selection from the anchor row |
 | `Shift`+click | Extend multi-selection across a range |
 | `Alt`/`Option`+click or `Ctrl`+click | Toggle a single row in or out of the selection |

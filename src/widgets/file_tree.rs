@@ -118,6 +118,16 @@ impl Node {
     }
 }
 
+/// Active `/` name search in the Explorer. `input` is true while the query
+/// is still being typed; `matches` holds the display-order paths the query
+/// found so `n`/`p` can cycle them without rescanning the tree.
+#[derive(Clone, Debug)]
+struct TreeSearch {
+    query: String,
+    input: bool,
+    matches: Vec<PathBuf>,
+}
+
 pub struct FileTree {
     pub root: PathBuf,
     pub nodes: Vec<Node>,
@@ -188,6 +198,9 @@ pub struct FileTree {
     /// the top, by path like the rows below it. Cleared at render start so
     /// the hit test always describes the painted frame (#103's invariant).
     sticky: DrawnRows<PathBuf>,
+    /// The Explorer's `/` name search while it is open; its query is painted
+    /// on the EXPLORER header line.
+    search: Option<TreeSearch>,
     pub anchor: usize,
     pub marked: BTreeSet<PathBuf>,
     /// While the user is mid-drag, the index of the directory row currently
@@ -239,6 +252,7 @@ impl FileTree {
             last_area: Rect::default(),
             last_scrollbar: Rect::default(),
             sticky: DrawnRows::default(),
+            search: None,
             anchor: 0,
             marked: BTreeSet::new(),
             drag_target: None,

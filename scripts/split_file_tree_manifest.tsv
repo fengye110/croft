@@ -9,6 +9,7 @@ pr	file	kind	impl	name
 0		fn	impl Node	shown_paths
 0		fn	impl Node	shows
 0		fn	impl Node	label
+0		struct	-	TreeSearch
 0		struct	-	FileTree
 11	drawing	const	-	AGENT_DOT
 0		fn	impl FileTree	new

@@ -288,77 +288,175 @@ impl FileTree {
         }
     }
 
-    /// Jump to the next Explorer row whose display name starts with the
-    /// initial `c` (ASCII case-insensitive), starting after the selected
-    /// row and wrapping around. Rows hidden inside a collapsed folder take
-    /// part in the same display order; a collapsed folder is expanded only
-    /// when a match lies inside it, and stays closed otherwise. Returns
-    /// whether a match was found.
-    pub fn typeahead_select(&mut self, c: char) -> bool {
-        let n = self.nodes.len();
-        if n == 0 {
-            return false;
+    /// Start (or restart) the `/` name search: resets the query and enters
+    /// input mode, where printable keys edit the query.
+    pub fn begin_search(&mut self) {
+        self.search = Some(TreeSearch {
+            query: String::new(),
+            input: true,
+            matches: Vec::new(),
+        });
+    }
+
+    /// Whether `/` search is still taking typed characters.
+    pub fn search_input_active(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| s.input)
+    }
+
+    /// Whether a `/` search is open, either still being typed or confirmed
+    /// with Enter and waiting for `n` / `p` / Esc.
+    pub fn search_active(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Leave search mode and hide its query from the EXPLORER header.
+    pub fn cancel_search(&mut self) {
+        self.search = None;
+    }
+
+    /// Finish typing: an empty query closes search mode; otherwise the query
+    /// stays active for `n` / `p` until Esc.
+    pub fn confirm_search(&mut self) {
+        if self.search.as_ref().is_some_and(|s| s.query.is_empty()) {
+            self.search = None;
+        } else if let Some(search) = &mut self.search {
+            search.input = false;
         }
-        let cur = self.selected.min(n - 1);
-        // The hidden descendants of the selected collapsed folder come right
-        // after it in display order, so look there before the next visible
-        // row. The current row itself is only the fallback at the full wrap.
-        if self.nodes[cur].is_dir
-            && !self.nodes[cur].expanded
-            && let Some(target) = self.first_match_in_collapsed_dir(cur, c)
-            && self.reveal_path(&target)
-        {
-            return true;
+    }
+
+    /// Append a character to the search query and jump to the first match.
+    pub fn search_push(&mut self, c: char) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        if !search.input {
+            return;
         }
-        for offset in 1..n {
-            let idx = (cur + offset) % n;
-            if self.typeahead_visit_row(idx, c) {
-                return true;
+        search.query.push(c);
+        self.search_apply_query();
+    }
+
+    /// Remove the last character from the search query and re-run it.
+    pub fn search_backspace(&mut self) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        if !search.input || search.query.pop().is_none() {
+            return;
+        }
+        self.search_apply_query();
+    }
+
+    /// Recompute the query's matches in display order, select the first one,
+    /// reveal it and center it in the viewport.
+    fn search_apply_query(&mut self) {
+        let Some(query) = self.search.as_ref().map(|s| s.query.clone()) else {
+            return;
+        };
+        let matches = if query.is_empty() {
+            Vec::new()
+        } else {
+            self.search_matches(&query)
+        };
+        if let Some(search) = &mut self.search {
+            search.matches = matches;
+        }
+        let Some(first) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.matches.first().cloned())
+        else {
+            return;
+        };
+        if self.reveal_path(&first) {
+            self.center_selected();
+        }
+    }
+
+    /// Cycle to the next (`forward`) or previous match after Enter, wrapping
+    /// around at the ends.
+    pub fn search_step(&mut self, forward: bool) {
+        let target = {
+            let Some(search) = self.search.as_ref() else {
+                return;
+            };
+            if search.input || search.query.is_empty() || search.matches.is_empty() {
+                return;
+            }
+            let current = self.selected_path().map(Path::to_path_buf);
+            let pos = current
+                .as_ref()
+                .and_then(|p| search.matches.iter().position(|m| m == p));
+            let idx = match pos {
+                Some(i) if forward => (i + 1) % search.matches.len(),
+                Some(i) => (i + search.matches.len() - 1) % search.matches.len(),
+                None if forward => 0,
+                None => search.matches.len() - 1,
+            };
+            search.matches[idx].clone()
+        };
+        if self.reveal_path(&target) {
+            self.center_selected();
+        }
+    }
+
+    /// Put the selected row in the middle of the visible viewport when
+    /// possible, clamped at the top and bottom of the tree.
+    pub fn center_selected(&mut self) {
+        let viewport = self.last_inner.height as usize;
+        if viewport == 0 {
+            return;
+        }
+        let max_scroll = self.nodes.len().saturating_sub(viewport);
+        self.scroll = self.selected.saturating_sub(viewport / 2).min(max_scroll);
+    }
+
+    /// All rows whose display name contains `query` (case-insensitive), in
+    /// display order, including entries hidden under collapsed folders without
+    /// expanding anything yet.
+    fn search_matches(&self, query: &str) -> Vec<PathBuf> {
+        let needle = query.to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for (idx, node) in self.nodes.iter().enumerate() {
+            let label = node.label_cow();
+            if contains_case_insensitive(&label, &needle) {
+                matches.push(node.path.clone());
+            }
+            if node.is_dir && !node.expanded {
+                let depth = node.depth + 1;
+                let entries = self.collapsed_children(idx);
+                self.collect_search_matches(&entries, depth, &needle, &mut matches);
             }
         }
-        if initial_matches(&self.nodes[cur].label_cow(), c) {
-            self.select_typeahead_row(cur);
-            return true;
-        }
-        false
+        matches
     }
 
-    fn select_typeahead_row(&mut self, idx: usize) {
-        self.selected = idx;
-        self.anchor = idx;
-        self.marked.clear();
-        self.make_selected_visible();
-    }
-
-    /// Check one visible row for the typeahead initial: its own display name
-    /// first, then any hidden matches inside a collapsed folder beneath it.
-    fn typeahead_visit_row(&mut self, idx: usize, c: char) -> bool {
-        if idx >= self.nodes.len() {
-            return false;
+    /// Depth-first collect hidden matches beneath a collapsed folder's sorted
+    /// entries, using the same compact-folder chain as [`Self::fold`].
+    fn collect_search_matches(
+        &self,
+        entries: &[(PathBuf, bool)],
+        depth: usize,
+        needle: &str,
+        out: &mut Vec<PathBuf>,
+    ) {
+        for (path, is_dir) in entries {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if contains_case_insensitive(&name, needle) {
+                out.push(path.clone());
+            }
+            if *is_dir {
+                let mut children = self.folded_chain(path, depth).entries;
+                sort_entries(&mut children);
+                self.collect_search_matches(&children, depth + 1, needle, out);
+            }
         }
-        if initial_matches(&self.nodes[idx].label_cow(), c) {
-            self.select_typeahead_row(idx);
-            return true;
-        }
-        if !self.nodes[idx].expanded
-            && let Some(target) = self.first_match_in_collapsed_dir(idx, c)
-        {
-            return self.reveal_path(&target);
-        }
-        false
-    }
-
-    /// The first match beneath the collapsed folder row `idx`, in the order
-    /// expanding it would display. Read-only: nothing is expanded unless the
-    /// caller then reveals the returned path.
-    fn first_match_in_collapsed_dir(&self, idx: usize, c: char) -> Option<PathBuf> {
-        let node = self.nodes.get(idx)?;
-        if !node.is_dir || node.expanded {
-            return None;
-        }
-        let child_depth = node.depth + 1;
-        let entries = self.collapsed_children(idx);
-        self.first_initial_match_in_entries(&entries, c, child_depth)
     }
 
     /// The sorted children a collapsed folder row would load once expanded,
@@ -371,41 +469,9 @@ impl FileTree {
         sort_entries(&mut entries);
         entries
     }
-
-    /// Depth-first first match under already-sorted entries at `depth`,
-    /// matching each row's own initial before descending into its subtree.
-    fn first_initial_match_in_entries(
-        &self,
-        entries: &[(PathBuf, bool)],
-        c: char,
-        depth: usize,
-    ) -> Option<PathBuf> {
-        for (path, is_dir) in entries {
-            if path_initial_matches(path, c) {
-                return Some(path.clone());
-            }
-            if *is_dir {
-                let mut children = self.folded_chain(path, depth).entries;
-                sort_entries(&mut children);
-                if let Some(hit) = self.first_initial_match_in_entries(&children, c, depth + 1) {
-                    return Some(hit);
-                }
-            }
-        }
-        None
-    }
 }
 
-/// Whether `name`'s first character matches the typeahead initial `c`,
-/// comparing ASCII case-insensitively.
-fn initial_matches(name: &str, c: char) -> bool {
-    name.chars()
-        .next()
-        .is_some_and(|first| first.to_ascii_lowercase() == c.to_ascii_lowercase())
-}
-
-/// [`initial_matches`] on a filesystem entry's file name.
-fn path_initial_matches(path: &Path, c: char) -> bool {
-    path.file_name()
-        .is_some_and(|name| initial_matches(&name.to_string_lossy(), c))
+/// Whether `name` contains `needle_lower` under Unicode lowercase mapping.
+fn contains_case_insensitive(name: &str, needle_lower: &str) -> bool {
+    name.to_lowercase().contains(needle_lower)
 }

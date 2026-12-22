@@ -302,13 +302,18 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
+                keys: "Type",
+                description: "/ opens name search (query shown on the EXPLORER header; Enter confirms, n / p step matches, Esc cancels, Backspace edits)",
+                handler: "",
+            },
+            ShortcutEntry {
                 keys: "Ctrl+O",
                 description: "Open a file or toggle a folder like Enter; plain o collapses the selected file's folder",
                 handler: "",
             },
             ShortcutEntry {
                 keys: "Left",
-                description: "Collapse folder",
+                description: "Collapse folder (also h); l expands the folder",
                 handler: "",
             },
             ShortcutEntry {

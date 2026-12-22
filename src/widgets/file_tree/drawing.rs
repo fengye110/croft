@@ -97,7 +97,10 @@ impl FileTree {
         let tr_label = crate::i18n::tr("EXPLORER");
         let mut title_stack = [0u8; 64];
         let title_owned: String;
-        let label: &str = if tr_label.len() + 2 <= title_stack.len() {
+        let label: &str = if let Some(search) = self.search.as_ref() {
+            title_owned = format!(" {tr_label} /{} ", search.query);
+            &title_owned
+        } else if tr_label.len() + 2 <= title_stack.len() {
             title_stack[0] = b' ';
             title_stack[1..1 + tr_label.len()].copy_from_slice(tr_label.as_bytes());
             title_stack[1 + tr_label.len()] = b' ';

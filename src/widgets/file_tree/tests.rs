@@ -1661,84 +1661,177 @@ fn a_symlink_back_to_its_folder_does_not_fold() {
     assert_eq!(rows(&tree), "1 a, 2 again, 1 README.md");
 }
 
-/// `typeahead_select` matches only each row's initial letter, starts after
-/// the selection, wraps around, ignores ASCII case, and searches inside
-/// collapsed folders for a match while leaving matchless folders closed.
+/// `/` search matches any case-insensitive substring, centers the first
+/// match, paints the query on the EXPLORER header, and Enter-confirmed
+/// `n` / `p` steps cycle through matches.
 #[test]
-fn typeahead_select_matches_initials_and_searches_collapsed_folders() {
-    let (tmp, mut tree) = fixture();
-    let src = tmp.path().join("src");
-    let lib = src.join("lib.rs");
-    let readme = tmp.path().join("README.md");
-    let main_rs = tmp.path().join("main.rs");
+fn slash_search_matches_substrings_centers_first_and_cycles() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+    fs::create_dir(&ws).unwrap();
+    for name in [
+        "a.txt",
+        "b.txt",
+        "c.txt",
+        "match_one.txt",
+        "match_two.txt",
+        "z.txt",
+    ] {
+        fs::write(ws.join(name), "").unwrap();
+    }
+    let mut tree = FileTree::new(ws.clone());
+    tree.last_inner = Rect::new(0, 1, 30, 3);
 
-    assert_eq!(tree.selected, 0, "root starts selected");
-    assert!(tree.typeahead_select('l'));
-    assert_eq!(tree.selected_path(), Some(lib.as_path()));
-    assert!(
-        tree.nodes.iter().any(|n| n.path == src && n.expanded),
-        "the folder holding lib.rs expanded"
+    tree.begin_search();
+    assert!(tree.search_input_active());
+    for c in "MATCH".chars() {
+        tree.search_push(c);
+    }
+    let first = ws.join("match_one.txt");
+    let second = ws.join("match_two.txt");
+    assert_eq!(tree.selected_path(), Some(first.as_path()));
+    let idx = tree.selected;
+    let max_scroll = tree.nodes.len().saturating_sub(3);
+    assert_eq!(
+        tree.scroll,
+        idx.saturating_sub(1).min(max_scroll),
+        "the first match sits in the middle row of the 3-row viewport"
     );
-    assert!(tree.nodes.iter().any(|n| n.path == lib));
 
-    // Only the initial counts: from lib.rs, 'r' reaches README.md, not a
-    // multi-letter prefix.
-    assert!(tree.typeahead_select('r'));
-    assert_eq!(tree.selected_path(), Some(readme.as_path()));
-    assert!(tree.typeahead_select('m'));
-    assert_eq!(tree.selected_path(), Some(main_rs.as_path()));
-    assert!(tree.typeahead_select('R'));
-    assert_eq!(tree.selected_path(), Some(readme.as_path()));
+    // The EXPLORER header shows the active query.
+    let area = Rect::new(0, 0, 36, 8);
+    let mut buf = Buffer::empty(area);
+    tree.draw(&ViewCx::default(), area, &mut buf);
+    let top: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(top.contains("EXPLORER /MATCH"), "header: {top:?}");
 
-    // No match leaves the selection alone, and a folder with no match stays
-    // closed while matching a visible row.
+    // Backspace edits the query while it still matches `match_one`.
+    tree.search_backspace();
+    assert_eq!(tree.selected_path(), Some(first.as_path()));
+
+    tree.confirm_search();
+    assert!(tree.search_active());
+    assert!(!tree.search_input_active());
+    tree.search_step(true);
+    assert_eq!(tree.selected_path(), Some(second.as_path()));
+    tree.search_step(true);
+    assert_eq!(tree.selected_path(), Some(first.as_path()));
+    tree.search_step(false);
+    assert_eq!(tree.selected_path(), Some(second.as_path()));
+    tree.search_step(false);
+    assert_eq!(tree.selected_path(), Some(first.as_path()));
+
+    // Cancelling clears the header query and stops search cycling.
+    tree.cancel_search();
+    assert!(!tree.search_active());
+    let mut buf = Buffer::empty(area);
+    tree.draw(&ViewCx::default(), area, &mut buf);
+    let top: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        !top.contains("/MATC"),
+        "cancelled header still shows query: {top:?}"
+    );
+    let before = tree.selected;
+    tree.search_step(true);
+    assert_eq!(tree.selected, before);
+}
+
+/// Hidden matches under collapsed folders expand only the ancestors that
+/// hold a match; a query with no match expands nothing, and a collapsed
+/// workspace root also opens for a matching entry.
+#[test]
+fn slash_search_expands_only_folders_with_hidden_matches() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+    let container = ws.join("container");
+    let deep = container.join("deep");
+    fs::create_dir_all(&deep).unwrap();
+    let target = deep.join("target.txt");
+    fs::write(&target, "").unwrap();
+    fs::write(container.join("placeholder.txt"), "").unwrap();
+    let other = ws.join("other");
+    fs::create_dir(&other).unwrap();
+    let orphan = other.join("orphan.txt");
+    fs::write(&orphan, "").unwrap();
+    let zebra_target = ws.join("zebra_target.txt");
+    fs::write(&zebra_target, "").unwrap();
+
+    let mut tree = FileTree::new(ws.clone());
+    tree.begin_search();
+    for c in "target".chars() {
+        tree.search_push(c);
+    }
+    assert_eq!(tree.selected_path(), Some(target.as_path()));
+    assert!(tree.nodes.iter().any(|n| n.path == container && n.expanded));
+    assert!(tree.nodes.iter().any(|n| n.path == deep && n.expanded));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.path == container.join("placeholder.txt"))
+    );
+    assert!(!tree.nodes.iter().any(|n| n.path == other && n.expanded));
+    assert!(!tree.nodes.iter().any(|n| n.path == orphan));
+
+    tree.confirm_search();
+    tree.search_step(true);
+    assert_eq!(tree.selected_path(), Some(zebra_target.as_path()));
+    tree.search_step(false);
+    assert_eq!(tree.selected_path(), Some(target.as_path()));
+
+    // No match: selection and collapsed folders stay untouched.
+    tree.cancel_search();
     tree.collapse_all();
     assert_eq!(tree.selected, 0);
-    assert!(!tree.typeahead_select('q'));
-    assert_eq!(tree.selected, 0);
-    assert!(!tree.nodes.iter().any(|n| n.path == src && n.expanded));
-    assert!(!tree.nodes.iter().any(|n| n.path == lib));
+    tree.begin_search();
+    for c in "qqq".chars() {
+        tree.search_push(c);
+    }
+    assert_eq!(tree.selected_path(), Some(ws.as_path()));
+    assert!(!tree.nodes.iter().any(|n| n.path == container && n.expanded));
+    assert!(!tree.nodes.iter().any(|n| n.path == other && n.expanded));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|n| n.path == target || n.path == orphan)
+    );
+    tree.cancel_search();
 
-    // The 's' match is the visible src folder itself: selected, not opened.
-    assert!(tree.typeahead_select('s'));
-    assert_eq!(tree.selected_path(), Some(src.as_path()));
-    assert!(!tree.nodes.iter().any(|n| n.path == src && n.expanded));
-
-    // From a selected collapsed folder, its hidden match is the next row in
-    // display order, so 'l' expands it and selects lib.rs.
-    assert!(tree.typeahead_select('l'));
-    assert_eq!(tree.selected_path(), Some(lib.as_path()));
-    assert!(tree.nodes.iter().any(|n| n.path == src && n.expanded));
-
-    // A collapsed workspace root row also opens to reach a hidden match.
+    // A collapsed workspace root row opens to reach a hidden match.
     tree.collapse_all();
     tree.selected = 0;
     tree.collapse_selected();
     assert_eq!(tree.nodes.len(), 1, "root collapsed to its own row");
-    assert!(tree.typeahead_select('m'));
-    assert_eq!(tree.selected_path(), Some(main_rs.as_path()));
+    tree.begin_search();
+    for c in "zebra".chars() {
+        tree.search_push(c);
+    }
+    assert_eq!(tree.selected_path(), Some(zebra_target.as_path()));
     assert!(tree.nodes[0].expanded);
 }
 
-/// Hidden typeahead matches inside a compact-folder chain expand the chain
-/// row and reveal the file beneath it.
+/// Hidden search matches inside a compact-folder chain expand the chain row
+/// and reveal the file beneath it.
 #[test]
-fn typeahead_select_expands_compact_folders_to_hidden_match() {
+fn slash_search_expands_compact_folders_to_hidden_match() {
     let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
-    fs::create_dir_all(root.join("outer/inner")).unwrap();
-    fs::write(root.join("outer/inner/target.rs"), "").unwrap();
-    fs::write(root.join("outer/inner/other.rs"), "").unwrap();
-    let mut tree = FileTree::new(root.to_path_buf());
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(ws.join("outer/inner")).unwrap();
+    fs::write(ws.join("outer/inner/target.rs"), "").unwrap();
+    fs::write(ws.join("outer/inner/other.rs"), "").unwrap();
+    let mut tree = FileTree::new(ws.clone());
     assert_eq!(rows(&tree), "1 outer");
 
-    assert!(tree.typeahead_select('t'));
+    tree.begin_search();
+    for c in "target".chars() {
+        tree.search_push(c);
+    }
     assert_eq!(rows(&tree), "1 outer/inner, 2 other.rs, 2 target.rs");
     assert_eq!(
         tree.selected_path(),
-        Some(root.join("outer/inner/target.rs").as_path())
+        Some(ws.join("outer/inner/target.rs").as_path())
     );
-    let outer = root.join("outer");
+    let outer = ws.join("outer");
     assert!(tree.nodes.iter().any(|n| n.shows(&outer) && n.expanded));
 }
 

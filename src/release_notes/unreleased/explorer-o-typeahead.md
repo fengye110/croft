@@ -1,2 +1,1 @@
 feature: In the Explorer, plain `o` collapses the selected file's folder and selects that folder without opening the file; `Ctrl+O` opens a file or toggles a folder like Enter.
-feature: Explorer type-ahead now matches only the first letter of file and folder names, moves to the next matching row with wrap-around, and reaches matches inside collapsed folders by expanding only the folders that contain a match.

@@ -3227,8 +3227,8 @@ pub(super) fn is_terminal_cycle_back_key(key: KeyEvent) -> bool {
 /// * `KeyCode::Delete` — the Forward-Delete key on full-size keyboards
 ///   (and `fn+Delete` on Mac laptops).
 /// * `KeyCode::Backspace` — the key labeled "delete" on every Mac keyboard.
-///   The tree pane has no text input that needs Backspace, so plain
-///   Backspace is safe here.
+///   Plain Backspace is safe here because the Explorer's `/` search input
+///   consumes Backspace before this helper runs.
 /// * `Cmd+Backspace` — the macOS Finder gesture for trashing.
 ///
 /// This helper is only called from `handle_tree_key`, so plain Backspace is

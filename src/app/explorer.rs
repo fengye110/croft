@@ -1646,6 +1646,9 @@ impl App {
     }
 
     pub(super) fn handle_tree_key(&mut self, key: KeyEvent) {
+        if self.tree.search_active() && self.handle_tree_search_key(key) {
+            return;
+        }
         // Delete key (or Cmd+Backspace) trashes every selected node.
         if is_delete_node_key(key) {
             self.delete_selection();
@@ -1763,20 +1766,59 @@ impl App {
             KeyCode::Char('k') if key.modifiers.is_empty() => {
                 self.tree.move_up();
             }
+            KeyCode::Char('h') if key.modifiers.is_empty() => {
+                self.tree.collapse_selected();
+            }
+            KeyCode::Char('l') if key.modifiers.is_empty() => {
+                self.tree.expand_selected();
+            }
+            KeyCode::Char('/') if key.modifiers.is_empty() => {
+                self.tree.begin_search();
+            }
             KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
                 self.activate_tree_selection(false);
             }
             KeyCode::Char('o') if key.modifiers.is_empty() => {
                 self.tree.collapse_selected_file_folder();
             }
-            KeyCode::Char(c)
-                if !key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
-                self.apply_tree_typeahead(c);
-            }
             _ => {}
+        }
+    }
+
+    /// Handle a key while the Explorer's `/` search is open. Returns whether
+    /// the key was consumed here; once the query is confirmed only Esc and the
+    /// n / p match-steppers are consumed, so ordinary tree keys keep working.
+    fn handle_tree_search_key(&mut self, key: KeyEvent) -> bool {
+        if self.tree.search_input_active() {
+            match key.code {
+                KeyCode::Esc if key.modifiers.is_empty() => self.tree.cancel_search(),
+                KeyCode::Enter if key.modifiers.is_empty() => self.tree.confirm_search(),
+                KeyCode::Backspace if key.modifiers.is_empty() => self.tree.search_backspace(),
+                KeyCode::Char(c)
+                    if !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                    ) =>
+                {
+                    self.tree.search_push(c);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Esc if key.modifiers.is_empty() => {
+                self.tree.cancel_search();
+                true
+            }
+            KeyCode::Char('n') if key.modifiers.is_empty() => {
+                self.tree.search_step(true);
+                true
+            }
+            KeyCode::Char('p') if key.modifiers.is_empty() => {
+                self.tree.search_step(false);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2828,15 +2870,6 @@ impl App {
             return dir.to_path_buf();
         }
         self.explorer_create_target_dir()
-    }
-
-    /// Type-to-jump for the Explorer: each printable keystroke snaps the
-    /// selection to the next row (in display order, wrapping around) whose
-    /// name starts with that initial, ASCII case-insensitively. Matches
-    /// inside collapsed folders are reachable too: their folders expand only
-    /// when a match lies inside, and otherwise stay closed.
-    pub(super) fn apply_tree_typeahead(&mut self, c: char) {
-        self.tree.typeahead_select(c);
     }
 
     /// Trash every entry in the tree's current action set (the multi-

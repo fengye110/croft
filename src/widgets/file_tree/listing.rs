@@ -37,7 +37,7 @@ impl FileTree {
     /// Follow a row's compact-folder chain from `top`, read-only. Only rows
     /// below a workspace root (`depth > 0`) fold, and only while
     /// `compact_folders` is on and each folder's sole entry is a folder.
-    /// Shared by [`Self::fold`] and the typeahead probe so both walk the
+    /// Shared by [`Self::fold`] and the `/` search probe so both walk the
     /// exact same chain.
     pub(super) fn folded_chain(&self, top: &Path, depth: usize) -> FoldedChain {
         let mut path = top.to_path_buf();
@@ -444,7 +444,7 @@ pub fn affected_dir_for_event(
 
 /// Put a directory's entries in Explorer order: folders first, then names
 /// in [`explorer_name_cmp`] order. Shared by loading rows and probing a
-/// collapsed folder for typeahead so both walk the same display order.
+/// collapsed folder for `/` search so both walk the same display order.
 pub(super) fn sort_entries(entries: &mut [(PathBuf, bool)]) {
     entries.sort_by(|a, b| match (a.1, b.1) {
         (true, false) => std::cmp::Ordering::Less,

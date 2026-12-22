@@ -1984,7 +1984,6 @@ pr	file	kind	impl	name
 19	explorer	fn	impl App	explorer_selected_folder
 19	explorer	fn	impl App	explorer_create_target_dir
 19	explorer	fn	impl App	palette_create_target_dir
-19	explorer	fn	impl App	apply_tree_typeahead
 31	menus	fn	impl App	dispatch_menu_action
 16	scm	fn	impl App	commit_graph_menu
 16	scm	fn	impl App	run_commit_action

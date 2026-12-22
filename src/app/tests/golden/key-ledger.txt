@@ -24,6 +24,7 @@
 # not pressed | F1 Editor: vim mode (Cmd+E) | x | vim mode's keys (a capital means Shift there); the ledger has no vim context
 # not pressed | F1 Explorer | Alt-click / Ctrl-click | a mouse gesture
 # not pressed | F1 Explorer | Drag onto folder | a mouse gesture
+# not pressed | F1 Explorer | Type | typing, not a chord
 # not pressed | F1 Extensions sidebar | Type | typing, not a chord
 # not pressed | F1 Run & Debug | Click  in the gutter | a mouse gesture
 # not pressed | F1 Search sidebar | Click Aa / ab / .* | a mouse gesture
@@ -719,7 +720,7 @@ explorer | ctrl+b | side=hidden
 explorer | ctrl+backspace | +input("Move 'main.rs' to Trash?" "" @0)
 explorer | ctrl+c | status="Copied 1 item"
 explorer | ctrl+d | status="Selected main.rs for compare — Ctrl/Cmd+D again on another file"
-explorer | ctrl+d d | status="Selected main.rs for compare — Ctrl/Cmd+D again on another file" tree=./+,.vscode/,docs/,main.rs > docs
+explorer | ctrl+d d | status="Selected main.rs for compare — Ctrl/Cmd+D again on another file"
 explorer | ctrl+delete | +input("Move 'main.rs' to Trash?" "" @0)
 explorer | ctrl+e | -
 explorer | ctrl+end | -
@@ -863,7 +864,7 @@ explorer | ctrl+v | status="Explorer clipboard is empty"
 explorer | ctrl+w | -
 explorer | ctrl+x | status="Cut 1 item"
 explorer | ctrl+y y | -
-explorer | d | tree=./+,.vscode/,docs/,main.rs > docs
+explorer | d | -
 explorer | delete | +input("Move 'main.rs' to Trash?" "" @0)
 explorer | down | -
 explorer | down enter | focus=editor status="Opened <root>/main.rs"
@@ -884,7 +885,7 @@ explorer | f7 | -
 explorer | f9 | marks=5/- status="Breakpoint set at line 5"
 explorer | home | tree=./+,.vscode/,docs/,main.rs > .
 explorer | left | -
-explorer | n | tree=./+,.vscode/,docs/+,docs/notes.md,main.rs > docs/notes.md
+explorer | n | -
 explorer | pagedown | -
 explorer | pageup | tree=./+,.vscode/,docs/,main.rs > .
 explorer | r | -

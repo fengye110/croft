@@ -23,6 +23,7 @@ impl FileTree {
         self.anchor = 0;
         self.marked.clear();
         self.drag_target = None;
+        self.search = None;
         // The old workspace's ignore set is meaningless under the new root;
         // the git worker re-queries after its SetRoot and repopulates.
         self.ignored = Arc::default();
