@@ -563,6 +563,13 @@ impl Cli {
                 );
                 Ok(())
             }
+            Some(CliCommand::Update { check, force, url }) => {
+                if let Err(e) = update_command(check, force, url) {
+                    eprintln!("croft update: {e}");
+                    std::process::exit(1);
+                }
+                Ok(())
+            }
             Some(CliCommand::SetupCross { yes }) => setup_cross(yes),
             Some(CliCommand::ImportVscode { from, dry_run }) => {
                 end_quietly_when_stdout_closes();

@@ -569,4 +569,21 @@ pub enum CliCommand {
     Status,
     /// Run the background Croft Cloud connector daemon for this machine.
     Daemon,
+    /// Update this croft executable from the configured HTTP URL.
+    ///
+    /// Reads only the remote ELF's build metadata with HTTP Range requests,
+    /// compares its compile time with this build, and atomically replaces the
+    /// running executable in place when the remote build is newer. Does nothing
+    /// when the URL is unreachable or is not a croft ELF.
+    Update {
+        /// Check and print the local and remote build times; download and replace nothing.
+        #[arg(long, default_value_t = false, conflicts_with = "force")]
+        check: bool,
+        /// Replace the local executable even if the remote build is not newer.
+        #[arg(long, default_value_t = false)]
+        force: bool,
+        /// Complete ELF file URL (default: http://192.168.91.75:8080/tools/croft, or CROFT_UPDATE_URL).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+    },
 }

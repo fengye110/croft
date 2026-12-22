@@ -549,6 +549,10 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
             MenuEntry::Item {
                 action: MenuAction::ShowShortcuts,
                 ..
+            },
+            MenuEntry::Item {
+                action: MenuAction::CheckForUpdates,
+                ..
             }
         ]
     ));
@@ -562,8 +566,14 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
         .collect();
     assert_eq!(
         labels,
-        ["Color Theme", "Customize Layout", "Command Palette", "Help"],
-        "the gear menu lists Command Palette then Help last"
+        [
+            "Color Theme",
+            "Customize Layout",
+            "Command Palette",
+            "Help",
+            "Update"
+        ],
+        "the gear menu appends Update after Help"
     );
     assert_eq!(
         platform_shortcut_for(&MenuAction::ShowCommandPalette, false).as_deref(),

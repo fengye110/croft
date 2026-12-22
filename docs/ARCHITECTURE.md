@@ -35,9 +35,13 @@ src/
 │   ├── tests.rs          the command line's own tests
 │   ├── theme_import.rs   `croft theme-import`: converting a VS Code theme from a file or the marketplace, and installing it
 │   ├── typos.rs          a misspelled subcommand clap took as a folder, turned into an error that names the one meant
+│   ├── update.rs         `croft update`: URL/env selection, explicit update invocation, and the human-readable outcome report
 │   ├── version.rs        the plain version `--version` prints, and the provenance line `--build-info` prints
 │   ├── vscode_import.rs  `croft import-vscode`: converting a VS Code profile, and the report of what came across
 │   ├── workspace.rs      the `PATH` and `--open-file` arguments: the workspace root, the file to open and its `file:line[:col]` location
+├── build_meta.rs        build provenance embedded in the binary: the generated `.croft.build` ELF section, the local decode `--build-info` and `croft update` share, and the compile-time provenance tests
+├── build_meta/          the embedded build-metadata format, beside build_meta.rs
+│   └── format.rs        the fixed 168-byte `.croft.build` payload layout (magic, format version, Unix timestamp, UTC text, git short/full hashes, crate version), shared by build.rs and the runtime so encoding and decoding cannot drift
 ├── clipboard.rs         native macOS clipboard read/write (NSPasteboard) with pbpaste fallback, wl-paste / xclip / xsel on Linux, and croft's own last copy, which a paste inside croft falls back to where the host clipboard can't be read (an SSH host with no clipboard tool); `osc52_copy_seq` builds the OSC 52 sequence that asks the host terminal to copy
 ├── command_history.rs    durable cross-session shell command history as JSONL under `~/.config/croft/command_history.jsonl` (cwd / exit / duration), read off OSC 133 marks with no shell hooks; Ctrl+Shift+H opens the search popup; `human_duration` is how a command's duration is written everywhere
 ├── command_registry.rs   every built-in command: the `Command` enum, its palette order, titles, shortcut hints, `keybindings.json` ids and search words, and how a hint is spelled on each platform; the palette, menus and keybindings read it here
@@ -222,7 +226,9 @@ src/
 ├── agents.rs             agent lanes: which panes are running a coding agent (claude, codex, aider, gemini, crush built in, extended by `~/.config/croft/agents.json`) and whether it is working, waiting or idle, taken from the agent's own OSC 7501 report when it gives one, else judged from output stamps and prompt patterns rather than OSC 133 marks
 ├── program_status.rs     OSC 7501, the program status protocol: parses a program's idle / working / blocked / done / error reports per spec revision 0.4, keeps one record per id per pane with the spec's lifetimes, and holds the probe answer the pane reader sends back
 ├── undo_rebase.rs        carries a collab peer's edit into this user's undo and redo states (#919), so Ctrl+Z reverts only your own steps: text a step left alone maps by offset, and an edit ending inside text the step wrote ends at its edge
+├── self_update.rs       explicit `croft update` and the five-minute startup popup: Range-only reading of a remote ELF's `.croft.build` build time and version, strictly-newer comparison, `--check`/`--force`, download progress, and atomic in-place replacement of the running executable with create_new temp files and post-download re-validation; separate from update_check.rs's GitHub Release popup
 ├── update_check.rs       release-availability check plus staged upgrade: once a day it asks GitHub's latest-release endpoint off-thread, keeps the release's date and this machine's download size from the same answer, and offers Update / Skip / Later, staging into `~/.cache/croft/staged` so the binary on PATH is untouched until Relaunch; never automatic
+├── update_temp.rs       exclusive temp-file naming and creation (`create_new` + `0755`) shared by update_check.rs's staged upgrade and self_update.rs's explicit update, so both replacement paths agree on names and permissions
 ├── update_watch.rs      remote self-update: watch for a newer binary installed under a running remote croft
 ├── import_vscode.rs      one-shot VS Code profile import (`croft import-vscode`): settings, keybindings, snippets and the colour theme converted into croft's own files; merge never overwrite, and everything unmapped is REPORTED rather than dropped
 ├── marketplace.rs        fetching a theme from a marketplace: resolves an id or URL to an `ExtensionId`, downloads the `.vsix` and lifts one member out; nothing is installed or executed

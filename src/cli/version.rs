@@ -11,23 +11,23 @@ pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// rather than in everybody's face. Drift detection is unaffected either way:
 /// `DriftProbe` compares the baked `CROFT_GIT_HASH_FULL` against the repo's
 /// current commit and never read a version string.
-pub(super) const VERBOSE_VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION"),
-    " (",
-    env!("CROFT_GIT_HASH"),
-    ", built ",
-    env!("CROFT_BUILD_TIME"),
-    ")"
-);
+///
+/// The commit and build time come from the embedded `.croft.build` section,
+/// the same bytes `croft update` compares against a remote binary.
+pub(super) fn verbose_version() -> String {
+    let meta = crate::build_meta::local();
+    format!("{} ({}, built {})", VERSION, meta.git_short, meta.built)
+}
 
 /// `--build-info`'s text: version, commit and build time, plus how the
 /// binary was installed when a package manager owns it (#375).
 pub(super) fn build_info_line(source: crate::update_check::InstallSource) -> String {
+    let verbose = verbose_version();
     match source {
         crate::update_check::InstallSource::Homebrew => format!(
             "{}, installed with Homebrew)",
-            VERBOSE_VERSION.trim_end_matches(')')
+            verbose.trim_end_matches(')')
         ),
-        crate::update_check::InstallSource::SelfManaged => VERBOSE_VERSION.to_string(),
+        crate::update_check::InstallSource::SelfManaged => verbose,
     }
 }

@@ -25,20 +25,22 @@ fn version_and_build_info_provenance() {
         "provenance must not ride along on --version: {rendered:?}"
     );
     assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    assert!(VERBOSE_VERSION.starts_with(VERSION));
+    let verbose = verbose_version();
+    assert!(verbose.starts_with(VERSION));
     assert!(
-        VERBOSE_VERSION.contains(env!("CROFT_GIT_HASH")),
-        "--build-info still carries the short hash: {VERBOSE_VERSION:?}"
+        verbose.contains(env!("CROFT_GIT_HASH")),
+        "--build-info still carries the short hash: {verbose:?}"
+    );
+    assert!(
+        verbose.contains(env!("CROFT_BUILD_TIME")),
+        "--build-info's time comes from the embedded section: {verbose:?}"
     );
 
     // #375: package-manager install provenance on `--build-info`.
     let brew = build_info_line(InstallSource::Homebrew);
-    assert!(
-        brew.starts_with(VERBOSE_VERSION.trim_end_matches(')')),
-        "{brew}"
-    );
+    assert!(brew.starts_with(verbose.trim_end_matches(')')), "{brew}");
     assert!(brew.ends_with(", installed with Homebrew)"), "{brew}");
-    assert_eq!(build_info_line(InstallSource::SelfManaged), VERBOSE_VERSION);
+    assert_eq!(build_info_line(InstallSource::SelfManaged), verbose);
 
     assert!(!Cli::try_parse_from(["croft"]).unwrap().build_info);
     assert!(
@@ -50,6 +52,57 @@ fn version_and_build_info_provenance() {
     let cli = Cli::try_parse_from(["croft", "--build-info", "demo"]).unwrap();
     assert!(cli.build_info);
     assert!(matches!(cli.command, Some(CliCommand::Demo { tour: None })));
+}
+
+/// `croft update` parses its flags, rejects `--check --force` together, and
+/// resolves the URL from flag, environment, then the built-in default.
+#[test]
+fn update_flags_and_url_precedence() {
+    let bare = Cli::try_parse_from(["croft", "update"]).unwrap();
+    match bare.command {
+        Some(CliCommand::Update { check, force, url }) => {
+            assert!(!check);
+            assert!(!force);
+            assert!(url.is_none());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let full = Cli::try_parse_from([
+        "croft",
+        "update",
+        "--check",
+        "--url",
+        "http://127.0.0.1:8080/croft",
+    ])
+    .unwrap();
+    match full.command {
+        Some(CliCommand::Update { check, force, url }) => {
+            assert!(check);
+            assert!(!force);
+            assert_eq!(url.as_deref(), Some("http://127.0.0.1:8080/croft"));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert!(
+        Cli::try_parse_from(["croft", "update", "--check", "--force"]).is_err(),
+        "--check and --force must conflict"
+    );
+    assert_eq!(
+        crate::self_update::resolve_url(None, None),
+        crate::self_update::DEFAULT_URL
+    );
+    assert_eq!(
+        crate::self_update::resolve_url(Some(" http://flag/croft "), Some("http://env/croft")),
+        "http://flag/croft"
+    );
+    assert_eq!(
+        crate::self_update::resolve_url(Some("  "), Some("http://env/croft")),
+        "http://env/croft"
+    );
+    assert_eq!(
+        crate::self_update::resolve_url(Some(""), Some("   ")),
+        crate::self_update::DEFAULT_URL
+    );
 }
 
 /// `--build-info`'s entry in rendered `help`, from its flag to the line

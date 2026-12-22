@@ -2594,6 +2594,13 @@ commands! {
         title: "Help: Update croft (Relaunch or Rebuild)",
         hint: "Cmd+Shift+F9",
     }
+    /// Palette "Update": check the configured remote ELF for a newer build
+    /// now, the same check as the Settings gear's Update item.
+    Update {
+        id: "update",
+        title: "Update",
+        hint: "",
+    }
     OpenSettings {
         id: "open_settings",
         title: "Preferences: Open Settings",

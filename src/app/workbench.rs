@@ -968,6 +968,7 @@ impl App {
                     MenuAction::ShowCommandPalette,
                 ),
                 (String::from("Help"), MenuAction::ShowShortcuts),
+                (String::from("Update"), MenuAction::CheckForUpdates),
             ],
             self.workspace_root().to_path_buf(),
         ));

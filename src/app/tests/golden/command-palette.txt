@@ -45,7 +45,7 @@ caret: row 5 col 33
 36|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 37|    ▏▸ TIMELINE                    ▕                                                                                    |
 38|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
-39| <> golden ▌ ▐ VIM ▌   ✕ 0 ! 1   Command Palette: 438 commands — Esc to close                                           |
+39| <> golden ▌ ▐ VIM ▌   ✕ 0 ! 1   Command Palette: 439 commands — Esc to close                                           |
 --- cells
 --- styles
 r00 c000-003 fg=#676768 bg=#121213

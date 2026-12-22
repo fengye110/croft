@@ -5,6 +5,18 @@
 use super::*;
 use crate::widgets::confirm_frame::{ConfirmFrame, Inset, draw_confirm};
 
+/// Default delay between croft startup and the one-shot remote update check.
+const REMOTE_UPDATE_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// How the remote update card labels the offered build's version.
+fn remote_version_label(meta: &crate::build_meta::BuildMeta) -> String {
+    if meta.version.is_empty() || meta.version == "unknown" {
+        format!("unknown ({})", meta.git_short)
+    } else {
+        format!("v{}", meta.version)
+    }
+}
+
 /// Why Help: Update croft must not check for a release itself (#1844),
 /// for the same reasons the startup check stays off: a remote-launched
 /// croft is updated by the croft that launched it, and
@@ -24,6 +36,9 @@ impl UpdateToast {
     pub(super) fn offer(release: crate::update_check::Release) -> Self {
         UpdateToast {
             release,
+            remote: None,
+            remote_notice: None,
+            remote_failed: None,
             ready: false,
             failed: None,
             open: true,
@@ -31,6 +46,46 @@ impl UpdateToast {
             painted: Vec::new(),
         }
     }
+
+    /// The open card offering a newer build read from the remote ELF.
+    pub(super) fn remote_offer(offer: crate::self_update::RemoteUpdateOffer) -> Self {
+        let version = if offer.meta.version.is_empty() || offer.meta.version == "unknown" {
+            offer.meta.git_short.clone()
+        } else {
+            offer.meta.version.clone()
+        };
+        let mut toast = Self::offer(crate::update_check::Release::from(version.as_str()));
+        toast.remote = Some(offer);
+        toast
+    }
+
+    /// The open card reporting that a manual remote check found croft
+    /// already on the latest version.
+    pub(super) fn remote_up_to_date() -> Self {
+        let mut toast = Self::offer(crate::update_check::Release::from(env!(
+            "CARGO_PKG_VERSION"
+        )));
+        toast.remote_notice = Some(RemoteCheckNotice::UpToDate);
+        toast
+    }
+
+    /// The open card reporting why a manual remote check failed.
+    pub(super) fn remote_check_failed(reason: String) -> Self {
+        let mut toast = Self::offer(crate::update_check::Release::from(env!(
+            "CARGO_PKG_VERSION"
+        )));
+        toast.remote_notice = Some(RemoteCheckNotice::Failed(reason));
+        toast
+    }
+}
+
+/// The verdict of a manual remote-ELF check when it has no newer build to
+/// offer, shown in the update card rather than only in the status bar.
+pub(super) enum RemoteCheckNotice {
+    /// The remote build is not strictly newer: croft is already current.
+    UpToDate,
+    /// The check could not read the remote build metadata.
+    Failed(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +95,8 @@ pub(super) enum UpdateToastAction {
     Update,
     /// Never offer this version again.
     Skip,
+    /// Dismiss the remote-ELF update card without staging anything.
+    Ignore,
     /// Fold the card into its status-bar pill. Nothing is remembered, so
     /// the next launch offers the version again.
     Later,
@@ -203,12 +260,13 @@ impl App {
         });
     }
 
-    /// Paint the update card in the bottom-LEFT corner (the port toast
-    /// owns the right), above the status-bar pill it folds into, and record
-    /// its controls' rects. Click-only, like the port toast: it never
-    /// captures keystrokes (#333). A screen too short for the whole card
-    /// gets it without the release-notes link, then without the rows past
-    /// Version.
+    /// Paint the update card and record its controls' rects. Remote-ELF
+    /// update and check cards are centered on the screen; the GitHub release
+    /// card stays in the bottom-LEFT corner (the port toast owns the right),
+    /// above the status-bar pill it folds into. Click-only, like the port
+    /// toast: it never captures keystrokes (#333). A screen too short for
+    /// the whole card gets it without the release-notes link, then without
+    /// the rows past Version.
     pub(super) fn render_update_toast(&mut self, frame: &mut ratatui::Frame) {
         let rect = self.paint_update_toast(frame);
         if rect != self.update_card_rect {
@@ -228,6 +286,7 @@ impl App {
             }
             return None;
         };
+        let centered = toast.remote.is_some() || toast.remote_notice.is_some();
         let mut card = self.update_card(toast);
         let area = frame.area();
         let width = crate::widgets::update_popup::WIDTH.min(area.width.saturating_sub(2));
@@ -251,11 +310,21 @@ impl App {
             }
             return None;
         }
-        let rect = Rect {
-            x: area.x + 1,
-            y: area.y + room - height,
-            width,
-            height,
+        let rect = if centered {
+            let usable_h = area.height.saturating_sub(status_h);
+            Rect {
+                x: area.x + area.width.saturating_sub(width) / 2,
+                y: area.y + usable_h.saturating_sub(height) / 2,
+                width,
+                height,
+            }
+        } else {
+            Rect {
+                x: area.x + 1,
+                y: area.y + room - height,
+                width,
+                height,
+            }
         };
         let hits = card.render(frame.buffer_mut(), rect, self.theme, self.pointer_cell);
         let painted = hits
@@ -304,6 +373,91 @@ impl App {
         use crate::widgets::update_popup::{
             Card, ERROR_GLYPH, LOG_GLYPH, NOTES_GLYPH, PACKAGE_GLYPH, READY_GLYPH,
         };
+        let accent = self.theme.accent();
+        if let Some(notice) = &toast.remote_notice {
+            let local = crate::build_meta::local();
+            return match notice {
+                RemoteCheckNotice::UpToDate => Card {
+                    glyph: READY_GLYPH,
+                    glyph_color: self.theme.ui(Color::Rgb(0x89, 0xd1, 0x85)),
+                    title: String::from("No Update"),
+                    rows: vec![
+                        ("Version", format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        (
+                            "Built",
+                            crate::build_meta::format::format_beijing(local.unix_secs),
+                        ),
+                    ],
+                    message: Some(String::from("croft is already the latest version.")),
+                    buttons: vec![(String::from("Ignore"), UpdateToastAction::Ignore)],
+                    link: None,
+                },
+                RemoteCheckNotice::Failed(reason) => Card {
+                    glyph: ERROR_GLYPH,
+                    glyph_color: self.theme.ui(Color::Rgb(0xf1, 0x4c, 0x4c)),
+                    title: String::from("Update Check Failed"),
+                    rows: vec![("Version", format!("v{}", env!("CARGO_PKG_VERSION")))],
+                    message: Some(format!("Could not check for croft updates: {reason}")),
+                    buttons: vec![(String::from("Ignore"), UpdateToastAction::Ignore)],
+                    link: None,
+                },
+            };
+        }
+        if let Some(remote) = &toast.remote {
+            let rows = vec![
+                ("Version", remote_version_label(&remote.meta)),
+                (
+                    "Built",
+                    crate::build_meta::format::format_beijing(remote.meta.unix_secs),
+                ),
+            ];
+            if let Some(reason) = &toast.remote_failed {
+                return Card {
+                    glyph: ERROR_GLYPH,
+                    glyph_color: self.theme.ui(Color::Rgb(0xf1, 0x4c, 0x4c)),
+                    title: String::from("Update Failed"),
+                    rows,
+                    message: Some(format!("Not installed: {reason}.")),
+                    buttons: vec![
+                        (String::from("Ignore"), UpdateToastAction::Ignore),
+                        (String::from("Retry"), UpdateToastAction::Update),
+                    ],
+                    link: None,
+                };
+            }
+            if self.remote_update_install.is_some() {
+                let message = match self.remote_update_progress() {
+                    Some((done, total)) => format!(
+                        "Downloading croft: {}% ({} / {})",
+                        self.remote_update_progress_percent().unwrap_or(0),
+                        crate::widgets::editor::format_bytes_human(done),
+                        crate::widgets::editor::format_bytes_human(total),
+                    ),
+                    None => String::from("Checking remote build\u{2026}"),
+                };
+                return Card {
+                    glyph: PACKAGE_GLYPH,
+                    glyph_color: accent,
+                    title: String::from("Updating croft"),
+                    rows,
+                    message: Some(message),
+                    buttons: vec![(String::from("Ignore"), UpdateToastAction::Ignore)],
+                    link: None,
+                };
+            }
+            return Card {
+                glyph: PACKAGE_GLYPH,
+                glyph_color: accent,
+                title: String::from("Update Available"),
+                rows,
+                message: None,
+                buttons: vec![
+                    (String::from("Ignore"), UpdateToastAction::Ignore),
+                    (String::from("Update"), UpdateToastAction::Update),
+                ],
+                link: None,
+            };
+        }
         let release = &toast.release;
         let brew = self.install_source == crate::update_check::InstallSource::Homebrew;
         let installed = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -331,7 +485,6 @@ impl App {
         let button = |label: &str, action| (String::from(label), action);
         let skip = button("Skip", UpdateToastAction::Skip);
         let later = button("Later", UpdateToastAction::Later);
-        let accent = self.theme.accent();
         let (glyph, glyph_color, title, message, buttons) = if toast.ready {
             (
                 READY_GLYPH,
@@ -580,6 +733,296 @@ impl App {
             croft_cache_dir(),
             String::from(env!("CARGO_PKG_VERSION")),
         ));
+        self.remote_update_due = Some(std::time::Instant::now() + Self::remote_update_delay());
+    }
+
+    /// How long after startup the remote-ELF update check fires (default 5 min;
+    /// `CROFT_UPDATE_CHECK_DELAY_SECS` lets diagnostics/PTY tests shorten it).
+    fn remote_update_delay() -> std::time::Duration {
+        std::env::var("CROFT_UPDATE_CHECK_DELAY_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(std::time::Duration::from_secs)
+            .unwrap_or(REMOTE_UPDATE_CHECK_DELAY)
+    }
+
+    /// Start the background Range check for a newer remote ELF. A manual
+    /// check reports its verdict (including "no update") in the status bar;
+    /// the delayed startup check stays silent unless it finds an update.
+    fn start_remote_update_check(&mut self, manual: bool) {
+        if self.remote_update_check.is_some() {
+            if manual {
+                // A startup check is already in flight: share its answer and
+                // still report it, since the user just asked explicitly.
+                self.remote_update_check_manual = true;
+                self.status = String::from("Checking for croft updates\u{2026}");
+            }
+            return;
+        }
+        let url = crate::self_update::configured_url(None);
+        match crate::jobs::Job::spawn("croft-update-check", crate::jobs::Start::Now, move || {
+            crate::self_update::check_remote_update(&url)
+        }) {
+            Ok(job) => {
+                self.remote_update_check = Some(job);
+                self.remote_update_check_manual = manual;
+                if manual {
+                    self.status = String::from("Checking for croft updates\u{2026}");
+                }
+            }
+            Err(e) => {
+                if manual {
+                    let reason = e.to_string();
+                    self.status = format!("Could not check for croft updates: {reason}");
+                    self.update_toast = Some(UpdateToast::remote_check_failed(reason));
+                }
+            }
+        }
+    }
+
+    /// Settings gear → "Update" and Command Palette "Update": check the
+    /// configured remote ELF now. A newer build, no update, and a failed
+    /// check each open in the update card; the status bar carries the same
+    /// answer.
+    pub(super) fn check_remote_update_manually(&mut self) {
+        if let Some(why) = manual_update_check_refusal(
+            self.session.remote_autoupdate,
+            self.session.no_update_check,
+        ) {
+            self.status = String::from(why);
+            return;
+        }
+        if self.remote_update_install.is_some() || self.any_update_in_progress() {
+            self.status = String::from("croft is already updating in the background");
+            return;
+        }
+        self.start_remote_update_check(true);
+    }
+
+    /// Raise the remote-ELF update card once a check finds a newer build, and
+    /// give the delayed startup check its one shot after five minutes.
+    pub(super) fn poll_remote_update_check(&mut self) -> bool {
+        if self.remote_update_check.is_none()
+            && self
+                .remote_update_due
+                .is_some_and(|due| std::time::Instant::now() >= due)
+        {
+            self.remote_update_due = None;
+            self.start_remote_update_check(false);
+        }
+        let Some(poll) = self.remote_update_check.as_ref().map(|job| job.poll()) else {
+            return false;
+        };
+        match poll {
+            crate::jobs::Poll::Pending => false,
+            crate::jobs::Poll::Died => {
+                self.remote_update_check = None;
+                let manual = std::mem::take(&mut self.remote_update_check_manual);
+                if manual {
+                    let reason = String::from("the check stopped");
+                    self.status = format!("Could not check for croft updates: {reason}");
+                    self.update_toast = Some(UpdateToast::remote_check_failed(reason));
+                    true
+                } else {
+                    false
+                }
+            }
+            crate::jobs::Poll::Done(result) => {
+                self.remote_update_check = None;
+                let manual = std::mem::take(&mut self.remote_update_check_manual);
+                match result {
+                    Ok(Some(offer)) => {
+                        let ignored = !manual
+                            && self
+                                .remote_update_ignored_secs
+                                .is_some_and(|secs| offer.meta.unix_secs <= secs);
+                        if ignored {
+                            return false;
+                        }
+                        let label = remote_version_label(&offer.meta);
+                        self.update_toast = Some(UpdateToast::remote_offer(offer));
+                        if manual {
+                            self.status = format!("croft {label} is available");
+                        }
+                        true
+                    }
+                    Ok(None) => {
+                        if manual {
+                            self.status = format!(
+                                "No update: croft v{} is the latest version",
+                                env!("CARGO_PKG_VERSION")
+                            );
+                            self.update_toast = Some(UpdateToast::remote_up_to_date());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Err(reason) => {
+                        if manual {
+                            self.status = format!("Could not check for croft updates: {reason}");
+                            self.update_toast = Some(UpdateToast::remote_check_failed(reason));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Latest `(downloaded, total)` bytes of the background remote download,
+    /// when it has reported progress yet.
+    pub(super) fn remote_update_progress(&self) -> Option<(u64, u64)> {
+        let progress = self.remote_update_progress.as_ref()?;
+        *progress.lock().ok()?
+    }
+
+    /// Percentage of the background remote download completed, when it has
+    /// reported progress yet.
+    pub(super) fn remote_update_progress_percent(&self) -> Option<u64> {
+        let (done, total) = self.remote_update_progress()?;
+        Some(if total == 0 {
+            100
+        } else {
+            done.saturating_mul(100) / total
+        })
+    }
+
+    /// Put a failed or skipped remote update back into its still-open card,
+    /// showing the reason with Retry / Ignore, and say the same in the status
+    /// bar.
+    pub(super) fn fail_remote_update(&mut self, message: String) {
+        if let Some(toast) = self.update_toast.as_mut().filter(|t| t.remote.is_some()) {
+            toast.remote_failed = Some(message.clone());
+            toast.open = true;
+        }
+        self.status = message;
+    }
+
+    /// Start the background direct replacement from the remote update card.
+    pub(super) fn start_remote_update(&mut self, offer: crate::self_update::RemoteUpdateOffer) {
+        if self.staged_install.is_some()
+            || self.self_install.is_some()
+            || self.remote_update_install.is_some()
+            || self.any_update_in_progress()
+        {
+            self.status = String::from("croft is already updating in the background");
+            return;
+        }
+        let target = match crate::self_update::running_exe() {
+            Ok(target) => target,
+            Err(e) => {
+                self.fail_remote_update(format!("croft update failed: {e}"));
+                return;
+            }
+        };
+        let toast_offer = offer.clone();
+        let url = offer.url;
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(None::<(u64, u64)>));
+        let progress_for_job = std::sync::Arc::clone(&progress);
+        let job = crate::jobs::Job::spawn("croft-update", crate::jobs::Start::Now, move || {
+            let options = crate::self_update::UpdateOptions {
+                url,
+                target,
+                check: false,
+                force: false,
+            };
+            let mut report = |done: u64, total: u64| {
+                if let Ok(mut slot) = progress_for_job.lock() {
+                    *slot = Some((done, total));
+                }
+            };
+            crate::self_update::run_update_with_progress(&options, &mut report)
+        });
+        match job {
+            Ok(job) => {
+                // Keep the card open: it swaps to the in-progress state and
+                // shows download progress until the relaunch replaces it.
+                if let Some(toast) = self.update_toast.as_mut().filter(|t| t.remote.is_some()) {
+                    toast.remote_failed = None;
+                    toast.open = true;
+                } else {
+                    self.update_toast = Some(UpdateToast::remote_offer(toast_offer));
+                }
+                // The user chose to update, so an in-flight or scheduled
+                // check has nothing left to offer.
+                self.remote_update_check = None;
+                self.remote_update_check_manual = false;
+                self.remote_update_due = None;
+                self.remote_update_progress = Some(progress);
+                self.remote_update_install = Some(job);
+                self.update_status = UpdateStatus::InProgress;
+                self.update_spinner_start = Some(std::time::Instant::now());
+                self.status.clear();
+            }
+            Err(e) => self.fail_remote_update(format!("croft update could not start: {e}")),
+        }
+    }
+
+    /// Poll the direct remote update job: on success relaunch into the
+    /// replaced executable; on failure say why and return to Idle.
+    pub(super) fn poll_remote_update_install(&mut self) -> bool {
+        let poll = self.remote_update_install.as_ref().map(|job| job.poll());
+        match poll {
+            None | Some(crate::jobs::Poll::Pending) => false,
+            Some(crate::jobs::Poll::Died) => {
+                self.remote_update_install = None;
+                self.remote_update_progress = None;
+                self.update_status = UpdateStatus::Idle;
+                if !self.any_update_in_progress() {
+                    self.update_spinner_start = None;
+                }
+                self.fail_remote_update(String::from(
+                    "croft update failed: the update worker stopped",
+                ));
+                true
+            }
+            Some(crate::jobs::Poll::Done(result)) => {
+                self.remote_update_install = None;
+                self.remote_update_progress = None;
+                self.update_status = UpdateStatus::Idle;
+                if !self.any_update_in_progress() {
+                    self.update_spinner_start = None;
+                }
+                match result {
+                    Ok(crate::self_update::Outcome::Updated { remote, target, .. }) => {
+                        self.remote_reexec_target = Some(target);
+                        self.update_toast = None;
+                        self.status = format!(
+                            "croft updated to {}; restarting",
+                            remote_version_label(&remote)
+                        );
+                        self.arm_reexec();
+                    }
+                    Ok(crate::self_update::Outcome::ChangedDuringDownload { .. }) => {
+                        self.fail_remote_update(String::from(
+                            "croft update skipped: remote file changed while downloading",
+                        ));
+                    }
+                    Ok(crate::self_update::Outcome::RemoteUnavailable { reason, .. }) => {
+                        self.fail_remote_update(format!("croft update skipped: {reason}"));
+                    }
+                    Ok(crate::self_update::Outcome::UpToDate { .. }) => {
+                        self.update_toast = None;
+                        self.status = String::from("No update: croft is the latest version");
+                    }
+                    Ok(crate::self_update::Outcome::Checked { .. }) => {}
+                    Err(e) => self.fail_remote_update(format!("croft update failed: {e}")),
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether a remote-ELF update card is on screen or its download/replace
+    /// is in flight. GitHub release offers must not replace that card.
+    fn remote_update_card_active(&self) -> bool {
+        self.remote_update_install.is_some()
+            || self.update_toast.as_ref().is_some_and(|t| {
+                t.remote.is_some() || t.remote_notice.is_some() || t.remote_failed.is_some()
+            })
     }
 
     /// Raise the popup when the check finds a newer, undismissed release.
@@ -595,6 +1038,10 @@ impl App {
         let Some(release) = verdict else {
             return false;
         };
+        if self.remote_update_card_active() {
+            self.deferred_update_offer = Some(release);
+            return false;
+        }
         self.update_toast = Some(UpdateToast::offer(release));
         true
     }
@@ -603,6 +1050,10 @@ impl App {
     /// state machine takes it from here: the status bar's spinner while
     /// cargo runs, then the popup and the status bar both offer Relaunch.
     pub(super) fn start_staged_update(&mut self, version: String) {
+        if self.remote_update_install.is_some() {
+            self.status = String::from("croft is already updating in the background");
+            return;
+        }
         // Homebrew owns a Cellar binary (#375): staging and swapping it
         // would leave brew's records describing a file croft replaced.
         if self.install_source == crate::update_check::InstallSource::Homebrew {
@@ -739,13 +1190,21 @@ impl App {
             self.start_local_reinstall();
         } else if self.self_install.is_some()
             || self.staged_install.is_some()
+            || self.remote_update_install.is_some()
             || self.any_update_in_progress()
         {
             self.status = String::from("croft is already updating in the background");
-        } else if let Some(version) = self
+        } else if let Some(offer) = self
             .update_toast
             .as_ref()
             .filter(|t| !t.ready)
+            .and_then(|t| t.remote.clone())
+        {
+            self.start_remote_update(offer);
+        } else if let Some(version) = self
+            .update_toast
+            .as_ref()
+            .filter(|t| !t.ready && t.remote.is_none() && t.remote_notice.is_none())
             .map(|t| t.release.version.clone())
         {
             // The popup's Update, from the keyboard (#1844).
@@ -788,6 +1247,24 @@ impl App {
             }
         };
         self.manual_update_check = None;
+        if self.remote_update_card_active() {
+            // The remote-ELF card owns the popup. Report the GitHub check in
+            // the status bar as usual, but keep its offer until that card
+            // closes so it can never replace the remote download/failure UI.
+            match verdict {
+                Ok(Some(release)) => {
+                    self.status = format!("croft v{} is available", release.version);
+                    self.deferred_update_offer = Some(release);
+                }
+                Ok(None) => {
+                    self.status = format!("croft v{} is up to date", env!("CARGO_PKG_VERSION"));
+                }
+                Err(reason) => {
+                    self.status = format!("Could not check for croft updates: {reason}");
+                }
+            }
+            return true;
+        }
         self.status = match verdict {
             Ok(Some(release)) => {
                 let status = format!("croft v{} is available", release.version);
@@ -804,6 +1281,8 @@ impl App {
         let mut changed = self.poll_drift_probe();
         changed |= self.poll_source_build_marker();
         changed |= self.poll_update_check();
+        changed |= self.poll_remote_update_check();
+        changed |= self.poll_remote_update_install();
         changed |= self.poll_manual_update_check();
         // Three producers share one event vocabulary; each event keeps its
         // origin so a drift rebuild's failure is never charged to the
@@ -923,6 +1402,13 @@ impl App {
                     }
                 }
             }
+        }
+        if !self.remote_update_card_active()
+            && self.update_toast.is_none()
+            && let Some(release) = self.deferred_update_offer.take()
+        {
+            self.update_toast = Some(UpdateToast::offer(release));
+            changed = true;
         }
         changed
     }
@@ -1229,13 +1715,28 @@ impl App {
             return false;
         };
         let version = toast.release.version.clone();
+        let remote = toast.remote.clone();
         match action {
             UpdateToastAction::Update => {
-                if self.staged_install.is_none() && self.self_install.is_none() {
+                if let Some(offer) = remote {
+                    self.start_remote_update(offer);
+                } else if self.staged_install.is_none()
+                    && self.self_install.is_none()
+                    && self.remote_update_install.is_none()
+                {
                     self.start_staged_update(version);
                 } else {
                     self.status = String::from("croft is already updating in the background");
                 }
+            }
+            UpdateToastAction::Ignore => {
+                if let Some(remote) = remote.as_ref() {
+                    self.remote_update_ignored_secs = Some(remote.meta.unix_secs);
+                }
+                // During a download this only closes the status card: the
+                // status bar keeps showing progress while the update lands.
+                self.update_toast = None;
+                self.status.clear();
             }
             UpdateToastAction::Skip => {
                 self.update_toast = None;

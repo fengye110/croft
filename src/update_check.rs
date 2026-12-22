@@ -809,34 +809,14 @@ pub fn apply_staged(staged: &Path, target: &Path) -> std::io::Result<()> {
         ));
     };
     std::fs::create_dir_all(dir)?;
-    let tmp = temp_name(dir);
+    let tmp = crate::update_temp::temp_beside(dir);
     apply_staged_at(staged, target, &tmp)
-}
-
-/// The temp file beside the target. PIDs recycle: a croft killed between
-/// open and rename would leave a file that every later process drawing
-/// the same PID trips over, so the name carries a clock reading too.
-/// `create_new` in [`apply_staged_at`] still refuses anything planted at
-/// the name.
-fn temp_name(dir: &Path) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    dir.join(format!(".croft-update-{}-{nonce}", std::process::id()))
 }
 
 fn apply_staged_at(staged: &Path, target: &Path, tmp: &Path) -> std::io::Result<()> {
     let result = (|| {
         let mut src = std::fs::File::open(staged)?;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o755);
-        }
-        let mut dst = opts.open(tmp)?;
+        let mut dst = crate::update_temp::create_exclusive_executable(tmp)?;
         std::io::copy(&mut src, &mut dst)?;
         dst.sync_all()?;
         drop(dst);
@@ -1456,7 +1436,7 @@ mod tests {
         std::fs::write(&victim, b"precious").unwrap();
         // The temp name carries a clock nonce, so plant the symlink at the
         // exact name the next call will use by exercising the helper.
-        let tmp = temp_name(target.parent().unwrap());
+        let tmp = crate::update_temp::temp_beside(target.parent().unwrap());
         std::os::unix::fs::symlink(&victim, &tmp).unwrap();
         assert!(
             apply_staged_at(&staged, &target, &tmp).is_err(),

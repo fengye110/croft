@@ -628,6 +628,16 @@ enum CreateKind {
 /// Relaunch instead of Update, once the build has landed.
 struct UpdateToast {
     release: crate::update_check::Release,
+    /// Set for the delayed remote-ELF check's offer; None for the GitHub
+    /// staged-release offer. Its card shows version + Beijing build time and
+    /// offers Update / Ignore instead of the staging actions.
+    remote: Option<crate::self_update::RemoteUpdateOffer>,
+    /// Set for a manual remote-ELF check that found no update or failed:
+    /// its card reports the verdict and offers Ignore.
+    remote_notice: Option<RemoteCheckNotice>,
+    /// Why the last remote-ELF download/replace failed or was skipped; the
+    /// card stays up showing it with Retry / Ignore.
+    remote_failed: Option<String>,
     ready: bool,
     /// Why the last Update did not stage the version (#1844): said in the
     /// popup, which then offers Retry.
@@ -1079,6 +1089,9 @@ enum MenuAction {
     ShowCommandPalette,
     /// Settings gear → "Help": open the Keyboard Shortcuts modal, same as F1.
     ShowShortcuts,
+    /// Settings gear → "Update": check the configured remote ELF for a newer
+    /// build now, offering it in the update card or saying croft is current.
+    CheckForUpdates,
     /// Terminal pane right-click: enter quick-select hint mode on the pane.
     TerminalQuickSelect,
     /// Terminal pane right-click: enter copy mode (keyboard selection with
@@ -3192,6 +3205,29 @@ pub struct App {
     /// the version this binary carries? Local-only, throttled to a daily
     /// network request by its cache file. Dropped once its verdict lands.
     update_check: Option<crate::update_check::UpdateCheck>,
+    /// Deadline of the delayed one-shot remote-ELF update check (5 minutes
+    /// after startup). Cleared once the check job has been spawned.
+    remote_update_due: Option<std::time::Instant>,
+    /// Background Range check for the remote ELF's `.croft.build` metadata.
+    remote_update_check:
+        Option<crate::jobs::Job<Result<Option<crate::self_update::RemoteUpdateOffer>, String>>>,
+    /// Whether the in-flight remote check was asked for from the gear menu,
+    /// so its verdict (including "already latest") is reported in the status
+    /// bar rather than staying silent like the delayed startup check.
+    remote_update_check_manual: bool,
+    /// The remote build time the user chose Ignore on in this session; later
+    /// automatic checks do not offer that build (or anything older) again.
+    remote_update_ignored_secs: Option<u64>,
+    /// Background download/replace started from the remote update popup's
+    /// Update button.
+    remote_update_install: Option<crate::jobs::Job<Result<crate::self_update::Outcome, String>>>,
+    /// Latest `(downloaded, total)` bytes reported by that background
+    /// download, read on each tick to show progress in the status bar.
+    remote_update_progress: Option<std::sync::Arc<std::sync::Mutex<Option<(u64, u64)>>>>,
+    /// Path of the executable replaced by the remote update, re-execed after
+    /// `arm_reexec`: `/proc/self/exe` can read as deleted once the inode was
+    /// swapped, so the original real path must be kept for the relaunch.
+    remote_reexec_target: Option<PathBuf>,
     /// A check the user asked for with Help: Update croft when nothing was
     /// on offer (#1844), and how it asks the network (stubbed in tests).
     manual_update_check: Option<crate::update_check::ManualCheck>,
@@ -3200,6 +3236,10 @@ pub struct App {
     /// user picks Update, Skip, or (once staged) Relaunch; Later only folds
     /// it into its status-bar pill.
     update_toast: Option<UpdateToast>,
+    /// A GitHub release offer that landed while a remote-ELF update card was
+    /// active; raised once that card closes so it can never replace the
+    /// remote download/failure card.
+    deferred_update_offer: Option<crate::update_check::Release>,
     /// Whether this binary may update itself, or belongs to a package
     /// manager that must do it (#375). Read once at startup.
     install_source: crate::update_check::InstallSource,
@@ -4617,6 +4657,13 @@ impl App {
             local_drift: None,
             self_install: None,
             update_check: None,
+            remote_update_due: None,
+            remote_update_check: None,
+            remote_update_check_manual: false,
+            remote_update_ignored_secs: None,
+            remote_update_install: None,
+            remote_update_progress: None,
+            remote_reexec_target: None,
             manual_update_check: None,
             update_fetch: if cfg!(test) {
                 || Err(String::from("tests never ask the network"))
@@ -4624,6 +4671,7 @@ impl App {
                 crate::update_check::fetch_latest_checked
             },
             update_toast: None,
+            deferred_update_offer: None,
             install_source: crate::update_check::current_install_source(),
             staged_install: None,
             staged_status: UpdateStatus::Idle,
@@ -6299,7 +6347,10 @@ fn run_with_recent_inner(
         // A staged release (#333) is swapped over the installed binary
         // only now, on the user's Relaunch: until this line PATH still
         // held the old version.
-        let target = reexec_binary_path(app.self_install.as_ref());
+        let target = app
+            .remote_reexec_target
+            .take()
+            .unwrap_or_else(|| reexec_binary_path(app.self_install.as_ref()));
         if let Some(staged) = app.staged_update_binary()
             && let Err(err) = crate::update_check::apply_staged(&staged, &target)
         {

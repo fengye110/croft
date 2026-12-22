@@ -1001,3 +1001,100 @@ fn an_update_relaunch_keeps_a_dirty_merge_result() {
     assert_eq!(ed.lines, result);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), disk);
 }
+
+/// A GitHub daily offer that arrives during a remote-ELF update card waits
+/// instead of replacing it, and remote update cards render centered.
+#[test]
+fn deferred_github_offer_and_centered_remote_update_card() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.update_toast = Some(super::UpdateToast::remote_up_to_date());
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 50)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let rect = app.update_card_rect.expect("remote No Update card painted");
+    assert_eq!(rect.x, (140 - rect.width) / 2, "centered horizontally");
+    assert_eq!(
+        rect.y,
+        ((50 - 1) - rect.height) / 2,
+        "centered above the status bar"
+    );
+    let screen = screen_text(&term);
+    assert!(screen.contains("No Update"), "{screen}");
+    assert!(
+        !screen.contains("Update Available"),
+        "no stale offer pill: {screen}"
+    );
+
+    app.update_check = Some(crate::update_check::UpdateCheck::preloaded(Some(
+        crate::update_check::Release::from("9.9.9"),
+    )));
+    assert!(
+        !app.poll_update_watch(),
+        "remote card stays; no visible change"
+    );
+    let toast = app.update_toast.as_ref().expect("No Update card stays");
+    assert!(
+        toast.remote_notice.is_some(),
+        "GitHub offer must not replace the remote card"
+    );
+    assert_eq!(
+        app.deferred_update_offer
+            .as_ref()
+            .map(|r| r.version.as_str()),
+        Some("9.9.9")
+    );
+
+    app.update_toast = None;
+    assert!(
+        app.poll_update_watch(),
+        "deferred GitHub offer lands after the remote card closes"
+    );
+    let toast = app.update_toast.as_ref().expect("GitHub offer raised");
+    assert_eq!(toast.release.version, "9.9.9");
+    assert!(toast.remote.is_none() && toast.remote_notice.is_none());
+    assert!(app.deferred_update_offer.is_none());
+}
+
+/// A GitHub help check that finishes while a remote-ELF card is open reports
+/// its answer in the status bar and defers the offer instead of replacing the
+/// remote card or leaving "Checking..." stuck on screen.
+#[test]
+fn manual_github_check_defers_offer_while_remote_card_is_active() {
+    let _guard = relay_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    with_relay_home(home.path(), || {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.install_source = crate::update_check::InstallSource::SelfManaged;
+        app.update_toast = Some(super::UpdateToast::remote_up_to_date());
+        app.update_fetch = || Ok(Some("1000.0.0".into()));
+
+        app.update_croft();
+        assert_eq!(app.status, "Checking for croft updates\u{2026}");
+        crate::test_budget::await_spawned(
+            std::time::Duration::from_millis(500),
+            "the update check to answer",
+            || app.poll_update_watch(),
+        );
+        assert_eq!(app.status, "croft v1000.0.0 is available");
+        assert!(
+            app.update_toast
+                .as_ref()
+                .is_some_and(|t| t.remote_notice.is_some()),
+            "the remote-ELF card must stay on screen"
+        );
+        assert_eq!(
+            app.deferred_update_offer
+                .as_ref()
+                .map(|r| r.version.as_str()),
+            Some("1000.0.0")
+        );
+
+        app.update_toast = None;
+        assert!(app.poll_update_watch(), "the deferred offer lands");
+        let toast = app.update_toast.as_ref().expect("GitHub offer raised");
+        assert_eq!(toast.release.version, "1000.0.0");
+        assert!(toast.remote.is_none() && toast.remote_notice.is_none());
+        assert!(app.deferred_update_offer.is_none());
+    });
+}

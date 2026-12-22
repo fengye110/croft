@@ -1745,7 +1745,11 @@ impl App {
         // The pill the update card rises from and Later folds it into; a
         // click opens or folds the card. Recorded as (start column, width).
         let offer_chip_x = left.col;
-        if let Some(toast) = self.update_toast.as_ref().filter(|t| !t.ready) {
+        if let Some(toast) = self
+            .update_toast
+            .as_ref()
+            .filter(|t| !t.ready && t.remote_notice.is_none())
+        {
             let hovered = crate::widgets::hover::contains(prev_offer_hit, self.pointer_cell);
             left.paint_spans(crate::widgets::update_popup::pill_spans(
                 &format!(
@@ -1808,9 +1812,13 @@ impl App {
                 .filter(|_| self.staged_status == UpdateStatus::InProgress)
                 .map(|s| format!(" to v{}", s.version))
                 .unwrap_or_default();
+            let progress = self
+                .remote_update_progress_percent()
+                .map(|pct| format!(" ({pct}%)"))
+                .unwrap_or_default();
             left.paint_str(
                 &format!(
-                    " {} Updating croft{target} in the background ",
+                    " {} Updating croft{target} in the background{progress} ",
                     self.update_spinner_glyph()
                 ),
                 Style::default()

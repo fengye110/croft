@@ -2483,6 +2483,7 @@ impl App {
             Cmd::RerunLastTask => self.rerun_last_task(),
             Cmd::KeyboardShortcuts => self.open_shortcuts_modal(),
             Cmd::UpdateCroft => self.update_croft(),
+            Cmd::Update => self.check_remote_update_manually(),
             Cmd::OpenSettings => self.open_settings_view(),
             Cmd::OpenSettingsEditor => self.open_settings_editor(),
             Cmd::OpenSettingsJson => self

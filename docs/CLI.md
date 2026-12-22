@@ -14,6 +14,33 @@ croft ~/proj --open-file a.rs        # opens a folder with a file already open
 croft ~/proj --open-file a.rs --zen  # ...focused on just the file (no sidebar/terminal)
 ```
 
+## Updating croft
+
+```bash
+croft update                         # check the remote ELF's build time and replace if newer
+croft update --check                 # only print local and remote build times
+croft update --force                 # replace even if the remote build is not newer
+croft update --url http://host/tools/croft
+CROFT_UPDATE_URL=http://host/tools/croft croft update
+```
+
+The default URL is the complete ELF file at
+`http://192.168.91.75:8080/tools/croft`. The check uses small HTTP Range
+requests to read the ELF's `.croft.build` section without downloading the
+whole binary; build times are printed in Beijing time
+(`YYYY-MM-DD HH:MM:SS (+08:00)`), and a download shows percentage progress. An
+unreachable URL or invalid remote ELF leaves the local file unchanged and
+exits normally. Replacement is atomic over the running executable's real
+path, with no backup. A local croft also runs this check once five minutes
+after startup (and immediately from the Settings gear's **Update** menu item
+or the Command Palette's **Update** command) and, when newer, offers
+**Update** / **Ignore** in a popup that shows the
+remote version and Beijing compile time; a manual check with no newer build
+opens a **No Update** popup saying croft is already the latest version (and
+echoes the verdict in the status bar); a failed manual check opens an
+**Update Check Failed** popup. See [UPDATE.md](UPDATE.md) for the section
+format, Range protocol, validation rules and failure behaviour.
+
 ## Remote hosts and dev containers
 
 ```bash

@@ -11,7 +11,7 @@ pr	file	kind	impl	name
 10	terminal_setup	const	-	ITERM2_NONASCII_PS_NAME
 10	terminal_setup	const	-	ITERM2_FONT_SIZE
 1	version	const	-	VERSION
-1	version	const	-	VERBOSE_VERSION
+1	version	fn	-	verbose_version
 0		struct	-	Cli
 15	commands	enum	-	HookAction
 15	commands	enum	-	CliCommand
