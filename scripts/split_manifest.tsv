@@ -170,8 +170,6 @@ pr	file	kind	impl	name
 18	explorer	const	-	FILE_MOVE_DEADLINE
 0		static	-	TEST_KEYBINDINGS_SEQ
 20	language_servers	const	-	CODE_LENS_SETTLE
-0		struct	-	TreeTypeahead
-18	explorer	const	-	TREE_TYPEAHEAD_WINDOW
 0		struct	-	ExplorerDrag
 26	editor_tabs	fn	-	build_tab_context_menu_items
 18	explorer	fn	-	build_tree_context_menu_items

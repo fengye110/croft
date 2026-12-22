@@ -10,7 +10,7 @@
 
 - 按键处理：`src/app/explorer.rs::handle_tree_key`、`apply_tree_typeahead`
 - 文件树操作：`src/widgets/file_tree/navigation.rs`（`collapse_selected_file_folder`、`typeahead_select`、`activate`、`move_up`、`move_down`、`reveal_path`）
-- 排序辅助：`src/widgets/file_tree/listing.rs::sort_entries`
+- 排序与折叠链辅助：`src/widgets/file_tree/listing.rs::sort_entries`、`folded_chain`（`FoldedChain`）
 - 按键路由：`src/app/key_input.rs`（`Pane::Tree` 分支、树专用谓词）
 - F1 快捷键表：`src/widgets/shortcuts.rs`（Explorer 分组）
 - 键位文档：`docs/KEYBINDINGS.md`（Explorer 表格）
@@ -73,7 +73,7 @@
   2. 从当前可见行之后依次扫描到末尾，再从头扫描到当前行之前（`(cur + offset) % n`）；对每个可见行先检查自身标签首字符，再对折叠目录做只读子树探测；命中后选中当前可见行或 `reveal_path` 展开并选中隐藏目标。
   3. 整圈都没有其他匹配时，最后检查当前行自身首字符；匹配则保持选中当前行，否则不改变选区。
 - 折叠目录探测（只读，不修改树）：
-  - `collapsed_children` 从行的压缩链顶部（`node.path.ancestors().nth(node.folded)`）模拟 `fold` 的 compact folder 链，再用 `sort_entries` 按与 `load_children` 相同的“目录优先 + `explorer_name_cmp`”顺序排序；
+  - `collapsed_children` 从行的压缩链顶部（`node.path.ancestors().nth(node.folded)`）调用只读的 `folded_chain`（与 `fold` 共用同一套 `depth > 0` / `compact_folders` / 唯一目录子项规则），再用 `sort_entries` 按与 `load_children` 相同的“目录优先 + `explorer_name_cmp`”顺序排序；
   - `first_initial_match_in_entries` 按前序深度优先：先匹配当前项自身首字母，不匹配再进入其子项（目录子项同样模拟 compact folder 链）；
   - 探测过程使用 `read_entries`，因此尊重 `files_exclude`，符号链接目录不会被当成目录递归进去；
   - 只有找到匹配路径并调用 `reveal_path(&target)` 时才真正展开沿途目录并选中目标；找不到匹配时折叠状态完全不变（“没有匹配就不展开”）。
@@ -84,10 +84,11 @@
 1. `src/widgets/file_tree/navigation.rs`：
    - 新增 `collapse_selected_file_folder(&mut self) -> bool`；
    - 用 `typeahead_select(&mut self, c: char) -> bool` 及私有辅助方法替换旧的 `find_prefix`（删除按前缀扫描可见节点的实现）；
-   - 辅助方法：`select_typeahead_row`、`typeahead_visit_row`、`first_match_in_collapsed_dir`、`collapsed_children`、`folded_entries`、`first_initial_match_in_entries`，以及模块级 `initial_matches`、`path_initial_matches`；
+   - 辅助方法：`select_typeahead_row`、`typeahead_visit_row`、`first_match_in_collapsed_dir`、`collapsed_children`、`first_initial_match_in_entries`，以及模块级 `initial_matches`、`path_initial_matches`；
    - 复用 `reveal_path` 处理展开祖先与多根路径、compact folder 显示行匹配；并修正 `reveal_path` 在向下查找前先展开当前祖先行，使已折叠的所属根行（例如根目录文件按普通 `o` 折叠后）也能被 typeahead 展开并定位隐藏匹配。
 2. `src/widgets/file_tree/listing.rs`：
-   - 抽出 `sort_entries` 供 `load_children` 与折叠目录探测共用，保证探测顺序与实际展开后的显示顺序一致。
+   - 抽出 `sort_entries` 供 `load_children` 与折叠目录探测共用，保证探测顺序与实际展开后的显示顺序一致；
+   - 抽出只读的 `folded_chain` / `FoldedChain` 供 `fold` 与 typeahead 探测共用，避免 compact-folder 单链折叠规则在两处分叉。
 3. `src/app/explorer.rs`：
    - `handle_tree_key` 新增 `KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL`（`activate_tree_selection(false)`）与普通 `o`（`collapse_selected_file_folder()`）分支；
    - 删除 `TREE_TYPEAHEAD_WINDOW` 常量、`tree_typeahead` 前缀缓冲清理与旧 `apply_tree_typeahead(c, now)`；`apply_tree_typeahead(c)` 直接调用 `tree.typeahead_select(c)`。

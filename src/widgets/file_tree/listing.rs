@@ -4,6 +4,16 @@
 
 use super::*;
 
+/// Where a row's compact-folder chain ends, and the entries of that folder.
+pub(super) struct FoldedChain {
+    /// The deepest folder folded into the row.
+    pub(super) path: PathBuf,
+    /// How many single-child folders above `path` were folded into the row.
+    pub(super) folded: usize,
+    /// The unsorted entries of `path`.
+    pub(super) entries: Vec<(PathBuf, bool)>,
+}
+
 impl FileTree {
     /// The entries the Explorer lists in `dir`, unsorted, each with whether
     /// it is a folder.
@@ -24,6 +34,30 @@ impl FileTree {
             .collect()
     }
 
+    /// Follow a row's compact-folder chain from `top`, read-only. Only rows
+    /// below a workspace root (`depth > 0`) fold, and only while
+    /// `compact_folders` is on and each folder's sole entry is a folder.
+    /// Shared by [`Self::fold`] and the typeahead probe so both walk the
+    /// exact same chain.
+    pub(super) fn folded_chain(&self, top: &Path, depth: usize) -> FoldedChain {
+        let mut path = top.to_path_buf();
+        let mut folded = 0;
+        let mut entries = self.read_entries(&path);
+        while self.compact_folders
+            && depth > 0
+            && let [(only, true)] = entries.as_slice()
+        {
+            path = only.clone();
+            entries = self.read_entries(&path);
+            folded += 1;
+        }
+        FoldedChain {
+            path,
+            folded,
+            entries,
+        }
+    }
+
     /// Re-derive row `idx`'s compact chain from disk (#1486) and return the
     /// entries of the folder it ends on: from its top folder, fold in each
     /// folder that is the only entry of the one above. Only a listed row
@@ -31,23 +65,20 @@ impl FileTree {
     /// listing per level, what expanding each would have cost. A workspace
     /// root never folds: it heads its section.
     pub(super) fn fold(&mut self, idx: usize) -> Vec<(PathBuf, bool)> {
-        let node = &mut self.nodes[idx];
-        if let Some(top) = node.path.ancestors().nth(node.folded) {
-            node.path = top.to_path_buf();
-        }
-        node.folded = 0;
-        let mut entries = self.read_entries(&self.nodes[idx].path);
-        while self.compact_folders
-            && self.nodes[idx].depth > 0
-            && let [(only, true)] = entries.as_slice()
-        {
-            let only = only.clone();
-            entries = self.read_entries(&only);
-            let node = &mut self.nodes[idx];
-            node.path = only;
-            node.folded += 1;
-        }
-        entries
+        let (top, depth) = {
+            let node = &self.nodes[idx];
+            let top = node
+                .path
+                .ancestors()
+                .nth(node.folded)
+                .unwrap_or(&node.path)
+                .to_path_buf();
+            (top, node.depth)
+        };
+        let chain = self.folded_chain(&top, depth);
+        self.nodes[idx].path = chain.path;
+        self.nodes[idx].folded = chain.folded;
+        chain.entries
     }
 
     pub(super) fn load_children(&mut self, idx: usize) {

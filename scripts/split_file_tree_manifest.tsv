@@ -66,7 +66,6 @@ pr	file	kind	impl	name
 3	selection	fn	impl FileTree	selected_path
 5	navigation	fn	impl FileTree	reveal_path
 5	navigation	fn	impl FileTree	make_selected_visible
-5	navigation	fn	impl FileTree	find_prefix
 4	listing	fn	impl FileTree	refresh_children
 3	selection	fn	impl FileTree	prune_marks
 4	listing	fn	impl FileTree	index_of_dir

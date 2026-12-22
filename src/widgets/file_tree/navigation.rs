@@ -356,8 +356,9 @@ impl FileTree {
         if !node.is_dir || node.expanded {
             return None;
         }
+        let child_depth = node.depth + 1;
         let entries = self.collapsed_children(idx);
-        self.first_initial_match_in_entries(&entries, c)
+        self.first_initial_match_in_entries(&entries, c, child_depth)
     }
 
     /// The sorted children a collapsed folder row would load once expanded,
@@ -366,48 +367,27 @@ impl FileTree {
     fn collapsed_children(&self, idx: usize) -> Vec<(PathBuf, bool)> {
         let node = &self.nodes[idx];
         let top = node.path.ancestors().nth(node.folded).unwrap_or(&node.path);
-        let mut entries = if self.compact_folders && node.depth > 0 {
-            self.folded_entries(top)
-        } else {
-            self.read_entries(&node.path)
-        };
+        let mut entries = self.folded_chain(top, node.depth).entries;
         sort_entries(&mut entries);
         entries
     }
 
-    /// `read_entries` of `dir`, following a compact-folder chain of
-    /// single-child folders exactly as expanding its row would.
-    fn folded_entries(&self, dir: &Path) -> Vec<(PathBuf, bool)> {
-        let mut current = dir.to_path_buf();
-        let mut entries = self.read_entries(&current);
-        while self.compact_folders
-            && let [(only, true)] = entries.as_slice()
-        {
-            current = only.clone();
-            entries = self.read_entries(&current);
-        }
-        entries
-    }
-
-    /// Depth-first first match under already-sorted entries, matching each
-    /// row's own initial before descending into its subtree.
+    /// Depth-first first match under already-sorted entries at `depth`,
+    /// matching each row's own initial before descending into its subtree.
     fn first_initial_match_in_entries(
         &self,
         entries: &[(PathBuf, bool)],
         c: char,
+        depth: usize,
     ) -> Option<PathBuf> {
         for (path, is_dir) in entries {
             if path_initial_matches(path, c) {
                 return Some(path.clone());
             }
             if *is_dir {
-                let mut children = if self.compact_folders {
-                    self.folded_entries(path)
-                } else {
-                    self.read_entries(path)
-                };
+                let mut children = self.folded_chain(path, depth).entries;
                 sort_entries(&mut children);
-                if let Some(hit) = self.first_initial_match_in_entries(&children, c) {
+                if let Some(hit) = self.first_initial_match_in_entries(&children, c, depth + 1) {
                     return Some(hit);
                 }
             }
