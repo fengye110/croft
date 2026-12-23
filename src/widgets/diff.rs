@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::diff::{DIFF_DEADLINE, DiffRow, build_diff_rows_within};
-use crate::find::line_matches;
+use crate::find::{line_matches, line_matches_with_zero_width};
 use crate::search::SearchOpts;
 
 /// Max selected-text length that still drives occurrence highlighting,
@@ -158,6 +158,12 @@ pub struct DiffData {
     /// selection so dragging across the seam doesn't flip sides
     /// mid-stream.
     pub selection: Option<DiffSelection>,
+    /// Read-only keyboard / Vim cursor. Kept alongside the drag selection
+    /// because a Normal-mode cursor has no visible range; `caret()` uses
+    /// this position when present and falls back to the selection head.
+    /// Vertical motions preserve `goal_col` so `j`/`k` keep a preferred
+    /// column across short lines.
+    pub cursor: Option<DiffCursor>,
     /// Inline-find state for the diff view. Holds the active needle, its
     /// search options, and the currently-selected match so the renderer
     /// can light up every occurrence and paint the active one in a
@@ -249,6 +255,29 @@ pub enum DiffSide {
 pub struct DiffJump {
     pub path: PathBuf,
     pub line: usize,
+}
+
+/// A read-only diff cursor: which column, which diff row, and which
+/// character column on that row's text. `goal_col` is the preferred column
+/// kept by vertical motions; `None` means "use `col`". It may exceed the
+/// current row's length while moving through short lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffCursor {
+    pub side: DiffSide,
+    pub row: usize,
+    pub col: usize,
+    pub goal_col: Option<usize>,
+}
+
+impl DiffCursor {
+    pub fn new(side: DiffSide, row: usize, col: usize) -> Self {
+        Self {
+            side,
+            row,
+            col,
+            goal_col: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +391,7 @@ impl DiffData {
             coarse,
             unified: false,
             selection: None,
+            cursor: None,
             find: DiffFindState::default(),
             nav_anchor: None,
             left_is_git_head: false,
@@ -405,6 +435,7 @@ impl DiffData {
             coarse: false,
             unified: true,
             selection: None,
+            cursor: None,
             find: DiffFindState::default(),
             nav_anchor: None,
             left_is_git_head: false,
@@ -467,6 +498,7 @@ impl DiffData {
                 coarse: false,
                 unified: false,
                 selection: None,
+                cursor: None,
                 find: DiffFindState::default(),
                 nav_anchor: None,
                 left_is_git_head: false,
@@ -599,6 +631,7 @@ impl DiffData {
             coarse: false,
             unified: false,
             selection: None,
+            cursor: None,
             find: DiffFindState::default(),
             nav_anchor: None,
             left_is_git_head: false,
@@ -626,40 +659,95 @@ impl DiffData {
             return out;
         }
         for (row_idx, row) in self.rows.iter().enumerate() {
-            let left_idx = match row {
-                DiffRow::Equal { left, .. }
-                | DiffRow::Removed { left }
-                | DiffRow::Replaced { left, .. } => Some(*left),
-                DiffRow::Added { .. } => None,
-            };
-            if let Some(line) = left_idx.and_then(|i| self.left_lines.get(i)) {
-                for (col, len) in line_matches(line, opts, needle) {
-                    out.push(DiffMatch {
-                        row: row_idx,
-                        side: DiffSide::Left,
-                        col_chars: col,
-                        len_chars: len,
-                    });
-                }
-            }
-            let right_idx = match row {
-                DiffRow::Equal { right, .. }
-                | DiffRow::Added { right }
-                | DiffRow::Replaced { right, .. } => Some(*right),
-                DiffRow::Removed { .. } => None,
-            };
-            if let Some(line) = right_idx.and_then(|i| self.right_lines.get(i)) {
-                for (col, len) in line_matches(line, opts, needle) {
-                    out.push(DiffMatch {
-                        row: row_idx,
-                        side: DiffSide::Right,
-                        col_chars: col,
-                        len_chars: len,
-                    });
-                }
-            }
+            self.find_matches_in_row(row_idx, row, DiffSide::Left, needle, opts, false, &mut out);
+            self.find_matches_in_row(
+                row_idx,
+                row,
+                DiffSide::Right,
+                needle,
+                opts,
+                false,
+                &mut out,
+            );
         }
         out
+    }
+
+    /// [`Self::find_matches`] restricted to one column, in row order. Diff
+    /// Vim search navigates with this so its hits and the painted find
+    /// highlight come from the same matcher instead of drifting apart;
+    /// `include_zero_width` keeps `^`, `$`, `\<` hits that Vim hops onto,
+    /// while the highlight pass leaves it false because they cover no cells.
+    pub fn find_matches_on(
+        &self,
+        side: DiffSide,
+        needle: &str,
+        opts: SearchOpts,
+        include_zero_width: bool,
+    ) -> Vec<DiffMatch> {
+        let mut out: Vec<DiffMatch> = Vec::new();
+        if needle.is_empty() {
+            return out;
+        }
+        for (row_idx, row) in self.rows.iter().enumerate() {
+            self.find_matches_in_row(
+                row_idx,
+                row,
+                side,
+                needle,
+                opts,
+                include_zero_width,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn find_matches_in_row(
+        &self,
+        row_idx: usize,
+        row: &DiffRow,
+        side: DiffSide,
+        needle: &str,
+        opts: SearchOpts,
+        include_zero_width: bool,
+        out: &mut Vec<DiffMatch>,
+    ) {
+        let idx = match (side, row) {
+            (
+                DiffSide::Left,
+                DiffRow::Equal { left, .. }
+                | DiffRow::Removed { left }
+                | DiffRow::Replaced { left, .. },
+            ) => Some(*left),
+            (
+                DiffSide::Right,
+                DiffRow::Equal { right, .. }
+                | DiffRow::Added { right }
+                | DiffRow::Replaced { right, .. },
+            ) => Some(*right),
+            _ => None,
+        };
+        let line = idx.and_then(|i| match side {
+            DiffSide::Left => self.left_lines.get(i),
+            DiffSide::Right => self.right_lines.get(i),
+        });
+        if let Some(line) = line {
+            let hits = if include_zero_width {
+                line_matches_with_zero_width(line, opts, needle)
+            } else {
+                line_matches(line, opts, needle)
+            };
+            for (col, len) in hits {
+                out.push(DiffMatch {
+                    row: row_idx,
+                    side,
+                    col_chars: col,
+                    len_chars: len,
+                });
+            }
+        }
     }
 
     /// Scroll the viewport so `m` is visible both vertically (its row lands
@@ -689,6 +777,7 @@ impl DiffData {
 
     pub fn start_selection(&mut self, side: DiffSide, row: usize, col: usize) {
         let row = row.min(self.rows.len().saturating_sub(1));
+        let side = if self.unified { DiffSide::Left } else { side };
         // A click is also a hunk-action/jump anchor, like a landed jump; a
         // later jump or scroll then supersedes it (see `action_row`).
         self.nav_anchor = Some(row);
@@ -699,17 +788,210 @@ impl DiffData {
             head_row: row,
             head_col: col,
         });
+        self.cursor = Some(DiffCursor::new(side, row, col));
     }
 
     pub fn extend_selection_to(&mut self, row: usize, col: usize) {
+        let row = row.min(self.rows.len().saturating_sub(1));
         if let Some(sel) = self.selection.as_mut() {
-            sel.head_row = row.min(self.rows.len().saturating_sub(1));
+            sel.head_row = row;
             sel.head_col = col;
+            self.cursor = Some(DiffCursor::new(sel.side, row, col));
         }
     }
 
     pub fn clear_selection(&mut self) {
+        // Leaving a selection keeps the cursor where it already is: Visual
+        // `Esc` in the diff view must not make the caret vanish, and the
+        // selection head is exclusive so deriving from it would move the
+        // caret one column to the right. Only a selection with no cursor at
+        // all (legacy drag paths) falls back to its head.
+        let selection = self.selection.take();
+        if let Some(sel) = selection
+            && self.cursor.is_none()
+        {
+            self.cursor = Some(DiffCursor::new(sel.side, sel.head_row, sel.head_col));
+        }
+        self.cursor = self.cursor.and_then(|c| self.clamp_cursor(c));
+    }
+
+    /// Clear both selection and cursor (a click outside the text area).
+    pub fn clear_caret(&mut self) {
         self.selection = None;
+        self.cursor = None;
+    }
+
+    /// The text on one side of a diff row, `""` when that side has no line
+    /// on the row (an Added/Removed row's blank half).
+    pub fn side_line(&self, row_idx: usize, side: DiffSide) -> &str {
+        let (left, right) = match self.rows.get(row_idx) {
+            Some(DiffRow::Equal { left, right } | DiffRow::Replaced { left, right }) => {
+                (Some(*left), Some(*right))
+            }
+            Some(DiffRow::Removed { left }) => (Some(*left), None),
+            Some(DiffRow::Added { right }) => (None, Some(*right)),
+            None => (None, None),
+        };
+        let (lines, idx) = match side {
+            DiffSide::Left => (&self.left_lines, left),
+            DiffSide::Right => (&self.right_lines, right),
+        };
+        idx.and_then(|i| lines.get(i)).map_or("", String::as_str)
+    }
+
+    /// Length in characters of the side text on a diff row.
+    pub fn side_line_len(&self, row_idx: usize, side: DiffSide) -> usize {
+        self.side_line(row_idx, side).chars().count()
+    }
+
+    /// Highest valid Normal-mode cursor column on a row: the last character
+    /// (or 0 on an empty / blank-side row).
+    pub fn side_max_col(&self, row_idx: usize, side: DiffSide) -> usize {
+        self.side_line_len(row_idx, side).saturating_sub(1)
+    }
+
+    /// Clamp a cursor to the diff's existing rows and the active side's
+    /// text; keeps `goal_col` intact so vertical motions can restore it.
+    pub fn clamp_cursor(&self, cursor: DiffCursor) -> Option<DiffCursor> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let side = if self.unified {
+            DiffSide::Left
+        } else {
+            cursor.side
+        };
+        let row = cursor.row.min(self.rows.len() - 1);
+        let col = cursor.col.min(self.side_max_col(row, side));
+        Some(DiffCursor {
+            side,
+            row,
+            col,
+            goal_col: cursor.goal_col,
+        })
+    }
+
+    /// Return the active Normal/Vim cursor, creating one at the top of the
+    /// viewport (right column, or the only column of a unified deletion
+    /// view) when the view has none yet.
+    pub fn ensure_cursor(&mut self) -> Option<DiffCursor> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        if let Some(c) = self.cursor
+            && let Some(clamped) = self.clamp_cursor(c)
+        {
+            self.cursor = Some(clamped);
+            return Some(clamped);
+        }
+        if let Some(sel) = self.selection {
+            let c = DiffCursor::new(sel.side, sel.head_row, sel.head_col);
+            let c = self.clamp_cursor(c)?;
+            self.cursor = Some(c);
+            return Some(c);
+        }
+        let side = if self.unified {
+            DiffSide::Left
+        } else {
+            DiffSide::Right
+        };
+        let row = self.scroll.min(self.rows.len() - 1);
+        let c = self.clamp_cursor(DiffCursor::new(side, row, 0))?;
+        self.cursor = Some(c);
+        Some(c)
+    }
+
+    /// Immutable twin of [`Self::ensure_cursor`]: returns the clamped
+    /// active cursor when one exists (or can be derived from a selection),
+    /// without allocating a new one at the top of the viewport.
+    pub fn ensure_cursor_copy(&self) -> Option<DiffCursor> {
+        if !self.rows.is_empty() {
+            if let Some(c) = self.cursor
+                && let Some(clamped) = self.clamp_cursor(c)
+            {
+                return Some(clamped);
+            }
+            if let Some(sel) = self.selection {
+                return self.clamp_cursor(DiffCursor::new(sel.side, sel.head_row, sel.head_col));
+            }
+        }
+        None
+    }
+
+    /// Place a Normal-mode cursor, clearing any drag/Visual selection.
+    pub fn set_normal_cursor(&mut self, cursor: DiffCursor) {
+        let Some(c) = self.clamp_cursor(cursor) else {
+            return;
+        };
+        self.selection = None;
+        self.cursor = Some(c);
+        self.nav_anchor = None;
+    }
+
+    /// Place the keyboard cursor without touching the selection (Visual
+    /// mode updates its selection bands separately, in one sync step).
+    pub fn set_cursor(&mut self, cursor: DiffCursor) {
+        if let Some(c) = self.clamp_cursor(cursor) {
+            self.cursor = Some(c);
+        }
+    }
+
+    /// Replace the visible selection range for Vim Visual mode. `anchor` is
+    /// the inclusive start and `head` the inclusive cursor end; both are
+    /// converted to the exclusive head [`DiffSelection`] stores. The actual
+    /// cursor stays at `cursor` so the terminal caret paints on the right
+    /// character.
+    pub fn set_visual_selection(
+        &mut self,
+        side: DiffSide,
+        anchor: (usize, usize),
+        cursor: DiffCursor,
+    ) {
+        let side = if self.unified { DiffSide::Left } else { side };
+        let (lo, hi) = if anchor <= (cursor.row, cursor.col) {
+            (anchor, (cursor.row, cursor.col))
+        } else {
+            ((cursor.row, cursor.col), anchor)
+        };
+        let last_row = self.rows.len().saturating_sub(1);
+        let lo_row = lo.0.min(last_row);
+        let lo_col = lo.1.min(self.side_line_len(lo_row, side));
+        let hi_row = hi.0.min(last_row);
+        let hi_len = self.side_line_len(hi_row, side);
+        let inclusive_end = if hi_len == 0 {
+            0
+        } else {
+            (hi.1 + 1).min(hi_len)
+        };
+        self.selection = Some(DiffSelection {
+            side,
+            anchor_row: lo_row,
+            anchor_col: lo_col,
+            head_row: hi_row,
+            head_col: inclusive_end,
+        });
+        self.cursor = self.clamp_cursor(cursor);
+    }
+
+    /// Replace the visible selection range as whole lines (Vim Visual Line
+    /// mode), from `anchor_row` through `cursor_row` inclusive.
+    pub fn set_visual_line_selection(
+        &mut self,
+        side: DiffSide,
+        anchor_row: usize,
+        cursor_row: usize,
+    ) {
+        let side = if self.unified { DiffSide::Left } else { side };
+        let (lo, hi) = (anchor_row.min(cursor_row), anchor_row.max(cursor_row));
+        let hi = hi.min(self.rows.len().saturating_sub(1));
+        let len = self.side_line_len(hi, side);
+        self.selection = Some(DiffSelection {
+            side,
+            anchor_row: lo.min(hi),
+            anchor_col: 0,
+            head_row: hi,
+            head_col: len,
+        });
     }
 
     /// Double-click word selection. Snaps the selection to the word
@@ -722,6 +1004,7 @@ impl DiffData {
     pub fn select_word_at(&mut self, side: DiffSide, row: usize, col: usize) {
         let Some(row_data) = self.rows.get(row).copied() else {
             self.selection = None;
+            self.cursor = None;
             return;
         };
         let line_idx = match (side, row_data) {
@@ -733,25 +1016,16 @@ impl DiffData {
             | (DiffSide::Right, DiffRow::Replaced { right, .. }) => Some(right),
             _ => None,
         };
-        let Some(line_idx) = line_idx else {
-            self.selection = None;
-            return;
-        };
         let lines = match side {
             DiffSide::Left => &self.left_lines,
             DiffSide::Right => &self.right_lines,
         };
-        let Some(text) = lines.get(line_idx) else {
-            self.selection = None;
-            return;
-        };
-        let chars: Vec<char> = text.chars().collect();
-        if chars.is_empty() {
-            self.selection = None;
-            return;
-        }
+        let chars: Vec<char> = line_idx
+            .and_then(|i| lines.get(i))
+            .map(|text| text.chars().collect())
+            .unwrap_or_default();
         let c = col.min(chars.len());
-        let pivot = if c < chars.len() && is_word_char(chars[c]) {
+        let pivot = if !chars.is_empty() && c < chars.len() && is_word_char(chars[c]) {
             Some(c)
         } else if c == chars.len() && c > 0 && is_word_char(chars[c - 1]) {
             Some(c - 1)
@@ -759,7 +1033,10 @@ impl DiffData {
             None
         };
         let Some(p) = pivot else {
+            // Double-click on punctuation, whitespace or the blank side of a
+            // change: no word selection, but the caret still lands there.
             self.selection = None;
+            self.cursor = self.clamp_cursor(DiffCursor::new(side, row, c));
             return;
         };
         let mut start = p;
@@ -778,6 +1055,52 @@ impl DiffData {
             head_row: row,
             head_col: end,
         });
+        // The diff selection half is exclusive, but the Normal-mode cursor
+        // sits on the last selected character (Vim's inclusive Visual end).
+        let cursor_col = end.saturating_sub(1).max(start);
+        self.cursor = self.clamp_cursor(DiffCursor::new(side, row, cursor_col));
+    }
+
+    /// Linearise `side`'s text between `start` (inclusive) and `end`
+    /// (exclusive) across diff rows, inserting newlines between rows.
+    /// Rows with no text on that side contribute an empty line, matching
+    /// the visible row geometry. Returns `None` only when there are no rows.
+    pub fn side_text_between(
+        &self,
+        side: DiffSide,
+        start: (usize, usize),
+        end: (usize, usize),
+    ) -> Option<String> {
+        let last_row = self.rows.len().checked_sub(1)?;
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let sr = start.0.min(last_row);
+        let er = end.0.min(last_row);
+        let mut out = String::new();
+        for (emitted, row_idx) in (sr..=er).enumerate() {
+            let text = self.side_line(row_idx, side);
+            let chars: Vec<char> = text.chars().collect();
+            let (cs, ce) = if sr == er {
+                (start.1.min(chars.len()), end.1.min(chars.len()))
+            } else if row_idx == sr {
+                (start.1.min(chars.len()), chars.len())
+            } else if row_idx == er {
+                (0, end.1.min(chars.len()))
+            } else {
+                (0, chars.len())
+            };
+            if ce < cs {
+                continue;
+            }
+            if emitted > 0 {
+                out.push('\n');
+            }
+            out.extend(chars[cs..ce].iter());
+        }
+        Some(out)
     }
 
     /// Linearise the active selection into a copyable string. Walks the
@@ -890,16 +1213,19 @@ impl DiffData {
         self.rows.len()
     }
 
-    /// The caret cell, i.e. the head of the active selection. A single
-    /// click leaves a zero-area selection whose head is exactly where the
-    /// user clicked, so this doubles as a read-only text cursor the
-    /// renderer can blink.
+    /// The active caret cell: the keyboard/Vim cursor when one exists,
+    /// else the head of the active selection. A single click leaves both
+    /// at the clicked cell, so this doubles as the read-only text cursor
+    /// the renderer blinks and Enter/hunk actions anchor on.
     pub fn caret(&self) -> Option<(DiffSide, usize, usize)> {
+        if let Some(c) = self.cursor {
+            return Some((c.side, c.row, c.col));
+        }
         self.selection.map(|s| (s.side, s.head_row, s.head_col))
     }
 
     pub fn caret_row(&self) -> Option<usize> {
-        self.selection.map(|s| s.head_row)
+        self.caret().map(|(_, row, _)| row)
     }
 
     fn row_left_text(&self, row_idx: usize) -> Option<&str> {
@@ -995,9 +1321,20 @@ impl DiffData {
         Some(DiffJump { path, line })
     }
 
+    /// Manual scrolling drops a zero-area caret (the old behaviour, so a
+    /// stale click cannot steer a later hunk action) while keeping an area
+    /// selection alive for copying.
+    fn drop_stale_caret_for_scroll(&mut self) {
+        if self.selection.is_some_and(|s| !s.has_area()) {
+            self.selection = None;
+        }
+        self.cursor = None;
+    }
+
     pub fn scroll_up_by(&mut self, n: usize) {
         self.scroll = self.scroll.saturating_sub(n);
         self.nav_anchor = None;
+        self.drop_stale_caret_for_scroll();
     }
 
     pub fn scroll_down_by(&mut self, n: usize) {
@@ -1006,16 +1343,19 @@ impl DiffData {
         // viewport, so we don't need to know it at scroll time.
         self.scroll = (self.scroll + n).min(max);
         self.nav_anchor = None;
+        self.drop_stale_caret_for_scroll();
     }
 
     pub fn scroll_home(&mut self) {
         self.scroll = 0;
         self.nav_anchor = None;
+        self.drop_stale_caret_for_scroll();
     }
 
     pub fn scroll_end(&mut self) {
         self.scroll = self.rows.len();
         self.nav_anchor = None;
+        self.drop_stale_caret_for_scroll();
     }
 
     pub fn scroll_left_by(&mut self, n: usize) {
@@ -1107,15 +1447,28 @@ impl DiffData {
         self.scroll = target.saturating_sub(2);
     }
 
-    /// Row to anchor the next hunk-to-hunk jump on. Prefers `nav_anchor`
-    /// (the row the previous jump landed on), which is immune to the
-    /// `render_diff` scroll clamp. Falls back to the row currently sitting
+    /// Row to anchor the next hunk-to-hunk jump on. Prefers the active
+    /// caret (a Vim move or click), then the last landed jump, then the row
     /// two below the top of the viewport (the hunk `scroll_to_row` parks in
-    /// view) when no jump is in flight, e.g. right after the diff opens or
-    /// after a manual scroll cleared the anchor.
+    /// view) when nothing has been focused yet.
     fn jump_anchor(&self) -> usize {
-        self.nav_anchor
+        self.caret_row()
+            .or(self.nav_anchor)
             .unwrap_or_else(|| self.scroll.saturating_add(2))
+    }
+
+    /// After a hunk jump, keep the keyboard cursor on the landed row so
+    /// Enter, Vim motions and the next jump agree with the action target.
+    fn focus_jump_row(&mut self, row: usize) {
+        let side = self.cursor.map(|c| c.side).unwrap_or(if self.unified {
+            DiffSide::Left
+        } else {
+            DiffSide::Right
+        });
+        let col = self.cursor.map(|c| c.col).unwrap_or(0);
+        self.selection = None;
+        self.set_cursor(DiffCursor::new(side, row, col));
+        self.nav_anchor = Some(row);
     }
 
     /// Scroll to the next change hunk, wrapping from the last hunk back to
@@ -1125,7 +1478,7 @@ impl DiffData {
     pub fn jump_next_change(&mut self) {
         if let Some(row) = self.next_change_row_wrap(self.jump_anchor()) {
             self.scroll_to_row(row);
-            self.nav_anchor = Some(row);
+            self.focus_jump_row(row);
         }
     }
 
@@ -1134,18 +1487,18 @@ impl DiffData {
     pub fn jump_prev_change(&mut self) {
         if let Some(row) = self.prev_change_row_wrap(self.jump_anchor()) {
             self.scroll_to_row(row);
-            self.nav_anchor = Some(row);
+            self.focus_jump_row(row);
         }
     }
 
-    /// The row hunk actions (stage / unstage / revert) anchor on: the most
-    /// recent click or hunk jump (both set `nav_anchor`, so the newer one
-    /// wins), else the top of the viewport — `hunk_range_at`'s fall-forward
-    /// then lands on the first visible hunk. A manual scroll clears the
-    /// anchor, so the action always targets something the user has seen:
-    /// a stale off-screen caret must never pick the hunk `R` destroys.
+    /// The row hunk actions (stage / unstage / revert) anchor on: the active
+    /// caret first (a Normal-mode cursor or a click/Visual head), then the
+    /// last hunk jump/target, then the top of the viewport — `hunk_range_at`
+    /// falls forward to the first visible hunk. Manual scrolling drops a
+    /// stale zero-area caret (see [`Self::drop_stale_caret_for_scroll`]) so
+    /// `R` never destroys a hunk the user has not seen.
     pub fn action_row(&self) -> usize {
-        self.nav_anchor.unwrap_or(self.scroll)
+        self.caret_row().or(self.nav_anchor).unwrap_or(self.scroll)
     }
 
     /// The rows the VIEW should paint and navigate: the whitespace-normalised
@@ -1187,23 +1540,36 @@ impl DiffData {
 
     /// Take over the reader's view state from the version of this diff being
     /// replaced (#471): the whitespace mode, the viewport (clamped to the new
-    /// row count), the horizontal pan, the hunk-navigation anchor (only while
-    /// the rows are unchanged) and the find needle. A rebuild must read as "the rows updated under
-    /// me", never as "the tab reopened at the first hunk".
+    /// row count), the horizontal pan, the cursor and hunk-navigation anchor
+    /// (both only while the rows are unchanged) and the find needle. A
+    /// rebuild must read as "the rows updated under me", never as "the tab
+    /// reopened at the first hunk".
     pub fn carry_view_from(&mut self, old: &DiffData) {
         self.set_whitespace_mode(old.ws_mode);
         self.scroll = old.scroll.min(self.rows.len().saturating_sub(1));
         self.scroll_x = old.scroll_x;
-        // The hunk-navigation anchor survives only while the rows are the
-        // same rows: it is the sole input to `action_row`, which `S`, `U`
-        // and `R` read, and a row index over REBUILT rows names whatever now
+        // The cursor and the hunk-navigation anchor both name a row of the
+        // old diff, and `action_row` reads them before falling back to the
+        // viewport. Across rebuilt rows the same index names whatever now
         // sits there -- `hunk_range_at` would even walk forward from a row
-        // that became Equal to the next change, so `R` could destroy a hunk
-        // the reader never selected. Dropping it falls back to `scroll`,
-        // which is what a manual scroll already does.
+        // that became Equal to the next change, so `S`/`U`/`R` could act on
+        // a hunk the reader never chose. Keep the clamped cursor only when
+        // the rows are the same rows; otherwise drop both and let the hunk
+        // actions fall back to `scroll`, as after a manual scroll.
+        let same_rows = self.rows == old.rows;
+        let old_cursor = old.cursor.or_else(|| {
+            old.selection
+                .map(|s| DiffCursor::new(s.side, s.head_row, s.head_col))
+        });
+        self.cursor = if same_rows {
+            old_cursor.and_then(|c| self.clamp_cursor(c))
+        } else {
+            None
+        };
+        self.selection = None;
         self.nav_anchor = old
             .nav_anchor
-            .filter(|&row| row < self.rows.len() && self.rows == old.rows);
+            .filter(|&row| row < self.rows.len() && same_rows);
         // The needle and its options survive; the active match is recomputed
         // against the new rows rather than carried, since it names a row and
         // a span of the old ones. Done here, not only by the app, so a view

@@ -513,6 +513,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `S` in a diff tab | Stage the change hunk under the cursor (click a row or `F7` to pick it), or only the selected lines when a selection spans rows |
 | `U` in a diff tab | Unstage the change hunk under the cursor, or only the selected lines when a selection spans rows |
 | `R` in a diff tab | Revert the change hunk under the cursor after a `Y`/`N` confirm |
+| Vim in a diff tab | Read-only modal navigation, Visual yank and search: `h`/`j`/`k`/`l`, `/`/`?`, `v`/`V` + `y`, `Tab` switches column, `Ctrl`+`w` groups; editing commands are refused. See [Vim in a diff tab](#vim-in-a-diff-tab) |
 | `F7` / `Shift`+`F7` in a diff tab | Jump to the next / previous change hunk |
 | `F7` / `Shift`+`F7` in an editor tab | Jump to the next / previous change bar in the gutter, wrapping. In a file with conflicts, F7 hops conflicts instead |
 | Command Palette "Git: Stage Hunk" / "Git: Unstage Hunk" / "Git: Revert Hunk" in an editor tab | Act on the change bar under the caret, against HEAD, without opening a diff. Save first: the hunk is taken from the file on disk |
@@ -873,6 +874,23 @@ A mode pill (`NORMAL` blue, `INSERT` green, `VISUAL` purple) and the active `:`/
 Ex commands and editing features not listed here are not supported; an unknown Normal-mode character is swallowed without editing the buffer.
 
 When vim mode is on it supersedes the always-on `Cmd`+`d` `d` / `Cmd`+`g` `g` chords; turn it off to get those back.
+
+### Vim in a diff tab
+
+Read-only diff tabs (commit file diff, Source Control working-tree diff, snapshot diff, Compare with Saved and the unified deleted-file view) use the same Vim key parser, remap engine and `vim`/`vim_normal`/`vim_any_visual` keybinding context as editable buffers, but only read-only intents reach the view. The hidden text buffer, other tabs and the files on disk are never modified.
+
+| Keys | Action |
+|------|--------|
+| `h` `j` `k` `l`, arrows, `w` `b` `e`, `W` `B` `E`, `ge` `gE`, `0` `^` `$` `g_` `_`, `gg` `G` `{n}G` `{n}%` `{n}\|`, `f`/`t`/`F`/`T` `{char}`, `;` `,`, `{` `}`, `(` `)`, `%`, `H` `M` `L`, `+` `-`, `Ctrl`+`d/u/f/b/e/y`, `zz` `zt` `zb` | Move the Normal cursor in the active column (the right column by default). Moving past the viewport edge scrolls the diff; the caret stays visible. A unified deleted-file view has a single left column |
+| `Tab` / `Shift`+`Tab` | Switch the side-by-side column (Left ↔ Right). A no-op in a unified deletion view. `Enter` still opens the file and line under the cursor |
+| `v` `V` then motion, `y`; `yy` `Y`; `y{motion}` | Visual select and yank text from the active column into Vim registers. Charwise Visual (`v…y`), linewise Visual (`V…y`), `yy`/`Y`, `y$`, `yw` and `{reg}` prefixes work; text objects (`yiw`, …) are refused |
+| `/` `?` … `Enter`, `n` `N`, `*` `#` | Incremental search within the active column; `Esc` cancels and restores the starting cursor/selection; `:noh` or `Ctrl`+`l` clears the highlight |
+| `:{n}`, `:$`, `:noh`, `:q` / `:q!`, `:qa` / `:qa!` | Jump to a diff row (1-based), close the diff tab, or quit croft (`:qa`/`:qa!` also cover unsaved text tabs) |
+| `S` `U` `R` (and bare `s` `u` `r`) | Keep the diff hunk actions (stage / unstage / revert under the cursor, or the selected rows in Visual mode) whenever Vim has no pending count, prefix or command line. A pending Vim sequence owns the key (`2s`, `fs`, `:s/...`) |
+| `Ctrl`+`w` `h` `j` `k` `l`, `w` `W`, `s` `v`, `q`, `o` | Window/tab actions run normally (focus splits or panes, split, close the tab, close other groups); after them the diff returns to clean Normal mode |
+| Editing keys (`i` `a` `o`, `x`, `dd`, `p`, `J`, `~`, `Ctrl`+`r`, `ZZ`, `:s///`, text objects, …) | Refused with `Diff is read-only`; no Insert/Replace mode, selection or register is left behind. With a count or other Vim pending input, `u`/`U` undo is refused instead of unstaging a hunk |
+
+A bare `r` / `R` in a diff remains the hunk revert shortcut (not Vim's replace). `Cmd`/`Ctrl`+`C` still copies the mouse/Visual selection, and `F7`/`Shift`+`F7` still jump between hunks.
 
 ## Editor: previews
 

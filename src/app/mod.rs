@@ -30,6 +30,7 @@ mod completion;
 mod cursor_blink;
 mod debugger;
 mod diff_merge;
+mod diff_vim;
 mod editor_input;
 mod editor_layout;
 mod editor_tabs;
@@ -3135,6 +3136,16 @@ pub struct App {
     /// operator action runs).
     vim_block_anchor: Option<(usize, usize)>,
     vim_block_head: Option<(usize, usize)>,
+    /// The editor the saved Visual Block anchor/head belong to. A tab switch
+    /// can leave them behind while the new tab has no selection; comparing
+    /// this identity in `vim_normalize_for_current_view` keeps the block
+    /// from growing or operating on another buffer.
+    vim_block_editor: Option<editor_input::VimCommandEditor>,
+    /// Editors whose dropped Visual Block still left its selection and extra
+    /// carets behind (tab switch without `leave_editor_tab` never visited
+    /// them). Cleared from the editor once it is active again so Insert does
+    /// not type into every row of the old block.
+    vim_block_dirty: Vec<editor_input::VimCommandEditor>,
     /// True while a Visual Block `c`/`I`/`A` multi-caret Insert is open, so
     /// leaving Insert collapses the extra carets.
     vim_block_insert: bool,
@@ -3152,6 +3163,9 @@ pub struct App {
     /// Where the active `/` / `?` search started, for incsearch preview and
     /// restoring the cursor on Esc.
     vim_incsearch_origin: Option<editor_input::VimIncSearchOrigin>,
+    /// Where the active `/` / `?` search in a diff view started, for
+    /// incsearch preview and restoring the cursor on Esc.
+    diff_vim_incsearch_origin: Option<diff_vim::DiffIncSearchOrigin>,
     /// Interactive `:s///c` confirmation; while set, keys answer its prompt.
     vim_substitute_confirm: Option<editor_input::VimSubstituteConfirm>,
     /// File path most recently left by an editor tab switch, used by Vim's
@@ -4646,6 +4660,8 @@ impl App {
             vim_visual_block: false,
             vim_block_anchor: None,
             vim_block_head: None,
+            vim_block_editor: None,
+            vim_block_dirty: Vec::new(),
             vim_block_insert: false,
             vim_last_insert_pos: None,
             vim_marks: std::collections::HashMap::new(),
@@ -4653,6 +4669,7 @@ impl App {
             vim_last_jump: None,
             vim_last_change_pos: None,
             vim_incsearch_origin: None,
+            diff_vim_incsearch_origin: None,
             vim_substitute_confirm: None,
             vim_alternate_path: None,
             vim_remap: crate::vim_remap::VimRemapEngine::new(),

@@ -1492,6 +1492,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
+                keys: "Vim in a diff",
+                description: "Read-only Vim: h/j/k/l, w/b/e, gg/G, /? search, v/V yank, Tab switches column, Ctrl+w moves groups; edits refused",
+                handler: "",
+            },
+            ShortcutEntry {
                 keys: "F7 / Shift+F7",
                 description: "Next / previous change hunk in a diff, or merge conflict in a conflicted file",
                 handler: "",

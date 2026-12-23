@@ -3315,11 +3315,12 @@ impl App {
         false
     }
 
-    /// Whether modal editing currently owns the text editor pane. Non-text
-    /// views (diff, sheets, hex, previews, logs, comment boxes...) and open
-    /// overlays/modals keep their own key handlers, so Vim mappings never
-    /// fire over them.
-    pub(super) fn vim_text_editor_active(&self) -> bool {
+    /// Whether Vim's modal key layer owns the editor pane right now: the
+    /// focus is on the editor, Vim is on, and no overlay/modal/popup is
+    /// taking the keys. The view itself may be a normal editable buffer or
+    /// the read-only diff view; callers that need specifically an editable
+    /// text buffer use [`Self::vim_text_editor_active`].
+    fn vim_editor_keys_available(&self) -> bool {
         self.focus == Pane::Editor
             && self.vim.enabled
             && self.prompt.is_none()
@@ -3330,6 +3331,16 @@ impl App {
             && self.scrub.view.is_none()
             && self.completion.popup.is_none()
             && self.editor_find.is_none()
+            && self.editor.markdown_preview.is_none()
+            && self.editor.comment_focus.is_none()
+    }
+
+    /// Whether modal editing currently owns an editable text editor pane.
+    /// Non-text views (diff, sheets, hex, previews, logs, comment boxes...)
+    /// and open overlays/modals keep their own key handlers, so Vim editing
+    /// mappings never fire over them.
+    pub(super) fn vim_text_editor_active(&self) -> bool {
+        self.vim_editor_keys_available()
             && self.editor.diff.is_none()
             && self.editor.sheet.is_none()
             && self.editor.hex.is_none()
@@ -3339,8 +3350,19 @@ impl App {
             && self.editor.sarif.is_none()
             && self.editor.log.is_none()
             && self.editor.image.is_none()
-            && self.editor.markdown_preview.is_none()
-            && self.editor.comment_focus.is_none()
+    }
+
+    /// Whether Vim owns a read-only diff view: navigation, Visual selection,
+    /// yank and search work there, while editing actions are refused.
+    pub(super) fn vim_diff_active(&self) -> bool {
+        self.vim_editor_keys_available() && self.editor.diff.is_some()
+    }
+
+    /// Whether Vim owns the focused editor-pane keys (editable buffer or
+    /// diff view). Shared by the remap engine and the `when: vim*` key
+    /// context so both agree on diff views.
+    pub(super) fn vim_input_active(&self) -> bool {
+        self.vim_text_editor_active() || self.vim_diff_active()
     }
 
     /// The remap bucket for the current Vim state. Replace shares Insert;
@@ -3364,7 +3386,7 @@ impl App {
 
     /// The active Vim remap bucket when Vim owns the editor keys, else `None`.
     pub(super) fn vim_input_context(&self) -> Option<crate::vim_remap::RemapMode> {
-        self.vim_text_editor_active().then(|| self.vim_remap_mode())
+        self.vim_input_active().then(|| self.vim_remap_mode())
     }
 
     /// Whether a modal prompt, confirmation or context menu owns every key.
@@ -3395,7 +3417,7 @@ impl App {
     /// The full focus + Vim context a `when` expression evaluates against.
     pub(super) fn key_context_full(&self) -> crate::keymap::KeyContext {
         let focus = self.key_context();
-        let vim_active = self.vim_text_editor_active();
+        let vim_active = self.vim_input_active();
         crate::keymap::KeyContext {
             focus,
             vim_active,

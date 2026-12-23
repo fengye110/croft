@@ -3541,7 +3541,7 @@ impl App {
                                     diff.start_selection(side, row_idx, char_col);
                                 }
                             } else {
-                                diff.clear_selection();
+                                diff.clear_caret();
                             }
                         }
                         if is_double {

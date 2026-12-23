@@ -1380,25 +1380,26 @@ impl App {
         }
     }
 
-    /// Viewport geometry (visible rows, visible text columns) of the diff
-    /// body, derived from the last rendered inner rect the same way
-    /// `render_diff` lays the columns out. Used to keep a jumped-to match
-    /// on screen.
-    pub(super) fn diff_find_viewport(&self) -> (usize, usize) {
+    /// Viewport geometry (visible rows, left text columns, right text
+    /// columns) of the diff body, sharing [`crate::widgets::editor::diff_geometry`]
+    /// with the renderer, hit-test, caret and diff Vim viewport. A unified
+    /// deletion view has only its left column. Used to keep a jumped-to
+    /// match on screen.
+    pub(super) fn diff_find_viewport(&self) -> (usize, usize, usize) {
         let inner = self.editor.last_inner;
-        let viewport_rows = (inner.height as usize).saturating_sub(2);
-        let half = inner.width / 2;
-        let text_cols = match self.editor.diff.as_ref() {
-            Some(diff) => {
-                let r_gutter = (diff.right_lines.len() + 1).to_string().len() as u16 + 1;
-                inner
-                    .width
-                    .saturating_sub(half + 1)
-                    .saturating_sub(r_gutter + 2) as usize
-            }
-            None => 0,
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return ((inner.height as usize).saturating_sub(2), 0, 0);
         };
-        (viewport_rows, text_cols)
+        let geo = crate::widgets::editor::diff_geometry(diff, inner);
+        let viewport_rows = geo.body_height as usize;
+        if diff.unified {
+            return (viewport_rows, geo.unified_text_w as usize, 0);
+        }
+        (
+            viewport_rows,
+            geo.left_text_w as usize,
+            geo.right_text_w as usize,
+        )
     }
 
     /// Recompute the diff's matches for the current query, select the
@@ -1409,7 +1410,7 @@ impl App {
             Some(s) => (s.query.clone(), s.opts),
             None => return,
         };
-        let (viewport_rows, text_cols) = self.diff_find_viewport();
+        let (viewport_rows, left_cols, right_cols) = self.diff_find_viewport();
         let Some(diff) = self.editor.diff.as_mut() else {
             return;
         };
@@ -1436,6 +1437,11 @@ impl App {
         }
         let pos = target % count;
         let m = matches[pos];
+        let text_cols = if m.side == crate::widgets::diff::DiffSide::Left {
+            left_cols
+        } else {
+            right_cols
+        };
         diff.find.active = Some(m);
         diff.scroll_to_match(m, viewport_rows, text_cols);
         if let Some(s) = self.editor_find.as_mut() {

@@ -771,6 +771,64 @@ pub(super) fn paint_surface_diff_footer(
     buf.set_line(row.x, row.y, &Line::from(spans), row.width);
 }
 
+/// Row/column geometry shared by the diff renderer, mouse hit-test, caret
+/// placement and the diff Vim viewport, so all four agree on where a diff's
+/// body, gutters and text columns land.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DiffGeometry {
+    pub(crate) body_top: u16,
+    pub(crate) body_height: u16,
+    pub(crate) half: u16,
+    pub(crate) seam_x: u16,
+    pub(crate) left_gutter: u16,
+    pub(crate) left_sign_x: u16,
+    pub(crate) left_text_x: u16,
+    pub(crate) left_text_w: u16,
+    pub(crate) right_gutter: u16,
+    pub(crate) right_sign_x: u16,
+    pub(crate) right_text_x: u16,
+    pub(crate) right_text_w: u16,
+    pub(crate) unified_sign_x: u16,
+    pub(crate) unified_text_x: u16,
+    pub(crate) unified_text_w: u16,
+}
+
+pub(crate) fn diff_geometry(
+    diff: &crate::widgets::diff::DiffData,
+    inner: Rect,
+) -> DiffGeometry {
+    let left_gutter = (diff.left_lines.len() + 1).to_string().len() as u16 + 1;
+    let right_gutter = (diff.right_lines.len() + 1).to_string().len() as u16 + 1;
+    let half = inner.width / 2;
+    let seam_x = inner.x + half;
+    let left_sign_x = inner.x + left_gutter;
+    let left_text_x = left_sign_x + 2;
+    let left_text_w = half.saturating_sub(left_gutter + 2 + 1);
+    let right_sign_x = inner.x + half + 1 + right_gutter;
+    let right_text_x = right_sign_x + 2;
+    let right_text_w = inner.width.saturating_sub(half + 1 + right_gutter + 2);
+    let unified_sign_x = inner.x + left_gutter;
+    let unified_text_x = unified_sign_x + 2;
+    let unified_text_w = inner.width.saturating_sub(left_gutter + 2);
+    DiffGeometry {
+        body_top: inner.y + 1,
+        body_height: inner.height.saturating_sub(2),
+        half,
+        seam_x,
+        left_gutter,
+        left_sign_x,
+        left_text_x,
+        left_text_w,
+        right_gutter,
+        right_sign_x,
+        right_text_x,
+        right_text_w,
+        unified_sign_x,
+        unified_text_x,
+        unified_text_w,
+    }
+}
+
 /// Returns the hit-test rects of the prev / next change arrows painted
 /// in the diff header (in that order). Both are `Rect::default()` when
 /// the header was too narrow to allocate them. `pointer` is the screen
@@ -822,21 +880,20 @@ pub(super) fn render_diff(
     // Two columns split exactly down the middle. Each column has a small
     // line-number gutter on its left and a 1-cell sign column showing
     // -, +, or space.
-    let half = inner.width / 2;
-    let left_max = diff.left_lines.len();
-    let right_max = diff.right_lines.len();
-    let l_gutter = (left_max + 1).to_string().len() as u16 + 1;
-    let r_gutter = (right_max + 1).to_string().len() as u16 + 1;
+    let geo = diff_geometry(diff, inner);
+    let half = geo.half;
+    let l_gutter = geo.left_gutter;
+    let r_gutter = geo.right_gutter;
     // Per-column layout: gutter + sign + content.
     let l_x = inner.x;
-    let l_sign_x = l_x + l_gutter;
-    let l_text_x = l_sign_x + 2;
-    let l_text_w = half.saturating_sub(l_gutter + 2 + 1); // -1 spacer
+    let l_sign_x = geo.left_sign_x;
+    let l_text_x = geo.left_text_x;
+    let l_text_w = geo.left_text_w;
     let r_x = inner.x + half + 1;
-    let r_sign_x = r_x + r_gutter;
-    let r_text_x = r_sign_x + 2;
-    let r_text_w = (inner.width - (half + 1)).saturating_sub(r_gutter + 2);
-    let seam_x = inner.x + half;
+    let r_sign_x = geo.right_sign_x;
+    let r_text_x = geo.right_text_x;
+    let r_text_w = geo.right_text_w;
+    let seam_x = geo.seam_x;
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
 
@@ -1391,46 +1448,53 @@ pub fn diff_hit_test(
     row: u16,
 ) -> Option<(crate::widgets::diff::DiffSide, usize, usize)> {
     use crate::widgets::diff::DiffSide;
-    if diff.unified {
-        return None;
-    }
     if last_inner.width < 16 || last_inner.height < 3 {
         return None;
     }
-    let body_top = last_inner.y + 1;
-    let body_height = last_inner.height.saturating_sub(2);
+    if col < last_inner.x || col >= last_inner.x + last_inner.width {
+        return None;
+    }
+    let geo = diff_geometry(diff, last_inner);
+    let body_top = geo.body_top;
+    let body_height = geo.body_height;
     if body_height == 0 {
         return None;
     }
     if row < body_top || row >= body_top + body_height {
         return None;
     }
-    let half = last_inner.width / 2;
+    let vis_row = (row - body_top) as usize;
+    if diff.unified {
+        let row_idx = diff.scroll + vis_row;
+        if row_idx >= diff.rows.len() {
+            return None;
+        }
+        let text_x = geo.unified_text_x;
+        let text_w = geo.unified_text_w;
+        let screen_col = if col >= text_x {
+            (col - text_x).min(text_w.saturating_sub(1)) as usize
+        } else {
+            0
+        };
+        let line = diff.side_line(row_idx, DiffSide::Left);
+        let char_col = char_at_cell_from(line, diff.scroll_x, screen_col);
+        return Some((DiffSide::Left, row_idx, char_col));
+    }
+    let half = geo.half;
     if half < 8 {
         return None;
     }
-    let l_gutter = (diff.left_lines.len() + 1).to_string().len() as u16 + 1;
-    let r_gutter = (diff.right_lines.len() + 1).to_string().len() as u16 + 1;
-    let l_x = last_inner.x;
-    let l_sign_x = l_x + l_gutter;
-    let l_text_x = l_sign_x + 2;
-    let l_text_w = half.saturating_sub(l_gutter + 2 + 1);
-    let r_x = last_inner.x + half + 1;
-    let r_sign_x = r_x + r_gutter;
-    let r_text_x = r_sign_x + 2;
-    let r_text_w = (last_inner.width - (half + 1)).saturating_sub(r_gutter + 2);
-    let seam_x = last_inner.x + half;
+    let seam_x = geo.seam_x;
 
-    let vis_row = (row - body_top) as usize;
     let row_idx = diff.scroll + vis_row;
     if row_idx >= diff.rows.len() {
         return None;
     }
 
     let (side, text_x, text_w) = if col < seam_x {
-        (DiffSide::Left, l_text_x, l_text_w)
+        (DiffSide::Left, geo.left_text_x, geo.left_text_w)
     } else if col > seam_x {
-        (DiffSide::Right, r_text_x, r_text_w)
+        (DiffSide::Right, geo.right_text_x, geo.right_text_w)
     } else {
         return None;
     };
@@ -1453,21 +1517,7 @@ pub(super) fn diff_side_line(
     row_idx: usize,
     side: crate::widgets::diff::DiffSide,
 ) -> &str {
-    use crate::diff::DiffRow;
-    use crate::widgets::diff::DiffSide;
-    let (left, right) = match diff.rows.get(row_idx) {
-        Some(DiffRow::Equal { left, right } | DiffRow::Replaced { left, right }) => {
-            (Some(*left), Some(*right))
-        }
-        Some(DiffRow::Removed { left }) => (Some(*left), None),
-        Some(DiffRow::Added { right }) => (None, Some(*right)),
-        None => (None, None),
-    };
-    let (lines, idx) = match side {
-        DiffSide::Left => (&diff.left_lines, left),
-        DiffSide::Right => (&diff.right_lines, right),
-    };
-    idx.and_then(|i| lines.get(i)).map_or("", String::as_str)
+    diff.side_line(row_idx, side)
 }
 
 /// The char index of `text` drawn on screen cell `cell` when the row starts
@@ -1567,17 +1617,17 @@ pub(super) fn render_unified_deletion(
         paint_diff_nav_arrows(inner, theme.ui(Color::Rgb(0x6b, 0x1f, 0x1f)), buf)
     };
 
-    let body_top = inner.y + 1;
-    let body_height = inner.height.saturating_sub(2);
+    let geo = diff_geometry(diff, inner);
+    let body_top = geo.body_top;
+    let body_height = geo.body_height;
     let status_y = inner.y + inner.height - 1;
     if body_height == 0 {
         return (prev_arrow, next_arrow);
     }
-    let left_max = diff.left_lines.len();
-    let gutter = (left_max + 1).to_string().len() as u16 + 1;
-    let sign_x = inner.x + gutter;
-    let text_x = sign_x + 2;
-    let text_w = inner.width.saturating_sub(gutter + 2);
+    let gutter = geo.left_gutter;
+    let sign_x = geo.unified_sign_x;
+    let text_x = geo.unified_text_x;
+    let text_w = geo.unified_text_w;
 
     let total = diff.rows.len();
     let viewport = body_height as usize;
@@ -1593,6 +1643,9 @@ pub(super) fn render_unified_deletion(
         ..
     } = inks;
 
+    let find_needle = diff.find.needle.clone();
+    let find_opts = diff.find.opts;
+    let find_active = diff.find.active;
     let end = (diff.scroll + viewport).min(total);
     for (vis_row, row_idx) in (diff.scroll..end).enumerate() {
         let y = body_top + vis_row as u16;
@@ -1663,7 +1716,43 @@ pub(super) fn render_unified_deletion(
                 DiffInkLift::new(inks.legible.filter(|_| changed), cell_bg),
             );
         }
+        if let Some(needle) = find_needle.as_deref() {
+            if left_idx.is_some() && text_w > 0 {
+                let active = find_active
+                    .filter(|a| {
+                        a.row == row_idx && a.side == crate::widgets::diff::DiffSide::Left
+                    })
+                    .map(|a| (a.col_chars, a.len_chars));
+                paint_search_highlight(
+                    buf,
+                    text_x,
+                    y,
+                    text_w,
+                    &text,
+                    needle,
+                    find_opts,
+                    &RowCells::of_line(&text, diff.scroll_x),
+                    active,
+                    None,
+                    None,
+                    theme,
+                );
+            }
+        }
     }
+
+    paint_diff_selection_band(
+        diff,
+        body_top,
+        body_height,
+        text_x,
+        text_w,
+        text_x,
+        text_w,
+        end,
+        buf,
+        theme,
+    );
 
     let visible_first = diff.scroll + 1;
     let visible_last = end;
@@ -1796,16 +1885,14 @@ impl Editor {
     pub fn diff_caret_screen_pos(&self) -> Option<(u16, u16)> {
         use crate::widgets::diff::DiffSide;
         let diff = self.diff.as_ref()?;
-        if diff.unified {
-            return None;
-        }
         let (side, row_idx, char_col) = diff.caret()?;
         let inner = self.last_inner;
         if inner.width < 16 || inner.height < 3 {
             return None;
         }
-        let body_top = inner.y + 1;
-        let body_height = inner.height.saturating_sub(2);
+        let geo = diff_geometry(diff, inner);
+        let body_top = geo.body_top;
+        let body_height = geo.body_height;
         if body_height == 0 || row_idx < diff.scroll {
             return None;
         }
@@ -1813,21 +1900,16 @@ impl Editor {
         if vis_row as u16 >= body_height {
             return None;
         }
-        let half = inner.width / 2;
-        if half < 8 {
-            return None;
-        }
-        let l_gutter = (diff.left_lines.len() + 1).to_string().len() as u16 + 1;
-        let r_gutter = (diff.right_lines.len() + 1).to_string().len() as u16 + 1;
-        let (text_x, text_w) = match side {
-            DiffSide::Left => (
-                inner.x + l_gutter + 2,
-                half.saturating_sub(l_gutter + 2 + 1),
-            ),
-            DiffSide::Right => (
-                inner.x + half + 1 + r_gutter + 2,
-                (inner.width - (half + 1)).saturating_sub(r_gutter + 2),
-            ),
+        let (text_x, text_w) = if diff.unified {
+            (geo.unified_text_x, geo.unified_text_w)
+        } else {
+            if geo.half < 8 {
+                return None;
+            }
+            match side {
+                DiffSide::Left => (geo.left_text_x, geo.left_text_w),
+                DiffSide::Right => (geo.right_text_x, geo.right_text_w),
+            }
         };
         if text_w == 0 || char_col < diff.scroll_x {
             return None;

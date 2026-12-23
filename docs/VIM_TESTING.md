@@ -44,7 +44,8 @@ cargo test --bin croft -- --test-threads=4 vim
   - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`；
   - `docs/quick_open_prefix_pty_test.py`：Go to File 无提示符与 Command Palette `>` 退格回 Go to File，见 `docs/QUICK_OPEN_PREFIX.md`；
   - `docs/quick_open_nav_highlight_pty_test.py`：Quick Open `Ctrl+J`/`Ctrl+K` 结果导航与整行高亮（含 `TERM=xterm` 16 色下 ANSI Blue 色带、目录/名称可读性及选中行随导航移动），见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`；
-  - `docs/search_keyboard_pty_test.py`：SEARCH 侧栏 `Ctrl+W h/l` 面板导航、`Ctrl+Alt+F` 非编辑态（不选中查询、忽略字符/Backspace/`Ctrl+A`/粘贴）、`F3`/`Alt+F3`/`Alt+J`/`Alt+K` 结果导航，以及 `Alt+F3` 的 Meta 前缀（`ESC ESC O R`）、xterm（`CSI 1;3R`）与 kitty CSI-u（`CSI 57366;3u`）编码回归。
+  - `docs/search_keyboard_pty_test.py`：SEARCH 侧栏 `Ctrl+W h/l` 面板导航、`Ctrl+Alt+F` 非编辑态（不选中查询、忽略字符/Backspace/`Ctrl+A`/粘贴）、`F3`/`Alt+F3`/`Alt+J`/`Alt+K` 结果导航，以及 `Alt+F3` 的 Meta 前缀（`ESC ESC O R`）、xterm（`CSI 1;3R`）与 kitty CSI-u（`CSI 57366;3u`）编码回归；
+  - `docs/diff_vim_pty_test.py`：只读 diff 视图的 Vim 支持——`j`/`k`/`G`/`gg` 滚动、`/`/`?` 搜索与 incsearch Esc 回滚、零宽 `/$` 后 `n`/`N` 前进/后退/首尾回绕（`Ctrl+G` 校验行号）、`:$`/`:noh`/`:'<,'>noh`（Visual `:` 预填范围被剥离且退出 Visual）/`:q`、只读编辑命令拒绝（`i`/`dd`/`x`/`~`/`p`/`J`/`2s`/`:s///`，裸 `s`/`r` 仍走 hunk 操作）、Visual/行模式 yank 与命名寄存器粘贴、`Tab`/`Shift+Tab` 切左右列、`when: vim_normal` 的 keybindings 映射、`Ctrl+w s/v/h/j/k/l/w/W/o` 分屏、组切换与仅保留当前组、文本空行 `Ctrl+v` 后下一键保持 V-BLOCK、空行 Visual Block 经 `Cmd+1` 直接切到另一文本标签页后首键归一化且不删除该标签页文本、再经 `Cmd+2` 切回原标签页后 `i` 输入只改一处（旧块选区与多光标已清），以及文本组 `i` 进入 Insert、diff 组 `i` 只读的校验。
 
 ## 3. 测试环境与夹具
 

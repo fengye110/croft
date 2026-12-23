@@ -64,6 +64,7 @@ use crate::text_edit::{
 use crate::text_edit::{normalize_newlines, utf16_to_char_col};
 use brackets::*;
 use comments::*;
+pub(crate) use diff_view::diff_geometry;
 pub use diff_view::diff_hit_test;
 use diff_view::*;
 pub use disk::ExternalReloadReport;

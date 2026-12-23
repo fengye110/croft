@@ -122,7 +122,36 @@ impl CompiledFind {
                 out.push((col_chars, len_chars));
             }
         };
-        self.visit_byte_spans(line, &mut push_byte_span);
+        self.visit_byte_spans(line, false, &mut push_byte_span);
+    }
+
+    /// Collect all matches on `line` as `(char_col, char_len)`, including
+    /// zero-width spans (`^`, `$`, `\<`, ...) in reading order the way Vim
+    /// search visits them. Rendering uses the non-zero-width variant because
+    /// a zero-width hit covers no cells.
+    pub(crate) fn line_char_matches_with_zero_into(
+        &self,
+        line: &str,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        out.clear();
+        let ascii = line.is_ascii();
+        let mut prev_byte = 0usize;
+        let mut prev_char = 0usize;
+        let mut push_byte_span = |start: usize, end: usize| {
+            let (col_chars, len_chars) = if ascii {
+                (start, end.saturating_sub(start))
+            } else {
+                prev_char += line[prev_byte..start].chars().count();
+                let col = prev_char;
+                let len = line[start..end].chars().count();
+                prev_char += len;
+                prev_byte = end;
+                (col, len)
+            };
+            out.push((col_chars, len_chars));
+        };
+        self.visit_byte_spans(line, true, &mut push_byte_span);
     }
 
     /// Count non-zero-width matches on `line` inside `window` without
@@ -135,7 +164,7 @@ impl CompiledFind {
         }
         if window.is_none() {
             let mut count = 0usize;
-            self.visit_byte_spans(line, &mut |start, end| {
+            self.visit_byte_spans(line, false, &mut |start, end| {
                 if end > start {
                     count += 1;
                 }
@@ -146,7 +175,7 @@ impl CompiledFind {
         let mut prev_byte = 0usize;
         let mut prev_char = 0usize;
         let mut count = 0usize;
-        self.visit_byte_spans(line, &mut |start, end| {
+        self.visit_byte_spans(line, false, &mut |start, end| {
             if end <= start {
                 return;
             }
@@ -167,11 +196,16 @@ impl CompiledFind {
         count
     }
 
-    fn visit_byte_spans(&self, line: &str, f: &mut impl FnMut(usize, usize)) {
+    fn visit_byte_spans(
+        &self,
+        line: &str,
+        include_zero: bool,
+        f: &mut impl FnMut(usize, usize),
+    ) {
         match &self.kind {
             CompiledFindKind::Regex(re) => {
                 for (start, end) in re.spans(line) {
-                    if end > start {
+                    if include_zero || end > start {
                         f(start, end);
                     }
                 }
@@ -390,6 +424,24 @@ fn with_cached_find<R>(
 
 pub fn line_matches(line: &str, opts: SearchOpts, needle: &str) -> Vec<(usize, usize)> {
     line_matches_in(line, opts, needle, None)
+}
+
+/// [`line_matches`] keeping zero-width matches (`^`, `$`, `\<`, ...) that
+/// Vim search hops onto. Callers that paint highlights use [`line_matches`]
+/// because a zero-width match covers no cells.
+pub fn line_matches_with_zero_width(
+    line: &str,
+    opts: SearchOpts,
+    needle: &str,
+) -> Vec<(usize, usize)> {
+    with_cached_find(needle, opts, |compiled| {
+        let Some(compiled) = compiled else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        compiled.line_char_matches_with_zero_into(line, &mut out);
+        out
+    })
 }
 
 /// [`line_matches`] kept to those wholly inside `window` (see

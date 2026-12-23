@@ -13,6 +13,7 @@ mod codeql;
 mod collab;
 mod debug;
 mod diff_merge;
+mod diff_vim;
 mod editing;
 mod editor_view;
 mod explorer;

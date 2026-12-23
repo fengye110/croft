@@ -281,11 +281,13 @@ impl App {
         self.vim.cancel_pending_window();
         self.vim_insert_session = None;
         self.vim_incsearch_origin = None;
+        self.diff_vim_incsearch_origin = None;
         self.vim_substitute_confirm = None;
         self.vim_visual_line = false;
         self.vim_visual_block = false;
         self.vim_block_anchor = None;
         self.vim_block_head = None;
+        self.vim_block_editor = None;
         self.vim_block_insert = false;
         self.overwrite_mode = false;
         self.editor.overwrite = false;
@@ -398,6 +400,12 @@ impl App {
         if self.editor_find.is_some() {
             self.handle_editor_find_key(key);
             return;
+        }
+        // A diff tab is read-only: leave Insert/Replace/Visual-Block left
+        // over from another tab instead of letting its keystrokes reach the
+        // hidden buffer.
+        if self.vim.enabled {
+            self.vim_normalize_for_current_view();
         }
         // Capture the literal Insert/Replace keystrokes of the active change
         // so `.` can replay the whole edit later, skipping keys while the
@@ -1058,7 +1066,7 @@ impl App {
             return;
         }
         if self.editor.diff.is_some() {
-            self.handle_diff_key(key);
+            self.route_diff_key(key);
             return;
         }
         if self.editor.sheet.is_some() {
@@ -1421,7 +1429,7 @@ impl App {
             return;
         }
         if self.editor.diff.is_some() {
-            self.handle_diff_key(key);
+            self.route_diff_key(key);
             return;
         }
         if self.editor.sheet.is_some() {
@@ -1864,6 +1872,7 @@ impl App {
                     self.editor.collapse_carets();
                     self.vim_block_anchor = None;
                     self.vim_block_head = None;
+                    self.vim_block_editor = None;
                 }
                 self.vim_visual_line = line;
                 self.vim_visual_block =
@@ -1890,6 +1899,7 @@ impl App {
                 self.vim_visual_block = false;
                 self.vim_block_anchor = None;
                 self.vim_block_head = None;
+                self.vim_block_editor = None;
                 self.status.clear();
             }
             VimAction::VisualOperate(op) => self.vim_visual_operate(op),
@@ -1978,6 +1988,7 @@ impl App {
                 self.vim_visual_block = false;
                 self.vim_block_anchor = None;
                 self.vim_block_head = None;
+                self.vim_block_editor = None;
             }
             // `q{a-z}` starts, a bare `q` stops. The vim machine reports the
             // gesture; the recording itself lives on App so a macro recorded
@@ -3744,6 +3755,9 @@ impl App {
     /// actions, maintaining the incsearch preview around `/` / `?` lines.
     /// Returns true when Vim consumed the key.
     pub(super) fn vim_feed_editor_key(&mut self, key: KeyEvent) -> bool {
+        if self.vim_diff_active() {
+            return self.vim_feed_diff_key(key);
+        }
         let ctrl_char = key.modifiers.contains(KeyModifiers::CONTROL)
             && !key
                 .modifiers
@@ -4458,6 +4472,7 @@ impl App {
         self.vim_visual_block = false;
         self.vim_block_anchor = None;
         self.vim_block_head = None;
+        self.vim_block_editor = None;
         self.editor.clear_selection();
         self.editor.collapse_carets();
     }
@@ -4580,6 +4595,7 @@ impl App {
             self.editor.collapse_carets();
             self.vim_block_anchor = None;
             self.vim_block_head = None;
+            self.vim_block_editor = None;
         }
         if self.editor.lines.is_empty() {
             return;
@@ -4621,6 +4637,7 @@ impl App {
         self.vim_visual_block = false;
         self.vim_block_anchor = None;
         self.vim_block_head = None;
+        self.vim_block_editor = None;
         self.overwrite_mode = false;
         self.editor.overwrite = false;
         self.vim.enter_insert_mode();
@@ -6587,6 +6604,7 @@ impl App {
             self.vim_visual_block = false;
             self.vim_block_anchor = None;
             self.vim_block_head = None;
+            self.vim_block_editor = None;
             self.editor.clear_selection();
             self.editor.collapse_carets();
         }
@@ -6829,6 +6847,7 @@ impl App {
             if self.vim_visual_block {
                 self.vim_block_anchor = Some(anchor);
                 self.vim_block_head = Some(cursor);
+                self.vim_block_editor = self.vim_editor_identity();
                 self.editor.vim_block_select(anchor, cursor);
                 return;
             }
@@ -6904,6 +6923,7 @@ impl App {
             // A `/` / `?` preview that never committed is dropped with the
             // editor it was typed in; do not reuse its origin in the new one.
             self.vim_incsearch_origin = None;
+            self.diff_vim_incsearch_origin = None;
             self.editor.active_search_match = None;
         }
     }
