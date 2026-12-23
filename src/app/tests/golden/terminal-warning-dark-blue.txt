@@ -16,8 +16,8 @@ mask: terminal rows 8..9 cols 0..80
 06|    ┌ UNSUPPORTED TERMINAL ────────────────────────────────────────────────┐   │|
 07|  Y │ Croft draws its icons and images with inline-image protocols         │   │|
 08|░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
-09|  D │ file icons stay blank. Croft still runs; for the full UI use:        │   │|
-10|    │                                                                      │   │|
+09|  D │ file icons fall back to plain symbols. Croft still runs;             │   │|
+10|    │ for the full UI use:                                                 │   │|
 11|  R │   macOS:  iTerm2  or  Ghostty                                        │   │|
 12|    │   Linux:  Ghostty                                                    │  ━│|
 13|  X │                                                                      │▄  │|
@@ -25,7 +25,7 @@ mask: terminal rows 8..9 cols 0..80
 15|  T │                                                                      │S   |
 16|    └──────────────────────────────────────────────────────────────────────┘ed  |
 17|    │                              │▾ · main.rs src  1                          |
-18|  ♥ └──────────────────────────────┘   ! unused variable: `count` [Ln 21, Col 9]|
+18|    └──────────────────────────────┘   ! unused variable: `count` [Ln 21, Col 9]|
 19|     ▸ OUTLINE                                                                  |
 20|  * ────────────────────────────────                                            |
 21|     ▸ TIMELINE                                                                 |
@@ -141,14 +141,16 @@ r09 c002-002 fg=#9da5b4 bg=#1e222e mod=BOLD
 r09 c003-003 fg=reset bg=#1e222e
 r09 c004-004 fg=#ffa500 bg=#1e1e1e
 r09 c005-005 fg=reset bg=#1e1e1e
-r09 c006-066 fg=white bg=#1e1e1e
-r09 c067-074 fg=reset bg=#1e1e1e
+r09 c006-061 fg=white bg=#1e1e1e
+r09 c062-074 fg=reset bg=#1e1e1e
 r09 c075-075 fg=#ffa500 bg=#1e1e1e
 r09 c076-078 fg=reset bg=#1e222e
 r09 c079-079 fg=#4e9aff bg=#1e222e
 r10 c000-003 fg=reset bg=#1e222e
 r10 c004-004 fg=#ffa500 bg=#1e1e1e
-r10 c005-074 fg=reset bg=#1e1e1e
+r10 c005-005 fg=reset bg=#1e1e1e
+r10 c006-025 fg=white bg=#1e1e1e
+r10 c026-074 fg=reset bg=#1e1e1e
 r10 c075-075 fg=#ffa500 bg=#1e1e1e
 r10 c076-078 fg=reset bg=#1e222e
 r10 c079-079 fg=#4e9aff bg=#1e222e
@@ -213,9 +215,7 @@ r17 c038-039 fg=#dea584 bg=#1e222e
 r17 c040-046 fg=#e8eef8 bg=#1e222e mod=BOLD
 r17 c047-053 fg=#606878 bg=#1e222e
 r17 c054-079 fg=reset bg=#1e222e
-r18 c000-001 fg=reset bg=#1e222e
-r18 c002-002 fg=#db61a2 bg=#1e222e mod=BOLD
-r18 c003-003 fg=reset bg=#1e222e
+r18 c000-003 fg=reset bg=#1e222e
 r18 c004-035 fg=darkgray bg=#1e222e
 r18 c036-040 fg=#cca700 bg=#1e222e
 r18 c041-064 fg=#cccccc bg=#1e222e

@@ -1236,8 +1236,8 @@ commands! {
         title: "Help: Take the Tour",
         hint: "",
     }
-    /// Help: Sponsor croft (#1940): the activity bar's heart from the
-    /// keyboard, opening croft's GitHub Sponsors page.
+    /// Help: Sponsor croft (#1940): open croft's GitHub Sponsors page from
+    /// the Command Palette.
     SponsorCroft {
         id: "help_sponsor_croft",
         title: "Help: Sponsor croft",

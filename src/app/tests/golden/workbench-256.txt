@@ -40,7 +40,7 @@ caret: row 3 col 43
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+34|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 35|    ▏▸ OUTLINE                     ▕                                                                                    |
 36|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 37|    ▏▸ TIMELINE                    ▕                                                                                    |
@@ -568,9 +568,7 @@ r33 c004-004 fg=idx236 bg=idx234
 r33 c005-034 fg=reset bg=idx234
 r33 c035-035 fg=idx236 bg=idx234
 r33 c036-119 fg=reset bg=idx233
-r34 c000-001 fg=reset bg=idx234
-r34 c002-002 fg=idx245 bg=idx234
-r34 c003-003 fg=reset bg=idx234
+r34 c000-003 fg=reset bg=idx234
 r34 c004-035 fg=idx236 bg=idx234
 r34 c036-119 fg=reset bg=idx233
 r35 c000-003 fg=reset bg=idx234

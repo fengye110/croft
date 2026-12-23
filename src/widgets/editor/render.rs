@@ -2187,7 +2187,25 @@ impl Editor {
             && let Some(note) = self.current_line_blame_annotation()
         {
             let text_cols = row_cells.cell(line_len);
-            let start_x = frame.text_x + text_cols as u16 + 2;
+            // A line's painted width is its buffer text plus every inlay span
+            // spliced into it (hints, color swatches and trailing SARIF step
+            // marks, including those anchored at the line's end).
+            let hint_cols: usize = self
+                .row_inlay_spans(line_idx)
+                .iter()
+                .map(|(_, label, _)| label.chars().count())
+                .sum();
+            let painted_cols = cells_before(raw, line_len) + hint_cols;
+            // Short painted lines share a fixed 120-cell column from the text
+            // edge; a line wider than that (display cells, tabs, wide glyphs
+            // and inlay spans included) puts the annotation two cells past
+            // its own end.
+            const BLAME_COLUMN: usize = 120;
+            let start_x = if painted_cols > BLAME_COLUMN {
+                frame.text_x + text_cols as u16 + 2
+            } else {
+                frame.text_x + BLAME_COLUMN as u16
+            };
             let right = frame.inner.x + frame.inner.width;
             if start_x < right {
                 let avail = (right - start_x) as usize;

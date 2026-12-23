@@ -847,10 +847,6 @@ fn light_vocab((r, g, b): (u8, u8, u8)) -> Option<(u8, u8, u8)> {
         (0x8c, 0xc2, 0x65) => (0x10, 0x7c, 0x10),
         (0xe7, 0x70, 0x70) => (0xc4, 0x2b, 0x1f),
         (0xf1, 0x4c, 0x4c) => (0xcd, 0x31, 0x31),
-        // The sponsor heart's GitHub Sponsors pinks -> GitHub's light ones.
-        // The luminance flip would land both on one dull plum, losing hover.
-        (0xdb, 0x61, 0xa2) => (0xbf, 0x39, 0x89),
-        (0xf7, 0x78, 0xba) => (0x99, 0x28, 0x6e),
         // Fills that carry BLACK text (the editor block cursor, search-match
         // bands, quick-select badges): they must stay light enough for black
         // glyphs to keep >= 4.5:1 contrast, not be darkened as foregrounds.
@@ -1370,34 +1366,6 @@ impl Theme {
     /// [`Theme::activity_icon_pill_rgb`] as a cell color.
     pub fn activity_icon_pill(self) -> Color {
         rgb(self.activity_icon_pill_rgb())
-    }
-
-    /// Resting ink of the activity bar's sponsor heart (#1940): GitHub
-    /// Sponsors' pink (`fgColor.sponsors`), the one icon on the bar that is
-    /// not grey, as on GitHub's own Sponsor button. Croft Loch rests it in
-    /// the muted ink like its neighbours and lets the pink bloom only under
-    /// the pointer, so the bar's loudest pixel is not an idle heart.
-    pub fn activity_sponsor_rgb(self) -> (u8, u8, u8) {
-        if let Some(t) = tones(self) {
-            return t.muted;
-        }
-        self.ui_rgb((0xdb, 0x61, 0xa2))
-    }
-
-    /// The sponsor heart under the pointer: the next step along GitHub's
-    /// pink scale, lighter on a dark bar and darker on a light one.
-    pub fn activity_sponsor_hover_rgb(self) -> (u8, u8, u8) {
-        self.ui_rgb((0xf7, 0x78, 0xba))
-    }
-
-    /// [`Theme::activity_sponsor_rgb`] as a cell color.
-    pub fn activity_sponsor(self) -> Color {
-        rgb(self.activity_sponsor_rgb())
-    }
-
-    /// [`Theme::activity_sponsor_hover_rgb`] as a cell color.
-    pub fn activity_sponsor_hover(self) -> Color {
-        rgb(self.activity_sponsor_hover_rgb())
     }
 }
 
@@ -1959,10 +1927,10 @@ mod tests {
         assert_eq!(Theme::BLACK.ignored_fg(), Color::Rgb(0x8c, 0x8c, 0x8c));
     }
 
-    /// #225, #1940: activity-bar icon and sponsor-heart inks follow dark chrome,
-    /// VS Code Light Modern contrast, and Croft Loch's stepped surface tones.
+    /// #225: activity-bar icon inks follow dark chrome, VS Code Light Modern
+    /// contrast, and Croft Loch's stepped surface tones.
     #[test]
-    fn activity_icon_and_sponsor_heart_inks() {
+    fn activity_icon_inks() {
         let l = Theme::from_id("light");
         assert_eq!(l.activity_icon_active_rgb(), (0x1f, 0x1f, 0x1f));
         assert_eq!(l.activity_icon_inactive_rgb(), (0x61, 0x61, 0x61));
@@ -1996,23 +1964,10 @@ mod tests {
             loch.activity_icon_hover_rgb(),
             loch.activity_icon_active_rgb()
         );
-        assert_eq!(loch.activity_sponsor_rgb(), t.muted);
-        assert_eq!(loch.activity_sponsor_hover_rgb(), (0xf7, 0x78, 0xba));
         for theme in Theme::all().iter().filter(|t| t.surfaces().is_none()) {
             assert_eq!(
                 theme.activity_icon_hover_rgb(),
                 theme.activity_icon_active_rgb(),
-                "{}",
-                theme.label()
-            );
-        }
-
-        assert_eq!(Theme::BLACK.activity_sponsor_rgb(), (0xdb, 0x61, 0xa2));
-        assert_eq!(l.activity_sponsor_rgb(), (0xbf, 0x39, 0x89));
-        for theme in Theme::all() {
-            assert_ne!(
-                theme.activity_sponsor_rgb(),
-                theme.activity_sponsor_hover_rgb(),
                 "{}",
                 theme.label()
             );

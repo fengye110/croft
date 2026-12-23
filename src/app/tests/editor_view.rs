@@ -741,7 +741,7 @@ fn inline_blame_paints_cursor_line_and_toggles_with_provenance_lens() {
             None,
         )),
     );
-    let whole = draw_screen(&mut app, 120, 30);
+    let whole = draw_screen(&mut app, 300, 30);
     assert!(
         whole.contains("Vitali, 1 hour ago"),
         "cursor line blame annotation must render:\n{whole}"

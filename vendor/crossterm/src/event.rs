@@ -162,6 +162,97 @@ fn try_lock_internal_event_reader_for(
     ))
 }
 
+/// XTWINOPS window/cell geometry reports captured for croft (croft patch).
+///
+/// Terminals that speak sixel without reporting TIOCGWINSZ pixel geometry
+/// answer `CSI 16 t` (or `CSI 14 t` + `CSI 18 t`) with the cell pixel size so
+/// the app can re-bake fixed-pixel sixel icons after a font zoom. The replies
+/// arrive as ordinary input bytes; the parser records them here and swallows
+/// them instead of turning them into key events.
+#[derive(Clone, Copy)]
+struct XtwinopsReports {
+    /// Cell size in pixels as (width, height), from `CSI 6 ; h ; w t`. Takes
+    /// priority over a value derived from the `4 t` + `8 t` fallback pair.
+    direct: Option<(u32, u32)>,
+    /// Text-area size in pixels as (width, height), from `CSI 4 ; h ; w t`.
+    screen_px: Option<(u32, u32)>,
+    /// Text-area size in cells as (cols, rows), from `CSI 8 ; rows ; cols t`.
+    screen_cells: Option<(u32, u32)>,
+    /// Freshness of each half of the fallback pair. A cell is derived only
+    /// when both halves of the same query round have arrived, so a split read
+    /// (or a truncated round) cannot combine a new pixel size with the
+    /// previous cols/rows.
+    px_fresh: bool,
+    cells_fresh: bool,
+    /// Cell size derived from the latest matched `4 t` + `8 t` pair.
+    derived: Option<(u32, u32)>,
+}
+
+impl XtwinopsReports {
+    const fn new() -> Self {
+        Self {
+            direct: None,
+            screen_px: None,
+            screen_cells: None,
+            px_fresh: false,
+            cells_fresh: false,
+            derived: None,
+        }
+    }
+}
+
+static XTWINOPS_REPORTS: Mutex<XtwinopsReports> = parking_lot::const_mutex(XtwinopsReports::new());
+
+/// Record one XTWINOPS geometry reply's parameters (`CSI code ; first ; second t`).
+///
+/// `code` 4 is `CSI 14 t` (text-area pixel height then width), 6 is `CSI 16 t`
+/// (cell pixel height then width), and 8 is `CSI 18 t` (rows then columns).
+/// croft patch.
+pub(crate) fn record_xtwinops_report(code: u16, first: u32, second: u32) {
+    if first == 0 || second == 0 {
+        return;
+    }
+    let mut state = XTWINOPS_REPORTS.lock();
+    match code {
+        // `first` is height and `second` is width in both pixel reports.
+        6 => {
+            state.direct = Some((second, first));
+            state.derived = None;
+        }
+        4 => {
+            state.screen_px = Some((second, first));
+            state.px_fresh = true;
+        }
+        // `first` is rows and `second` is columns in the char-size report.
+        8 => {
+            state.screen_cells = Some((second, first));
+            state.cells_fresh = true;
+        }
+        _ => return,
+    }
+    if state.px_fresh && state.cells_fresh {
+        if let (Some((pw, ph)), Some((cols, rows))) = (state.screen_px, state.screen_cells) {
+            state.derived = Some(((pw / cols).max(1), (ph / rows).max(1)));
+            state.px_fresh = false;
+            state.cells_fresh = false;
+        }
+    }
+}
+
+/// Take the latest cell pixel size `(width, height)` reported by the terminal
+/// over XTWINOPS (`CSI 16 t`, or derived from `CSI 14 t` + `CSI 18 t`), if a
+/// report arrived since the last call. croft patch.
+pub fn take_cell_pixel_report() -> Option<(u32, u32)> {
+    let mut state = XTWINOPS_REPORTS.lock();
+    if let Some(cell) = state.direct.take() {
+        // A direct 16 t value supersedes any fallback derived in the same or
+        // an earlier round.
+        state.derived = None;
+        return Some(cell);
+    }
+    state.derived.take()
+}
+
 /// Checks if there is an [`Event`](enum.Event.html) available.
 ///
 /// Returns `Ok(true)` if an [`Event`](enum.Event.html) is available otherwise it returns `Ok(false)`.

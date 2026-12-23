@@ -2768,7 +2768,6 @@ impl App {
                 if let Some(icon) = self.activity_icon_at(m.column, m.row) {
                     match icon.view() {
                         Some(view) => self.click_activity_view(view),
-                        None if icon == ActivityIcon::Sponsor => self.open_sponsor_page(),
                         None if icon == ActivityIcon::FileMenu => self.open_file_menu(),
                         None => self.open_settings_menu(),
                     }

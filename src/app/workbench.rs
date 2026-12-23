@@ -5,8 +5,7 @@ use super::*;
 
 /// The clickable icons on the activity bar, used to track which one the
 /// pointer is hovering. Mirrors `SidebarView` plus the bottom-anchored
-/// sponsor heart and settings gear, which are not sidebar views but are
-/// still hoverable buttons.
+/// settings gear, which is not a sidebar view but is still a hoverable button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActivityIcon {
     FileMenu,
@@ -18,14 +17,12 @@ pub enum ActivityIcon {
     Extensions,
     Testing,
     CodeQL,
-    Sponsor,
     Settings,
 }
 
 impl ActivityIcon {
-    /// The side bar view this icon opens; `None` for the File menu, the
-    /// sponsor heart, which opens a web page, and the settings gear, which
-    /// opens a menu.
+    /// The side bar view this icon opens; `None` for the File menu and the
+    /// settings gear, which opens a menu.
     pub(super) fn view(self) -> Option<SidebarView> {
         match self {
             ActivityIcon::Explorer => Some(SidebarView::Explorer),
@@ -36,14 +33,14 @@ impl ActivityIcon {
             ActivityIcon::Extensions => Some(SidebarView::Extensions),
             ActivityIcon::Testing => Some(SidebarView::Testing),
             ActivityIcon::CodeQL => Some(SidebarView::CodeQL),
-            ActivityIcon::FileMenu | ActivityIcon::Sponsor | ActivityIcon::Settings => None,
+            ActivityIcon::FileMenu | ActivityIcon::Settings => None,
         }
     }
 
     /// Every icon, in the order the bar draws them, sends their pictures and
     /// hit-tests them (#2062). Where each sits on the bar is [`Self::slot`]:
     /// Run and Debug is drawn after Remote but sits above it.
-    pub(super) const ALL: [ActivityIcon; 11] = [
+    pub(super) const ALL: [ActivityIcon; 10] = [
         ActivityIcon::FileMenu,
         ActivityIcon::Explorer,
         ActivityIcon::Search,
@@ -53,14 +50,13 @@ impl ActivityIcon {
         ActivityIcon::Extensions,
         ActivityIcon::Testing,
         ActivityIcon::CodeQL,
-        ActivityIcon::Sponsor,
         ActivityIcon::Settings,
     ];
 
     /// An icon's place in the stack down from the top of the bar; `None`
-    /// for the sponsor heart and the settings gear, which are anchored to
-    /// the bottom. The File menu sits above Explorer; CodeQL is last, so
-    /// disabling it moves no other icon.
+    /// for the settings gear, which is anchored to the bottom. The File menu
+    /// sits above Explorer; CodeQL is last, so disabling it moves no other
+    /// icon.
     pub(super) fn slot(self) -> Option<u16> {
         match self {
             ActivityIcon::FileMenu => Some(0),
@@ -72,7 +68,7 @@ impl ActivityIcon {
             ActivityIcon::Extensions => Some(6),
             ActivityIcon::Testing => Some(7),
             ActivityIcon::CodeQL => Some(8),
-            ActivityIcon::Sponsor | ActivityIcon::Settings => None,
+            ActivityIcon::Settings => None,
         }
     }
 
@@ -88,7 +84,6 @@ impl ActivityIcon {
             ActivityIcon::Extensions => "Extensions",
             ActivityIcon::Testing => "Testing",
             ActivityIcon::CodeQL => "CodeQL",
-            ActivityIcon::Sponsor => "Sponsor croft",
             ActivityIcon::Settings => "Manage",
         }
     }
@@ -110,7 +105,6 @@ impl ActivityIcon {
             ActivityIcon::Extensions => (ki::EXTENSIONS_SRC_SVG, ki::KITTY_ID_EXTENSIONS),
             ActivityIcon::Testing => (ki::TESTING_SRC_SVG, ki::KITTY_ID_TESTING),
             ActivityIcon::CodeQL => (ki::CODEQL_SRC_SVG, ki::KITTY_ID_CODEQL),
-            ActivityIcon::Sponsor => (ki::SPONSOR_HEART_SRC_SVG, ki::KITTY_ID_SPONSOR),
             ActivityIcon::Settings => (ki::SETTINGS_GEAR_SRC_SVG, ki::KITTY_ID_SETTINGS),
         }
     }
@@ -130,7 +124,6 @@ impl ActivityIcon {
             | ActivityIcon::RunDebug
             | ActivityIcon::Extensions
             | ActivityIcon::CodeQL
-            | ActivityIcon::Sponsor
             | ActivityIcon::Settings => None,
         }
     }
@@ -147,7 +140,6 @@ impl ActivityIcon {
             ActivityIcon::Extensions => crate::icons::ACTIVITY_EXTENSIONS,
             ActivityIcon::Testing => crate::icons::ACTIVITY_TESTING,
             ActivityIcon::CodeQL => crate::icons::ACTIVITY_CODEQL,
-            ActivityIcon::Sponsor => crate::icons::ACTIVITY_SPONSOR,
             ActivityIcon::Settings => crate::icons::ACTIVITY_SETTINGS,
         }
     }
@@ -157,8 +149,8 @@ impl ActivityIcon {
 /// absolute coordinates, indexed by [`ActivityIcon`]. An icon's block is
 /// several rows tall when pictures are drawn, and the hit test uses all of
 /// it. A block is empty while its icon is not shown: CodeQL's while the
-/// built-in CodeQL extension is disabled, and the sponsor heart's and the
-/// settings gear's when the bar is too short for them.
+/// built-in CodeQL extension is disabled, and the settings gear's when the
+/// bar is too short for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ActivityBlocks([Rect; ActivityIcon::ALL.len()]);
 
@@ -256,13 +248,16 @@ impl CountBadge {
     }
 }
 
-/// Where the activity bar's sponsor heart leads (#1940).
+/// Where "Help: Sponsor croft" in the Command Palette leads (#1940).
 pub(super) const SPONSOR_URL: &str = "https://github.com/sponsors/vitali87";
 
 pub(super) const ACTIVITY_BAR_WIDTH: u16 = 4;
 
 pub(super) const ACTIVITY_ICON_HEIGHT: u16 = 2;
 
+/// Blank rows between stacked activity icons. The 4×2-cell pictures carry
+/// their breathing room inside the canvas (the glyph fills part of it), so
+/// adjacent blocks stay flush without an extra blank row.
 pub(super) const ACTIVITY_ICON_GAP: u16 = 0;
 
 /// Fixed width of the secondary side bar (hosts the active file's Outline),
@@ -510,7 +505,8 @@ pub(super) fn activity_view_y(bar: Rect, slot: u16) -> u16 {
     bar.y + 1 + slot * (ACTIVITY_ICON_HEIGHT + ACTIVITY_ICON_GAP)
 }
 
-/// The block of the view icon in `slot`, the bar's full width.
+/// The block of the view icon in `slot`, the bar's full width: the picture
+/// reaches the sidebar edge so no blank gutter grows with the font size.
 pub(super) fn activity_view_block(bar: Rect, slot: u16) -> Rect {
     Rect {
         x: bar.x,
@@ -559,21 +555,6 @@ pub(super) fn activity_last_view_bottom(bar: Rect, codeql_shown: bool) -> u16 {
     };
     let slot = last.slot().expect("CodeQL and Testing are view icons");
     activity_view_y(bar, slot) + ACTIVITY_ICON_HEIGHT
-}
-
-/// The sponsor heart (#1940), stacked directly above the gear as VS Code
-/// stacks Accounts above Manage. Empty when the gear is, or when the heart
-/// would overlap the last view icon, so a shrinking bar drops the heart a
-/// slot before it drops the gear.
-pub(super) fn activity_sponsor_block(bar: Rect, codeql_shown: bool) -> Rect {
-    let gear = activity_settings_block(bar, codeql_shown);
-    let y = gear
-        .y
-        .saturating_sub(ACTIVITY_ICON_HEIGHT + ACTIVITY_ICON_GAP);
-    if gear.width == 0 || y < activity_last_view_bottom(bar, codeql_shown) {
-        return Rect::default();
-    }
-    Rect { y, ..gear }
 }
 
 /// A tinted badge's fill and ink on a `surfaces` theme's chrome: the hue
@@ -862,8 +843,7 @@ impl App {
     }
 
     /// Whether `icon` shows as selected: its view is the one open, or, for
-    /// the File icon and the settings gear, its menu is open. The sponsor
-    /// heart never is.
+    /// the File icon and the settings gear, its menu is open.
     pub(super) fn activity_icon_selected(&self, icon: ActivityIcon) -> bool {
         match icon.view() {
             Some(view) => self.activity_view_active(view),
@@ -952,10 +932,13 @@ impl App {
     }
 
     /// Open the activity-bar gear's settings menu (VS Code's "Manage" menu):
-    /// Color Theme, Customize Layout, Command Palette and Help (F1's Keyboard
-    /// Shortcuts modal). More settings entries slot in here later.
+    /// Color Theme, Customize Layout, Show GitLens (a quick toggle of the
+    /// persisted `disable_inline_blame` setting), Command Palette, Help (F1's
+    /// Keyboard Shortcuts modal) and Update. More settings entries slot in
+    /// here later.
     pub(super) fn open_settings_menu(&mut self) {
         let origin = self.settings_menu_origin();
+        let blame = if self.inline_blame_enabled { "on" } else { "off" };
         self.context_menu = Some(ContextMenu::flat(
             origin,
             vec![
@@ -963,6 +946,12 @@ impl App {
                 (
                     String::from("Customize Layout"),
                     MenuAction::OpenCustomizeLayout,
+                ),
+                (
+                    format!("Show GitLens: {blame}"),
+                    MenuAction::RunCommand(
+                        crate::widgets::command_palette::Command::ToggleInlineBlame,
+                    ),
                 ),
                 (
                     String::from("Command Palette"),
@@ -978,8 +967,8 @@ impl App {
         self.overlays.activity.mark_dirty();
     }
 
-    /// The activity-bar heart and "Help: Sponsor croft" (#1940): open
-    /// croft's GitHub Sponsors page in the user's browser.
+    /// "Help: Sponsor croft" (#1940): open croft's GitHub Sponsors page in
+    /// the user's browser.
     pub(super) fn open_sponsor_page(&mut self) {
         self.open_url_for_user(SPONSOR_URL);
     }
@@ -1645,9 +1634,8 @@ impl App {
         // In images mode the activity bar inherits the iTerm session bg
         // (forced to sRGB(EDITOR_BG_RGB) via SetColors), matching the rest
         // of the panes. The glyph-fallback path keeps a solid bg for
-        // terminals that can't render OSC-1337.
-        // Croft Loch's bar is chrome, and its baked icons carry the same
-        // tone (see `chrome_bg_pixel`).
+        // terminals that can't render OSC-1337. Croft Loch's bar is chrome,
+        // and its baked icons carry the same tone (see `chrome_bg_pixel`).
         let bar_bg = self
             .theme
             .surfaces()
@@ -1657,12 +1645,12 @@ impl App {
         } else {
             Style::default().bg(bar_bg)
         };
-        // In images mode the icon PNG owns the entire activity-bar block —
-        // background, codicon, and active pill are baked in. Rendering a bg
-        // block here would force a per-cell diff every frame, which in turn
-        // would force us to re-emit the OSC-1337 images on every draw. Both
-        // are visible to the user. So in images mode we leave the cells
-        // untouched and let the post-draw OSC writer paint them once.
+        // In images mode the baked icon owns its block's background, codicon
+        // and active pill. On protocols that fit the picture to its cell
+        // rectangle, painting a background block here would force a per-cell
+        // diff every frame, which would re-emit the images on every draw.
+        // Leave those cells to the post-draw writer; backgrounds needed for
+        // fixed-pixel Sixel images are filled in below.
         if !self.overlays.activity.has_images() {
             frame.render_widget(ratatui::widgets::Block::default().style(bg), area);
         }
@@ -1685,35 +1673,44 @@ impl App {
         }
         let codeql_shown = blocks[ActivityIcon::CodeQL].width > 0;
         blocks[ActivityIcon::Settings] = activity_settings_block(area, codeql_shown);
-        blocks[ActivityIcon::Sponsor] = activity_sponsor_block(area, codeql_shown);
-        // The baked icons cover their own rows in the chrome tone; Croft
-        // Loch paints only the rows between them, so no icon cell is ever
-        // rewritten under its image. On Kitty with an `ambient_glow` theme
-        // (Croft Present), the icon PNGs are baked transparent so every
-        // row of the bar takes the chrome fill and receives the ambient glow.
-        if self.overlays.activity.has_images()
-            && let Some(s) = self.theme.surfaces()
-        {
-            if self.theme.ambient_glow().is_some()
-                && self.inline_protocol == crate::iterm2_inline::InlineImageProtocol::Kitty
-            {
+        // The baked icons carry their own chrome-tone background. With
+        // `surfaces` themes (Croft Loch) paint only the rows not covered by
+        // an icon block, so no icon cell is rewritten under its image. On
+        // Kitty with an `ambient_glow` theme (Croft Present), the icon PNGs
+        // are baked transparent so every row of the bar takes the chrome fill
+        // and receives the ambient glow. Sixel pictures have a fixed pixel
+        // size: when the terminal reports no cell-pixel geometry croft bakes
+        // at a conservative fallback that can be smaller than its 4x2 cell
+        // block, so paint the whole bar background under them (otherwise the
+        // uncovered strip exposes the host bg).
+        if self.overlays.activity.has_images() {
+            if self.inline_protocol == crate::iterm2_inline::InlineImageProtocol::Sixel {
                 frame.render_widget(
-                    ratatui::widgets::Block::default().style(Style::default().bg(s.chrome())),
+                    ratatui::widgets::Block::default().style(Style::default().bg(bar_bg)),
                     area,
                 );
-            } else {
-                for y in area.top()..area.bottom() {
-                    if !blocks.all().iter().any(|b| y >= b.top() && y < b.bottom()) {
-                        frame.render_widget(
-                            ratatui::widgets::Block::default()
-                                .style(Style::default().bg(s.chrome())),
-                            Rect {
-                                x: area.x,
-                                y,
-                                width: area.width,
-                                height: 1,
-                            },
-                        );
+            } else if let Some(s) = self.theme.surfaces() {
+                if self.theme.ambient_glow().is_some()
+                    && self.inline_protocol == crate::iterm2_inline::InlineImageProtocol::Kitty
+                {
+                    frame.render_widget(
+                        ratatui::widgets::Block::default().style(Style::default().bg(s.chrome())),
+                        area,
+                    );
+                } else {
+                    for y in area.top()..area.bottom() {
+                        if !blocks.all().iter().any(|b| y >= b.top() && y < b.bottom()) {
+                            frame.render_widget(
+                                ratatui::widgets::Block::default()
+                                    .style(Style::default().bg(s.chrome())),
+                                Rect {
+                                    x: area.x,
+                                    y,
+                                    width: area.width,
+                                    height: 1,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -1801,27 +1798,6 @@ impl App {
             for icon in ActivityIcon::ALL {
                 let block = blocks[icon];
                 if block.width == 0 {
-                    continue;
-                }
-                if icon == ActivityIcon::Sponsor {
-                    // The heart's own pink, not the bar's greys (see the bake).
-                    let color = if hov == Some(icon) {
-                        self.theme.activity_sponsor_hover()
-                    } else {
-                        self.theme.activity_sponsor()
-                    };
-                    let style = Style::default()
-                        .fg(color)
-                        .bg(bg_color)
-                        .add_modifier(glyph_mods);
-                    let y = block.y + block.height.saturating_sub(1) / 2;
-                    crate::widgets::surface::paint_glyph(
-                        frame.buffer_mut(),
-                        glyph_x,
-                        y,
-                        icon.glyph(),
-                        style,
-                    );
                     continue;
                 }
                 render_glyph(

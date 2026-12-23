@@ -699,17 +699,43 @@ fn shift_scrollback_keys_page_history_and_pass_through_on_alt_screen() {
     );
 }
 
-/// Terminal inline image overlay: `cell_pixel_of` requires non-zero pixel and
-/// cell counts; an OSC 1337 image hides when scrolled off, anchors inside the
-/// pane when scrolled into view, yields to an overlapping context menu, and
-/// arms the clear latch when hidden after display.
+/// `cell_pixel_of` requires non-zero cell counts and pixel dimensions.
 #[test]
-fn pane_inline_image_overlay_scroll_clear_and_context_menu_suppression() {
-    use base64::Engine;
+fn cell_pixel_of_requires_nonzero_pixels_and_cells() {
     assert_eq!(cell_pixel_of(100, 40, 800, 640), Some((8, 16)));
     assert_eq!(cell_pixel_of(100, 40, 0, 0), None);
     assert_eq!(cell_pixel_of(0, 40, 800, 640), None);
+}
 
+/// Missing window pixel geometry falls through the measured -> reported ->
+/// current -> conservative fallback chain, so Sixel still gets a pixel canvas
+/// without overflowing a 4x2 icon block on a common 8x16 default cell.
+#[test]
+fn resolve_cell_pixel_prefers_measured_then_report_then_fallback() {
+    use crate::app::inline_images::{FALLBACK_CELL_PIXEL, cell_pixel_of, resolve_cell_pixel};
+    let measured = cell_pixel_of(100, 40, 800, 640);
+    assert_eq!(
+        resolve_cell_pixel(measured, Some((10, 20)), Some((12, 24))),
+        (8, 16)
+    );
+    assert_eq!(
+        resolve_cell_pixel(None, Some((10, 20)), Some((12, 24))),
+        (10, 20)
+    );
+    assert_eq!(resolve_cell_pixel(None, None, Some((12, 24))), (12, 24));
+    assert_eq!(
+        resolve_cell_pixel(None, Some((0, 20)), None),
+        FALLBACK_CELL_PIXEL
+    );
+    assert_eq!(FALLBACK_CELL_PIXEL, (8, 16));
+}
+
+/// Terminal inline image overlay: an OSC 1337 image hides when scrolled off,
+/// anchors inside the pane when scrolled into view, yields to an overlapping
+/// context menu, and arms the clear latch when hidden after display.
+#[test]
+fn pane_inline_image_overlay_scroll_clear_and_context_menu_suppression() {
+    use base64::Engine;
     let mut png_buf = Vec::new();
     image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
         .write_to(

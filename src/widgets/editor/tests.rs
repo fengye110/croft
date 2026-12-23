@@ -514,6 +514,121 @@ fn current_line_blame_annotation_reads_author_age_and_summary() {
     );
 }
 
+/// GitLens inline blame aligns at a fixed 120-cell column from the text
+/// edge for lines up to 120 display cells, and moves two cells past the
+/// line's end once it is wider (tabs and wide glyphs measured as cells).
+#[test]
+fn inline_blame_aligns_at_120_cells_or_two_past_a_longer_line() {
+    fn blamed(text: &str, width: u32) -> Editor {
+        let mut e = editor_with(text);
+        e.path = Some(PathBuf::from("f.rs"));
+        e.focused = true;
+        e.blame_enabled = true;
+        e.set_indent_style(IndentStyle {
+            width,
+            use_spaces: true,
+        });
+        e.set_blame(
+            PathBuf::from("f.rs"),
+            Some(blame_of(vec![blame_line("Vitali", "fix", 90, false)])),
+        );
+        e.cursor_row = 0;
+        e
+    }
+
+    // Short line with a tab and a wide glyph: both Tab Sizes stay at the
+    // fixed 120-cell column.
+    for (width, end_cols) in [(4u32, 7u16), (2, 5)] {
+        let mut e = blamed("a\t中x\n", width);
+        let buf = guide_buf(&mut e, 200, 6);
+        let tx = e.last_inner.x + e.last_gutter_width + 1;
+        let y = e.last_inner.y;
+        let x = tx + 120;
+        assert_eq!(buf[(x, y)].symbol(), "V", "tab size {width}");
+        for col in (tx + end_cols)..x {
+            assert_eq!(
+                buf[(col, y)].symbol(),
+                " ",
+                "tab size {width}, col {col} must be blank before the fixed column"
+            );
+        }
+        assert_eq!(
+            e.blame_commit_at(x, y),
+            Some("abc12345"),
+            "tab size {width}: the hit span starts on the painted annotation"
+        );
+        assert_eq!(
+            e.blame_commit_at(x - 1, y),
+            None,
+            "tab size {width}: one cell before is outside the hit span"
+        );
+    }
+
+    // Exactly 120 cells is not over 120: the annotation starts right after
+    // the last character at column 120.
+    let mut exact = blamed(&format!("{}\n", "x".repeat(120)), 4);
+    let buf = guide_buf(&mut exact, 200, 6);
+    let tx = exact.last_inner.x + exact.last_gutter_width + 1;
+    let y = exact.last_inner.y;
+    assert_eq!(buf[(tx + 119, y)].symbol(), "x");
+    assert_eq!(buf[(tx + 120, y)].symbol(), "V");
+    assert_eq!(exact.blame_commit_at(tx + 120, y), Some("abc12345"));
+
+    // Forty tabs are 40 characters but 160 display cells at Tab Size 4:
+    // the line is over the fixed column, so blame starts two cells past the
+    // line's display end (160 + 2), not at 120 and not at 40 + 2.
+    let mut long = blamed(&format!("{}\n", "\t".repeat(40)), 4);
+    let buf = guide_buf(&mut long, 220, 6);
+    let tx = long.last_inner.x + long.last_gutter_width + 1;
+    let y = long.last_inner.y;
+    assert_eq!(
+        buf[(tx + 120, y)].symbol(),
+        " ",
+        "a long line must not use the fixed column"
+    );
+    assert_eq!(buf[(tx + 160, y)].symbol(), " ");
+    assert_eq!(buf[(tx + 161, y)].symbol(), " ");
+    assert_eq!(buf[(tx + 162, y)].symbol(), "V");
+    assert_eq!(long.blame_commit_at(tx + 161, y), None);
+    assert_eq!(long.blame_commit_at(tx + 162, y), Some("abc12345"));
+
+    // A 100-cell body is within 120 by itself, but a 30-cell inlay hint
+    // anchored at its end (line_len) makes the painted width 130: blame
+    // starts two cells past the painted end (100 + 30 + 2), not at 120.
+    let mut hinted = blamed(&format!("{}\n", "x".repeat(100)), 4);
+    hinted.apply_inlay_hints(
+        PathBuf::from("f.rs"),
+        vec![inlay(0, 100, &"h".repeat(30))],
+    );
+    let buf = guide_buf(&mut hinted, 220, 6);
+    let tx = hinted.last_inner.x + hinted.last_gutter_width + 1;
+    let y = hinted.last_inner.y;
+    assert_eq!(buf[(tx + 99, y)].symbol(), "x");
+    assert_eq!(buf[(tx + 100, y)].symbol(), "h");
+    assert_eq!(
+        buf[(tx + 120, y)].symbol(),
+        "h",
+        "the fixed 120 column would overlap the inlay hint"
+    );
+    assert_eq!(buf[(tx + 132, y)].symbol(), "V");
+    assert_eq!(hinted.blame_commit_at(tx + 132, y), Some("abc12345"));
+
+    // Trailing SARIF step marks are inlay spans anchored at line_len too.
+    let mut stepped = blamed(&format!("{}\n", "x".repeat(100)), 4);
+    stepped.set_step_marks(
+        Some(PathBuf::from("f.rs")),
+        vec![(0, "s".repeat(20))],
+    );
+    let buf = guide_buf(&mut stepped, 220, 6);
+    let tx = stepped.last_inner.x + stepped.last_gutter_width + 1;
+    let y = stepped.last_inner.y;
+    assert_eq!(buf[(tx + 120, y)].symbol(), "s");
+    assert_eq!(buf[(tx + 124, y)].symbol(), " ");
+    assert_eq!(buf[(tx + 125, y)].symbol(), " ");
+    assert_eq!(buf[(tx + 126, y)].symbol(), "V");
+    assert_eq!(stepped.blame_commit_at(tx + 126, y), Some("abc12345"));
+}
+
 #[test]
 fn blame_is_not_shown_on_a_row_that_holds_another_lines_text() {
     let mut e = editor_with("one\ntwo\nthree\n");

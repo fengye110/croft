@@ -200,8 +200,11 @@ fn tick_panes_and_saves(app: &mut App, symbol_views_settled: bool) -> bool {
 #[inline(never)]
 fn tick_highlights_and_pictures(app: &mut App) -> bool {
     let highlights_changed = app.poll_highlights();
-    // Pictures baked off the UI thread (#1973) go up as they land.
+    // Pictures baked off the UI thread (#1973) go up as they land, and a
+    // terminal cell-pixel report (from a SIGWINCH on a Sixel host without
+    // window pixel geometry) re-bakes the chrome at the new cell size.
     let images_changed = app.poll_chrome_bake()
+        | app.poll_cell_pixel_report()
         | app.poll_welcome_bake()
         | app.poll_saved_session()
         | app.poll_pdf_previews();

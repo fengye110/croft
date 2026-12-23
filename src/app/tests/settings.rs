@@ -450,13 +450,12 @@ fn opening_config_files_seeds_preserves_existing_unsaved_and_gitignores_local() 
     assert!(seeded.contains("settings overlay"), "{seeded}");
 }
 
-// --- Activity bar settings gear & sponsor heart (#1842, #1940) ------------
+// --- Activity bar settings gear (#1842) ------------------------------------
 
-/// #1842 & #1940: Settings gear anchors at the bottom matching the top view
-/// inset with Sponsor heart directly above it; on short bars the heart drops
-/// before the gear and the gear clears whichever last view icon is shown.
+/// #1842: Settings gear anchors at the bottom matching the top view inset;
+/// on short bars the gear drops rather than overlapping the last view icon.
 #[test]
-fn activity_bar_gear_and_sponsor_heart_layout_and_short_bar_visibility() {
+fn activity_bar_gear_layout_and_short_bar_visibility() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.overlays.activity.set_images(dummy_activity_images());
@@ -464,18 +463,15 @@ fn activity_bar_gear_and_sponsor_heart_layout_and_short_bar_visibility() {
 
     let top_icon = app.sidebar_areas.activity_icons[ActivityIcon::FileMenu];
     let run_debug = app.sidebar_areas.activity_icons[ActivityIcon::RunDebug];
-    let heart = app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
     let gear = app.sidebar_areas.activity_icons[ActivityIcon::Settings];
-    assert!(gear.width > 0 && heart.width > 0);
+    assert!(gear.width > 0);
     assert!(gear.y > run_debug.y);
-    assert_eq!(app.pending_activity_image_overlays().len(), 13);
+    assert_eq!(app.pending_activity_image_overlays().len(), 12);
     let bar_bottom = app.last_frame_area.height - 2;
     let top_inset = top_icon.y - app.last_frame_area.y;
     let bottom_inset = bar_bottom - (gear.y + gear.height - 1);
     assert_eq!(bottom_inset, top_inset);
-    assert_eq!((heart.x, heart.width), (gear.x, gear.width));
-    assert_eq!(heart.y + heart.height, gear.y, "no gap above the gear");
-    assert_eq!(app.ui_tooltip_at(heart.x, heart.y), Some("Sponsor croft"));
+    assert_eq!(app.ui_tooltip_at(gear.x, gear.y), Some("Manage"));
 
     let bar = |height| Rect::new(0, 0, 3, height);
     let shortest = |codeql| {
@@ -491,19 +487,21 @@ fn activity_bar_gear_and_sponsor_heart_layout_and_short_bar_visibility() {
     );
     for codeql in [false, true] {
         let s = shortest(codeql);
-        assert_eq!(activity_sponsor_block(bar(s), codeql).width, 0);
-        let taller = s + ACTIVITY_ICON_HEIGHT - 1;
-        assert_eq!(activity_sponsor_block(bar(taller), codeql).width, 0);
-        assert!(activity_sponsor_block(bar(taller + 1), codeql).width > 0);
+        assert!(activity_settings_block(bar(s), codeql).width > 0);
+        assert_eq!(
+            activity_settings_block(bar(s - 1), codeql).width,
+            0,
+            "a row shorter and the gear would overlap the last view icon"
+        );
     }
 }
 
-/// #1940: clicking the Sponsor heart (or running its palette command) opens
-/// the Sponsors URL without opening a menu or hiding the sidebar; clicking the
-/// Settings gear opens Color Theme / Customize Layout / Command Palette, then
-/// the theme picker or the command palette from its respective row.
+/// #1940: the palette's Sponsor command opens the Sponsors URL; clicking the
+/// Settings gear opens Color Theme / Customize Layout / Show GitLens /
+/// Command Palette / Help / Update, then the theme picker, the inline-blame
+/// quick toggle, or the command palette from its respective row.
 #[test]
-fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
+fn clicking_gear_actions_and_sponsor_palette_command() {
     use crate::widgets::command_palette::Command;
     assert_eq!(
         Command::from_id("help_sponsor_croft"),
@@ -516,46 +514,47 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
     app.overlays.activity.set_images(dummy_activity_images());
     draw(&mut app, 120, 40);
 
-    let view = app.sidebar_view;
-    let heart = app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
-    left_click(&mut app, heart.x, heart.y);
-    assert_eq!(app.status, "Open https://github.com/sponsors/vitali87");
-    assert!(app.context_menu.is_none());
-    assert_eq!(app.sidebar_view, view);
-    assert!(app.show_tree);
-
-    app.status.clear();
     app.run_command(Command::SponsorCroft);
     assert_eq!(app.status, "Open https://github.com/sponsors/vitali87");
 
     let gear = app.sidebar_areas.activity_icons[ActivityIcon::Settings];
     left_click(&mut app, gear.x, gear.y);
     let menu = app.context_menu.as_ref().expect("gear opens a menu");
-    assert!(matches!(
-        menu.items.as_slice(),
-        [
-            MenuEntry::Item {
-                action: MenuAction::OpenThemePicker,
-                ..
-            },
-            MenuEntry::Item {
-                action: MenuAction::OpenCustomizeLayout,
-                ..
-            },
-            MenuEntry::Item {
-                action: MenuAction::ShowCommandPalette,
-                ..
-            },
-            MenuEntry::Item {
-                action: MenuAction::ShowShortcuts,
-                ..
-            },
-            MenuEntry::Item {
-                action: MenuAction::CheckForUpdates,
-                ..
-            }
-        ]
-    ));
+    assert!(
+        matches!(
+            menu.items.as_slice(),
+            [
+                MenuEntry::Item {
+                    action: MenuAction::OpenThemePicker,
+                    ..
+                },
+                MenuEntry::Item {
+                    action: MenuAction::OpenCustomizeLayout,
+                    ..
+                },
+                MenuEntry::Item {
+                    action: MenuAction::RunCommand(
+                        crate::widgets::command_palette::Command::ToggleInlineBlame
+                    ),
+                    ..
+                },
+                MenuEntry::Item {
+                    action: MenuAction::ShowCommandPalette,
+                    ..
+                },
+                MenuEntry::Item {
+                    action: MenuAction::ShowShortcuts,
+                    ..
+                },
+                MenuEntry::Item {
+                    action: MenuAction::CheckForUpdates,
+                    ..
+                }
+            ]
+        ),
+        "gear menu items: {:?}",
+        menu.items
+    );
     let labels: Vec<&str> = menu
         .items
         .iter()
@@ -569,11 +568,12 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
         [
             "Color Theme",
             "Customize Layout",
+            "Show GitLens: on",
             "Command Palette",
             "Help",
             "Update"
         ],
-        "the gear menu appends Update after Help"
+        "the gear menu puts Show GitLens after Customize Layout and keeps Update last"
     );
     assert_eq!(
         platform_shortcut_for(&MenuAction::ShowCommandPalette, false).as_deref(),
@@ -612,10 +612,10 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
     draw(&mut app, 120, 40);
     left_click(&mut app, gear.x, gear.y);
     assert!(app.context_menu.is_some(), "gear menu reopens");
-    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
-        .unwrap();
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+    }
     app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(
@@ -638,7 +638,7 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
     draw(&mut app, 120, 40);
     left_click(&mut app, gear.x, gear.y);
     assert!(app.context_menu.is_some(), "gear menu reopens");
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
             .unwrap();
     }
@@ -667,6 +667,72 @@ fn clicking_gear_and_sponsor_heart_actions_and_palette_command() {
     app.handle_key(key(KeyCode::F(1), KeyModifiers::NONE))
         .unwrap();
     assert!(app.shortcuts_modal.is_none(), "F1 closes it again");
+}
+
+/// The gear menu's Show GitLens row is a quick toggle over the existing
+/// `ToggleInlineBlame` command: it labels the current state, flips the
+/// persisted `disable_inline_blame` switch, and keeps the editor and Settings
+/// hub in sync.
+#[test]
+fn gear_menu_show_gitlens_quick_toggle_syncs_inline_blame() {
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.overlays.activity.set_images(dummy_activity_images());
+    app.inline_blame_enabled = true;
+    app.editor.blame_enabled = true;
+    draw(&mut app, 120, 40);
+
+    app.open_settings_menu();
+    let menu = app.context_menu.as_ref().expect("gear menu opens");
+    assert!(
+        matches!(
+            menu_action_of(&menu.items, "Show GitLens: on"),
+            Some(MenuAction::RunCommand(Command::ToggleInlineBlame))
+        ),
+        "Show GitLens must run the existing ToggleInlineBlame command"
+    );
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.context_menu.is_none(),
+        "choosing Show GitLens closes the gear menu"
+    );
+    assert!(!app.inline_blame_enabled);
+    assert!(!app.editor.blame_enabled);
+    assert_eq!(app.status, "Inline Blame: off");
+
+    app.open_settings_menu();
+    let menu = app.context_menu.as_ref().expect("gear menu reopens");
+    assert!(
+        menu_action_of(&menu.items, "Show GitLens: off").is_some(),
+        "the row names the state it was left in; items: {:?}",
+        menu.items
+    );
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.inline_blame_enabled);
+    assert!(app.editor.blame_enabled);
+    assert_eq!(app.status, "Inline Blame: on");
+
+    app.open_settings_view();
+    let picker = app.list_picker.as_ref().expect("settings hub opens");
+    assert!(
+        picker
+            .rows
+            .iter()
+            .any(|r| r.id == "toggle:inline_blame" && r.label.contains("Git: Inline Blame: on")),
+        "the Settings hub switch follows the gear menu quick entry"
+    );
 }
 
 /// #1036: the Color Theme picker groups themes into Dark / Light / High

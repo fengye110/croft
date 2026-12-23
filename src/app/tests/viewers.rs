@@ -2314,8 +2314,7 @@ fn inline_image_writers_wrap_single_and_batched_pictures_in_caret_guard() {
 
 /// #2062: every activity-bar icon's pictures come out of the icon table
 /// exactly as the per-icon code baked them: its own picture and Kitty id,
-/// the view icons centered, the gear and the heart lower, the heart in its
-/// own ink and with no selected picture.
+/// the view icons centered, the gear lower.
 #[test]
 fn every_activity_icon_bakes_as_it_did_before_the_table() {
     use crate::iterm2_inline as ki;
@@ -2325,7 +2324,6 @@ fn every_activity_icon_bakes_as_it_did_before_the_table() {
         is_tmux: false,
         icon_bg: ::image::Rgba([30, 30, 30, 255]),
         icon_ink: ki::IconInk::default(),
-        sponsor_ink: ki::IconInk::new((200, 60, 120), (230, 90, 150), (0, 0, 0)),
     };
     let images = App::bake_chrome_images(&input)
         .activity
@@ -2334,8 +2332,17 @@ fn every_activity_icon_bakes_as_it_did_before_the_table() {
     let canvas = (8 * u32::from(w), 16 * u32::from(h));
     let lower = i64::from(canvas.1);
     let picture = |src: &[u8], state: ki::IconState, ink: ki::IconInk, bias: i64, id: u32| {
-        let png =
-            ki::compose_icon_svg(src, canvas.0, canvas.1, state, ink, input.icon_bg, bias).unwrap();
+        let png = ki::compose_icon_svg_scaled(
+            src,
+            canvas.0,
+            canvas.1,
+            state,
+            ink,
+            input.icon_bg,
+            bias,
+            ki::ACTIVITY_ICON_GLYPH_PCT,
+        )
+        .unwrap();
         let raw = ki::build_inline_image(input.protocol, &png, w, h, false, id).unwrap();
         ki::maybe_tmux_wrap(input.protocol, false, raw)
     };
@@ -2349,19 +2356,16 @@ fn every_activity_icon_bakes_as_it_did_before_the_table() {
         (ki::EXTENSIONS_SRC_SVG, 0, ki::KITTY_ID_EXTENSIONS),
         (ki::TESTING_SRC_SVG, 0, ki::KITTY_ID_TESTING),
         (ki::CODEQL_SRC_SVG, 0, ki::KITTY_ID_CODEQL),
-        (ki::SPONSOR_HEART_SRC_SVG, lower, ki::KITTY_ID_SPONSOR),
         (ki::SETTINGS_GEAR_SRC_SVG, lower, ki::KITTY_ID_SETTINGS),
     ];
     for (icon, (src, bias, id)) in ActivityIcon::ALL.into_iter().zip(before) {
-        let ink = if icon == ActivityIcon::Sponsor {
-            input.sponsor_ink
-        } else {
-            input.icon_ink
-        };
+        let ink = input.icon_ink;
         let baked = &images.icons[icon as usize];
-        let active = (icon != ActivityIcon::Sponsor)
-            .then(|| picture(src, ki::IconState::Active, ink, bias, id));
-        assert_eq!(baked.active, active, "{icon:?} selected");
+        assert_eq!(
+            baked.active,
+            Some(picture(src, ki::IconState::Active, ink, bias, id)),
+            "{icon:?} selected"
+        );
         assert_eq!(
             baked.inactive,
             picture(src, ki::IconState::Inactive, ink, bias, id),

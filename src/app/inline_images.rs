@@ -5,7 +5,13 @@
 use super::popups::PictureSpot;
 use super::*;
 
-pub(super) const FALLBACK_CELL_PIXEL: (u32, u32) = (10, 20);
+/// Conservative cell pixel estimate for when neither TIOCGWINSZ nor an
+/// XTWINOPS cell-size report gives one. Sixel images are sized in fixed
+/// pixels, so this stays small enough not to overflow a 4x2 icon block on the
+/// common 8x16 default cell (a larger real cell leaves a little chrome slack
+/// that the bar background fills); the runtime `CSI 16 t` query replaces it
+/// with the real cell size when the terminal supports it.
+pub(super) const FALLBACK_CELL_PIXEL: (u32, u32) = (8, 16);
 
 /// One cell's size in pixels, from a window size report of `cols` x `rows`
 /// cells over `width` x `height` pixels; `None` when the terminal reports
@@ -13,6 +19,21 @@ pub(super) const FALLBACK_CELL_PIXEL: (u32, u32) = (10, 20);
 pub(super) fn cell_pixel_of(cols: u16, rows: u16, width: u16, height: u16) -> Option<(u32, u32)> {
     (cols > 0 && rows > 0 && width > 0 && height > 0)
         .then(|| ((width / cols).max(1) as u32, (height / rows).max(1) as u32))
+}
+
+/// Pick the cell pixel size to bake pictures for: the window's own pixel
+/// geometry wins, then a terminal report from the XTWINOPS probe (`CSI 16 t`
+/// or `14 t` + `18 t`), then the size already in use, and finally the
+/// conservative fallback.
+pub(super) fn resolve_cell_pixel(
+    measured: Option<(u32, u32)>,
+    reported: Option<(u32, u32)>,
+    current: Option<(u32, u32)>,
+) -> (u32, u32) {
+    measured
+        .or(reported.filter(|&(w, h)| w > 0 && h > 0))
+        .or(current.filter(|&(w, h)| w > 0 && h > 0))
+        .unwrap_or(FALLBACK_CELL_PIXEL)
 }
 
 impl ChromeBakeInput {
@@ -25,7 +46,6 @@ impl ChromeBakeInput {
         self.protocol != shown.protocol
             || self.icon_bg != shown.icon_bg
             || self.icon_ink != shown.icon_ink
-            || self.sponsor_ink != shown.sponsor_ink
             || (self.protocol == crate::iterm2_inline::InlineImageProtocol::Sixel
                 && self.cell != shown.cell)
     }
@@ -610,12 +630,6 @@ impl App {
         )
     }
 
-    /// Detect inline-image support via env vars only — no stdin queries, no
-    /// raw-mode contention. Queries the terminal cell pixel size via
-    /// crossterm's `window_size` (TIOCGWINSZ ioctl, no stdin involvement).
-    /// SSH PTYs often report only rows/columns and leave pixel dimensions
-    /// as zero, so fall back to a sane 10×20 cell estimate; OSC-1337 still
-    /// scales the image to the requested cell rectangle.
     /// The active theme's background as an opaque image pixel. Used to letterbox
     /// deep-z (`KITTY_Z_BELOW_TEXT_AND_BG`) images (editor previews, terminal
     /// images, Markdown images, sidebar hero) whose cells stay `Color::Reset` on
@@ -696,28 +710,35 @@ impl App {
         std::mem::take(&mut self.resize_repaint_needed)
     }
 
+    /// Detect the inline-image protocol, choose the cell pixel size to bake
+    /// pictures for, and start the chrome bake. No stdin queries here: the
+    /// startup host probe already asked the terminal for its cell size, and
+    /// the window's TIOCGWINSZ geometry is read with an ioctl. SSH PTYs often
+    /// report only rows/columns and leave pixel dimensions at 0x0, so the
+    /// size comes from the XTWINOPS reply, else the last known size, else
+    /// [`FALLBACK_CELL_PIXEL`]; OSC-1337 scales the image to the requested
+    /// cell rectangle, while Sixel needs the real pixel size and is refreshed
+    /// on font zoom by `poll_cell_pixel_report`.
     pub fn init_graphics(&mut self) {
         // Env-advertised protocols (iTerm2/Kitty) win; otherwise fall back to a
         // sixel host detected earlier by the DA1 probe. Re-derived here so the
         // theme-switch re-bake keeps the right protocol, and `sixel_supported`
         // carries the probe result across the env re-detect (sixel has none).
-        self.inline_protocol = match crate::iterm2_inline::detect_inline_image_protocol() {
+        let resolved = match crate::iterm2_inline::detect_inline_image_protocol() {
             crate::iterm2_inline::InlineImageProtocol::None if self.sixel_supported => {
                 crate::iterm2_inline::InlineImageProtocol::Sixel
             }
             other => other,
         };
+        self.inline_protocol = resolved;
         if !self.inline_images_enabled() {
             return;
         }
-        let Ok(ws) = crossterm::terminal::window_size() else {
-            return;
-        };
-        if ws.columns == 0 || ws.rows == 0 {
-            return;
-        }
+        let measured = crossterm::terminal::window_size()
+            .ok()
+            .and_then(|ws| cell_pixel_of(ws.columns, ws.rows, ws.width, ws.height));
         let (cell_w, cell_h) =
-            cell_pixel_of(ws.columns, ws.rows, ws.width, ws.height).unwrap_or(FALLBACK_CELL_PIXEL);
+            resolve_cell_pixel(measured, self.reported_cell_pixel, self.cell_pixel);
         self.cell_pixel = Some((cell_w, cell_h));
         // OSC-1337 hero will own the no-repo illustration cells; the
         // widget skips its ASCII fallback so resize doesn't flash old
@@ -738,11 +759,6 @@ impl App {
                 self.theme.activity_icon_pill_rgb(),
             )
             .with_hover(self.theme.activity_icon_hover_rgb()),
-            sponsor_ink: crate::iterm2_inline::IconInk::new(
-                self.theme.activity_sponsor_rgb(),
-                self.theme.activity_sponsor_hover_rgb(),
-                self.theme.activity_icon_pill_rgb(),
-            ),
         };
         self.start_chrome_bake(input);
     }
@@ -856,7 +872,6 @@ impl App {
             is_tmux,
             icon_bg,
             icon_ink,
-            sponsor_ink,
         } = *input;
         let canvas_w = cell_w * ACTIVITY_BAR_WIDTH as u32;
         let canvas_h = cell_h * ACTIVITY_ICON_HEIGHT as u32;
@@ -873,8 +888,15 @@ impl App {
                       off_y_bias: i64,
                       id: u32|
          -> Option<String> {
-            let baked = crate::iterm2_inline::compose_icon_svg(
-                src_svg, canvas_w, canvas_h, state, ink, icon_bg, off_y_bias,
+            let baked = crate::iterm2_inline::compose_icon_svg_scaled(
+                src_svg,
+                canvas_w,
+                canvas_h,
+                state,
+                ink,
+                icon_bg,
+                off_y_bias,
+                crate::iterm2_inline::ACTIVITY_ICON_GLYPH_PCT,
             )?;
             // preserveAspectRatio=0: stretch to exactly fill 4×2 cells.
             // Since the canvas was composed at exactly that pixel size,
@@ -905,20 +927,9 @@ impl App {
             ))
         };
         // One icon's pictures, from its source in the table. The view icons
-        // sit centered and the gear bottom-aligns (`gear_off_y_bias`). The
-        // sponsor heart (#1940) wears its own pink and is never selected, so
-        // it bakes only its resting and hovered states; it shares the gear's
-        // bias so the two keep the view icons' spacing between them.
+        // sit centered and the gear bottom-aligns (`gear_off_y_bias`).
         let bake_icon = |icon: ActivityIcon| -> Option<ActivityIconImages> {
             let (src, id) = icon.picture();
-            if icon == ActivityIcon::Sponsor {
-                let heart = |state| encode(src, state, sponsor_ink, gear_off_y_bias, id);
-                return Some(ActivityIconImages {
-                    active: None,
-                    inactive: heart(ki::IconState::Inactive)?,
-                    hovered: heart(ki::IconState::Hovered)?,
-                });
-            }
             let off_y_bias = if icon == ActivityIcon::Settings {
                 gear_off_y_bias
             } else {
@@ -1428,12 +1439,70 @@ impl App {
         // image was baked for the old cell size, and a sixel image is sized
         // in pixels, so it would outgrow its cells and paint over its
         // neighbours: the welcome logo over the version badge (#1843).
-        if let Some(cell) = self.cell_pixel
-            && let Ok(ws) = crossterm::terminal::window_size()
-            && cell_pixel_of(ws.columns, ws.rows, ws.width, ws.height)
-                .is_some_and(|now| now != cell)
+        let measured = crossterm::terminal::window_size()
+            .ok()
+            .and_then(|ws| cell_pixel_of(ws.columns, ws.rows, ws.width, ws.height));
+        if let Some(now) = measured {
+            if self.cell_pixel != Some(now) {
+                self.rebake_inline_images();
+            }
+        } else if self.inline_protocol == crate::iterm2_inline::InlineImageProtocol::Sixel
+            && self.inline_images_enabled()
         {
+            // No pixel geometry from the kernel, so ask the terminal itself
+            // after the SIGWINCH; `poll_cell_pixel_report` re-bakes when the
+            // answer names a new cell size.
+            self.request_cell_pixel_report();
+        }
+    }
+
+    /// Ask the terminal for its current cell pixel size over XTWINOPS
+    /// (`CSI 16 t`, with `CSI 14 t` + `CSI 18 t` as the fallback pair). The
+    /// reply is recorded by the input reader and consumed by
+    /// `poll_cell_pixel_report`. No-op in tests, which have no terminal to
+    /// answer.
+    pub(super) fn request_cell_pixel_report(&self) {
+        if cfg!(test) {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(crate::iterm2_inline::CELL_PIXEL_QUERY);
+            let _ = out.flush();
+        }
+    }
+
+    /// Consume the newest XTWINOPS cell pixel report captured by the input
+    /// reader. Re-bakes the pictures when it names a cell size that differs
+    /// from the one currently baked, so a font zoom on a Sixel terminal whose
+    /// window reports no pixel geometry keeps its fixed-pixel icons aligned
+    /// with the cell grid. Returns true when a re-bake started.
+    pub(super) fn poll_cell_pixel_report(&mut self) -> bool {
+        #[cfg(unix)]
+        let report = crossterm::event::take_cell_pixel_report();
+        #[cfg(not(unix))]
+        let report: Option<(u32, u32)> = None;
+        let Some((width, height)) = report else {
+            return false;
+        };
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let cell = (width, height);
+        let measured = crossterm::terminal::window_size()
+            .ok()
+            .and_then(|ws| cell_pixel_of(ws.columns, ws.rows, ws.width, ws.height));
+        let target = resolve_cell_pixel(measured, Some(cell), self.cell_pixel);
+        let changed = self.cell_pixel != Some(target);
+        self.reported_cell_pixel = Some(cell);
+        if changed && self.inline_images_enabled() {
+            self.cell_pixel = Some(target);
             self.rebake_inline_images();
+            true
+        } else {
+            false
         }
     }
 

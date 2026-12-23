@@ -249,11 +249,49 @@ fn activity_bar_icon_order_hit_testing_and_labels() {
             (ActivityIcon::RunDebug, "Run and Debug"),
             (ActivityIcon::Extensions, "Extensions"),
             (ActivityIcon::Testing, "Testing"),
-            (ActivityIcon::Sponsor, "Sponsor croft"),
             (ActivityIcon::Settings, "Manage"),
         ],
         "CodeQL is not added by default, so it has no block"
     );
+}
+
+/// The activity bar's 4-cell picture blocks reach the sidebar seam on the
+/// facing edge: no blank gutter column sits between the icons and the
+/// hairline (which would grow with the font size when zooming).
+#[test]
+fn activity_bar_icons_sit_flush_against_the_sidebar_seam() {
+    for pos in [SideBarPosition::Left, SideBarPosition::Right] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.apply_theme(crate::theme::Theme::from_id("loch"));
+        app.side_bar_position = pos;
+        app.overlays
+            .activity
+            .set_images(ActivityBarImages::default());
+        let buf = draw_buffer(&mut app, 120, 40);
+        let explorer = app.sidebar_areas.activity_icons[ActivityIcon::Explorer];
+        let side = app.last_sidebar_area.expect("the side bar is drawn");
+        assert_eq!(explorer.width, ACTIVITY_BAR_WIDTH);
+        match pos {
+            SideBarPosition::Left => {
+                assert_eq!(side.x, ACTIVITY_BAR_WIDTH);
+                assert_eq!(explorer.x + explorer.width, side.x);
+                assert_eq!(
+                    buf[(side.x, explorer.y)].symbol(),
+                    "▏",
+                    "left seam cell sits directly against the icon block"
+                );
+            }
+            SideBarPosition::Right => {
+                assert_eq!(explorer.x, side.x + side.width);
+                assert_eq!(
+                    buf[(side.x + side.width - 1, explorer.y)].symbol(),
+                    "▕",
+                    "right seam cell sits directly against the icon block"
+                );
+            }
+        }
+    }
 }
 
 // --- Panel focus, preview tabs, chords & pair lock --------------------------
@@ -411,7 +449,6 @@ fn kitty_chrome_bake_input() -> ChromeBakeInput {
         is_tmux: false,
         icon_bg: ::image::Rgba([0x1e, 0x1e, 0x1e, 0xff]),
         icon_ink: crate::iterm2_inline::IconInk::default(),
-        sponsor_ink: crate::iterm2_inline::IconInk::default(),
     }
 }
 
@@ -619,8 +656,8 @@ fn activity_icons_stay_visible_beside_modal_and_suppress_when_covered() {
     let mut term = draw_terminal(&mut wide, 120, 40);
     let before = wide.pending_activity_image_overlays().len();
     assert_eq!(
-        before, 13,
-        "precondition: 8 view icons + sponsor heart + settings gear + 3 layout toolbar icons"
+        before, 12,
+        "precondition: 8 view icons + settings gear + 3 layout toolbar icons"
     );
     wide.handle_key(key(KeyCode::F(1), KeyModifiers::NONE))
         .unwrap();
@@ -697,7 +734,7 @@ fn a_chrome_image_is_sent_only_when_it_could_be_missing() {
 
 /// #225, #1940: activity-bar rendering stays legible on Croft Light (distinct
 /// selected/inactive ink), steps muted -> text -> strong with a tinted unsaved
-/// badge on Croft Loch, and leaves the sponsor heart's rows clear for its baked image.
+/// badge on Croft Loch, and leaves the gear's rows clear for its baked image.
 #[test]
 fn activity_bar_theme_rendering_on_light_and_loch() {
     let tmp = tempfile::tempdir().unwrap();
@@ -747,7 +784,7 @@ fn activity_bar_theme_rendering_on_light_and_loch() {
     assert_eq!(badge.bg, fill, "a tint of the accent, not the accent");
     assert!(!badge.modifier.contains(Modifier::BOLD));
 
-    // #1940: Croft Loch fills gaps with chrome while leaving sponsor heart rows to its image.
+    // #1940: Croft Loch fills gaps with chrome while leaving the gear's rows to its image.
     let mut img_app = App::new(tmp.path().to_path_buf()).unwrap();
     img_app.apply_theme(crate::theme::Theme::from_id("loch"));
     img_app
@@ -759,24 +796,24 @@ fn activity_bar_theme_rendering_on_light_and_loch() {
         .surfaces()
         .unwrap()
         .chrome();
-    let heart = img_app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
-    assert!(!heart.is_empty(), "a 40-row bar has room for the heart");
-    for y in heart.top()..heart.bottom() {
+    let gear = img_app.sidebar_areas.activity_icons[ActivityIcon::Settings];
+    assert!(!gear.is_empty(), "a 40-row bar has room for the gear");
+    for y in gear.top()..gear.bottom() {
         assert_ne!(
-            buf[(heart.x, y)].bg,
+            buf[(gear.x, y)].bg,
             chrome,
-            "heart row {y} left to its image"
+            "gear row {y} left to its image"
         );
     }
-    let above = heart.top() - 1;
+    let above = gear.top() - 1;
     let last_view = img_app.sidebar_areas.activity_icons[ActivityIcon::Testing].bottom();
     assert!(
         above >= last_view.max(img_app.sidebar_areas.activity_icons[ActivityIcon::CodeQL].bottom())
     );
     assert_eq!(
-        buf[(heart.x, above)].bg,
+        buf[(gear.x, above)].bg,
         chrome,
-        "the gap above the heart is chrome"
+        "the gap above the gear is chrome"
     );
 }
 
@@ -1549,10 +1586,10 @@ fn osk_auto_show_typing_modal_routing_and_hide_key() {
 // --- Activity bar inline-image overlays & count badges ----------------------
 
 /// #1845, #1940: activity-bar inline images emit active/inactive/hovered
-/// variants (including the sponsor heart), re-dirty only when hover changes,
-/// and unpill the active view's icon when the side bar collapses.
+/// variants, re-dirty only when hover changes, and unpill the active view's
+/// icon when the side bar collapses.
 #[test]
-fn activity_bar_image_overlays_track_hover_sponsor_dirty_and_collapse() {
+fn activity_bar_image_overlays_track_hover_dirty_and_collapse() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     let tag = |icon| match icon {
@@ -1565,14 +1602,13 @@ fn activity_bar_image_overlays_track_hover_sponsor_dirty_and_collapse() {
         ActivityIcon::Extensions => "X",
         ActivityIcon::Testing => "T",
         ActivityIcon::CodeQL => "Q",
-        ActivityIcon::Sponsor => "H",
         ActivityIcon::Settings => "G",
     };
     let images = ActivityBarImages {
         icons: ActivityIcon::ALL.map(|icon| {
             let p = tag(icon);
             ActivityIconImages {
-                active: (icon != ActivityIcon::Sponsor).then(|| format!("{p}A")),
+                active: Some(format!("{p}A")),
                 inactive: format!("{p}I"),
                 hovered: format!("{p}H"),
             }
@@ -1592,7 +1628,6 @@ fn activity_bar_image_overlays_track_hover_sponsor_dirty_and_collapse() {
     let initial = emitted(&app);
     assert!(initial.contains(&"EA".to_string()));
     assert!(initial.contains(&"SI".to_string()));
-    assert!(initial.contains(&"HI".to_string()));
 
     // An unchanged frame re-sends nothing.
     app.overlays.activity.mark_emitted();
@@ -1614,21 +1649,6 @@ fn activity_bar_image_overlays_track_hover_sponsor_dirty_and_collapse() {
     app.handle_mouse(mouse(MouseEventKind::Moved, search.x + 1, search.y));
     assert_eq!(app.hovered_activity_icon, Some(ActivityIcon::Search));
     assert!(!app.overlays.activity.dirty());
-
-    // #1940: hovering the sponsor heart swaps HI -> HH.
-    let heart = app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
-    app.handle_mouse(mouse(MouseEventKind::Moved, heart.x, heart.y));
-    assert_eq!(app.hovered_activity_icon, Some(ActivityIcon::Sponsor));
-    assert!(app.overlays.activity.dirty());
-    let heart_hovered = emitted(&app);
-    assert!(
-        heart_hovered.contains(&"HH".to_string()),
-        "{heart_hovered:?}"
-    );
-    assert!(
-        !heart_hovered.contains(&"HI".to_string()),
-        "{heart_hovered:?}"
-    );
 
     // Leaving the bar clears hover and re-dirties.
     app.overlays.activity.mark_emitted();

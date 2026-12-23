@@ -411,9 +411,8 @@ fn fallback_popup_rect(full: Rect, max_w_cap: u16) -> Rect {
 
 #[derive(Default, Clone, Copy)]
 struct SidebarAreas {
-    /// Where each activity-bar icon sits. Clicking the sponsor heart opens
-    /// croft's GitHub Sponsors page; the settings gear, bottom-anchored like
-    /// VS Code's "Manage" button, opens the settings menu.
+    /// Where each activity-bar icon sits. The settings gear, bottom-anchored
+    /// like VS Code's "Manage" button, opens the settings menu.
     activity_icons: ActivityBlocks,
 }
 
@@ -422,8 +421,7 @@ struct SidebarAreas {
 #[cfg_attr(test, derive(Default))]
 pub struct ActivityIconImages {
     /// Shown while the icon is selected: its view is open, or for the
-    /// settings gear its menu is, so the button reads as pressed. `None` for
-    /// the sponsor heart, which opens a web page and is never selected.
+    /// settings gear its menu is, so the button reads as pressed.
     active: Option<String>,
     /// At rest.
     inactive: String,
@@ -466,7 +464,6 @@ struct ChromeBakeInput {
     is_tmux: bool,
     icon_bg: ::image::Rgba<u8>,
     icon_ink: crate::iterm2_inline::IconInk,
-    sponsor_ink: crate::iterm2_inline::IconInk,
 }
 
 /// The pictures [`App::init_graphics`] bakes off the UI thread; `None` for
@@ -2283,10 +2280,18 @@ pub struct App {
     /// query is echoed so we can drop stale results when the user has
     /// typed past the query that produced them.
     search_results_rx: std::sync::mpsc::Receiver<crate::search::SearchEvent>,
-    /// Pixel size of one terminal cell, captured in `init_graphics`.
-    /// Required to bake OSC-1337 images at exact viewport pixel size so
-    /// iTerm draws them with no stretching or letterboxing.
+    /// Pixel size of one terminal cell, captured in `init_graphics` and
+    /// refreshed by runtime XTWINOPS cell-size reports (see
+    /// `poll_cell_pixel_report`). Required to bake OSC-1337 images at exact
+    /// viewport pixel size so iTerm draws them with no stretching or
+    /// letterboxing, and Sixel icons at the cell grid's real pixel size.
     cell_pixel: Option<(u32, u32)>,
+    /// Latest cell pixel size the terminal reported over XTWINOPS: the
+    /// startup host probe's `CSI 16 t` / `14 t` + `18 t` reply, or a runtime
+    /// report consumed by `poll_cell_pixel_report`. Used by `init_graphics`
+    /// when TIOCGWINSZ carries no pixel geometry (common over SSH), so Sixel
+    /// icons stay aligned with the cell grid across font zooms.
+    reported_cell_pixel: Option<(u32, u32)>,
     /// The activity-bar icons and panel illustrations `init_graphics` is
     /// baking off the UI thread (#1973); `None` once they are up.
     chrome_bake: Option<std::sync::mpsc::Receiver<(ChromeBakeInput, ChromeImages)>>,
@@ -2889,8 +2894,8 @@ pub struct App {
     ui_tooltip_area: Option<Rect>,
     /// Where the update card sat on the last frame, `None` while it is
     /// folded, gone or too big for the screen. The activity bar's gear and
-    /// heart and the side bar's illustrations are inline images, which land
-    /// above text, so they hold back wherever the card is (#1958).
+    /// the side bar's illustrations are inline images, which land above
+    /// text, so they hold back wherever the card is (#1958).
     update_card_rect: Option<Rect>,
     definition_request_id: Option<u64>,
     /// In-flight Peek Definition request (#115): same LSP request as the
@@ -4430,6 +4435,7 @@ impl App {
             search_query_tx,
             search_results_rx,
             cell_pixel: None,
+            reported_cell_pixel: None,
             chrome_bake: None,
             chrome_shown: None,
             chrome_bake_next: None,
@@ -6173,9 +6179,11 @@ fn run_with_recent_inner(
     }
     // Sixel has no env var, and whether the terminal speaks the kitty
     // keyboard protocol or DECLRMM mode 69 has none either, so probe the host:
-    // kitty query, DECRQM ?69$p, then DA1. Overlap the round trip with
-    // startup. Finish reading before showing the first interactive frame:
-    // once the file is visible the next byte may be the user's first key.
+    // XTWINOPS cell/screen geometry (`CSI 16 t`, plus `14 t` + `18 t` for the
+    // cell-pixel fallback), kitty query, DECRQM ?69$p, then DA1. Overlap the
+    // round trip with startup. Finish reading before showing the first
+    // interactive frame: once the file is visible the next byte may be the
+    // user's first key.
     #[cfg(not(unix))]
     let host_declrmm = false;
     #[cfg(unix)]
@@ -6183,6 +6191,7 @@ fn run_with_recent_inner(
         let host = host_probe
             .try_answer_nonblocking()
             .unwrap_or_else(|| host_probe.answer());
+        app.reported_cell_pixel = host.cell_pixel;
         if app.inline_protocol == crate::iterm2_inline::InlineImageProtocol::None {
             app.sixel_supported = host.sixel && !crate::iterm2_inline::detect_tmux();
             crate::widgets::terminal::SIXEL_HOST

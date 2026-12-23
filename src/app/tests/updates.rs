@@ -703,7 +703,6 @@ fn update_card_stacks_above_port_toast_and_manages_activity_icon_overlays() {
             .collect()
     };
     let gear = app.sidebar_areas.activity_icons[ActivityIcon::Settings];
-    let heart = app.sidebar_areas.activity_icons[ActivityIcon::Sponsor];
     assert!(sent(&app).contains(&(gear.x, gear.y)), "precondition");
     app.overlays.activity.mark_emitted();
     term.draw(|f| app.render(f)).unwrap();
@@ -716,12 +715,10 @@ fn update_card_stacks_above_port_toast_and_manages_activity_icon_overlays() {
     assert!(card.intersects(gear), "{card:?} over {gear:?}");
     assert!(app.overlays.activity.dirty(), "the card opening re-sends");
     let during = sent(&app);
-    for icon in [gear, heart] {
-        assert!(
-            !during.contains(&(icon.x, icon.y)),
-            "{icon:?} under {card:?}"
-        );
-    }
+    assert!(
+        !during.contains(&(gear.x, gear.y)),
+        "{gear:?} under {card:?}"
+    );
     assert!(
         during.len() > 2,
         "uncovered icons are still sent: {during:?}"
@@ -733,9 +730,7 @@ fn update_card_stacks_above_port_toast_and_manages_activity_icon_overlays() {
     assert_eq!(app.update_card_rect, None);
     assert!(app.overlays.activity.dirty(), "the card folding re-sends");
     let after = sent(&app);
-    for icon in [gear, heart] {
-        assert!(after.contains(&(icon.x, icon.y)), "{icon:?} back");
-    }
+    assert!(after.contains(&(gear.x, gear.y)), "{gear:?} back");
 
     // #333: both corner popups stack vertically without overlapping.
     app.update_toast.as_mut().unwrap().open = true;

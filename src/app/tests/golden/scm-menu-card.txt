@@ -40,7 +40,7 @@ caret: hidden
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
 33|    ▏                              ▕                                                                                    |
-34|  ♥ ▏                              ▕                                                                                    |
+34|    ▏                              ▕                                                                                    |
 35|    ▏                              ▕                                                                                    |
 36|  * ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
 37|    ▏▾ COMMITS                     ▕                                                                                    |
@@ -596,9 +596,7 @@ r33 c004-004 fg=#2a2b2c bg=#191a1b
 r33 c005-034 fg=reset bg=#191a1b
 r33 c035-035 fg=#2a2b2c bg=#191a1b
 r33 c036-119 fg=reset bg=#121314
-r34 c000-001 fg=reset bg=#191a1b
-r34 c002-002 fg=#8c8c8c bg=#191a1b
-r34 c003-003 fg=reset bg=#191a1b
+r34 c000-003 fg=reset bg=#191a1b
 r34 c004-004 fg=#2a2b2c bg=#191a1b
 r34 c005-034 fg=reset bg=#191a1b
 r34 c035-035 fg=#2a2b2c bg=#191a1b

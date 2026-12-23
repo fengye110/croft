@@ -5,9 +5,9 @@ Status: **implemented**.
 ## Goal
 
 The activity-bar settings gear (the gear above the bottom of the activity bar)
-opens a small menu. Besides **Color Theme** and **Customize Layout**, it now
-also offers **Command Palette** so the palette can be reached from the gear
-menu as well as from its keyboard shortcut.
+opens a small menu. It offers **Color Theme**, **Customize Layout**, a
+**Show GitLens** quick toggle for the existing inline-blame setting,
+**Command Palette**, **Help** and **Update**.
 
 ## Behaviour
 
@@ -16,14 +16,23 @@ Gear click → menu rows, in order:
 1. **Color Theme** — shortcut hint `⌘K ⌘T` (`Ctrl+K Ctrl+T` off macOS); opens
    the searchable theme picker.
 2. **Customize Layout** — opens the Customize Layout popup.
-3. **Command Palette** — shortcut hint `⌘⇧P` (`Ctrl+Shift+P` off macOS,
+3. **Show GitLens: on/off** — a quick entry for the existing
+   `disable_inline_blame` setting, whose label names the current state.
+   Choosing it runs the existing palette command `Git: Toggle Inline Blame`
+   through `MenuAction::RunCommand(Command::ToggleInlineBlame)`, closes the
+   menu, flips the annotation and status (`Inline Blame: on/off`), and
+   persists `disable_inline_blame`. It shares state with the Settings hub's
+   `Git: Inline Blame` row, Settings editor's `disable_inline_blame` switch
+   and the Command Palette command.
+4. **Command Palette** — shortcut hint `⌘⇧P` (`Ctrl+Shift+P` off macOS,
    rendered by `platform_shortcut_for`); closes the menu and opens the command
    palette through the existing `MenuAction::ShowCommandPalette` dispatch
    (`App::open_command_palette`), exactly like the chord.
-4. **Help** — shortcut hint `F1`; closes the menu and opens the Keyboard
+5. **Help** — shortcut hint `F1`; closes the menu and opens the Keyboard
    Shortcuts modal through `MenuAction::ShowShortcuts` →
    `App::open_shortcuts_modal()`, exactly like `F1` (status
    `Shortcuts: Esc to close`).
+6. **Update** — runs `MenuAction::CheckForUpdates` (palette "Update").
 
 The menu is anchored to the gear's right edge, opens upward when there is not
 enough room below, and marks the gear active while open (existing behaviour).
@@ -31,19 +40,22 @@ Choosing any row closes the menu before dispatching its action.
 
 ## Implementation
 
-* `src/app/workbench.rs::open_settings_menu`: appends
-  `(String::from("Command Palette"), MenuAction::ShowCommandPalette)` and
-  `(String::from("Help"), MenuAction::ShowShortcuts)` to the
-  `ContextMenu::flat` rows. `ShowCommandPalette` needed no new `MenuAction`;
-  `Help` adds `MenuAction::ShowShortcuts` (`src/app/mod.rs`), whose
-  `shortcut_for` returns `Some("F1")` and whose `dispatch_menu_action` calls
-  `self.open_shortcuts_modal()` (`src/app/menus.rs`). `"Help"` is listed in
+* `src/app/workbench.rs::open_settings_menu`: builds the
+  `ContextMenu::flat` rows. `Show GitLens: {on|off}` uses
+  `MenuAction::RunCommand(Command::ToggleInlineBlame)`; `menu_action_command`
+  and `menu_hint` (`src/app/menus.rs`) resolve its user-bound chord, and
+  `dispatch_menu_action` runs `run_command`, which reaches the existing
+  `App::toggle_inline_blame()` without a duplicate `MenuAction` or dispatch
+  arm. The state is read when the menu opens, so a reopening menu names the
+  state the toggle left behind.
+  `ShowCommandPalette` required no new `MenuAction`; `Help` adds
+  `MenuAction::ShowShortcuts` (`src/app/mod.rs`), whose `shortcut_for` returns
+  `Some("F1")` and whose `dispatch_menu_action` calls
+  `self.open_shortcuts_modal()`. `"Help"` is listed in
   `src/i18n.rs::TRANSLATABLE`.
 * `src/app/menus.rs`: `MenuAction::ShowCommandPalette` already maps to
   `shortcut_for(...) = Some("⌘⇧P")` and dispatches to
   `self.open_command_palette()`.
-* `src/i18n.rs`: `"Command Palette"` is already in `TRANSLATABLE`, so the
-  locale-template scan stays satisfied.
 * Docs: `docs/KEYBINDINGS.md` (gear click row), `docs/LAYOUT.md` (activity bar
   gear menu), `docs/ARCHITECTURE.md` (workbench description) updated.
 
@@ -61,7 +73,7 @@ Choosing any row closes the menu before dispatching its action.
 
 ## Verification
 
-* Unit/integration tests: `cargo test clicking_gear_and_sponsor_heart_actions_and_palette_command`
+* Unit/integration tests: `cargo test clicking_gear_actions_and_sponsor_palette_command`
   (gear menu rows/actions including Command Palette, shortcut hint off macOS,
   Enter on Color Theme still opens the theme picker, choosing Command Palette
   opens `app.command_palette`) and `cargo test locale_template`.
@@ -129,13 +141,13 @@ Shortcuts 速查表 modal（`ShortcutsModal`），状态栏显示
 
 ### 回归验证（2026-12-22，全部通过）
 
-1. **实现层测试**（已更新 `src/app/tests/settings.rs::clicking_gear_and_sponsor_heart_actions_and_palette_command`）：
+1. **实现层测试**（已更新 `src/app/tests/settings.rs::clicking_gear_actions_and_sponsor_palette_command`）：
    * 在 SSH 会话中运行该测试时，既有的 sponsor heart 断言会因 `App::new` 判定
      `session.is_remote` 而失败（见 `docs/bug.md` 2026-12-22）；去除 SSH 环境变量后运行：
      ```bash
      env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK \
        cargo test --bin croft -- --test-threads=4 \
-       clicking_gear_and_sponsor_heart_actions_and_palette_command
+       clicking_gear_actions_and_sponsor_palette_command
      ```
      结果 `1 passed; 0 failed`：齿轮菜单四行顺序/动作包含 `MenuAction::ShowShortcuts`，
      labels 末尾为 `"Help"`；`platform_shortcut_for(&MenuAction::ShowShortcuts, false)`
@@ -154,8 +166,8 @@ Shortcuts 速查表 modal（`ShortcutsModal`），状态栏显示
    ```
    * 结果：`SETTINGS MENU HELP REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0，耗时约 3 秒。
    * 启动真实 `croft`（`zen=False`、`rows=40, cols=120`，打开 `root.txt`）；在无图片协议的
-     PTY 中活动栏图标由 `icon_render` 转为 fallback 字符：sponsor heart 为 `♥`，
-     其下方一行的齿轮为 `*`（不是 PUA `\u{eb51}`，见 `docs/bug.md`）。
+     PTY 中活动栏图标由 `icon_render` 转为 fallback 字符：底部齿轮为 `*`
+     （不是 PUA `\u{eb51}`，见 `docs/bug.md`）。
    * 真实 SGR 鼠标左键点击齿轮后，屏幕弹出四行菜单：
      `Color Theme  Ctrl + K  Ctrl + T`、`Customize Layout`、
      `Command Palette  Ctrl + Shift + P`、`Help  F1`；脚本断言四行顺序与 `Help` 行含 `F1`。
@@ -176,3 +188,92 @@ Shortcuts 速查表 modal（`ShortcutsModal`），状态栏显示
   `Help: Keyboard Shortcuts Reference`，不等于 `Help`）。
 * 与 F1 的一致性依赖共用 `open_shortcuts_modal()`，不复制 modal 初始化逻辑。
 * 点击 `Help` 行不应影响编辑器内容或当前标签；真实 PTY 测试断言文件内容未变、退出正常。
+
+## 追加 Show GitLens 快速入口与 inline blame 120 列对齐 — 实现与验证结果（2026-12-23）
+
+### 目标
+
+1. GitLens 风格 inline blame 统一对齐到从文本区左边缘起 **120 个显示 cell**
+   的位置；如果当前行显示宽度**超过 120 列**，则放在行尾后 **2 列**的位置。
+   正好 120 列的行不算超过，仍对齐固定列。
+2. 齿轮菜单追加 `Show GitLens: on/off` 快速入口；沿用现有
+   `disable_inline_blame` 开关（不新增配置字段）。
+
+### 实现要点
+
+1. `src/widgets/editor/render.rs::paint_row_overlays`：
+   * `const BLAME_COLUMN: usize = 120;`
+   * 判断是否超过 120 列用**整行绘制宽度**：`cells_before(raw, line_len)` 加上
+     本行所有 inlay span 的宽度（`row_inlay_spans(line_idx)`：LSP inlay hints、
+     颜色色块、行尾 SARIF step mark，含锚定在 `line_len` 的尾随 span）；
+   * 未超过：`start_x = frame.text_x + BLAME_COLUMN as u16`；
+   * 超过：`start_x = frame.text_x + row_cells.cell(line_len) as u16 + 2`
+     （`row_cells.cell(line_len)` 已包含锚定在 `line_len` 的 hint）；
+   * 宽度按显示 cells 计（`\t` 按当前 Tab Size 展开、宽字符占 2 列），不是字符数；
+   * 只改 inline blame，不改同处的 debugger inline values / CodeLens；
+   * `blame_span`（悬浮/点击命中区）直接使用新 `start_x`，右边界裁剪逻辑不变。
+2. `src/app/workbench.rs::open_settings_menu`：
+   * 在 `Customize Layout` 与 `Command Palette` 之间插入
+     `format!("Show GitLens: {on|off}")`，动作是
+     `MenuAction::RunCommand(Command::ToggleInlineBlame)`；
+   * 不新增 `MenuAction`；`menu_hint` 会显示用户为 `toggle_inline_blame`
+     绑定的快捷键（如有），`dispatch_menu_action` 统一走 `run_command` →
+     `App::toggle_inline_blame()`，写入同一个 `disable_inline_blame` 字段并同步
+     `editor.blame_enabled` 与状态栏。
+
+### 测试覆盖
+
+* 新增单测 `widgets::editor::tests::inline_blame_aligns_at_120_cells_or_two_past_a_longer_line`：
+  Tab Size 4 与 2 下短行（含 `\t` 与宽字符 `中`）都对齐固定 120 列且前面全为空格；
+  正好 120 列的行在固定列；40 个 Tab 在 Tab Size 4 下为 160 显示列（仅 40 字符），
+  超过 120 列后从行尾后 2 列开始；正文 100 列 + 行尾 30 列 inlay hint（锚定 `line_len`）
+  使绘制宽度为 130 列，标注从 132 列开始而不覆盖 hint；正文 100 列 + 行尾 24 列
+  SARIF step mark 使绘制宽度为 124 列，标注从 126 列开始；`blame_commit_at`
+  命中区跟随起点。
+* 新增单测 `app::tests::settings::gear_menu_show_gitlens_quick_toggle_syncs_inline_blame`：
+  菜单项标签与 `RunCommand(ToggleInlineBlame)` 动作、切换后菜单关闭 / 状态栏 /
+  `editor.blame_enabled`、再次打开显示 `off`、恢复 `on`，以及 Settings hub
+  的 `Git: Inline Blame` 行同步。
+* 更新既有测试的行顺序与导航次数：
+  `clicking_gear_actions_and_sponsor_palette_command`（6 行菜单，
+  Command Palette 3 次 Down、Help 4 次 Down）与
+  `command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file`。
+* 更新 `docs/settings_menu_help_pty_test.py` 为 6 行菜单断言与 4 次 Down 到 Help。
+* 新增 `docs/inline_blame_gitlens_pty_test.py`（真实 PTY）覆盖上述两条需求。
+* 为容纳固定 120 列，将依赖命中/绘制 blame 的应用测试画布宽度从 120 改为 300：
+  `inline_blame_paints_cursor_line_and_toggles_with_provenance_lens`、
+  `inline_blame_line_commands_and_hover_card`、
+  `a_blame_card_for_a_commit_no_longer_under_the_pointer_is_dropped`。
+
+### 验证结果
+
+* `cargo build --bin croft`：成功。
+* 真实 PTY（最新构建二进制）：
+  * `python3 docs/inline_blame_gitlens_pty_test.py`：通过
+    (`INLINE BLAME GITLENS REAL-ENVIRONMENT PTY TEST PASSED!`)。
+    覆盖：真实 git 仓库 blame；41 列短行对齐 120 列（`;` 到作者间隔 79 格），
+    真实点击状态栏 `Tab Size: 4` → `Tab Size: 2` 后短行仍为 79 格；向下移动到
+    160 列长行时 `;` 到作者间隔 2 格；40 个 Tab + `;` 在 Tab Size 2 下为 81 显示列
+    （间隔 39 格），切回 Tab Size 4 后为 161 列（间隔 2 格）；真实点击齿轮菜单
+    `Show GitLens: on` 后标注消失、状态 `Inline Blame: off`、`config.json` 持久化
+    `disable_inline_blame: true`；重开菜单显示 `Show GitLens: off` 并切回；
+    第二个真实进程以保存的配置启动时无标注、菜单显示 off，点击后标注恢复为短行
+    固定 120 列（间隔 79 格）；文件内容未变、退出码 0。
+  * `python3 docs/settings_menu_help_pty_test.py`：通过
+    (`SETTINGS MENU HELP REAL-ENVIRONMENT PTY TEST PASSED!`)。
+* 定向单元/集成测试（`env -u SSH_* cargo test --bin croft -- --test-threads=4 ...`）：
+  `cargo test ... blame`（17 个与 blame 相关的测试全部通过，含上述新增 120 列 / inlay hint /
+  SARIF step mark 用例）、`gear_menu_show_gitlens_quick_toggle_syncs_inline_blame`、
+  `clicking_gear_actions_and_sponsor_palette_command`、
+  `command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file`、
+  `settings_hub_lists_toggles_provenance_and_layer_rows`、
+  `settings_hub_toggle_preserves_filter_and_selected_row`：全部通过。
+  （在 SSH 环境下运行齿轮/赞助测试需按 `docs/bug.md` 去掉 `SSH_*` 环境变量。）
+
+### 边界与风险
+
+* 文本区窄于 120 列时，固定 120 列的标注会被右边界裁剪（沿用既有裁剪逻辑）；
+  超过 120 列的长行仍紧贴行尾后两列，不受固定列影响。
+* `Show GitLens` 是动态标签（带 on/off），沿用 Settings hub 动态标签的做法；
+  不新增翻译条目。
+* 菜单多一行后高度 +1，`menu_rect` 及键盘/鼠标命中沿用 `ContextMenu`。

@@ -1,7 +1,7 @@
 # crossterm 0.29.0, patched for croft
 
 This is the crates.io release of [crossterm](https://github.com/crossterm-rs/crossterm)
-0.29.0, MIT, with two changes. croft builds it from here through
+0.29.0, MIT, with three changes. croft builds it from here through
 [patch.crates-io] in its own `Cargo.toml`.
 
 Its `Cargo.toml`, `src/`, `examples/`, `README.md` and `LICENSE` are copied from
@@ -48,9 +48,34 @@ timeout, after which it falls back to one Esc. Both event sources include the
 pending deadline in their poll timeout, so a normal split read does not lose
 the prefix and an idle double-Esc still resolves promptly.
 
+## The third change: XTWINOPS cell-size reports reach the app
+
+A sixel terminal that reports no TIOCGWINSZ pixel geometry is asked for its
+cell pixel size with `CSI 16 t` (with `CSI 14 t` + `CSI 18 t` as the fallback
+pair) on startup and after each SIGWINCH. The replies (`CSI 6 ; height ;
+width t`, `CSI 4 ; height ; width t`, `CSI 8 ; rows ; cols t`) arrive on stdin
+where published crossterm treated them as unparseable key input and dropped
+them without telling the app. The parser now records them in a process-wide
+slot exposed by `event::take_cell_pixel_report() -> Option<(width, height)>`
+(combining 14 t + 18 t when 16 t is absent) and still swallows the sequence
+without emitting an event, so the report never reaches the key handler. The
+app polls the slot and re-bakes fixed-pixel sixel icons after a font zoom.
+A direct 16 t cell size is tracked separately from the 14 t + 18 t fallback
+pair, which publishes a cell only after both halves of the same round arrived;
+a split read or a later round therefore never derives a cell from a new pixel
+size and the previous cols/rows.
+
+Because such a reply produces no input event, the mio event source must not
+loop straight into another read on the blocking tty fd: that used to freeze the
+UI in `event::poll(Duration::ZERO)` until the next keypress. After consuming a
+read that produced no event it now returns to the mio poll loop, so the caller's
+timeout and pending ESC ESC deadline are honoured (a zero timeout returns
+promptly). It also reports tty EOF and non-`WouldBlock` read errors instead of
+spinning on a closed descriptor.
+
 `cargo test --manifest-path vendor/crossterm/Cargo.toml --lib` runs the
 patch's tests among the crate's own.
 
 Drop this copy and the `[patch.crates-io]` entry once upstream crossterm parses
-modified F3, the kitty F1–F12 functional codes, and Meta-prefixed SS3/CSI
-Alt keys.
+modified F3, the kitty F1–F12 functional codes, Meta-prefixed SS3/CSI
+Alt keys, and exposes XTWINOPS cell-size reports.

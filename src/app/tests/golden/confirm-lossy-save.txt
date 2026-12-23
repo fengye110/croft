@@ -24,7 +24,7 @@ caret: hidden
 15|  T ▏ [S] save anyway   [Esc] keep the file as it is                       ▕   C|
 16|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ed▔▔|
 17|    ▏                              ▕ ▾ · main.rs src  1                         |
-18|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕    ! unused variable: `coun… [Ln 21, Col 9]|
+18|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕    ! unused variable: `coun… [Ln 21, Col 9]|
 19|    ▏▸ OUTLINE                     ▕                                            |
 20|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                            |
 21|    ▏▸ TIMELINE                    ▕                                            |
@@ -238,9 +238,7 @@ r17 c041-047 fg=#696b6c bg=#080909 mod=BOLD
 r17 c048-054 fg=#2d2f2f bg=#080909
 r17 c055-076 fg=#080909 bg=#080909
 r17 c077-079 fg=reset bg=#121314
-r18 c000-001 fg=reset bg=#191a1b
-r18 c002-002 fg=#8c8c8c bg=#191a1b
-r18 c003-003 fg=reset bg=#191a1b
+r18 c000-003 fg=reset bg=#191a1b
 r18 c004-035 fg=#2a2b2c bg=#191a1b
 r18 c036-036 fg=reset bg=#121314
 r18 c037-041 fg=#cca700 bg=#121314

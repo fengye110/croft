@@ -38,6 +38,8 @@ cargo test --bin croft -- --test-threads=4 vim
 - 复用同一 `RealCroftPty` 工具的其他真实 PTY 脚本（各自有独立入口，不改变这里的 12 个 Vim 套件）：
   - `docs/vim_vsplit_pty_test.py`：Vim Ex `:vs[plit]`（含 `:vsp` 等缩写）与 `:sp[lit]` 缩写分屏，见 `docs/VIM_VSPLIT.md`；
   - `docs/settings_menu_help_pty_test.py`：齿轮菜单 `Help` 行（与 F1 同效），见 `docs/SETTINGS_MENU.md`；
+  - `docs/activity_bar_zoom_pty_test.py`：活动栏 4 格宽与竖线紧贴、字号放大后图标按新 cell 像素重烘且间隙保持 chrome 背景、Sixel 终端无 TIOCGWINSZ 像素尺寸时仍显示图标而不误报不支持（无 XTWINOPS 回复用 8×16 保守画布，有 `CSI 16 t` 回复则随字号缩放按真实 cell 像素重烘），见 `docs/LAYOUT.md`；
+  - `docs/inline_blame_gitlens_pty_test.py`：GitLens inline blame 固定 120 列位置（超过 120 列的行尾 +2）、状态栏 Tab Size 切换（4↔2）、齿轮菜单 `Show GitLens` 快速开关与 `disable_inline_blame` 持久化/重启，见 `docs/SETTINGS_MENU.md`；
   - `docs/explorer_keyboard_pty_test.py`：Explorer `j`/`k`、`h`/`l`（`h` 在文件上折叠其所在目录）、`o`、`Ctrl+O` 激活、`/` 名称搜索（含 `n`/`p`/`Esc`），以及打开文件自动展开并居中、活动文件/目录高亮（含鼠标点击文件与颜色断言，以及 `TERM=xterm` 16 色下活动/聚焦/失焦选中行的可见底色断言），见 `docs/EXPLORER_KEYBOARD.md`；
   - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`；
   - `docs/quick_open_prefix_pty_test.py`：Go to File 无提示符与 Command Palette `>` 退格回 Go to File，见 `docs/QUICK_OPEN_PREFIX.md`；

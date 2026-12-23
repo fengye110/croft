@@ -4424,7 +4424,7 @@ fn inline_blame_line_commands_and_hover_card() {
     assert_eq!(crate::clipboard::last_copy().as_deref(), Some(head.trim()));
     app.editor.cursor_row = 1;
 
-    let (col, row) = draw_and_find(&mut app, 120, 44, "Raise").expect("line 2's blame is painted");
+    let (col, row) = draw_and_find(&mut app, 300, 44, "Raise").expect("line 2's blame is painted");
     app.handle_mouse(mouse(MouseEventKind::Moved, col, row));
     app.hover_at_cell(col, row);
     crate::test_budget::await_spawned(
@@ -4706,7 +4706,7 @@ fn a_blame_card_for_a_commit_no_longer_under_the_pointer_is_dropped() {
     assert!(git_succeeds(p, &["add", "g.py"]));
     let author = "--author=Ann Lee <ann@example.com>";
     assert!(git_succeeds(p, &["commit", "-q", author, "-m", "Add g"]));
-    let (col, row) = draw_and_find(&mut app, 120, 44, "Bo Chen").expect("f.py's blame is painted");
+    let (col, row) = draw_and_find(&mut app, 300, 44, "Bo Chen").expect("f.py's blame is painted");
     app.handle_mouse(mouse(MouseEventKind::Moved, col, row));
     app.hover_at_cell(col, row);
     app.editor.open(&g).unwrap();
@@ -4721,7 +4721,7 @@ fn a_blame_card_for_a_commit_no_longer_under_the_pointer_is_dropped() {
         },
     );
     assert_eq!(
-        draw_and_find(&mut app, 120, 44, "Ann Lee"),
+        draw_and_find(&mut app, 300, 44, "Ann Lee"),
         Some((col, row))
     );
     crate::test_budget::await_spawned(std::time::Duration::from_millis(500), "f.py's card", || {

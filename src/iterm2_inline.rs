@@ -24,8 +24,6 @@ pub const TESTING_SRC_SVG: &[u8] = include_bytes!("../assets/icons/beaker.svg");
 pub const CODEQL_SRC_SVG: &[u8] = include_bytes!("../assets/icons/ql.svg");
 /// Codicon `gear`, the bottom-anchored "Manage" button (Color Theme picker).
 pub const SETTINGS_GEAR_SRC_SVG: &[u8] = include_bytes!("../assets/icons/settings_gear.svg");
-/// Codicon `heart`, the sponsor button stacked above the gear (#1940).
-pub const SPONSOR_HEART_SRC_SVG: &[u8] = include_bytes!("../assets/icons/heart.svg");
 /// VS Code's title-bar layout codicons for the Customize Layout toolbar.
 /// `layout-sidebar-left` / `-off` toggle the primary side bar (filled vs.
 /// hollow left pane), `layout-panel` / `-off` toggle the bottom panel, and
@@ -59,6 +57,12 @@ pub const NO_REPO_HERO_PNG: &[u8] = include_bytes!("../assets/icons/no_repo_src.
 /// empty-state card. Bundled as a raster so we can paint it via OSC-1337
 /// instead of fighting box-drawing characters that never look quite right.
 pub const SSH_EMPTY_STATE_PNG: &[u8] = include_bytes!("../assets/icons/ssh_empty_state.png");
+
+/// Share of the 4×2-cell canvas's shorter side an activity-bar icon's glyph
+/// fills. The default SVG fit fills ~80%, which leaves almost no bar
+/// background between stacked icons at small cell sizes; two fifths keeps a
+/// clear gap while staying centred in the unchanged hit block.
+pub const ACTIVITY_ICON_GLYPH_PCT: u32 = 40;
 
 const ACTIVE_PILL: Rgba<u8> = Rgba([0x4e, 0x9a, 0xff, 0xff]);
 const ACTIVE_TINT: Rgba<u8> = Rgba([0xff, 0xff, 0xff, 0xff]);
@@ -207,13 +211,60 @@ pub fn compose_icon_svg(
     bg: Rgba<u8>,
     off_y_bias: i64,
 ) -> Option<Vec<u8>> {
+    compose_icon_svg_fit(
+        src_svg, canvas_w, canvas_h, state, ink, bg, off_y_bias, None,
+    )
+}
+
+/// Like [`compose_icon_svg`], but sizes the glyph to `scale_pct` percent of
+/// the canvas's shorter side, centred. The activity bar uses this to keep a
+/// clear gap between its stacked 4×2-cell icons at small cell sizes, where the
+/// default nearly-full fit leaves only a few pixels of bar background between
+/// neighbours. Layout toolbar icons keep the default fit.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_icon_svg_scaled(
+    src_svg: &[u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    state: IconState,
+    ink: IconInk,
+    bg: Rgba<u8>,
+    off_y_bias: i64,
+    scale_pct: u32,
+) -> Option<Vec<u8>> {
+    compose_icon_svg_fit(
+        src_svg,
+        canvas_w,
+        canvas_h,
+        state,
+        ink,
+        bg,
+        off_y_bias,
+        Some(scale_pct),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_icon_svg_fit(
+    src_svg: &[u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    state: IconState,
+    ink: IconInk,
+    bg: Rgba<u8>,
+    off_y_bias: i64,
+    scale_pct: Option<u32>,
+) -> Option<Vec<u8>> {
     let tree = resvg::usvg::Tree::from_data(src_svg, &resvg::usvg::Options::default()).ok()?;
     let size = tree.size();
     let (src_w, src_h) = (
         size.width().ceil().max(1.0) as u32,
         size.height().ceil().max(1.0) as u32,
     );
-    let (icon_w, icon_h) = fit_icon_dims(canvas_w, canvas_h, src_w, src_h);
+    let (icon_w, icon_h) = match scale_pct {
+        Some(pct) => fit_icon_dims_scaled(canvas_w, canvas_h, src_w, src_h, pct),
+        None => fit_icon_dims(canvas_w, canvas_h, src_w, src_h),
+    };
     let mut pixmap = resvg::tiny_skia::Pixmap::new(icon_w, icon_h)?;
     // Independent x/y scale fills the icon rect exactly; because `fit_icon_dims`
     // preserves the source aspect, the two factors are equal up to rounding, so
@@ -249,6 +300,30 @@ pub fn compose_icon_svg(
 /// wider than the canvas less a 2px margin.
 fn fit_icon_dims(canvas_w: u32, canvas_h: u32, src_w: u32, src_h: u32) -> (u32, u32) {
     let target_max = (canvas_w.min(canvas_h).saturating_sub(4) * 9 / 10).max(8);
+    fit_icon_dims_to(canvas_w, canvas_h, src_w, src_h, target_max)
+}
+
+/// Size the glyph to `scale_pct` percent of the canvas's shorter side, still
+/// preserving the source aspect ratio and keeping the 2px edge margin.
+fn fit_icon_dims_scaled(
+    canvas_w: u32,
+    canvas_h: u32,
+    src_w: u32,
+    src_h: u32,
+    scale_pct: u32,
+) -> (u32, u32) {
+    let short = canvas_w.min(canvas_h);
+    let target_max = (short * scale_pct / 100).max(8);
+    fit_icon_dims_to(canvas_w, canvas_h, src_w, src_h, target_max)
+}
+
+fn fit_icon_dims_to(
+    canvas_w: u32,
+    canvas_h: u32,
+    src_w: u32,
+    src_h: u32,
+    target_max: u32,
+) -> (u32, u32) {
     let (src_w, src_h) = (src_w.max(1), src_h.max(1));
     if src_w <= src_h {
         let scaled_h = ((target_max * src_h) / src_w).max(1);
@@ -460,7 +535,7 @@ pub fn inline_image_protocol_for(
 
 /// True when croft should nudge the user to switch to a richer terminal:
 /// the resolved inline-image `protocol` is `None` (no iTerm2/Kitty/sixel
-/// rendering, so the activity bar and file icons fall back to blank cells)
+/// rendering, so the activity bar and file icons fall back to plain symbols)
 /// AND this is not Termux. Termux renders no images either, but it is an
 /// intentional Android target where the recommended terminals (iTerm2 on
 /// macOS, Ghostty on macOS/Linux) don't exist, so it is never warned.
@@ -541,6 +616,12 @@ pub struct HostProbe {
     /// It answered DECRQM for DEC mode 69 (`\x1b[?69;1$y` or `\x1b[?69;2$y`),
     /// proving support for `DECLRMM` left/right scroll margins on split panes.
     pub declrmm: bool,
+    /// One cell's pixel size as (width, height), from an XTWINOPS reply:
+    /// `CSI 6 ; height ; width t` (the answer to `CSI 16 t`), or derived from
+    /// `CSI 4 ; height ; width t` (`CSI 14 t`) and `CSI 8 ; rows ; cols t`
+    /// (`CSI 18 t`). Sixel needs this to bake fixed-pixel icons that line up
+    /// with the cell grid when TIOCGWINSZ reports no window pixel geometry.
+    pub cell_pixel: Option<(u32, u32)>,
 }
 
 impl HostProbe {
@@ -566,8 +647,57 @@ impl HostProbe {
                 _ => {}
             }
         }
+        probe.cell_pixel = xtwinops_cell_pixel(&text);
         probe
     }
+}
+
+/// Parse the XTWINOPS geometry replies in `text` into one cell's `(width,
+/// height)` in pixels. Prefers `CSI 6 ; h ; w t` (the `CSI 16 t` reply) and
+/// falls back to dividing the `CSI 14 t` text-area pixels by the `CSI 18 t`
+/// rows/columns. Malformed or zero-sized reports are ignored.
+pub fn xtwinops_cell_pixel(text: &str) -> Option<(u32, u32)> {
+    let mut cell = None;
+    let mut screen_px = None;
+    let mut screen_cells = None;
+    for (at, _) in text.match_indices("\x1b[") {
+        let tail = &text[at + 2..];
+        if tail.starts_with('?') {
+            continue;
+        }
+        let end = tail
+            .find(|c: char| !c.is_ascii_digit() && c != ';')
+            .unwrap_or(tail.len());
+        if !tail[end..].starts_with('t') {
+            continue;
+        }
+        let mut parts = tail[..end].split(';');
+        let Some(Ok(code)) = parts.next().map(str::parse::<u32>) else {
+            continue;
+        };
+        let Some(Ok(first)) = parts.next().map(str::parse::<u32>) else {
+            continue;
+        };
+        let Some(Ok(second)) = parts.next().map(str::parse::<u32>) else {
+            continue;
+        };
+        if parts.next().is_some() || first == 0 || second == 0 {
+            continue;
+        }
+        match code {
+            // CSI 6 ; height ; width t (reply to CSI 16 t, cell pixels).
+            6 => cell = Some((second, first)),
+            // CSI 4 ; height ; width t (reply to CSI 14 t, text-area pixels).
+            4 => screen_px = Some((second, first)),
+            // CSI 8 ; rows ; cols t (reply to CSI 18 t, text-area cells).
+            8 => screen_cells = Some((second, first)),
+            _ => {}
+        }
+    }
+    cell.or_else(|| {
+        let ((pw, ph), (cols, rows)) = (screen_px?, screen_cells?);
+        Some(((pw / cols).max(1), (ph / rows).max(1)))
+    })
 }
 
 /// True when a Primary Device Attributes (DA1) reply advertises sixel support.
@@ -614,10 +744,25 @@ fn known_host_probe_from_env() -> Option<HostProbe> {
         // Ghostty implements DEC mode 69 (DECLRMM); Kitty keeps full-width
         // DECSTBM only so split panes never emit unsupported DECSLRM.
         declrmm: is_ghostty,
+        cell_pixel: None,
     })
 }
 
-/// Probe the host terminal: the kitty keyboard query (`\x1b[?u`), DEC mode 69
+/// XTWINOPS cell/screen geometry queries: `CSI 16 t` (cell pixel size) with
+/// `CSI 14 t` + `CSI 18 t` as the fallback pair. Shared by the startup
+/// capability probe and the runtime font-zoom refetch so both ask the same
+/// question.
+pub(crate) const CELL_PIXEL_QUERY: &[u8] = b"\x1b[16t\x1b[14t\x1b[18t";
+
+/// The rest of the startup capability queries: kitty keyboard flags, DECRQM
+/// for mode 69, then DA1 (`\x1b[c`), which every terminal answers so its `c`
+/// ends the read. XTWINOPS is requested first so those replies arrive before
+/// DA1's terminator.
+#[cfg(unix)]
+const HOST_PROBE_TAIL: &[u8] = b"\x1b[?u\x1b[?69$p\x1b[c";
+
+/// Probe the host terminal: XTWINOPS cell/screen geometry (`CSI 16 t`, plus
+/// `CSI 14 t` + `CSI 18 t`), the kitty keyboard query (`\x1b[?u`), DEC mode 69
 /// left/right scroll-margin status (`\x1b[?69$p`), then Primary Device
 /// Attributes (`\x1b[c`), which every terminal answers, so its reply ends the
 /// read. A terminal that stays silent, or answers without sixel like Apple
@@ -646,7 +791,9 @@ pub fn ask_host() -> PendingHostProbe {
     use std::io::Write;
     let mut out = std::io::stdout();
     PendingHostProbe {
-        sent: out.write_all(b"\x1b[?u\x1b[?69$p\x1b[c").is_ok() && out.flush().is_ok(),
+        sent: out.write_all(CELL_PIXEL_QUERY).is_ok()
+            && out.write_all(HOST_PROBE_TAIL).is_ok()
+            && out.flush().is_ok(),
         known: None,
         partial: Vec::with_capacity(48),
         started: std::time::Instant::now(),
@@ -1485,8 +1632,6 @@ pub const KITTY_ID_MARKDOWN: u32 = KITTY_ID_BASE + 26;
 pub const KITTY_ID_PLOT: u32 = KITTY_ID_BASE + 27;
 /// The CodeQL (QL) activity-bar icon (#578).
 pub const KITTY_ID_CODEQL: u32 = KITTY_ID_BASE + 28;
-/// The sponsor heart above the activity-bar gear (#1940).
-pub const KITTY_ID_SPONSOR: u32 = KITTY_ID_BASE + 29;
 /// Translucent viewport-slider overlay placed at z=1 over `KITTY_ID_MINIMAP`
 /// so scrolling on Kitty moves only the small viewport box instead of
 /// re-encoding and re-uploading the entire minimap strip.
@@ -1759,8 +1904,8 @@ mod tests {
         assert_eq!(debug.get_pixel(0, 0).0[3], 0x00, "debug corner transparent");
     }
 
-    /// SVG codicon composition handles Inactive/Hovered/Active states, custom
-    /// ink (#1940 sponsor heart), and light-theme contrast (#225).
+    /// SVG codicon composition handles Inactive/Hovered/Active states and
+    /// light-theme contrast (#225).
     #[test]
     fn compose_icon_svg_states_and_theme_ink() {
         let bg = Rgba([0x1e, 0x22, 0x2e, 0xff]);
@@ -1819,28 +1964,6 @@ mod tests {
         assert_ne!(hovered, inactive, "hover brightens the resting glyph");
         assert_ne!(hovered, active, "hover stays distinct from active");
 
-        // #1940: sponsor heart SVG rasterises in its own pink ink.
-        let pink = (0xdb, 0x61, 0xa2);
-        let heart_ink = IconInk::new(pink, (0xf7, 0x78, 0xba), (0x4e, 0x9a, 0xff));
-        let heart = decode_png(
-            &compose_icon_svg(
-                SPONSOR_HEART_SRC_SVG,
-                40,
-                40,
-                IconState::Inactive,
-                heart_ink,
-                Rgba([0, 0, 0, 0xff]),
-                0,
-            )
-            .expect("heart SVG must rasterise"),
-        );
-        assert!(
-            heart
-                .pixels()
-                .any(|p| p.0 == [pink.0, pink.1, pink.2, 0xff]),
-            "heart stroke painted in pink"
-        );
-
         // #225: light-theme ink stays readable and carries the theme's pill.
         let light = crate::theme::Theme::from_id("light");
         let (r, g, b) = light.editor_bg_rgb();
@@ -1868,6 +1991,83 @@ mod tests {
                 assert!(
                     (0..40).any(|y| decoded.get_pixel(0, y).0 == [pr, pg, pb, 0xff]),
                     "selection bar must carry theme activeBorder"
+                );
+            }
+        }
+    }
+
+    /// Activity-bar icons bake smaller than the default SVG fit so their
+    /// 4×2-cell pictures keep real bar-background gaps between neighbours,
+    /// including at small cell sizes; the default fit (used by layout icons)
+    /// still fills more of the canvas.
+    #[test]
+    fn activity_icon_scale_leaves_vertical_gaps_on_small_cells() {
+        let bg = Rgba([0x1e, 0x22, 0x2e, 0xff]);
+        let ink = IconInk::default();
+        let sources = [
+            ("file", FILE_MENU_SRC_SVG),
+            ("explorer", EXPLORER_SRC_SVG),
+            ("search", SEARCH_SRC_SVG),
+            ("source-control", SOURCE_CONTROL_SRC_SVG),
+            ("remote", REMOTE_SRC_SVG),
+            ("run-debug", RUN_DEBUG_SRC_SVG),
+            ("extensions", EXTENSIONS_SRC_SVG),
+            ("testing", TESTING_SRC_SVG),
+            ("codeql", CODEQL_SRC_SVG),
+            ("settings", SETTINGS_GEAR_SRC_SVG),
+        ];
+        let ink_bounds = |png: &[u8]| -> (u32, u32, u32) {
+            let img = decode_png(png);
+            let rows: Vec<u32> = (0..img.height())
+                .filter(|&y| (0..img.width()).any(|x| img.get_pixel(x, y).0 != bg.0))
+                .collect();
+            (
+                *rows.first().expect("glyph paints pixels"),
+                *rows.last().unwrap(),
+                img.width(),
+            )
+        };
+        for (cell_w, cell_h) in [(6u32, 12u32), (8, 16), (10, 20)] {
+            let (canvas_w, canvas_h) = (cell_w * 4, cell_h * 2);
+            let short = canvas_w.min(canvas_h);
+            let scaled_h = (short * ACTIVITY_ICON_GLYPH_PCT / 100).max(8);
+            let scaled_margin = (canvas_h - scaled_h) / 2;
+            let default_h = (short.saturating_sub(4) * 9 / 10).max(8);
+            let default_margin = (canvas_h - default_h) / 2;
+            assert!(
+                scaled_margin > default_margin,
+                "the scaled fit must leave more vertical padding at {cell_w}x{cell_h}"
+            );
+            for (name, src) in sources {
+                let scaled = compose_icon_svg_scaled(
+                    src,
+                    canvas_w,
+                    canvas_h,
+                    IconState::Inactive,
+                    ink,
+                    bg,
+                    0,
+                    ACTIVITY_ICON_GLYPH_PCT,
+                )
+                .unwrap();
+                let (top, bottom, width) = ink_bounds(&scaled);
+                assert_eq!(width, canvas_w, "{name}: full 4×2-cell canvas width");
+                assert!(
+                    top >= scaled_margin,
+                    "{name} at {canvas_w}x{canvas_h}: top ink row {top} must clear {scaled_margin}px padding"
+                );
+                assert!(
+                    canvas_h - 1 - bottom >= scaled_margin,
+                    "{name} at {canvas_w}x{canvas_h}: bottom margin {} must clear {scaled_margin}px",
+                    canvas_h - 1 - bottom
+                );
+                let default =
+                    compose_icon_svg(src, canvas_w, canvas_h, IconState::Inactive, ink, bg, 0)
+                        .unwrap();
+                let (default_top, default_bottom, _) = ink_bounds(&default);
+                assert!(
+                    default_top < top || default_bottom > bottom,
+                    "{name} at {canvas_w}x{canvas_h}: scaled glyph must be smaller than the default"
                 );
             }
         }
@@ -1939,7 +2139,6 @@ mod tests {
             ("REMOTE_BADGE", KITTY_ID_REMOTE_BADGE),
             ("TESTING", KITTY_ID_TESTING),
             ("CODEQL", KITTY_ID_CODEQL),
-            ("SPONSOR", KITTY_ID_SPONSOR),
             ("TESTING_BADGE", KITTY_ID_TESTING_BADGE),
             ("PROBLEMS_BADGE", KITTY_ID_PROBLEMS_BADGE),
         ];
@@ -2322,6 +2521,7 @@ mod tests {
                 sixel: false,
                 kitty_keyboard: true,
                 declrmm: false,
+                cell_pixel: None,
             }
         );
         assert_eq!(
@@ -2331,6 +2531,7 @@ mod tests {
                 sixel: true,
                 kitty_keyboard: false,
                 declrmm: false,
+                cell_pixel: None,
             }
         );
         assert_eq!(
@@ -2340,6 +2541,7 @@ mod tests {
                 sixel: true,
                 kitty_keyboard: true,
                 declrmm: true,
+                cell_pixel: None,
             }
         );
         assert!(HostProbe::parse(b"\x1b[?69;1$y\x1b[?62c").declrmm);
@@ -2347,6 +2549,53 @@ mod tests {
         assert!(!HostProbe::parse(b"\x1b[?69;4$y\x1b[?62c").declrmm);
         assert_eq!(HostProbe::parse(b""), HostProbe::default());
         assert!(!HostProbe::parse(b"\x1b[?1u").answered);
+
+        // XTWINOPS geometry reports: CSI 16 t carries cell height then width;
+        // CSI 14 t + CSI 18 t combine when 16 t is unanswered.
+        assert_eq!(
+            HostProbe::parse(b"\x1b[6;20;10t\x1b[?62;4c"),
+            HostProbe {
+                answered: true,
+                sixel: true,
+                kitty_keyboard: false,
+                declrmm: false,
+                cell_pixel: Some((10, 20)),
+            }
+        );
+        assert_eq!(
+            HostProbe::parse(b"\x1b[4;400;600t\x1b[8;25;60t\x1b[?62;4c").cell_pixel,
+            Some((10, 16))
+        );
+        assert_eq!(
+            HostProbe::parse(b"\x1b[6;20;10t\x1b[4;400;600t\x1b[8;25;60t").cell_pixel,
+            Some((10, 20)),
+            "16 t wins over 14 t + 18 t"
+        );
+        assert_eq!(
+            HostProbe::parse(b"\x1b[4;400;600t\x1b[?62;4c").cell_pixel,
+            None,
+            "14 t needs 18 t to find the cell size"
+        );
+        assert_eq!(
+            HostProbe::parse(b"\x1b[6;0;10t\x1b[8;0;60t\x1b[4;400;0t").cell_pixel,
+            None
+        );
+        assert_eq!(
+            HostProbe::parse(b"\x1b[7;20;10t").cell_pixel,
+            None,
+            "only 4/6/8 are geometry replies"
+        );
+        assert_eq!(xtwinops_cell_pixel("plain"), None);
+        assert_eq!(
+            xtwinops_cell_pixel("\x1b[6;20;10;5t"),
+            None,
+            "extra params are malformed"
+        );
+        assert_eq!(CELL_PIXEL_QUERY, b"\x1b[16t\x1b[14t\x1b[18t");
+        #[cfg(unix)]
+        {
+            assert_eq!(HOST_PROBE_TAIL, b"\x1b[?u\x1b[?69$p\x1b[c");
+        }
     }
 
     #[cfg(unix)]

@@ -154,15 +154,12 @@ def sgr_left_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
 
 
 def find_gear(screen: str) -> tuple[int, int]:
-    """1-based (col, row) of the settings gear fallback below the heart."""
+    """1-based (col, row) of the bottom-anchored settings gear fallback glyph."""
     lines = screen.splitlines()
-    for i, line in enumerate(lines):
-        if "\u2665" not in line:
-            continue
-        for j in range(i + 1, min(i + 4, len(lines))):
-            col = lines[j].find("*")
-            if col >= 0:
-                return col + 1, j + 1
+    for row in range(len(lines) - 1, -1, -1):
+        col = lines[row].find("*")
+        if 0 <= col < 4:
+            return col + 1, row + 1
     raise AssertionError(f"settings gear not found:\n{screen}")
 
 

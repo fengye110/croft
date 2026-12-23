@@ -24,7 +24,7 @@ caret: hidden
 15|  T │ [S] save anyway   [Esc] keep the file as it is                       │S   |
 16|    └──────────────────────────────────────────────────────────────────────┘ed  |
 17|    │                              │▾ · main.rs src  1                          |
-18|  ♥ └──────────────────────────────┘   ! unused variable: `count` [Ln 21, Col 9]|
+18|    └──────────────────────────────┘   ! unused variable: `count` [Ln 21, Col 9]|
 19|     ▸ OUTLINE                                                                  |
 20|  * ────────────────────────────────                                            |
 21|     ▸ TIMELINE                                                                 |
@@ -220,9 +220,7 @@ r17 c038-039 fg=#dea584 bg=#1e222e
 r17 c040-046 fg=#e8eef8 bg=#1e222e mod=BOLD
 r17 c047-053 fg=#606878 bg=#1e222e
 r17 c054-079 fg=reset bg=#1e222e
-r18 c000-001 fg=reset bg=#1e222e
-r18 c002-002 fg=#db61a2 bg=#1e222e mod=BOLD
-r18 c003-003 fg=reset bg=#1e222e
+r18 c000-003 fg=reset bg=#1e222e
 r18 c004-035 fg=darkgray bg=#1e222e
 r18 c036-040 fg=#cca700 bg=#1e222e
 r18 c041-064 fg=#cccccc bg=#1e222e

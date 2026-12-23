@@ -230,6 +230,16 @@ pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
                         b'M' => return parse_csi_rxvt_mouse(buffer),
                         b'~' => return parse_csi_special_key_code(buffer),
                         b'u' => return parse_csi_u_encoded_key_code(buffer),
+                        // croft patch: XTWINOPS geometry replies
+                        // (CSI 4/6/8 ; ... t) are terminal reports, not key
+                        // input. Record the cell pixel size for the app and
+                        // swallow the sequence, as the Err path did before.
+                        b't' => {
+                            if let Some((code, first, second)) = parse_xtwinops_reply(buffer) {
+                                crate::event::record_xtwinops_report(code, first, second);
+                            }
+                            return Err(could_not_parse_event_error());
+                        }
                         // croft patch: CSI 1;<modifier> R is a modified F3
                         // (Shift+F3, Ctrl+F3, ...), not only a cursor
                         // position report. See is_modified_f3 below.
@@ -248,6 +258,26 @@ pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
     };
 
     Ok(input_event.map(InternalEvent::Event))
+}
+
+/// Parse an XTWINOPS geometry reply (`CSI 4/6/8 ; first ; second t`).
+///
+/// croft patch: only the three geometry reply codes are accepted; any other
+/// `CSI ... t` sequence or a malformed report is ignored (and still swallowed
+/// by the caller).
+fn parse_xtwinops_reply(buffer: &[u8]) -> Option<(u16, u32, u32)> {
+    let body = buffer
+        .strip_prefix(b"\x1b[".as_slice())?
+        .strip_suffix(b"t".as_slice())?;
+    let body = std::str::from_utf8(body).ok()?;
+    let mut parts = body.split(';');
+    let code = parts.next()?.parse::<u16>().ok()?;
+    let first = parts.next()?.parse::<u32>().ok()?;
+    let second = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !matches!(code, 4 | 6 | 8) {
+        return None;
+    }
+    Some((code, first, second))
 }
 
 pub(crate) fn next_parsed<T>(iter: &mut dyn Iterator<Item = &str>) -> io::Result<T>
@@ -934,6 +964,8 @@ pub(crate) fn parse_utf8_char(buffer: &[u8]) -> io::Result<Option<char>> {
 
 #[cfg(test)]
 mod tests {
+    use serial_test::serial;
+
     use crate::event::{KeyEventState, KeyModifiers, MouseButton, MouseEvent};
 
     use super::*;
@@ -1653,6 +1685,67 @@ mod tests {
                 KeyCode::PageDown,
                 KeyModifiers::CONTROL,
                 KeyEventKind::Release,
+            )))),
+        );
+    }
+
+    /// croft patch: XTWINOPS `CSI 16 t` and `14 t`/`18 t` replies are
+    /// swallowed as input but recorded for the app's cell pixel size.
+    #[serial]
+    #[test]
+    fn test_xtwinops_cell_pixel_reports_are_recorded_not_events() {
+        while crate::event::take_cell_pixel_report().is_some() {}
+        assert!(parse_event(b"\x1B[6;20;10t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((10, 20)));
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+
+        assert!(parse_event(b"\x1B[4;400;600t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+        assert!(parse_event(b"\x1B[8;25;60t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((10, 16)));
+
+        // A second round with changed pixel and cell geometry, split across
+        // reads: a fresh 14 t alone must not pair with the previous 18 t,
+        // and the completed pair replaces the first round's cell size.
+        assert!(parse_event(b"\x1B[4;480;800t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+        assert!(parse_event(b"\x1B[8;20;50t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((16, 24)));
+
+        // The reverse split order pairs the same way.
+        assert!(parse_event(b"\x1B[8;20;80t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+        assert!(parse_event(b"\x1B[4;480;800t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((10, 24)));
+
+        // A direct 16 t reply supersedes a fallback pair from the same round
+        // and is reported only once.
+        assert!(parse_event(b"\x1B[4;400;600t", false).is_err());
+        assert!(parse_event(b"\x1B[8;25;60t", false).is_err());
+        assert!(parse_event(b"\x1B[6;24;12t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((12, 24)));
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+
+        // 16 t wins over the 14 t + 18 t combination, and malformed or
+        // zero-sized reports record nothing.
+        assert!(parse_event(b"\x1B[6;24;12t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((12, 24)));
+        assert!(parse_event(b"\x1B[6;0;12t", false).is_err());
+        assert!(parse_event(b"\x1B[7;20;10t", false).is_err());
+        assert!(parse_event(b"\x1B[6;20;10;5t", false).is_err());
+        assert_eq!(crate::event::take_cell_pixel_report(), None);
+
+        // A key typed right after the report is still an ordinary event.
+        assert_eq!(
+            parse_event(b"\x1B[6;20;10t", false).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((10, 20)));
+        assert_eq!(
+            parse_event(b"k", false).unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Char('k'),
+                KeyModifiers::empty(),
             )))),
         );
     }

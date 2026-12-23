@@ -561,7 +561,7 @@ the hot-exit backup and sets `quit = true` as before.
   `change_workspace_root_without_terminal_sync`, so the tour never pollutes
   recent workspaces.
 * **Short terminals / shifted slots**: inserting a view slot moves every icon
-  down two rows; the bottom sponsor/gear drop earlier on short bars. Existing
+  down two rows; the bottom gear drops earlier on short bars. Existing
   activity-bar layout tests must be updated to the new expected coordinates.
 * **Slow or huge directories / completion**: directory listing, path
   completion and fuzzy matching of large folders never run on the UI thread;

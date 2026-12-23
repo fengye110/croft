@@ -583,12 +583,11 @@ fn menu_row_actions(app: &App, file: &Path) -> Vec<MenuAction> {
 }
 
 /// Activity-bar pictures that are all empty, for tests that only need
-/// croft to be drawing pictures. The sponsor heart has no active picture,
-/// as when it is baked.
+/// croft to be drawing pictures.
 fn empty_activity_images() -> ActivityBarImages {
     ActivityBarImages {
-        icons: ActivityIcon::ALL.map(|icon| ActivityIconImages {
-            active: (icon != ActivityIcon::Sponsor).then(String::new),
+        icons: ActivityIcon::ALL.map(|_icon| ActivityIconImages {
+            active: Some(String::new()),
             inactive: String::new(),
             hovered: String::new(),
         }),
@@ -599,9 +598,8 @@ fn empty_activity_images() -> ActivityBarImages {
 fn dummy_activity_images() -> ActivityBarImages {
     let s = || String::from("\x1b]1337;File=inline=1:Zm9v\x07");
     ActivityBarImages {
-        // The sponsor heart is never selected, so it has no active picture.
-        icons: ActivityIcon::ALL.map(|icon| ActivityIconImages {
-            active: (icon != ActivityIcon::Sponsor).then(s),
+        icons: ActivityIcon::ALL.map(|_icon| ActivityIconImages {
+            active: Some(s()),
             inactive: s(),
             hovered: s(),
         }),

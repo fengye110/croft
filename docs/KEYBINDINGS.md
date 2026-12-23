@@ -60,8 +60,7 @@ Per platform:
 | Click the File activity icon (top of the activity bar) | Open the File menu: **Open File…**, **Open Folder…**, **Open Recent ▸**, and **Exit** (same unsaved-changes guard as `Ctrl+Q`) |
 | File menu → Open Recent | A submenu of recently opened workspaces, newest first (local folders, `.code-workspace` files, and SSH rows tagged `[SSH: host]`). Top row **Reopen Closed Editor** runs the same command as `Cmd`/`Ctrl`+`K` `Shift`+`W`; bottom row **Clear Recently Opened** empties the list. Right/Enter/click opens the submenu, Left/Esc backs out, arrows/Home/End/PageUp/PageDown/wheel move or scroll, Enter/click reopens the highlighted workspace. Long paths are clipped in the middle with `…` |
 | Path picker (Open File… / Open Folder…) | Type a path for live auto-complete: ↑/↓ or `Ctrl`+`J`/`Ctrl`+`K` move one row, `Alt`+`N`/`Alt`+`P` move one row down/up and wrap at the ends, `Ctrl`+`F`/`Ctrl`+`B` page down/up with the new page's first selectable row at the top (a group heading above its first row stays with it; `PageUp`/`PageDown` keep their fixed 10-row step), Left/Right and Home/End move the input caret (long paths scroll horizontally to keep the caret visible); Tab / Shift+Tab fills the highlighted suggestion first and then walks the list (wrapping at both ends) while putting each selected path into the input; Enter/click completes an incomplete suggestion without changing the current folder, Enter opens a file suggestion already filled into the input, and Enter confirms a user-typed path ending in `/` (including `/`) immediately; a directory path just filled by Tab opens for browsing instead (so Tab then Enter never re-roots the workspace by accident — use `Ctrl+Enter` / `Select Folder` to confirm it); Enter/click on a `Current folder` row opens it (first row is `..` for the parent folder, default selection skips `..` to the first real entry); `Ctrl+Enter` confirms the typed path or current folder, keeping the picker open with a notice for a missing path or a non-folder; Backspace on an empty input goes to the parent folder; Esc or click outside cancels; wheel scrolls, and the footer `Cancel` / `Open File` / `Select Folder` buttons work |
-| Click the settings gear | Open the gear menu: **Color Theme** picker (Croft Black, Croft Loch, Croft Present, Croft Dark Blue, Croft Light, the default Dark 2026, twelve editor-inspired dark themes, High Contrast, High Contrast Light), **Customize Layout**, **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), or **Help** (same as `F1`) |
-| Click the sponsor heart (just above the gear) | Open croft's GitHub Sponsors page in the browser (palette: "Help: Sponsor croft") |
+| Click the settings gear | Open the gear menu: **Color Theme** picker (Croft Black, Croft Loch, Croft Present, Croft Dark Blue, Croft Light, the default Dark 2026, twelve editor-inspired dark themes, High Contrast, High Contrast Light), **Customize Layout**, **Show GitLens: on/off** (quick toggle of the inline blame setting `disable_inline_blame`), **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), **Help** (same as `F1`), or **Update** |
 | Click the layout icons (top-right of the editor / welcome) | Toggle the primary side bar, toggle the panel, or open the **Customize Layout** popup |
 | Drag a seam | Resize the sidebar, the split between editor columns, or the editor/terminal split |
 
@@ -517,7 +516,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `F7` / `Shift`+`F7` in a diff tab | Jump to the next / previous change hunk |
 | `F7` / `Shift`+`F7` in an editor tab | Jump to the next / previous change bar in the gutter, wrapping. In a file with conflicts, F7 hops conflicts instead |
 | Command Palette "Git: Stage Hunk" / "Git: Unstage Hunk" / "Git: Revert Hunk" in an editor tab | Act on the change bar under the caret, against HEAD, without opening a diff. Save first: the hunk is taken from the file on disk |
-| Command Palette: `Git: Toggle Inline Blame` | Show/hide the current-line blame annotation (author, age, summary; on by default, persisted) |
+| Command Palette: `Git: Toggle Inline Blame` | Show/hide the current-line blame annotation (author, age, summary; on by default, persisted; also the settings gear menu's **Show GitLens** quick entry) |
 | Command Palette: `Git: Open Commit for Line`, or click the inline blame | Open the changes the caret line's commit made to this file in a read-only side-by-side diff. An uncommitted line opens nothing |
 | Command Palette: `Git: Copy Commit Hash for Line` | Copy the full hash of the caret line's commit |
 | Rest the mouse on the inline blame | Show a card with the commit's author and email, date, short hash and whole message |
@@ -570,7 +569,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 
 * Staging selected lines: unselected additions stay out of the index and unselected deletions stay in it.
 
-* Inline blame trails the cursor's line; its hover card stays while the mouse moves along the annotation.
+* Inline blame sits at a fixed 120 display-cell column from the editor text edge, or two cells past the line's end when the line is wider than 120 cells; its hover card stays while the mouse moves along the annotation.
 
 * Provenance: the seat's name on the blame needs `Git: Toggle Inline Blame` on. Lines with no record show nothing; conflict blocks keep their Accept buttons.
 

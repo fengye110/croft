@@ -1336,7 +1336,7 @@ fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     app.close_file_finder();
     app.open_settings_menu();
     assert!(app.context_menu.is_some());
-    for _ in 0..2 {
+    for _ in 0..3 {
         app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
             .unwrap();
     }

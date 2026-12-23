@@ -126,13 +126,17 @@ impl EventSource for UnixInternalEventSource {
                     TTY_TOKEN => {
                         loop {
                             match self.tty_fd.read(&mut self.tty_buffer) {
+                                Ok(0) => {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "terminal input closed",
+                                    ));
+                                }
                                 Ok(read_count) => {
-                                    if read_count > 0 {
-                                        self.parser.advance(
-                                            &self.tty_buffer[..read_count],
-                                            read_count == TTY_BUFFER_SIZE,
-                                        );
-                                    }
+                                    self.parser.advance(
+                                        &self.tty_buffer[..read_count],
+                                        read_count == TTY_BUFFER_SIZE,
+                                    );
                                 }
                                 Err(e) => {
                                     // No more data to read at the moment. We will receive another event
@@ -143,12 +147,23 @@ impl EventSource for UnixInternalEventSource {
                                     else if e.kind() == io::ErrorKind::Interrupted {
                                         continue;
                                     }
+                                    return Err(e);
                                 }
                             };
 
                             if let Some(event) = self.parser.next() {
                                 return Ok(Some(event));
                             }
+                            // croft patch: the bytes were consumed without
+                            // forming an event — an XTWINOPS report (recorded
+                            // by the parser), another swallowed terminal
+                            // report, or a partial key sequence. The tty fd is
+                            // blocking, so looping straight into another read
+                            // would block past the caller's poll timeout (and
+                            // freeze the UI until a key arrives). Return to the
+                            // mio poll loop instead, which waits with the
+                            // remaining timeout and keeps ESC ESC deadlines.
+                            break;
                         }
                     }
                     SIGNAL_TOKEN => {
@@ -321,6 +336,8 @@ impl Iterator for Parser {
 
 #[cfg(test)]
 mod tests {
+    use serial_test::serial;
+
     use super::*;
     use crate::event::{KeyEvent, KeyModifiers};
 
@@ -338,6 +355,37 @@ mod tests {
 
     fn plain_key(code: KeyCode) -> InternalEvent {
         InternalEvent::Event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    /// croft patch: a read carrying only an XTWINOPS report (no input event)
+    /// must return promptly under a zero timeout instead of looping into a
+    /// blocking read for more tty data.
+    #[cfg(unix)]
+    #[serial]
+    #[test]
+    fn xtwinops_report_does_not_block_a_zero_timeout_poll() {
+        use std::io::Write as _;
+        #[cfg(not(feature = "libc"))]
+        use std::os::fd::FromRawFd as _;
+        use std::os::fd::IntoRawFd as _;
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().expect("socketpair");
+        writer.write_all(b"\x1B[6;20;10t").expect("write report");
+        let raw = reader.into_raw_fd();
+        #[cfg(feature = "libc")]
+        let file = FileDesc::new(raw, true);
+        #[cfg(not(feature = "libc"))]
+        let file = FileDesc::Owned(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) });
+        let mut source = UnixInternalEventSource::from_file_descriptor(file).expect("event source");
+        while crate::event::take_cell_pixel_report().is_some() {}
+        let started = Instant::now();
+        let event = source.try_read(Some(Duration::ZERO)).expect("try_read");
+        assert!(event.is_none());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "try_read blocked on the no-event report for {:?}",
+            started.elapsed()
+        );
+        assert_eq!(crate::event::take_cell_pixel_report(), Some((10, 20)));
     }
 
     #[test]

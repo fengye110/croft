@@ -237,10 +237,10 @@ impl App {
                     text,
                 )),
                 Line::from(Span::styled(
-                    "file icons stay blank. Croft still runs; for the full UI use:",
+                    "file icons fall back to plain symbols. Croft still runs;",
                     text,
                 )),
-                Line::from(""),
+                Line::from(Span::styled("for the full UI use:", text)),
                 Line::from(vec![
                     Span::raw("  macOS:  "),
                     Span::styled("iTerm2", name),

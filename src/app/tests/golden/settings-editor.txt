@@ -40,7 +40,7 @@ caret: hidden
 31|    ▏       │   disabled extensions            []                                         default          │            |
 32|    ▏       │   explorer views                 {"agent_lane":true,"dependencies":true,"f… default          │            |
 33|    ▏       └──────────────────────────────────────────────────────────────────────────────────────────────┘            |
-34|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
+34|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 35|    ▏▸ OUTLINE                     ▕                                                                                    |
 36|  * ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 37|    ▏▸ TIMELINE                    ▕                                                                                    |
@@ -459,9 +459,7 @@ r33 c004-004 fg=#2a2b2c bg=#191a1b
 r33 c005-011 fg=reset bg=#191a1b
 r33 c012-107 fg=#3994bc bg=#202122
 r33 c108-119 fg=reset bg=#121314
-r34 c000-001 fg=reset bg=#191a1b
-r34 c002-002 fg=#8c8c8c bg=#191a1b
-r34 c003-003 fg=reset bg=#191a1b
+r34 c000-003 fg=reset bg=#191a1b
 r34 c004-035 fg=#2a2b2c bg=#191a1b
 r34 c036-119 fg=reset bg=#121314
 r35 c000-003 fg=reset bg=#191a1b

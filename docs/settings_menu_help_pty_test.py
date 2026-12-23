@@ -26,7 +26,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vim_pty_test as vt  # noqa: E402
 
-HEART = "\u2665"                # icon_render fallback for ACTIVITY_SPONSOR
 GEAR_FALLBACK = "*"             # icon_render fallback for ACTIVITY_SETTINGS
 F1 = b"\x1bOP"                  # xterm F1
 DOWN = b"\x1b[B"
@@ -47,20 +46,17 @@ def wait_absent(tui: vt.RealCroftPty, needle: str, timeout: float = 3.0) -> None
 
 
 def find_gear(screen: str) -> tuple[int, int]:
-    """1-based (col, row) of the gear fallback glyph below the sponsor heart.
+    """1-based (col, row) of the bottom-anchored gear fallback glyph.
 
     A terminal without an inline-image protocol sees icon_render's non-PUA
-    fallbacks: the heart becomes U+2665 and the gear below it becomes `*`.
+    fallback for the settings gear: `*` in the far-left activity-bar column.
     """
     lines = screen.splitlines()
-    for i, line in enumerate(lines):
-        if HEART not in line:
-            continue
-        for j in range(i + 1, min(i + 4, len(lines))):
-            col = lines[j].find(GEAR_FALLBACK)
-            if col >= 0:
-                return col + 1, j + 1
-    raise AssertionError(f"gear glyph not found below heart:\n{screen}")
+    for row in range(len(lines) - 1, -1, -1):
+        col = lines[row].find(GEAR_FALLBACK)
+        if 0 <= col < 4:
+            return col + 1, row + 1
+    raise AssertionError(f"gear glyph not found:\n{screen}")
 
 
 def find_menu_row(screen: str, label: str, hint: str) -> tuple[int, int]:
@@ -81,11 +77,20 @@ def open_gear_menu(tui: vt.RealCroftPty) -> str:
     gear_col, gear_row = find_gear(tui.screen_text())
     sgr_left_click(tui, gear_col, gear_row)
     screen = tui.wait_contains("Help", timeout=3.0)
-    # The menu rows must be in the documented order, with Help last. The
-    # shortcut hints are drawn as keycap chips (`Ctrl + K   Ctrl + T`), so
-    # match labels plus Help's `F1` hint rather than exact hint spacing.
+    # The menu rows must be in the documented order: Color Theme, Customize
+    # Layout, Show GitLens, Command Palette, Help, Update. The shortcut hints
+    # are drawn as keycap chips (`Ctrl + K   Ctrl + T`), so match labels plus
+    # Help's `F1` hint rather than exact hint spacing.
+    labels = (
+        "Color Theme",
+        "Customize Layout",
+        "Show GitLens: on",
+        "Command Palette",
+        "Help",
+        "Update",
+    )
     rows: list[tuple[int, str]] = []
-    for label in ("Color Theme", "Customize Layout", "Command Palette", "Help"):
+    for label in labels:
         for row, line in enumerate(screen.splitlines(), start=1):
             if label not in line:
                 continue
@@ -98,7 +103,7 @@ def open_gear_menu(tui: vt.RealCroftPty) -> str:
     assert [row for row, _ in rows] == sorted(row for row, _ in rows), (
         f"gear menu rows out of order: {rows}\n{screen}"
     )
-    assert rows[-1][1] == "Help", f"Help must be the last row: {rows}"
+    assert rows[-1][1] == "Update", f"Update must be the last row: {rows}"
     return screen
 
 
@@ -112,17 +117,17 @@ def main() -> None:
         root_file.write_text("settings-help-file\n")
 
         # zen=False keeps the activity bar with the gear on screen; 40 rows
-        # leaves room for the bottom-anchored heart and gear.
+        # leaves room for the bottom-anchored gear and icon gaps.
         tui = vt.RealCroftPty(
             croft_bin, ws, open_file=root_file, zen=False, rows=40, cols=120
         )
         try:
             tui.wait_ready("NORMAL", timeout=8.0)
             tui.wait_contains("settings-help-file", timeout=5.0)
-            tui.wait_contains(HEART, timeout=5.0)
+            tui.wait_contains(GEAR_FALLBACK, timeout=5.0)
 
             # 1) Open the gear menu by a real click on the gear glyph; verify
-            #    the Help row carries the F1 hint and sits last.
+            #    the rows' order and Help's F1 hint.
             screen = open_gear_menu(tui)
             help_col, help_row = find_menu_row(screen, "Help", "F1")
 
@@ -137,10 +142,10 @@ def main() -> None:
             tui.send(b"\x1b", settle=0.20)
             wait_absent(tui, SHORTCUTS_TITLE, timeout=3.0)
 
-            # 3) Open the same modal from the gear menu by keyboard: three
-            #    Down presses reach the last row (Help), Enter selects it.
+            # 3) Open the same modal from the gear menu by keyboard: four
+            #    Down presses reach the Help row, Enter selects it.
             open_gear_menu(tui)
-            for _ in range(3):
+            for _ in range(4):
                 tui.send(DOWN, settle=0.12)
             tui.send(ENTER, settle=0.35)
             screen = tui.wait_contains(SHORTCUTS_TITLE, timeout=4.0)

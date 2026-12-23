@@ -348,7 +348,7 @@ src/
 │   ├── viewers.rs       read-only viewers: the spreadsheet, CSV and SQLite grid, PDF, archives, hex, rendered logs, and the Markdown preview with its scroll sync
 │   ├── welcome.rs       welcome-screen state: the "IN THIS RELEASE" highlights, read synchronously from `release_notes::release_notes()` (no thread, no network)
 │   ├── welcome_screen.rs the welcome page (logo picture and its bake, wordmark, Start list, release-note card, Loch layout) and the guided tour
-│   ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges (including the top File menu icon and its Open File… / Open Folder… / Open Recent / Exit popup), the gear (Manage) menu with Color Theme / Customize Layout / Command Palette / Help, side-bar auto-hide, splitter drags and screencast mode
+│   ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges (including the top File menu icon and its Open File… / Open Folder… / Open Recent / Exit popup), the gear (Manage) menu with Color Theme / Customize Layout / Show GitLens (quick toggle of disable_inline_blame) / Command Palette / Help / Update, side-bar auto-hide, splitter drags and screencast mode
 │   └── tests/           whole-app tests, one file per area; `mod.rs` holds the helpers more than one file uses. `golden.rs` draws whole screens the way the main loop does and compares every cell, colour and the caret with the snapshots in `golden/` (`CROFT_BLESS=1` rewrites them; its module doc lists what it pins and masks)
 ├── dap/                 debugger stack: Debug Adapter Protocol client. debugpy (Python: the adapter on a private 3.14+ venv, the program on the project's own interpreter, #864) is the verified mechanism; Rust/C/C++ route to lldb-dap; JS/TS route to vscode-js-debug; Go routes to delve (`dlv dap` over TCP, single-session, #264). Which file types each handles is a data-driven extension axis (see registry.rs)
 │   ├── mod.rs
@@ -776,13 +776,25 @@ A windowed backing store for the rendered ANSI log view.
 
 ### iterm2_inline.rs
 
-The inline-image baking pipeline and protocol dispatch: iTerm2 OSC 1337, Kitty graphics, and DEC sixel via a DA1 probe. It serves the welcome wordmark, image and PDF preview, activity-bar icons including the sponsor heart and the settings gear, the SSH empty-state hero, and the editor minimap.
+The inline-image baking pipeline and protocol dispatch: iTerm2 OSC 1337, Kitty graphics, and DEC sixel via a DA1 probe. It serves the welcome wordmark, image and PDF preview, activity-bar icons including the settings gear, the SSH empty-state hero, and the editor minimap.
 
-**Icon colors are chosen at bake time.** A baked icon picks its colors at bake time, not at the render call site, so it cannot route through `Theme::ui` the way a styled cell does. The whole icon family — activity bar, Customize Layout toolbar, Run and Debug headline — takes an `IconInk` palette (resting and selected-and-hovered glyph, plus selection pill) that App resolves from the active theme. That is what keeps a light bar from painting the selected icon white on white. The glyph fallback for image-less terminals reads the same `Theme::activity_icon_*` values, so both paths draw the bar in one palette. The sponsor heart is the one icon with an ink of its own, GitHub Sponsors' pink at rest and a step along that scale on hover (`Theme::activity_sponsor_*`), and it shares the gear's bottom bias so the two keep the view icons' spacing.
+**Icon colors are chosen at bake time.** A baked icon picks its colors at bake time, not at the render call site, so it cannot route through `Theme::ui` the way a styled cell does. The whole icon family — activity bar, Customize Layout toolbar, Run and Debug headline — takes an `IconInk` palette (resting and selected-and-hovered glyph, plus selection pill) that App resolves from the active theme. That is what keeps a light bar from painting the selected icon white on white. The glyph fallback for image-less terminals reads the same `Theme::activity_icon_*` values, so both paths draw the bar in one palette.
 
 **Bakes never hold up a frame (#1973).** Rasterising the activity bar's icons (every state of every icon) and its two illustrations is tens of milliseconds, four times that on a Retina canvas, and decoding, scaling and re-encoding the welcome wordmark is as much again. Both used to run on the UI thread before the first frame. `App::init_graphics` now resolves its inputs (protocol, cell size, inks, background) into a `ChromeBakeInput` and bakes on a thread of its own; `poll_chrome_bake` installs the pictures, and the badges built on them, when they land, and the bar draws its codicon glyphs until then. `render_welcome` does the same for the wordmark, keeping the logo's cells blank rather than flashing the text label. A newer bake (a theme switch, a font zoom, a relayout) replaces the receiver of one still running, so a picture for an older request never goes up. Pictures the new bake outdates come down at once, so the bar shows its glyphs in the new theme rather than the old theme's opaque icons: a theme switch outdates them, and so, on sixel, where a picture is sized in pixels and would outgrow its cells (#1843), does a cell-size change. A font zoom on Kitty or iTerm2 only rescales them, so they stay up until the new ones land.
 
 **The DA1 probe reads the descriptor itself.** `PendingHostProbe::answer` reads the replies with `read(2)` a byte at a time up to DA1's `c` terminator (`read_da1_reply`), not through `std::io::Stdin` (#1007). Through Stdin's buffer the first byte pulled the whole reply in, the next `poll` on the descriptor found nothing, and every launch on a terminal without inline images waited out the 250 ms timeout and then missed the sixel attribute.
+
+**XTWINOPS supplies the cell pixel size.**
+`ask_host` sends `CSI 16 t` (plus `CSI 14 t` + `CSI 18 t` as the fallback pair)
+ahead of the other capability queries, because a sixel terminal reached over
+SSH can answer DA1 with sixel support while its `TIOCGWINSZ` reports 0×0
+pixel geometry. `HostProbe::parse` records the cell size from the reply, and
+`init_graphics` uses it before falling back to a conservative 8×16 estimate.
+On a later SIGWINCH without window pixels the app writes the same XTWINOPS
+queries; the vendored crossterm parser records the replies in
+`event::take_cell_pixel_report()` (and does not block the event source on a
+reply that yields no key event), and `poll_cell_pixel_report` re-bakes the
+fixed-pixel sixel icons when the reported cell size changes.
 
 **The probe is asked before the editor is built.** `app::run` turns on raw mode and sends the queries (`ask_host`) before `App::new`, and reads the replies only after it, so the round trip, a network one over SSH, overlaps building the editor instead of following it. Should `App::new` fail, `StartupProbe`'s `Drop` still reads the replies off the tty, so they never land at the shell's prompt, and undoes raw mode before the error prints.
 

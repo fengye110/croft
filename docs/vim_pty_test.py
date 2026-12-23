@@ -73,7 +73,15 @@ class RealCroftPty:
         cols: int = 120,
         zen: bool = True,
         env_overrides: dict[str, str | None] | None = None,
+        cell_pixel: tuple[int, int] | None = None,
+        xtwinops_cell_pixel: tuple[int, int] | None = None,
+        da1_reply: bytes = b"\x1b[?62;22c",
     ):
+        self.da1_reply = da1_reply
+        # Pixels the terminal reports through XTWINOPS (CSI 16 t, or 14 t +
+        # 18 t), independent of TIOCGWINSZ's xpixel/ypixel above. None means
+        # the simulated terminal ignores the XTWINOPS cell-size queries.
+        self.xtwinops_cell_pixel = xtwinops_cell_pixel
         self.home = Path(tempfile.mkdtemp(prefix="croft-real-vim-home-"))
         self.xdg_config = self.home / ".config"
         self.xdg_state = self.home / ".local" / "state"
@@ -98,7 +106,12 @@ class RealCroftPty:
             )
 
         master_fd, slave_fd = pty.openpty()
-        winsize = struct.pack("HHHH", rows, cols, 0, 0)
+        xpixel, ypixel = (
+            (cols * cell_pixel[0], rows * cell_pixel[1])
+            if cell_pixel is not None
+            else (0, 0)
+        )
+        winsize = struct.pack("HHHH", rows, cols, xpixel, ypixel)
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
 
         env = os.environ.copy()
@@ -181,10 +194,58 @@ class RealCroftPty:
     def _answer_terminal_queries(self, data: bytes) -> None:
         if b"\x1b[?1049h" in data:
             self.in_alt_screen = True
-        if not self.in_alt_screen and (b"\x1b[c" in data or b"\x1b[0c" in data):
-            os.write(self.master_fd, b"\x1b[?62;22c")
+        if self.xtwinops_cell_pixel is not None:
+            cw, ch = self.xtwinops_cell_pixel
+            # Replies in request order (croft asks CSI 16 t, 14 t, then 18 t),
+            # all before DA1's `c` terminator in the startup probe.
+            if b"\x1b[16t" in data:
+                os.write(self.master_fd, f"\x1b[6;{ch};{cw}t".encode())
+            if b"\x1b[14t" in data:
+                os.write(
+                    self.master_fd,
+                    f"\x1b[4;{self.rows * ch};{self.cols * cw}t".encode(),
+                )
+            if b"\x1b[18t" in data:
+                os.write(
+                    self.master_fd, f"\x1b[8;{self.rows};{self.cols}t".encode()
+                )
+        # croft only sends DA1 while probing, before entering the alternate
+        # screen; answer even if the same read also carried the enter-alt
+        # screen sequence (otherwise the probe waits out its timeout).
+        if b"\x1b[c" in data or b"\x1b[0c" in data:
+            os.write(self.master_fd, self.da1_reply)
         if b"\x1b[6n" in data:
             os.write(self.master_fd, b"\x1b[1;1R")
+
+    def set_cell_pixel(self, cell_pixel: tuple[int, int] | None) -> None:
+        """Report a new cell pixel size (font zoom) and send SIGWINCH.
+
+        `None` reports 0x0 pixels, the way a terminal that does not advertise
+        cell pixel geometry reports it. The grid stays the same size.
+        """
+        if cell_pixel is None:
+            xpixel, ypixel = 0, 0
+        else:
+            xpixel, ypixel = self.cols * cell_pixel[0], self.rows * cell_pixel[1]
+        winsize = struct.pack("HHHH", self.rows, self.cols, xpixel, ypixel)
+        fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsize)
+        try:
+            os.kill(self.proc.pid, signal.SIGWINCH)
+        except ProcessLookupError:
+            pass
+
+    def set_xtwinops_cell_pixel(self, cell_pixel: tuple[int, int] | None) -> None:
+        """Change the cell size answered to CSI 16 t / 14 t + 18 t and send
+        SIGWINCH, leaving TIOCGWINSZ's pixel geometry untouched.
+
+        Models a font zoom on a Sixel terminal whose window reports 0x0 pixel
+        geometry: croft can only learn the new cell size by asking the terminal.
+        """
+        self.xtwinops_cell_pixel = cell_pixel
+        try:
+            os.kill(self.proc.pid, signal.SIGWINCH)
+        except ProcessLookupError:
+            pass
 
     def _feed_vt(self, text: str) -> None:
         s = self._ansi_buf + text
