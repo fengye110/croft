@@ -670,8 +670,10 @@ fn quick_open_ctrl_j_and_ctrl_k_move_the_selection() {
 }
 
 /// Ctrl+F / Ctrl+B page one visible screen of Quick Open results down / up,
-/// clamping at both ends and staying inside Go to File instead of opening
-/// the editor find bar or toggling the sidebar.
+/// landing on the first row of the new page (selected == scroll, so the
+/// highlight sits at the top of the list) and clamping on the first/last
+/// page. The page keys stay inside Go to File instead of opening the editor
+/// find bar or toggling the sidebar.
 #[test]
 fn quick_open_ctrl_f_and_ctrl_b_page_through_results() {
     let tmp = tempfile::tempdir().unwrap();
@@ -684,21 +686,28 @@ fn quick_open_ctrl_f_and_ctrl_b_page_through_results() {
     let finder = app.file_finder.as_ref().unwrap();
     let count = finder.results.len();
     let page = usize::from(finder.last_inner_height);
+    let last_page_start = ((count - 1) / page) * page;
     assert_eq!(count, 30, "all files are listed");
     assert!(
         page > 1 && page < count,
         "page size {page} for {count} results"
     );
     assert_eq!(finder.selected, 0);
+    assert_eq!(finder.scroll, 0);
 
     let tree = app.show_tree;
     let terminal = app.show_terminal;
     app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
         .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
     assert_eq!(
-        app.file_finder.as_ref().unwrap().selected,
-        page,
-        "Ctrl+F moves one visible page down"
+        finder.selected, page,
+        "Ctrl+F selects the first row of the next page"
+    );
+    assert_eq!(
+        finder.scroll, page,
+        "Ctrl+F puts the new page's first row at the top"
     );
     assert!(app.file_finder.is_some(), "Ctrl+F stays in Go to File");
     assert!(
@@ -709,37 +718,44 @@ fn quick_open_ctrl_f_and_ctrl_b_page_through_results() {
 
     app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
         .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
     assert_eq!(
-        app.file_finder.as_ref().unwrap().selected,
-        0,
-        "Ctrl+B moves one page back up"
+        finder.selected, 0,
+        "Ctrl+B selects the first row of the previous page"
     );
+    assert_eq!(finder.scroll, 0, "Ctrl+B puts the first page at the top");
     assert_eq!(app.show_tree, tree, "Ctrl+B leaves the sidebar alone");
     assert_eq!(
         app.show_terminal, terminal,
         "Ctrl+B leaves the terminal alone"
     );
 
-    // Paging clamps at the last result and comes back to the first.
+    // Paging clamps at the first row of the last page and comes back to the
+    // first row of the first page.
     for _ in 0..(count / page + 2) {
         app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
             .unwrap();
     }
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
     assert_eq!(
-        app.file_finder.as_ref().unwrap().selected,
-        count - 1,
-        "Ctrl+F clamps at the last result"
+        finder.selected, last_page_start,
+        "Ctrl+F clamps at the first row of the last page"
     );
+    assert_eq!(finder.scroll, last_page_start);
     assert!(app.file_finder.is_some());
     for _ in 0..(count / page + 2) {
         app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
             .unwrap();
     }
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
     assert_eq!(
-        app.file_finder.as_ref().unwrap().selected,
-        0,
-        "Ctrl+B clamps at the first result"
+        finder.selected, 0,
+        "Ctrl+B clamps at the first row of the first page"
     );
+    assert_eq!(finder.scroll, 0);
     app.close_file_finder();
 }
 
@@ -788,10 +804,15 @@ fn command_palette_ctrl_j_k_and_page_keys_move_the_selection() {
     let terminal = app.show_terminal;
     app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
         .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
     assert_eq!(
-        app.command_palette.as_ref().unwrap().selected,
-        1 + page,
-        "Ctrl+F moves one visible page down"
+        palette.selected, page,
+        "Ctrl+F selects the first row of the next page"
+    );
+    assert_eq!(
+        palette.scroll, page,
+        "Ctrl+F puts the new page's first row at the top"
     );
     assert!(app.command_palette.is_some());
     assert!(
@@ -801,10 +822,15 @@ fn command_palette_ctrl_j_k_and_page_keys_move_the_selection() {
     assert_eq!(app.show_tree, tree, "Ctrl+F leaves the sidebar alone");
     app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
         .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
     assert_eq!(
-        app.command_palette.as_ref().unwrap().selected,
-        1,
-        "Ctrl+B moves one page back up"
+        palette.selected, 0,
+        "Ctrl+B selects the first row of the previous page"
+    );
+    assert_eq!(
+        palette.scroll, 0,
+        "Ctrl+B puts the first page's first row at the top"
     );
     assert_eq!(app.show_tree, tree, "Ctrl+B leaves the sidebar alone");
     assert_eq!(

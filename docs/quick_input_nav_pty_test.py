@@ -5,9 +5,10 @@ Spawns the actual `croft` binary inside a Linux pseudo-terminal and drives
 both surfaces (Croft Loch) and boxed (Croft Black) themes with real keys:
 
   * Go to File (``Search files by name``): Ctrl+F moves down one page of
-    results, Ctrl+B moves back up one page;
+    results and selects the new page's first row at the top of the list,
+    Ctrl+B moves back up to the previous page's first row;
   * Command Palette: Ctrl+J moves down one row, Ctrl+K moves up one row,
-    Ctrl+F pages down, Ctrl+B pages up;
+    Ctrl+F/Ctrl+B page down/up and select the new page's first row;
   * the surfaces Command Palette footer advertises Ctrl+J/Ctrl+K row
     navigation and Ctrl+F/Ctrl+B page movement, and the boxed title carries
     the Ctrl+J/K navigation hint.
@@ -165,16 +166,18 @@ def exercise(croft_bin: str, boxed: bool) -> None:
                 tui,
                 boxed,
                 BOXED_GO_TO_FILE,
-                lambda row: file_number(row[1]) >= 10,
+                lambda row: row[0] == y0 and file_number(row[1]) >= 10,
                 "Ctrl+F to page down through the file results",
             )
             y1, line1 = paged
-            assert file_number(line1) - file_number(line0) >= 10, (
+            f1 = file_number(line1)
+            assert f1 - file_number(line0) >= 10, (
                 f"{label}: Ctrl+F must move a whole page, not one row: "
                 f"{line0!r} -> {line1!r}"
             )
-            assert y1 > y0 + 1, (
-                f"{label}: the selected row moved down a page: {y0} -> {y1}"
+            assert y1 == y0, (
+                f"{label}: Ctrl+F puts the new page's first row at the top "
+                f"of the list: {y0} -> {y1}"
             )
             if boxed:
                 assert BOXED_GO_TO_FILE in tui.screen_text(), (
@@ -184,6 +187,44 @@ def exercise(croft_bin: str, boxed: bool) -> None:
                 assert "30 matches" in tui.screen_text(), (
                     f"{label}: paging keeps Go to File open:\n{tui.screen_text()}"
                 )
+
+            # A second Ctrl+F reaches the (partial) last page, still with its
+            # first row at the top; a third one leaves that selection alone.
+            tui.send(CTRL_F, settle=0.30)
+            paged2 = wait_selected_row(
+                tui,
+                boxed,
+                BOXED_GO_TO_FILE,
+                lambda row: row[0] == y0 and file_number(row[1]) > f1,
+                "Ctrl+F to page down to the last page of file results",
+            )
+            f2 = file_number(paged2[1])
+            assert paged2[0] == y0, (
+                f"{label}: the last page's first row stays at the top: "
+                f"{y0} -> {paged2[0]}"
+            )
+            tui.send(CTRL_F, settle=0.30)
+            still_last = wait_selected_row(
+                tui,
+                boxed,
+                BOXED_GO_TO_FILE,
+                lambda row: row[0] == y0 and file_number(row[1]) == f2,
+                "Ctrl+F on the last page to leave the first row selected",
+            )
+            assert file_number(still_last[1]) == f2
+
+            tui.send(CTRL_B, settle=0.30)
+            back_page = wait_selected_row(
+                tui,
+                boxed,
+                BOXED_GO_TO_FILE,
+                lambda row: row[0] == y0 and file_number(row[1]) == f1,
+                "Ctrl+B to page back up to the previous page's first file",
+            )
+            assert back_page[1] == line1, (
+                f"{label}: Ctrl+B restored the previous page's first result: "
+                f"{back_page[1]!r}"
+            )
 
             tui.send(CTRL_B, settle=0.30)
             back = wait_selected_row(
@@ -263,26 +304,55 @@ def exercise(croft_bin: str, boxed: bool) -> None:
                 f"{label}: Ctrl+K restored the first palette row"
             )
 
-            # Ctrl+F pages down, Ctrl+B pages back up to the first row.
+            # Ctrl+F pages down to the next page's first row at the top;
+            # Ctrl+B pages back up the same way.
             tui.send(CTRL_F, settle=0.30)
             paged_palette = wait_selected_row(
                 tui,
                 boxed,
                 title_marker,
-                lambda row: row[0] > py0 + 1 and row[1] != pline0,
+                lambda row: row[0] == py0 and row[1] != pline0,
                 "Ctrl+F to page down through the Command Palette",
             )
-            assert paged_palette[0] > py0 + 1, (
-                f"{label}: Ctrl+F moved several palette rows: "
+            assert paged_palette[0] == py0, (
+                f"{label}: the palette page's first row stays at the top: "
                 f"{py0} -> {paged_palette[0]}"
             )
+            page1_line = paged_palette[1]
+
+            tui.send(CTRL_F, settle=0.30)
+            paged_palette2 = wait_selected_row(
+                tui,
+                boxed,
+                title_marker,
+                lambda row: row[0] == py0 and row[1] != page1_line,
+                "Ctrl+F to page down a second time in the Command Palette",
+            )
+            assert paged_palette2[0] == py0, (
+                f"{label}: the second palette page's first row stays at the top: "
+                f"{py0} -> {paged_palette2[0]}"
+            )
+            page2_line = paged_palette2[1]
+
+            tui.send(CTRL_B, settle=0.30)
+            palette_back1 = wait_selected_row(
+                tui,
+                boxed,
+                title_marker,
+                lambda row: row[0] == py0 and row[1] == page1_line,
+                "Ctrl+B to page back up to the previous palette page",
+            )
+            assert palette_back1[1] == page1_line, (
+                f"{label}: Ctrl+B restored the previous palette page's first row"
+            )
+
             tui.send(CTRL_B, settle=0.30)
             palette_back = wait_selected_row(
                 tui,
                 boxed,
                 title_marker,
                 lambda row: row[0] == py0 and row[1] == pline0,
-                "Ctrl+B to page back up in the Command Palette",
+                "Ctrl+B to page back up to the first palette row",
             )
             assert palette_back[1] == pline0, (
                 f"{label}: Ctrl+B restored the first palette row"

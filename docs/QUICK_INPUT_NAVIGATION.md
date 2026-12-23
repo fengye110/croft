@@ -2,7 +2,7 @@
 
 状态：**已实现**
 
-本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）与 Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）的行/页导航调整：`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页，以及 Command Palette 的 `Ctrl+J`/`Ctrl+K` 行导航和界面用法标注。
+本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）与 Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）的行/页导航调整：`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页并选中新页的第一行，以及 Command Palette 的 `Ctrl+J`/`Ctrl+K` 行导航和界面用法标注。
 
 相关代码与文档：
 
@@ -18,7 +18,8 @@
 
 1. Go to File（`Search files by name`）和 Command Palette 中：
    - `Ctrl+F` 向下翻一页结果；
-   - `Ctrl+B` 向上翻一页结果。
+   - `Ctrl+B` 向上翻一页结果；
+   - 翻页后选中新页的第一行并置于列表顶部高亮（不再让选中行停在列表最后一行）。
 2. Command Palette 也支持 `Ctrl+J` 选中下一项、`Ctrl+K` 选中上一项，并在用法提示中标注：
    - surfaces 卡片 footer 显示 `↑↓ Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   ↵ run   esc close`；
    - boxed 标题显示 `Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run`；
@@ -30,8 +31,10 @@
 
 - `FileFinder` 和 `CommandPalette` 各新增 `page_down()` / `page_up()`：
   - 一页步长取上一次渲染记录的可见列表行数 `last_inner_height`；第一帧渲染前 `last_inner_height == 0` 时回退为 10 行；
-  - 选择索引钳制在 `[0, results.len() - 1]`，空结果时不动；
-  - 滚动位置仍由现有渲染逻辑根据 `selected`、`scroll` 和可见行数修正，翻页后选中行保持在可视区内。
+  - 结果按 `step` 划分页，页首为 `page * step`；
+  - `page_down()` 把选中行移到下一页第一行：`target = (selected / step + 1) * step`，并同步设置 `scroll = target`，使新页第一行位于列表顶部（`selected == scroll`）；已在最后一页（`selected / step >= (len - 1) / step`）时保持不动，空结果时不动；
+  - `page_up()` 把选中行移到上一页第一行：`target = (selected / step - 1) * step`，并同步设置 `scroll = target`；已在第一页（`selected / step == 0`）时保持不动；
+  - 选中行不在页首时（例如用 `↑`/`↓` 或 `Ctrl+J`/`Ctrl+K` 在页内移动后），翻页以选中行所在页为基准跳到相邻页的页首，而不是从选中行简单加减一页；渲染的自动滚动修正（选中行在可视区外时只露出选中行）因此不会再把新页第一行推到列表最后一行。
 - 按键处理：
   - `handle_file_finder_key` 新增 `(KeyCode::Char('f'), KeyModifiers::CONTROL) => finder.page_down()` 与 `(KeyCode::Char('b'), KeyModifiers::CONTROL) => finder.page_up()`；
   - `handle_command_palette_key` 新增 `Ctrl+J`/`Ctrl+K` → `select_next()`/`select_prev()`，以及 `Ctrl+F`/`Ctrl+B` → `page_down()`/`page_up()`。
@@ -51,12 +54,12 @@
 - boxed 主题的 Command Palette 标题更新为
   `Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run`；
   对应更新 `src/i18n.rs` 的可翻译表、`assets/i18n/de.json`、`assets/i18n/es.json` 和 `src/app/tests/settings.rs` 的德语测试目录。
-- `src/widgets/shortcuts.rs` 的 Quick Open / Command Palette 描述补充 `Ctrl+J/K navigate, Ctrl+F/B page`。
+- `src/widgets/shortcuts.rs` 的 Quick Open / Command Palette 描述补充 `Ctrl+J/K navigate, Ctrl+F/B page to its first row`。
 
 ## 3. 边界与影响
 
 - 仅识别无 Shift/Alt 的 `Ctrl+F` / `Ctrl+B`（与 `Ctrl+J` / `Ctrl+K` 一致）；普通字母仍输入查询。
-- 翻页大小随终端高度和结果数量变化（卡片可见列表行数）；结果不足一页时一次性移到最后/最前并钳制。
+- 翻页大小随终端高度和结果数量变化（卡片可见列表行数）；翻页后选中行位于新页第一行并置顶（`selected == scroll`），最后一页不足一屏时从页首展示剩余结果；在第一页按 `Ctrl+B`、最后一页按 `Ctrl+F` 保持当前选择不动。
 - 模态控制器拥有键盘，以上快捷键不会触发背后的编辑器、侧栏或终端动作；`Esc` 关闭行为不变。
 - 命令面板打开时 `Ctrl+K` 不再布防 chord leader（此前也不进入全局 leader，但现在是选上一项）。
 - 影响的 golden：
@@ -70,25 +73,25 @@
 1. **真实 PTY（最新构建二进制）**：
    - `cargo build --bin croft`
    - `python3 docs/quick_input_nav_pty_test.py`：通过，覆盖 surfaces（Croft Loch）与 boxed（Croft Black）：
-     - Go to File 输入 `file` 得到 30 个结果，`Ctrl+F` 一次跨多行翻到页底（选中 `file14.rs`/`file15.rs`，非相邻行），`Ctrl+B` 回到 `file01.rs` 与原来的选中行；
-     - Command Palette 中 `Ctrl+J` 下移一行、`Ctrl+K` 回到原行，`Ctrl+F` 向下翻页、`Ctrl+B` 回到原行；
+     - Go to File 输入 `file` 得到 30 个结果：`Ctrl+F` 第一次翻到下一页第一行（surfaces 列表高 13 行故为 `file14.rs`，boxed 列表高 14 行故为 `file15.rs`），该行位于列表顶部原第一行的屏幕行 `y0`；第二次翻到最后一页第一行（`file27.rs` / `file29.rs`）仍在顶部；第三次在最后一页保持该选择不动；`Ctrl+B` 依次回到上一页第一行与 `file01.rs`，均在顶部且内容与之前一致；
+     - Command Palette 中 `Ctrl+J` 下移一行、`Ctrl+K` 回到原行；`Ctrl+F` 两次分别翻到后续页第一行且都位于列表顶部 `py0`，`Ctrl+B` 两次分别回到上一页第一行与初始第一行 `py0`；
      - surfaces 命令面板 footer 包含 `Ctrl+J/Ctrl+K navigate` 与 `Ctrl+F/Ctrl+B page`；boxed 标题包含 `↑/↓ or Ctrl+J/K to navigate`；
    - `python3 docs/quick_open_nav_highlight_pty_test.py`：truecolor 与 16 色两轮通过；
    - `python3 docs/quick_open_prefix_pty_test.py`：boxed 与 surfaces 两轮通过（含更新后的 boxed Command Palette 标题）。
 2. **定向单元测试（清除 SSH 环境变量后运行）**：
    - `widgets::quick_input`：**18 passed, 0 failed**（新增 `footer_advertises_navigation_and_page_keys_for_the_command_palette`）；
-   - `widgets::command_palette`：**8 passed, 0 failed**（新增 `page_movement_uses_the_visible_rows_and_clamps`，并断言 footer 标注）；
-   - `widgets::file_finder`：**20 passed, 0 failed, 1 ignored**；
+   - `widgets::command_palette`：**8 passed, 0 failed**（`page_movement_uses_the_visible_rows_and_clamps` 改为断言翻页后 `selected == scroll` 为新页第一行、末页/首页边界及页内位移）；并断言 footer 标注；
+   - `widgets::file_finder`：**20 passed, 0 failed, 1 ignored**（与 `app::tests::palette` 共同覆盖 `FileFinder::page_down`/`page_up` 的新语义）；
    - `widgets::list_picker`：**7 passed, 0 failed**；
    - `widgets::shortcuts`：**15 passed, 0 failed**；
    - `i18n::`：**7 passed, 0 failed**；
-   - `app::tests::palette`：**41 passed, 0 failed**（新增 `quick_open_ctrl_f_and_ctrl_b_page_through_results`、`command_palette_ctrl_j_k_and_page_keys_move_the_selection`，并补充 `:` 模式修饰键 Backspace 后仍可回退的断言）；
+   - `app::tests::palette`：**41 passed, 0 failed**（`quick_open_ctrl_f_and_ctrl_b_page_through_results` 与 `command_palette_ctrl_j_k_and_page_keys_move_the_selection` 已更新为断言翻页后高亮新页第一行并置顶；`:` 模式修饰键 Backspace 后仍可回退的断言保留）；
    - `app::tests::keybindings`：**47 passed, 0 failed**；
-   - `app::tests::key_ledger`：**21 passed, 0 failed**；
+   - `app::tests::key_ledger`：**21 passed, 0 failed**（页面翻页定位调整不改变 `key-ledger.txt`，本轮复跑 palette 上下文测试通过）；
    - `app::tests::settings::chrome_titles_palette_and_prompts_come_from_the_catalog`：**1 passed, 0 failed**；
-   - `app::tests::golden`：**28 passed, 0 failed**（刷新 `command-palette.txt` footer 后；`quick-open.txt` 未改）。
+   - `app::tests::golden`：**28 passed, 0 failed**（本轮翻页定位调整不刷新任何 golden：第 3 节记录的首轮 footer/ledger 更新保持不变，`command-palette.txt`、`key-ledger.txt`、`quick-open.txt` 均未再变）。
 3. **脚本检查**：
    - `python3 scripts/release.py check 340971a88 HEAD`：通过；
    - `python3 scripts/check_doc_ownership.py 340971a88 HEAD`：通过。
 4. **验证顺序**：
-   - 本次严格按 `AGENTS.md`：先 `cargo build --bin croft` 构建最新二进制，再运行真实 PTY 脚本通过，之后才运行定向测试、key-ledger 与 golden；首轮 golden 仅 `command-palette` 场景因 footer 文案变化失败，仅 bless `app::tests::golden::command_palette_with_a_typed_query` 后复跑整个 golden 通过。
+   - 本次严格按 `AGENTS.md`：先 `cargo build --bin croft` 构建最新二进制，再运行真实 PTY 脚本通过，之后才运行定向测试、key-ledger 与 golden。首轮 footer/ledger 改动按要求先 PTY 后测试并仅刷新对应 golden；第二轮翻页定位调整（选中新页第一行并置顶）重新构建最新二进制后，真实 PTY 脚本按新断言（`y1 == y0`、连续翻页到末页保持第一行置顶）通过，之后定向测试、palette key-ledger 与 golden 均通过且无需刷新 golden。

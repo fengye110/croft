@@ -36,10 +36,10 @@ Per platform:
 | Drag an editor tab along the tab bar | Reorder the tab |
 | Command Palette: `View: Move Editor into Next Group` / `View: Move Editor into Previous Group` | Move the active tab into the next / previous group, opening one if needed. Command ids: `move_editor_to_next_group` / `move_editor_to_previous_group` |
 | `Cmd+Opt+←` / `Cmd+Opt+→` | Focus the left / right editor group (or click a column) |
-| `Ctrl+p` / `Cmd+p` | Quick Open: fuzzy-search workspace files and open one. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page of results. Append `:236` for a line, `:236:7` for a column, `:236-239` to select those lines |
+| `Ctrl+p` / `Cmd+p` | Quick Open: fuzzy-search workspace files and open one. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. Append `:236` for a line, `:236:7` for a column, `:236-239` to select those lines |
 | `Ctrl+p` / `Cmd+p`, then `#` | Go to Symbol in Workspace; Enter opens the definition |
 | `Ctrl+p` / `Cmd+p`, then `>`, `@` or `:` | The first character picks the mode: `>` runs commands, `@` goes to a symbol in the open file, `:12` goes to line 12. Go to File draws no prompt glyph; its footer lists the `@ symbol`, `> command`, `# workspace` and `: line` modes. Plain Backspace on an empty mode prefix (or deleting the leading `:` in line mode) deletes `>`/`@`/`#`/`:` and returns to Go to File with the remaining text. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md) |
-| `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page. The surfaces card footer lists these navigation and page keys; the boxed title lists `↑/↓ or Ctrl+J/K` |
+| `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. The surfaces card footer lists these navigation and page keys; the boxed title lists `↑/↓ or Ctrl+J/K` |
 | `Ctrl+Shift+e` / `Cmd+Shift+e` | Jump to the Explorer sidebar |
 | `Ctrl+Shift+f` / `Cmd+Shift+f` | Jump to the Search sidebar |
 | Right-click selected text → **Find in Files** | Search the selected editor text across the workspace: fills the Search sidebar query and runs it, keeping the current filters and toggles. A multi-line selection searches its first non-blank line; a whitespace-only selection offers no row. Also on the same menu opened by Shift+F10. See [EDITOR_CONTEXT_MENU.md](EDITOR_CONTEXT_MENU.md) |
@@ -298,7 +298,7 @@ Every choice except the side-bar / panel visibility persists across launches in 
 
 ## Command Palette
 
-`Cmd`/`Ctrl`+`Shift`+`P` opens the Command Palette: type to fuzzy-search every command, `↑`/`↓` or `Ctrl+j`/`Ctrl+k` to move, `Ctrl+f`/`Ctrl+b` to move one page, `Enter` to run, `Esc` to close. The surfaces card footer lists the navigation and page keys, and the boxed title lists `↑/↓ or Ctrl+J/K`. Each command shows its chord on the right; off macOS it reads `Ctrl` for `Cmd`, `Alt` for `Opt`, and `Super` for the few chords [LINUX.md](LINUX.md#the-command-modifier) lists.
+`Cmd`/`Ctrl`+`Shift`+`P` opens the Command Palette: type to fuzzy-search every command, `↑`/`↓` or `Ctrl+j`/`Ctrl+k` to move, `Ctrl+f`/`Ctrl+b` to move one page and select its first row, `Enter` to run, `Esc` to close. The surfaces card footer lists the navigation and page keys, and the boxed title lists `↑/↓ or Ctrl+J/K`. Each command shows its chord on the right; off macOS it reads `Ctrl` for `Cmd`, `Alt` for `Opt`, and `Super` for the few chords [LINUX.md](LINUX.md#the-command-modifier) lists.
 
 | Command | Chord | Action |
 |---------|-------|--------|

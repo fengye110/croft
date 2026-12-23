@@ -224,26 +224,40 @@ impl CommandPalette {
         }
     }
 
-    /// Move the selection down one visible page (Ctrl+F). The page is the
-    /// rows the last render showed, or 10 before the first frame; clamped at
-    /// the last result. PageDown keeps its own fixed 10-row step in the key
-    /// handler.
+    /// Move to the first row of the next visible page (Ctrl+F) and scroll
+    /// that row to the top. A page is the rows the last render showed, or 10
+    /// before the first frame; on the last page this leaves the selection
+    /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
         if self.results.is_empty() {
             return;
         }
         let step = self.page_rows();
-        self.selected = self
-            .selected
-            .saturating_add(step)
-            .min(self.results.len() - 1);
+        let page = self.selected / step;
+        let last_page = (self.results.len() - 1) / step;
+        if page >= last_page {
+            return;
+        }
+        let target = (page + 1) * step;
+        self.selected = target;
+        self.scroll = target;
     }
 
-    /// Move the selection up one visible page (Ctrl+B), clamped at the first
-    /// result. PageUp keeps its own fixed 10-row step in the key handler.
+    /// Move to the first row of the previous visible page (Ctrl+B) and scroll
+    /// that row to the top; on the first page this leaves the selection
+    /// alone. PageUp keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
+        if self.results.is_empty() {
+            return;
+        }
         let step = self.page_rows();
-        self.selected = self.selected.saturating_sub(step);
+        let page = self.selected / step;
+        if page == 0 {
+            return;
+        }
+        let target = (page - 1) * step;
+        self.selected = target;
+        self.scroll = target;
     }
 
     fn page_rows(&self) -> usize {
@@ -764,34 +778,69 @@ mod tests {
         let count = palette.results.len();
         assert!(count > 20, "expected many built-in commands: {count}");
         palette.last_inner_height = 7;
+        let last_page_start = ((count - 1) / 7) * 7;
+
         palette.page_down();
         assert_eq!(
-            palette.selected, 7,
-            "one page down moves by the list height"
+            (palette.selected, palette.scroll),
+            (7, 7),
+            "one page down selects the first row of the next page at the top"
         );
         palette.page_down();
-        assert_eq!(palette.selected, 14);
+        assert_eq!((palette.selected, palette.scroll), (14, 14));
         palette.page_up();
-        assert_eq!(palette.selected, 7, "one page up moves back");
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (7, 7),
+            "one page up selects the first row of the previous page at the top"
+        );
 
-        palette.selected = count - 1;
+        palette.selected = 9;
+        palette.scroll = 7;
         palette.page_down();
-        assert_eq!(palette.selected, count - 1, "clamps at the last command");
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (14, 14),
+            "paging from inside a page lands on the next page's first row"
+        );
+
+        for _ in 0..count {
+            palette.page_down();
+        }
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (last_page_start, last_page_start),
+            "clamps at the first row of the last page"
+        );
+        for _ in 0..count {
+            palette.page_up();
+        }
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (0, 0),
+            "clamps at the first row of the first page"
+        );
+
+        palette.selected = 2;
+        palette.scroll = 0;
         palette.page_up();
-        assert_eq!(palette.selected, count - 1 - 7);
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (2, 0),
+            "Ctrl+B on the first page leaves a row selection alone"
+        );
 
         palette.last_inner_height = 0;
         palette.selected = 3;
+        palette.scroll = 0;
         palette.page_down();
         assert_eq!(
-            palette.selected, 13,
+            (palette.selected, palette.scroll),
+            (10, 10),
             "before the first frame a page is 10 rows"
         );
         palette.page_up();
-        assert_eq!(palette.selected, 3);
-        palette.selected = 2;
-        palette.page_up();
-        assert_eq!(palette.selected, 0, "clamps at the first command");
+        assert_eq!((palette.selected, palette.scroll), (0, 0));
     }
 
     /// Croft Loch hands the caret to the terminal (unlike boxed themes), draws

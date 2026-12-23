@@ -961,10 +961,10 @@ impl App {
             (KeyCode::Up, _) => finder.select_prev(),
             (KeyCode::Down, _) => finder.select_next(),
             // Ctrl+J / Ctrl+K step through the results from the home row;
-            // Ctrl+F / Ctrl+B page down / up by the visible list height. The
-            // finder owns the keyboard, so these never reach the global
-            // Ctrl+J terminal toggle, the Ctrl+K chord leader, Ctrl+F find
-            // or Ctrl+B sidebar toggle.
+            // Ctrl+F / Ctrl+B page down / up to the first row of the new page
+            // at the top of the list. The finder owns the keyboard, so these
+            // never reach the global Ctrl+J terminal toggle, the Ctrl+K chord
+            // leader, Ctrl+F find or Ctrl+B sidebar toggle.
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => finder.select_next(),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => finder.select_prev(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => finder.page_down(),

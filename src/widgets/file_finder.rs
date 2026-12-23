@@ -453,26 +453,40 @@ impl FileFinder {
         }
     }
 
-    /// Move the selection down one visible page (Ctrl+F). The page is the
-    /// rows the last render showed, or 10 before the first frame; clamped at
-    /// the last result. PageDown keeps its own fixed 10-row step in the key
-    /// handler.
+    /// Move to the first row of the next visible page (Ctrl+F) and scroll
+    /// that row to the top. A page is the rows the last render showed, or 10
+    /// before the first frame; on the last page this leaves the selection
+    /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
         if self.results.is_empty() {
             return;
         }
         let step = self.page_rows();
-        self.selected = self
-            .selected
-            .saturating_add(step)
-            .min(self.results.len() - 1);
+        let page = self.selected / step;
+        let last_page = (self.results.len() - 1) / step;
+        if page >= last_page {
+            return;
+        }
+        let target = (page + 1) * step;
+        self.selected = target;
+        self.scroll = target;
     }
 
-    /// Move the selection up one visible page (Ctrl+B), clamped at the first
-    /// result. PageUp keeps its own fixed 10-row step in the key handler.
+    /// Move to the first row of the previous visible page (Ctrl+B) and scroll
+    /// that row to the top; on the first page this leaves the selection
+    /// alone. PageUp keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
+        if self.results.is_empty() {
+            return;
+        }
         let step = self.page_rows();
-        self.selected = self.selected.saturating_sub(step);
+        let page = self.selected / step;
+        if page == 0 {
+            return;
+        }
+        let target = (page - 1) * step;
+        self.selected = target;
+        self.scroll = target;
     }
 
     fn page_rows(&self) -> usize {
