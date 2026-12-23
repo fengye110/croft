@@ -238,6 +238,42 @@ def exercise(croft_bin: str, boxed: bool) -> None:
                 f"{label}: Ctrl+B restored the first result: {back[1]!r}"
             )
 
+            # Ctrl+J moves the selected row deep down the list so the
+            # renderer scrolls the viewport; Ctrl+F must page from that
+            # scrolled viewport top (the next result after the selection),
+            # not from selected / page height.
+            for _ in range(20):
+                tui.send(CTRL_J, settle=0.05)
+            scrolled = wait_selected_row(
+                tui,
+                boxed,
+                BOXED_GO_TO_FILE,
+                lambda row: row[0] > y0,
+                "Ctrl+J to scroll the selected row down the Go to File list",
+            )
+            scrolled_file = file_number(scrolled[1])
+            assert scrolled[0] > y0, (
+                f"{label}: Ctrl+J scrolled the selection below the first row: "
+                f"{scrolled[0]}"
+            )
+
+            tui.send(CTRL_F, settle=0.30)
+            from_scrolled = wait_selected_row(
+                tui,
+                boxed,
+                BOXED_GO_TO_FILE,
+                lambda row: row[0] == y0 and file_number(row[1]) == scrolled_file + 1,
+                "Ctrl+F to page from the scrolled viewport top",
+            )
+            assert from_scrolled[0] == y0, (
+                f"{label}: Ctrl+F from a scrolled viewport puts its first row "
+                f"at the top: {y0} -> {from_scrolled[0]}"
+            )
+            assert file_number(from_scrolled[1]) == scrolled_file + 1, (
+                f"{label}: Ctrl+F advances from the viewport top, not from "
+                f"selected / page: file{scrolled_file:02}.rs -> {from_scrolled[1]!r}"
+            )
+
             # Esc closes Go to File, then reopen it and switch to the
             # Command Palette with `>`.
             tui.send(ESC, settle=0.30)

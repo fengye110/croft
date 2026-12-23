@@ -224,38 +224,33 @@ impl CommandPalette {
         }
     }
 
-    /// Move to the first row of the next visible page (Ctrl+F) and scroll
-    /// that row to the top. A page is the rows the last render showed, or 10
-    /// before the first frame; on the last page this leaves the selection
+    /// Move the viewport down one visible page (Ctrl+F): the top row becomes
+    /// `scroll + page_rows()`, and that new first row is selected. A page is
+    /// the rows the last render showed, or 10 before the first frame; when
+    /// the viewport already ends at the last result this leaves the selection
     /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
         if self.results.is_empty() {
             return;
         }
         let step = self.page_rows();
-        let page = self.selected / step;
-        let last_page = (self.results.len() - 1) / step;
-        if page >= last_page {
+        let target = self.scroll.saturating_add(step);
+        if target >= self.results.len() {
             return;
         }
-        let target = (page + 1) * step;
         self.selected = target;
         self.scroll = target;
     }
 
-    /// Move to the first row of the previous visible page (Ctrl+B) and scroll
-    /// that row to the top; on the first page this leaves the selection
-    /// alone. PageUp keeps its own fixed 10-row step in the key handler.
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
-        if self.results.is_empty() {
+        if self.results.is_empty() || self.scroll == 0 {
             return;
         }
         let step = self.page_rows();
-        let page = self.selected / step;
-        if page == 0 {
-            return;
-        }
-        let target = (page - 1) * step;
+        let target = self.scroll.saturating_sub(step);
         self.selected = target;
         self.scroll = target;
     }
@@ -795,15 +790,6 @@ mod tests {
             "one page up selects the first row of the previous page at the top"
         );
 
-        palette.selected = 9;
-        palette.scroll = 7;
-        palette.page_down();
-        assert_eq!(
-            (palette.selected, palette.scroll),
-            (14, 14),
-            "paging from inside a page lands on the next page's first row"
-        );
-
         for _ in 0..count {
             palette.page_down();
         }
@@ -821,6 +807,35 @@ mod tests {
             "clamps at the first row of the first page"
         );
 
+        // Arrow navigation scrolls just enough to keep the selected row
+        // visible, so `scroll` can sit between page boundaries while
+        // `selected` is at a page boundary or one row past the viewport top.
+        // Paging must follow the viewport top, not `selected / step`.
+        palette.selected = 7;
+        palette.scroll = 1;
+        palette.page_down();
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (8, 8),
+            "Ctrl+F advances one page from the scrolled viewport top"
+        );
+        palette.selected = 6;
+        palette.scroll = 6;
+        palette.page_up();
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (0, 0),
+            "Ctrl+B returns to the previous page from a scrolled viewport top"
+        );
+
+        palette.selected = count - 1;
+        palette.scroll = last_page_start;
+        palette.page_down();
+        assert_eq!(
+            (palette.selected, palette.scroll),
+            (count - 1, last_page_start),
+            "Ctrl+F at the end leaves the selection alone"
+        );
         palette.selected = 2;
         palette.scroll = 0;
         palette.page_up();

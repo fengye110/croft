@@ -759,6 +759,104 @@ fn quick_open_ctrl_f_and_ctrl_b_page_through_results() {
     app.close_file_finder();
 }
 
+/// Paging follows the viewport top (`scroll`), which the renderer moves to
+/// keep an arrow-scrolled selection visible; it must not derive the page
+/// from `selected / page_height`.
+#[test]
+fn quick_open_paging_uses_the_scrolled_viewport_top() {
+    let tmp = tempfile::tempdir().unwrap();
+    for i in 1..=30 {
+        std::fs::write(tmp.path().join(format!("file{i:02}.rs")), "").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_file_finder();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    let count = finder.results.len();
+    let page = usize::from(finder.last_inner_height);
+    assert!(count > page + 1, "page {page} for {count} results");
+
+    // Ctrl+J to the last row of the first page, then render: the renderer
+    // keeps the selected row visible at the bottom by scrolling one row.
+    for _ in 0..page {
+        app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (page, 1),
+        "Ctrl+J to the page bottom scrolls the viewport down one row"
+    );
+
+    // Ctrl+F advances from scroll=1 to 1 + page, not to 2 * page.
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (1 + page, 1 + page),
+        "Ctrl+F pages from the scrolled viewport top and selects its first row"
+    );
+
+    // The viewport now ends at the last result, so Ctrl+F leaves it alone.
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (1 + page, 1 + page),
+        "Ctrl+F at the end leaves the selection alone"
+    );
+
+    // Ctrl+B steps the viewport back a page at a time.
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!((finder.selected, finder.scroll), (1, 1));
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (0, 0),
+        "Ctrl+B returns to the first page's first row"
+    );
+
+    // Ctrl+F to the next page, Up once: the renderer scrolls up one row to
+    // show the selection (scroll=page-1). Ctrl+B must still go back instead
+    // of reading selected / page == 0 and doing nothing.
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!((finder.selected, finder.scroll), (page, page));
+    app.handle_key(key(KeyCode::Up, KeyModifiers::NONE))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (page - 1, page - 1),
+        "Up from the viewport top scrolls the viewport up one row"
+    );
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(
+        (finder.selected, finder.scroll),
+        (0, 0),
+        "Ctrl+B pages back up from the scrolled viewport top"
+    );
+    app.close_file_finder();
+}
+
 /// The Command Palette accepts Ctrl+J / Ctrl+K for one-row navigation and
 /// Ctrl+F / Ctrl+B for one visible page, without arming the global Ctrl+K
 /// leader or triggering the editor / sidebar / terminal chords behind it.
@@ -860,6 +958,78 @@ fn command_palette_ctrl_j_k_and_page_keys_move_the_selection() {
         app.command_palette.as_ref().unwrap().selected,
         0,
         "Ctrl+K clamps at the first command"
+    );
+    app.close_command_palette();
+}
+
+/// The Command Palette also pages from the viewport top after Ctrl+J/K
+/// scrolling has moved `scroll` away from the selection's page boundary.
+#[test]
+fn command_palette_paging_uses_the_scrolled_viewport_top() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_command_palette();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    let count = palette.results.len();
+    let page = usize::from(palette.last_inner_height);
+    assert!(count > page * 2 + 1, "page {page} for {count} commands");
+
+    for _ in 0..page {
+        app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(
+        (palette.selected, palette.scroll),
+        (page, 1),
+        "Ctrl+J to the page bottom scrolls the viewport down one row"
+    );
+
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(
+        (palette.selected, palette.scroll),
+        (1 + page, 1 + page),
+        "Ctrl+F pages from the scrolled viewport top, not from selected / page"
+    );
+
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!((palette.selected, palette.scroll), (1, 1));
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!((palette.selected, palette.scroll), (0, 0));
+
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!((palette.selected, palette.scroll), (page, page));
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(
+        (palette.selected, palette.scroll),
+        (page - 1, page - 1),
+        "Ctrl+K from the viewport top scrolls the viewport up one row"
+    );
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    assert_eq!(
+        (palette.selected, palette.scroll),
+        (0, 0),
+        "Ctrl+B pages back up from the scrolled viewport top"
     );
     app.close_command_palette();
 }

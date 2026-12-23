@@ -453,38 +453,33 @@ impl FileFinder {
         }
     }
 
-    /// Move to the first row of the next visible page (Ctrl+F) and scroll
-    /// that row to the top. A page is the rows the last render showed, or 10
-    /// before the first frame; on the last page this leaves the selection
+    /// Move the viewport down one visible page (Ctrl+F): the top row becomes
+    /// `scroll + page_rows()`, and that new first row is selected. A page is
+    /// the rows the last render showed, or 10 before the first frame; when
+    /// the viewport already ends at the last result this leaves the selection
     /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
         if self.results.is_empty() {
             return;
         }
         let step = self.page_rows();
-        let page = self.selected / step;
-        let last_page = (self.results.len() - 1) / step;
-        if page >= last_page {
+        let target = self.scroll.saturating_add(step);
+        if target >= self.results.len() {
             return;
         }
-        let target = (page + 1) * step;
         self.selected = target;
         self.scroll = target;
     }
 
-    /// Move to the first row of the previous visible page (Ctrl+B) and scroll
-    /// that row to the top; on the first page this leaves the selection
-    /// alone. PageUp keeps its own fixed 10-row step in the key handler.
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
-        if self.results.is_empty() {
+        if self.results.is_empty() || self.scroll == 0 {
             return;
         }
         let step = self.page_rows();
-        let page = self.selected / step;
-        if page == 0 {
-            return;
-        }
-        let target = (page - 1) * step;
+        let target = self.scroll.saturating_sub(step);
         self.selected = target;
         self.scroll = target;
     }

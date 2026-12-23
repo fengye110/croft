@@ -31,10 +31,11 @@
 
 - `FileFinder` 和 `CommandPalette` 各新增 `page_down()` / `page_up()`：
   - 一页步长取上一次渲染记录的可见列表行数 `last_inner_height`；第一帧渲染前 `last_inner_height == 0` 时回退为 10 行；
-  - 结果按 `step` 划分页，页首为 `page * step`；
-  - `page_down()` 把选中行移到下一页第一行：`target = (selected / step + 1) * step`，并同步设置 `scroll = target`，使新页第一行位于列表顶部（`selected == scroll`）；已在最后一页（`selected / step >= (len - 1) / step`）时保持不动，空结果时不动；
-  - `page_up()` 把选中行移到上一页第一行：`target = (selected / step - 1) * step`，并同步设置 `scroll = target`；已在第一页（`selected / step == 0`）时保持不动；
-  - 选中行不在页首时（例如用 `↑`/`↓` 或 `Ctrl+J`/`Ctrl+K` 在页内移动后），翻页以选中行所在页为基准跳到相邻页的页首，而不是从选中行简单加减一页；渲染的自动滚动修正（选中行在可视区外时只露出选中行）因此不会再把新页第一行推到列表最后一行。
+  - 以当前视口顶行 `scroll` 为基准翻页，而不是用 `selected / step` 推算页号；渲染在方向键/`Ctrl+J`/`Ctrl+K` 把选中行移出可视区时会修正 `scroll`（向下只滚到选中行刚好可见，向上让选中行成为顶行），因此 `scroll` 与 `selected` 可能相差一行或不在页大小的整数倍上；
+  - `page_down()` 计算 `target = scroll.saturating_add(step)`；若 `target >= results.len()`（视口已显示到最后一个结果/结果不足一页）保持不动，否则设置 `selected = scroll = target`，使新页第一行位于列表顶部；
+  - `page_up()` 在 `scroll == 0`（已在顶部）时保持不动；否则计算 `target = scroll.saturating_sub(step)`，设置 `selected = scroll = target`；
+  - 空结果时两个方法均不动；渲染的自动滚动修正不会再在翻页时把新选中行推到列表最后一行；
+  - 反例（也是回归用例，30 条结果、可见 13 行）：按 13 次 `↓`/`Ctrl+J` 后 `selected=13, scroll=1`，此时 `Ctrl+F` 以 `scroll=1` 为基准到 14（而不是 `13/13` 得到 26 而跳过 14..25）；`Ctrl+F` 到 13 后按 `↑` 得 `selected=12, scroll=12`，`Ctrl+B` 以 `scroll=12` 为基准回到 0（而不是 `12/13 == 0` 而不动）。
 - 按键处理：
   - `handle_file_finder_key` 新增 `(KeyCode::Char('f'), KeyModifiers::CONTROL) => finder.page_down()` 与 `(KeyCode::Char('b'), KeyModifiers::CONTROL) => finder.page_up()`；
   - `handle_command_palette_key` 新增 `Ctrl+J`/`Ctrl+K` → `select_next()`/`select_prev()`，以及 `Ctrl+F`/`Ctrl+B` → `page_down()`/`page_up()`。
@@ -59,7 +60,7 @@
 ## 3. 边界与影响
 
 - 仅识别无 Shift/Alt 的 `Ctrl+F` / `Ctrl+B`（与 `Ctrl+J` / `Ctrl+K` 一致）；普通字母仍输入查询。
-- 翻页大小随终端高度和结果数量变化（卡片可见列表行数）；翻页后选中行位于新页第一行并置顶（`selected == scroll`），最后一页不足一屏时从页首展示剩余结果；在第一页按 `Ctrl+B`、最后一页按 `Ctrl+F` 保持当前选择不动。
+- 翻页大小随终端高度和结果数量变化（卡片可见列表行数）；翻页后选中行位于新页第一行并置顶（`selected == scroll`）；视口已到末尾（`scroll + step >= len`）按 `Ctrl+F`、`scroll == 0` 按 `Ctrl+B` 保持当前选择不动；方向键或 `Ctrl+J`/`Ctrl+K` 滚动后翻页仍从当前视口顶行推进一页。
 - 模态控制器拥有键盘，以上快捷键不会触发背后的编辑器、侧栏或终端动作；`Esc` 关闭行为不变。
 - 命令面板打开时 `Ctrl+K` 不再布防 chord leader（此前也不进入全局 leader，但现在是选上一项）。
 - 影响的 golden：
@@ -74,24 +75,25 @@
    - `cargo build --bin croft`
    - `python3 docs/quick_input_nav_pty_test.py`：通过，覆盖 surfaces（Croft Loch）与 boxed（Croft Black）：
      - Go to File 输入 `file` 得到 30 个结果：`Ctrl+F` 第一次翻到下一页第一行（surfaces 列表高 13 行故为 `file14.rs`，boxed 列表高 14 行故为 `file15.rs`），该行位于列表顶部原第一行的屏幕行 `y0`；第二次翻到最后一页第一行（`file27.rs` / `file29.rs`）仍在顶部；第三次在最后一页保持该选择不动；`Ctrl+B` 依次回到上一页第一行与 `file01.rs`，均在顶部且内容与之前一致；
+     - 随后从 `file01.rs` 连按 20 次 `Ctrl+J` 使选中行滚到列表底部（渲染已将视口滚下），再按 `Ctrl+F`：选中的是紧随其后的下一个文件（`file22.rs`）且位于列表顶部 `y0`，验证翻页以视口顶行而不以 `selected / page` 为基准；
      - Command Palette 中 `Ctrl+J` 下移一行、`Ctrl+K` 回到原行；`Ctrl+F` 两次分别翻到后续页第一行且都位于列表顶部 `py0`，`Ctrl+B` 两次分别回到上一页第一行与初始第一行 `py0`；
      - surfaces 命令面板 footer 包含 `Ctrl+J/Ctrl+K navigate` 与 `Ctrl+F/Ctrl+B page`；boxed 标题包含 `↑/↓ or Ctrl+J/K to navigate`；
    - `python3 docs/quick_open_nav_highlight_pty_test.py`：truecolor 与 16 色两轮通过；
    - `python3 docs/quick_open_prefix_pty_test.py`：boxed 与 surfaces 两轮通过（含更新后的 boxed Command Palette 标题）。
 2. **定向单元测试（清除 SSH 环境变量后运行）**：
    - `widgets::quick_input`：**18 passed, 0 failed**（新增 `footer_advertises_navigation_and_page_keys_for_the_command_palette`）；
-   - `widgets::command_palette`：**8 passed, 0 failed**（`page_movement_uses_the_visible_rows_and_clamps` 改为断言翻页后 `selected == scroll` 为新页第一行、末页/首页边界及页内位移）；并断言 footer 标注；
+   - `widgets::command_palette`：**8 passed, 0 failed**（`page_movement_uses_the_visible_rows_and_clamps` 断言翻页后 `selected == scroll` 为新页第一行、首尾边界，以及 `selected=7, scroll=1` 时 `Ctrl+F` 到 8、`selected=6, scroll=6` 时 `Ctrl+B` 回 0 的视口顶行回归；另断言 footer 标注）；
    - `widgets::file_finder`：**20 passed, 0 failed, 1 ignored**（与 `app::tests::palette` 共同覆盖 `FileFinder::page_down`/`page_up` 的新语义）；
    - `widgets::list_picker`：**7 passed, 0 failed**；
    - `widgets::shortcuts`：**15 passed, 0 failed**；
    - `i18n::`：**7 passed, 0 failed**；
-   - `app::tests::palette`：**41 passed, 0 failed**（`quick_open_ctrl_f_and_ctrl_b_page_through_results` 与 `command_palette_ctrl_j_k_and_page_keys_move_the_selection` 已更新为断言翻页后高亮新页第一行并置顶；`:` 模式修饰键 Backspace 后仍可回退的断言保留）；
+   - `app::tests::palette`：**43 passed, 0 failed**（`quick_open_ctrl_f_and_ctrl_b_page_through_results` 与 `command_palette_ctrl_j_k_and_page_keys_move_the_selection` 断言翻页后高亮新页第一行并置顶；新增 `quick_open_paging_uses_the_scrolled_viewport_top` 与 `command_palette_paging_uses_the_scrolled_viewport_top`，在按键间真实 `draw` 后覆盖 `Ctrl+J` 滚到底再 `Ctrl+F`、`Ctrl+F` 后按 `↑`/`Ctrl+K` 再 `Ctrl+B` 两条审查指出的脱节路径；`:` 模式修饰键 Backspace 后仍可回退的断言保留）；
    - `app::tests::keybindings`：**47 passed, 0 failed**；
    - `app::tests::key_ledger`：**21 passed, 0 failed**（页面翻页定位调整不改变 `key-ledger.txt`，本轮复跑 palette 上下文测试通过）；
    - `app::tests::settings::chrome_titles_palette_and_prompts_come_from_the_catalog`：**1 passed, 0 failed**；
-   - `app::tests::golden`：**28 passed, 0 failed**（本轮翻页定位调整不刷新任何 golden：第 3 节记录的首轮 footer/ledger 更新保持不变，`command-palette.txt`、`key-ledger.txt`、`quick-open.txt` 均未再变）。
+   - `app::tests::golden`：**28 passed, 0 failed**（翻页定位与视口基准调整均不刷新任何 golden：第 3 节记录的首轮 footer/ledger 更新保持不变，`command-palette.txt`、`key-ledger.txt`、`quick-open.txt` 均未再变）。
 3. **脚本检查**：
    - `python3 scripts/release.py check 340971a88 HEAD`：通过；
    - `python3 scripts/check_doc_ownership.py 340971a88 HEAD`：通过。
 4. **验证顺序**：
-   - 本次严格按 `AGENTS.md`：先 `cargo build --bin croft` 构建最新二进制，再运行真实 PTY 脚本通过，之后才运行定向测试、key-ledger 与 golden。首轮 footer/ledger 改动按要求先 PTY 后测试并仅刷新对应 golden；第二轮翻页定位调整（选中新页第一行并置顶）重新构建最新二进制后，真实 PTY 脚本按新断言（`y1 == y0`、连续翻页到末页保持第一行置顶）通过，之后定向测试、palette key-ledger 与 golden 均通过且无需刷新 golden。
+   - 本次严格按 `AGENTS.md`：先 `cargo build --bin croft` 构建最新二进制，再运行真实 PTY 脚本通过，之后才运行定向测试、key-ledger 与 golden。首轮 footer/ledger 改动按要求先 PTY 后测试并仅刷新对应 golden；第二轮翻页定位调整（选中新页第一行并置顶）重新构建最新二进制后，真实 PTY 脚本按新断言（`y1 == y0`、连续翻页到末页保持第一行置顶）通过；第三轮按审查反馈把翻页基准从 `selected / step` 改为视口顶行 `scroll` 后，重新构建最新二进制并先跑真实 PTY（含 `Ctrl+J` 连按 20 次滚到底再 `Ctrl+F` 落到下一个结果顶行），之后运行定向测试（`app::tests::palette` 含新增滚动后翻页回归测试共 43 passed）、palette key-ledger 与 golden，均通过且无需刷新 golden。
