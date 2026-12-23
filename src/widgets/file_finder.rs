@@ -453,9 +453,10 @@ impl FileFinder {
         }
     }
 
-    /// Move the selection down one visible page (Ctrl+F / PageDown). The
-    /// page is the rows the last render showed, or 10 before the first frame;
-    /// clamped at the last result.
+    /// Move the selection down one visible page (Ctrl+F). The page is the
+    /// rows the last render showed, or 10 before the first frame; clamped at
+    /// the last result. PageDown keeps its own fixed 10-row step in the key
+    /// handler.
     pub fn page_down(&mut self) {
         if self.results.is_empty() {
             return;
@@ -467,8 +468,8 @@ impl FileFinder {
             .min(self.results.len() - 1);
     }
 
-    /// Move the selection up one visible page (Ctrl+B / PageUp), clamped at
-    /// the first result.
+    /// Move the selection up one visible page (Ctrl+B), clamped at the first
+    /// result. PageUp keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
         let step = self.page_rows();
         self.selected = self.selected.saturating_sub(step);

@@ -35,7 +35,8 @@
 - 按键处理：
   - `handle_file_finder_key` 新增 `(KeyCode::Char('f'), KeyModifiers::CONTROL) => finder.page_down()` 与 `(KeyCode::Char('b'), KeyModifiers::CONTROL) => finder.page_up()`；
   - `handle_command_palette_key` 新增 `Ctrl+J`/`Ctrl+K` → `select_next()`/`select_prev()`，以及 `Ctrl+F`/`Ctrl+B` → `page_down()`/`page_up()`。
-- 这些快捷键在 `key_input.rs` 的模态分发中优先交给打开的控制器，因此不会落到全局 `Ctrl+J`（终端面板）、`Ctrl+K`（chord leader）、`Ctrl+F`（编辑器查找）或 `Ctrl+B`（侧栏开关）。`PageUp`/`PageDown` 保持原有 10 行步长，本次不改变其既有 key-ledger 行为。
+- `page_down()`/`page_up()` 仅由 `Ctrl+F`/`Ctrl+B` 调用；`PageUp`/`PageDown` 在按键处理中循环调用 `select_prev()`/`select_next()` 10 次，保持原有固定 10 行步长，本次不改变其既有 key-ledger 行为。
+- 这些快捷键在 `key_input.rs` 的模态分发中优先交给打开的控制器，因此不会落到全局 `Ctrl+J`（终端面板）、`Ctrl+K`（chord leader）、`Ctrl+F`（编辑器查找）或 `Ctrl+B`（侧栏开关）。
 
 ### 2.2 Command Palette footer / 标题标注
 

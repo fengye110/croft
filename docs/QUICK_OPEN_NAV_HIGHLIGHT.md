@@ -41,7 +41,7 @@
 - 导航提示与模式提示：`quick_input::Input` 新增 `ctrl_jk_nav` 与 `mode_hints`，只有 Go to File 同时传 `true`（Command Palette 也启用 `ctrl_jk_nav` 与 `page_nav`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
   - 84 列宽的卡片（120 列终端）的 footer 显示 `↑↓ Ctrl+J/Ctrl+K navigate  ↵ open  esc close  @ symbol > cmd # workspace : line`（`Ctrl+J`/`Ctrl+K`/`@`/`>`/`#`/`:` 使用按键前景色，说明文字 muted）。
   - 更宽（100 列卡片）显示完整标签 `@ symbol  > command  # workspace  : line`；更窄时按 `Ctrl+J/Ctrl+K` → `↑↓/Ctrl+J/K`、模式标签 → 裸模式按键 `@ # > :` 的顺序降级，最后在放不下时才舍弃模式说明，始终不挤掉 `↵ open` 与 `esc close`。
-  - 这些模式提示只出现在 Go to File；命令面板、列表选择器（`mode_hints: false`）保持原有 3 空格间距与文案不变。boxed 主题的 Go to File 标题同步改为 `↑/↓ or Ctrl+J/K to navigate`。
+  - 这些模式提示只出现在 Go to File；命令面板在本次改动时传 `mode_hints: false` 保持原有 3 空格间距与文案（后续 Command Palette 导航/翻页改动为其增加 `Ctrl+J/Ctrl+K` 与 `Ctrl+F/Ctrl+B` 提示，见 `docs/QUICK_INPUT_NAVIGATION.md`）；列表选择器（`mode_hints: false`、`page_nav: false`）保持原有文案不变。boxed 主题的 Go to File 标题同步改为 `↑/↓ or Ctrl+J/K to navigate`。
 
 ### 3.2 色深感知的整行色带
 
@@ -67,7 +67,7 @@
 - 仅 `Go to File`（`Ctrl+P`）接入 `color_depth`；Command Palette、列表选择器等其他 `quick_input` 调用方继续走 `paint_row`（TrueColor 默认行为），避免扩大本次界面影响。后续如需统一 16 色适配，可直接改用 `paint_row_at_depth`。
 - 16 色深色 surfaces 主题选中行使用 ANSI Blue、浅色 surfaces 主题使用与卡片不同的 `White`/`Gray` 槽；行内图标与文字颜色经 `readable_fg_against` 选色，避免深灰目录/图标在蓝底上不可读。
 - `Ctrl+J`/`Ctrl+K` 在文件查找中是普通（无 Shift/Alt/Super 修饰）的 `Ctrl` 组合；`Ctrl+Shift+J` 等不会触发导航。`Ctrl+J` 是否到达 `Char('j') + CONTROL` 在 raw 模式下由 crossterm 解析 LF（0x0A）得出。
-- 不新增命令注册表项或全局快捷键广告；key-ledger 不变，`src/app/tests/golden/quick-open.txt` 刷新 footer 行，`command-palette.txt` 不变。F1 的 Quick Open 描述与 `docs/KEYBINDINGS.md` 同步说明导航键。
+- 不新增命令注册表项或全局快捷键广告；本次改动时 key-ledger 不变、`src/app/tests/golden/quick-open.txt` 刷新 footer 行、`command-palette.txt` 不变（后续 Command Palette 导航/翻页改动刷新了 `command-palette.txt` 与 `key-ledger.txt`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。F1 的 Quick Open 描述与 `docs/KEYBINDINGS.md` 同步说明导航键。
 
 ## 5. 回归验证
 
