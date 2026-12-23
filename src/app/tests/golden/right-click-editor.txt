@@ -2,6 +2,7 @@
 opens at (47, 4), Panel, keyed, row 0 lit
 New File goes in <ws>
   Go to Definition  =>  GoToDefinitionAt { row: 1, col: 5 }
+  Show Definition  =>  ShowDefinitionAt { row: 1, col: 5 }
   Go Back  =>  NavigateBack
   Go Forward  =>  NavigateForward
   Rename Symbol  =>  RenameSymbolAt { row: 1, col: 5 }
@@ -17,6 +18,7 @@ keys: Editor
 opens at (47, 4), Panel, keyed, row 0 lit
 New File goes in <ws>
   Go to Definition  =>  GoToDefinitionAt { row: 1, col: 5 }
+  Show Definition  =>  ShowDefinitionAt { row: 1, col: 5 }
   Go Back  =>  NavigateBack
   Go Forward  =>  NavigateForward
   Rename Symbol  =>  RenameSymbolAt { row: 1, col: 5 }

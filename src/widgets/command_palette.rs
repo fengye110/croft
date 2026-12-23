@@ -1003,8 +1003,9 @@ mod tests {
                 "trigger_suggest",
                 "Ctrl+Space",
             ),
-            // #1518: VS Code's title and chord, so "hover" finds it.
-            ("hover", "Show or Focus Hover", "show_hover", "Cmd+K Cmd+I"),
+            // #1518: VS Code's title, so "hover" finds it; Alt+D opens it in
+            // the editor (also on the right-click Show Definition row).
+            ("hover", "Show or Focus Hover", "show_hover", "Alt+D"),
         ] {
             palette.set_query(query);
             let found = palette.results.iter().find(|item| item.title() == title);

@@ -56,6 +56,7 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::RenameSymbolAt { .. } => Some("F2"),
         MenuAction::ChangeAllOccurrencesAt { .. } => Some("⌘F2"),
         MenuAction::GoToDefinitionAt { .. } => Some("F12"),
+        MenuAction::ShowDefinitionAt { .. } => Some("⌥D"),
         MenuAction::GoToReferencesAt { .. } => Some("⇧F12"),
         MenuAction::NavigateBack => Some("⌃-"),
         MenuAction::NavigateForward => Some("⌃⇧-"),
@@ -111,8 +112,8 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::EditorCut => Some("⌘X"),
         MenuAction::EditorCopy => Some("⌘C"),
         MenuAction::EditorPaste => Some("⌘V"),
-        // Find in Files has no built-in chord; Shift+F10 opens the same menu
-        // and its own keys reach the row.
+        // Find in Files has no built-in chord; Alt+M / Shift+F10 opens the
+        // same menu and its own keys reach the row.
         MenuAction::SearchSelection => None,
         MenuAction::ShowCommandPalette => Some("⌘⇧P"),
         MenuAction::ShowShortcuts => Some("F1"),
@@ -204,6 +205,9 @@ pub(super) fn menu_action_command(
         MenuAction::MoveIntoNewWindow(_) => Cmd::MoveEditorToNewWindow,
         MenuAction::CopyIntoNewWindow(_) => Cmd::CopyEditorToNewWindow,
         MenuAction::RevealInExplorer(_) => Cmd::RevealActiveFileInExplorer,
+        // Show Definition opens the same hover popup as Show or Focus Hover,
+        // so a user's rebound chord for that command shows on the row.
+        MenuAction::ShowDefinitionAt { .. } => Cmd::ShowHover,
         MenuAction::RunCommand(cmd) => *cmd,
         _ => return None,
     })
@@ -247,6 +251,13 @@ pub(super) fn menu_hint(action: &MenuAction, keymap: &crate::keymap::Keymap) -> 
             }
             platform_shortcut_for(action, cfg!(target_os = "macos")).map(|s| s.into_owned())
         })
+}
+
+/// The chord that opens a right-click menu from the keyboard (`Alt+M`),
+/// spelled the way the running platform's menus spell it: macOS keeps its
+/// Option glyph, elsewhere it reads `Alt+M` like the other menu hints.
+pub(super) fn context_menu_shortcut_hint(macos: bool) -> std::borrow::Cow<'static, str> {
+    crate::widgets::command_palette::glyph_hint_for_platform("⌥M", macos)
 }
 
 /// Display width (in cells) a menu entry needs: its label plus the right-aligned
@@ -351,6 +362,7 @@ impl ContextMenu {
             submenu_scroll: Default::default(),
             look: MenuLook::Panel,
             keyed: true,
+            context_shortcut: false,
         }
     }
 
@@ -777,6 +789,11 @@ impl App {
         } else {
             self.render_menu_panel(frame, clipped, &menu.items, menu.selected, top, grad);
         }
+        // A right-click menu names the chord that reopens it on its bottom
+        // edge, right-aligned like the rows' shortcut hints.
+        if menu.context_shortcut {
+            self.render_context_menu_shortcut(frame, clipped, tones);
+        }
         // A breadcrumb picker shows what has been typed on its top border.
         if menu.crumb.is_some() && !self.crumb_filter.0.is_empty() {
             let text = if menu.items.is_empty() {
@@ -815,6 +832,47 @@ impl App {
                     sub_top,
                     grad,
                 );
+            }
+        }
+    }
+
+    /// Paint `Alt+M` on a right-click menu's bottom edge: keycaps on a
+    /// `surfaces` card, plain muted text on the boxed menu's border. It sits
+    /// in the border row, so the menu's geometry and hit-testing stay as is.
+    fn render_context_menu_shortcut(
+        &self,
+        frame: &mut ratatui::Frame,
+        rect: Rect,
+        tones: Option<crate::theme::Tones>,
+    ) {
+        if rect.height < 2 || rect.width < 3 {
+            return;
+        }
+        let hint = context_menu_shortcut_hint(cfg!(target_os = "macos"));
+        let y = rect.y + rect.height - 1;
+        match tones {
+            Some(t) => {
+                let spans = crate::widgets::surface::keycap_spans(&hint, t, t.raised(), false);
+                let width: u16 = spans.iter().map(|s| s.width() as u16).sum();
+                if width + 2 <= rect.width {
+                    let x = rect.right() - width - 1;
+                    frame
+                        .buffer_mut()
+                        .set_line(x, y, &ratatui::text::Line::from(spans), width);
+                }
+            }
+            None => {
+                let text = format!(" {hint} ");
+                let width = UnicodeWidthStr::width(text.as_str()) as u16;
+                if width + 2 <= rect.width {
+                    let x = rect.right() - width - 1;
+                    frame.buffer_mut().set_string(
+                        x,
+                        y,
+                        &text,
+                        Style::default().fg(self.theme.ui(Color::Rgb(0x9d, 0xa5, 0xb4))),
+                    );
+                }
             }
         }
     }
@@ -1496,6 +1554,12 @@ impl App {
                 self.focus_pane(Pane::Editor);
                 self.request_definition_at_cursor();
             }
+            MenuAction::ShowDefinitionAt { row, col } => {
+                self.editor.cursor_row = row;
+                self.editor.cursor_col = col;
+                self.focus_pane(Pane::Editor);
+                self.show_definition_at(row, col);
+            }
             MenuAction::GoToDeclarationAt { row, col } => {
                 self.editor.cursor_row = row;
                 self.editor.cursor_col = col;
@@ -1842,6 +1906,7 @@ impl App {
             open_submenu: None,
             submenu_selected: 0,
             target_dir: self.tree.root.clone(),
+            context_shortcut: false,
         });
     }
 

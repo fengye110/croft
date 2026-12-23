@@ -1235,6 +1235,7 @@ impl App {
             open_submenu: None,
             submenu_selected: 0,
             target_dir: self.tree.root.clone(),
+            context_shortcut: false,
         });
     }
 

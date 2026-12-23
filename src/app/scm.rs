@@ -4593,6 +4593,7 @@ impl App {
             submenu_scroll: Default::default(),
             look: MenuLook::ScmActions { op },
             keyed,
+            context_shortcut: false,
         });
     }
 
@@ -4632,6 +4633,7 @@ impl App {
             submenu_scroll: Default::default(),
             look: MenuLook::CommitActions,
             keyed,
+            context_shortcut: false,
         });
     }
 
@@ -4896,6 +4898,7 @@ impl App {
             submenu_scroll: Default::default(),
             look: MenuLook::Panel,
             keyed: true,
+            context_shortcut: false,
         }
     }
 

@@ -1098,6 +1098,15 @@ impl App {
             }
             return;
         }
+        // Alt+D: Show Definition, the hover popup for the caret's symbol.
+        // Handled ahead of Vim so it also works in modal Normal/Visual mode,
+        // where Ctrl+K Ctrl+I is owned by Vim's Ctrl+K / Ctrl+I chords.
+        if is_show_definition_key(key) {
+            if self.editor_is_text() {
+                self.show_hover_at_caret();
+            }
+            return;
+        }
         // When modal editing is on it fully owns the editor pane and the
         // always-on `editor_vim_chord` convenience layer is bypassed. A
         // PassThrough means the key is not claimed by vim (Insert-mode typing,

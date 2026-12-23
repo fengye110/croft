@@ -517,11 +517,13 @@ commands! {
         hint: "",
     }
     /// Show or Focus Hover (#1518): the hover popup for the caret, the one
-    /// the pointer's rest opens, from the keyboard.
+    /// the pointer's rest opens, from the keyboard. `Alt+D` is the editor
+    /// chord (also on the right-click Show Definition row); `Cmd/Ctrl+K
+    /// Cmd/Ctrl+I` still works outside Vim mode.
     ShowHover {
         id: "show_hover",
         title: "Show or Focus Hover",
-        hint: "Cmd+K Cmd+I",
+        hint: "Alt+D",
     }
     MouseAddCursorAtClick {
         id: "mouse_add_cursor_at_click",
@@ -2522,12 +2524,13 @@ commands! {
         title: "Debug: Step Over",
         hint: "F10",
     }
-    /// The right-click menu of what has the keys, at it (#2739): VS Code's
-    /// Shift+F10. The Menu key opens it too.
+    /// The right-click menu of what has the keys, at it (#2739): `Alt+M`,
+    /// plus VS Code's Shift+F10 and the Menu key. The menus show `Alt+M` on
+    /// their bottom edge.
     ShowContextMenu {
         id: "show_context_menu",
         title: "View: Show Context Menu",
-        hint: "Shift+F10",
+        hint: "Alt+M",
     }
     /// Debug: Continue / Step Into / Step Out (#1543): the F5 / F11 /
     /// Shift+F11 actions as commands, so the palette finds them and

@@ -470,6 +470,7 @@ fn menu_actions_advertise_expected_shortcuts() {
         (MenuAction::CopyTabPath(p.clone()), Some("⌥⌘C")),
         (MenuAction::RevealInExplorer(p), Some("⌘K E")),
         (MenuAction::GoToDefinitionAt { row: 0, col: 0 }, Some("F12")),
+        (MenuAction::ShowDefinitionAt { row: 0, col: 0 }, Some("⌥D")),
         (
             MenuAction::GoToReferencesAt { row: 0, col: 0 },
             Some("⇧F12"),
@@ -1008,6 +1009,54 @@ fn editor_command_and_bookmark_key_predicates() {
             "switch header/source rejects bare o",
             is_switch_header_source_key,
             ch('o', NONE),
+            false,
+        ),
+        (
+            "show definition Alt+d",
+            is_show_definition_key,
+            ch('d', ALT),
+            true,
+        ),
+        (
+            "show definition rejects Alt+Shift+d",
+            is_show_definition_key,
+            ch('D', ALT | SHIFT),
+            false,
+        ),
+        (
+            "show definition rejects Ctrl+Alt+d",
+            is_show_definition_key,
+            ch('d', CTRL | ALT),
+            false,
+        ),
+        (
+            "show definition rejects bare d",
+            is_show_definition_key,
+            ch('d', NONE),
+            false,
+        ),
+        (
+            "show context menu Alt+m",
+            is_show_context_menu_key,
+            ch('m', ALT),
+            true,
+        ),
+        (
+            "show context menu rejects Alt+Shift+m",
+            is_show_context_menu_key,
+            ch('M', ALT | SHIFT),
+            false,
+        ),
+        (
+            "show context menu rejects Ctrl+Alt+m",
+            is_show_context_menu_key,
+            ch('m', CTRL | ALT),
+            false,
+        ),
+        (
+            "show context menu rejects bare m",
+            is_show_context_menu_key,
+            ch('m', NONE),
             false,
         ),
         // Bookmarks

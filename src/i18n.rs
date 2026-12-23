@@ -366,6 +366,7 @@ pub const TRANSLATABLE: &[&str] = &[
     "Search",
     "Select Folder",
     "Select for Compare",
+    "Show Definition",
     "Show Incoming Calls",
     "Show Outgoing Calls",
     "Side",

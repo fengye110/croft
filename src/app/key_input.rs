@@ -1545,9 +1545,10 @@ impl App {
             self.debug_run_to_cursor();
             return Ok(());
         }
-        // Show Context Menu (#2739), checked before the F10 step-over below,
-        // which took Shift+F10 too. Modified, so even a focused shell's app
-        // does not get it, as in VS Code's terminal.
+        // Show Context Menu (#2739): Alt+M, Shift+F10 or the Menu key,
+        // checked before the F10 step-over below, which took Shift+F10 too.
+        // Modified, so even a focused shell's app does not get it, as in
+        // VS Code's terminal.
         if is_show_context_menu_key(key) {
             self.show_context_menu();
             return Ok(());
@@ -2294,6 +2295,23 @@ pub(super) fn is_switch_header_source_key(key: KeyEvent) -> bool {
         return false;
     };
     c.eq_ignore_ascii_case(&'o')
+        && key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+        && !key.modifiers.contains(KeyModifiers::SUPER)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// `Alt+D`: Show Definition — the hover popup for the symbol or problem at
+/// the caret, the same popup the editor's right-click Show Definition row
+/// opens. Also the editor chord where `Cmd/Ctrl+K Cmd/Ctrl+I` cannot be
+/// pressed (Vim mode owns `Ctrl+I`). Rejects Shift, Ctrl and the command
+/// modifier; the Search side bar's own `Alt+D` is checked in the Search key
+/// handler, not here.
+pub(super) fn is_show_definition_key(key: KeyEvent) -> bool {
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+    c.eq_ignore_ascii_case(&'d')
         && key.modifiers.contains(KeyModifiers::ALT)
         && !key.modifiers.contains(KeyModifiers::SHIFT)
         && !key.modifiers.contains(KeyModifiers::SUPER)
@@ -3929,15 +3947,23 @@ pub(super) fn is_go_to_references_key(key: KeyEvent) -> bool {
         && !key.modifiers.contains(KeyModifiers::SUPER)
 }
 
-/// Show Context Menu (#2739): `Shift+F10`, or the Menu key a terminal reports
-/// on the modern keyboard protocol, opens the right-click menu of what has
-/// the keys, as in VS Code. Shift+F10 was Step Over, which bare F10 still is.
+/// Show Context Menu (#2739): `Alt+M`, `Shift+F10`, or the Menu key a
+/// terminal reports on the modern keyboard protocol, opens the right-click
+/// menu of what has the keys, as in VS Code. Shift+F10 was Step Over, which
+/// bare F10 still is; `Alt+M` is the chord the menus themselves advertise.
 pub(super) fn is_show_context_menu_key(key: KeyEvent) -> bool {
     match key.code {
         KeyCode::F(10) => key.modifiers == KeyModifiers::SHIFT,
         KeyCode::Menu => !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER),
+        KeyCode::Char(c) => {
+            c.eq_ignore_ascii_case(&'m')
+                && key.modifiers.contains(KeyModifiers::ALT)
+                && !key.modifiers.contains(KeyModifiers::SHIFT)
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::SUPER)
+        }
         _ => false,
     }
 }

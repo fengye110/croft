@@ -418,6 +418,31 @@ fn editor_context_menu_clipboard_and_palette_actions() {
     assert_eq!(app.editor.lines[2], "Some rendered body text here.");
 }
 
+/// The shortcut a right-click menu labels on its bottom edge is Alt+M,
+/// written with the Mac's Option glyph on macOS like the rows' hints.
+#[test]
+fn context_menu_shortcut_hint_reads_alt_m_on_linux_and_option_m_on_a_mac() {
+    assert_eq!(context_menu_shortcut_hint(false), "Alt+M");
+    assert_eq!(context_menu_shortcut_hint(true), "\u{2325}M");
+}
+
+/// The editor right-click Show Definition row advertises Alt+D by default,
+/// and follows a user's own Show or Focus Hover chord when one is bound (the
+/// row and Alt+D are the same hover action).
+#[test]
+fn show_definition_menu_row_advertises_alt_d_or_the_user_s_hover_chord() {
+    let none = crate::keymap::Keymap::from_json("[]");
+    let expected = if cfg!(target_os = "macos") {
+        "⌥D"
+    } else {
+        "Alt+D"
+    };
+    let action = MenuAction::ShowDefinitionAt { row: 0, col: 0 };
+    assert_eq!(menu_hint(&action, &none).as_deref(), Some(expected));
+    let bound = crate::keymap::Keymap::from_json(r#"[{"key": "alt+i", "command": "show_hover"}]"#);
+    assert_eq!(menu_hint(&action, &bound).as_deref(), Some("alt+i"));
+}
+
 /// #2643: the status bar's indentation menu shows the chords that run its
 /// Convert Indentation rows, spelled as the palette spells them: the Mac's
 /// glyphs there, `Ctrl+Alt+Shift` elsewhere. The rows showed none.

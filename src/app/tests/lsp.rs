@@ -356,6 +356,86 @@ fn show_hover_at_caret_handles_word_boundaries_replies_and_chords() {
     );
 }
 
+/// The editor right-click menu's Show Definition row opens the same hover
+/// popup as Show or Focus Hover, anchored at the clicked word rather than at
+/// the old caret, and asks for nothing when the click is not on a word.
+#[test]
+fn show_definition_menu_row_opens_hover_at_clicked_word() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("notes.txt");
+    std::fs::write(&f, "value = compute()\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    app.editor.cursor_col = 0;
+    let buf = draw_buffer(&mut app, 100, 30);
+    let (x, y) = (0..buf.area.height)
+        .find_map(|y| {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            let at = row.find("value = compute()")?;
+            Some((row[..at].chars().count() as u16 + 3, y))
+        })
+        .expect("the line is on screen");
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right), x, y));
+    let menu = app.context_menu.take().expect("right click opened a menu");
+    let action = menu_action_of(&menu.items, "Show Definition")
+        .expect("the editor menu offers Show Definition")
+        .clone();
+    assert_eq!(action, MenuAction::ShowDefinitionAt { row: 0, col: 3 });
+    app.dispatch_menu_action(action, menu.target_dir.clone());
+    assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 3));
+    let id = app
+        .hover
+        .request_id
+        .expect("the clicked word asks the server");
+    assert_eq!(app.hover.word, Some((0, 0, 5)), "about `value`");
+    assert_eq!(
+        app.hover.anchor,
+        Some((x, y)),
+        "the popup anchors at the clicked cell"
+    );
+    await_hover_reply(&mut app);
+    answer_hover(&app, id, "value: int");
+    assert!(app.drain_lsp_hover());
+    let popup = app.hover.popup.as_ref().expect("the reply opens the popup");
+    assert_eq!(popup.lines, ["value: int"]);
+    assert_eq!(popup.anchor, (x, y));
+
+    // Clicking a blank between tokens asks for nothing and says so.
+    app.hover.popup = None;
+    app.hover.request_id = None;
+    app.dispatch_menu_action(
+        MenuAction::ShowDefinitionAt { row: 0, col: 5 },
+        tmp.path().to_path_buf(),
+    );
+    assert!(app.hover.request_id.is_none());
+    assert!(app.hover.popup.is_none());
+    assert_eq!(app.status, "No hover information at the caret");
+}
+
+/// Alt+D opens Show Definition (the Show or Focus Hover popup) at the caret,
+/// both with Vim off and in Vim Normal mode where Ctrl+K Ctrl+I is unusable.
+#[test]
+fn alt_d_shows_definition_at_caret_including_vim_mode() {
+    for vim in [false, true] {
+        let (mut app, _tmp) = caret_hover_app(10);
+        app.vim.enabled = vim;
+        app.handle_key(key(KeyCode::Char('d'), KeyModifiers::ALT))
+            .unwrap();
+        let id = app
+            .hover
+            .request_id
+            .unwrap_or_else(|| panic!("Alt+D asks for the hover (vim={vim})"));
+        assert_eq!(app.hover.word, Some((0, 8, 15)), "about `compute`");
+        await_hover_reply(&mut app);
+        answer_hover(&app, id, "fn compute(x: i32) -> i32");
+        assert!(app.drain_lsp_hover());
+        let popup = app.hover.popup.as_ref().expect("the reply opens the popup");
+        assert_eq!(popup.lines, ["fn compute(x: i32) -> i32"]);
+    }
+}
+
 /// Show Hover is not hijacked by an already-running pointer dwell, and a reply
 /// landing after a paste over the same span is dropped via `edit_seq`.
 #[test]

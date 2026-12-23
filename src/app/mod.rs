@@ -869,6 +869,13 @@ enum MenuAction {
         row: usize,
         col: usize,
     },
+    /// Editor body: show the definition/hover popup for the identifier at
+    /// buffer `(row, col)`, the same popup Show or Focus Hover opens at the
+    /// caret, anchored at the right-clicked word.
+    ShowDefinitionAt {
+        row: usize,
+        col: usize,
+    },
     /// Editor body: LSP "Go to Declaration" of the identifier at buffer
     /// `(row, col)`. Distinct from definition for languages that separate the
     /// two (C/C++ header prototype vs `.c` body, TypeScript `.d.ts` vs source).
@@ -1267,6 +1274,10 @@ struct ContextMenu {
     /// shows its highlight; Source Control's menus show it only once the
     /// keyboard drives them, so one opened with a click looks as it did.
     keyed: bool,
+    /// True for a right-click (or Show Context Menu) popup: its bottom edge
+    /// names `Alt+M` so the menu advertises the chord that opens it. Pickers
+    /// and top-bar/status menus that reuse this popup leave it off.
+    context_shortcut: bool,
 }
 
 /// How a [`ContextMenu`] is drawn and placed.

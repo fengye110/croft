@@ -16,9 +16,9 @@
 //! Linux only, like the screen goldens: on macOS the tab and Explorer
 //! menus offer Reveal in Finder too, so its files would be others.
 //!
-//! The keyboard opens the same menus (Show Context Menu: Shift+F10, the
-//! Menu key). Its tests below right-click an item, then press the key on
-//! the same item, and want the same menu, opened just below the item.
+//! The keyboard opens the same menus (Show Context Menu: Alt+M, Shift+F10,
+//! the Menu key). Its tests below right-click an item, then press the key
+//! on the same item, and want the same menu, opened just below the item.
 
 use super::*;
 use crossterm::event::{MouseButton, MouseEventKind};
@@ -626,9 +626,10 @@ fn text_app() -> (tempfile::TempDir, App) {
     (tmp, app)
 }
 
-/// #2739: Shift+F10 and the Menu key in the editor open the text menu matching
-/// a right-click on the caret just below it, while bare F10 and Ctrl+F10 are
-/// left to debug stepping.
+/// #2739: Alt+M, Shift+F10 and the Menu key in the editor open the text menu
+/// matching a right-click on the caret just below it, while bare F10 and
+/// Ctrl+F10 are left to debug stepping. Every right-click menu also labels
+/// Alt+M on its bottom edge.
 #[test]
 fn show_context_menu_keys_in_editor_match_right_click_and_ignore_plain_f10() {
     assert!(!is_show_context_menu_key(key(
@@ -638,6 +639,10 @@ fn show_context_menu_keys_in_editor_match_right_click_and_ignore_plain_f10() {
     assert!(!is_show_context_menu_key(key(
         KeyCode::F(10),
         KeyModifiers::CONTROL
+    )));
+    assert!(is_show_context_menu_key(key(
+        KeyCode::Char('m'),
+        KeyModifiers::ALT
     )));
 
     let (_tmp, mut app) = text_app();
@@ -656,6 +661,30 @@ fn show_context_menu_keys_in_editor_match_right_click_and_ignore_plain_f10() {
         .unwrap();
     assert!(app.context_menu.is_some(), "the Menu key opened a menu");
     assert_eq!(written(&app, "the caret"), by_shift_f10);
+    app.context_menu = None;
+    app.handle_key(key(KeyCode::Char('m'), KeyModifiers::ALT))
+        .unwrap();
+    assert!(app.context_menu.is_some(), "Alt+M opened a menu");
+    assert_eq!(written(&app, "the caret"), by_shift_f10);
+
+    // The bottom edge names the chord that reopened it, in either menu look.
+    let expected: String = crate::app::menus::context_menu_shortcut_hint(cfg!(target_os = "macos"))
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for theme in [crate::theme::Theme::default(), crate::theme::Theme::BLACK] {
+        app.theme = theme;
+        let r = app.menu_rect().expect("Alt+M menu laid out");
+        let buf = draw_buffer(&mut app, W, H);
+        let bottom: String = (r.x..r.right())
+            .map(|x| buf[(x, r.y + r.height - 1)].symbol())
+            .collect();
+        let compact: String = bottom.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            compact.contains(&expected),
+            "{theme:?}: bottom edge {bottom:?} does not name {expected:?}"
+        );
+    }
 }
 
 /// #2739, #2748: Shift+F10 across sidebar views opens the focused row's menu

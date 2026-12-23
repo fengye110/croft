@@ -25,7 +25,7 @@ Per platform:
 | `Ctrl+q` | Quit (not from a focused terminal, where the key goes to its app). Unsaved changes prompt: `S` / `Enter` save all, `D` discard, `Esc` / `N` cancel |
 | `F1` | Open the shortcuts modal; `/` or `Ctrl+F` inside it filters the list |
 | `F6` | Cycle focus across panes (tree → editor → terminal → tree) |
-| `Shift+F10` / the `Menu` key | Show Context Menu (`View: Show Context Menu`): open the right-click menu of what has the keys, just below it, as in VS Code. The text at the caret in the editor, the selected Explorer row, the picked COMMITS row, the active terminal pane, the selected capture, or the first problem shown. The menu then takes its own keys: arrows, `Enter`, `Esc`. The `Menu` key reaches croft only in a terminal that reports it on the kitty keyboard protocol; `Shift+F10` works everywhere. Command id: `show_context_menu` |
+| `Alt`+`M` / `Shift+F10` / the `Menu` key | Show Context Menu (`View: Show Context Menu`): open the right-click menu of what has the keys, just below it, as in VS Code. The text at the caret in the editor, the selected Explorer row, the picked COMMITS row, the active terminal pane, the selected capture, or the first problem shown. Every right-click menu also labels `Alt`+`M` at its bottom edge. The menu then takes its own keys: arrows, `Enter`, `Esc`. The `Menu` key reaches croft only in a terminal that reports it on the kitty keyboard protocol; `Alt`+`M` and `Shift+F10` work everywhere. Command id: `show_context_menu` |
 | `Shift+F8` | Screencast Mode (`Developer: Toggle Screencast Mode`): show each key, the command it ran, and clicks. Password and shell input are never shown |
 | `Ctrl+b` / `Cmd+b` | Toggle the primary side bar (left pane) |
 | `Opt+Ctrl+b` / `Opt+Cmd+b` | Toggle the secondary side bar (the active file's Outline) |
@@ -42,7 +42,7 @@ Per platform:
 | `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. The surfaces card footer lists these navigation and page keys; the boxed title lists `↑/↓ or Ctrl+J/K`. Plain Backspace at the start of the query deletes the painted `>` prefix and returns to Go to File with the remaining text, also when the palette was opened from the settings gear menu or the editor right-click menu |
 | `Ctrl+Shift+e` / `Cmd+Shift+e` | Jump to the Explorer sidebar |
 | `Ctrl+Shift+f` / `Cmd+Shift+f` | Jump to the Search sidebar |
-| Right-click selected text → **Find in Files** | Search the selected editor text across the workspace: fills the Search sidebar query and runs it, keeping the current filters and toggles. A multi-line selection searches its first non-blank line; a whitespace-only selection offers no row. Also on the same menu opened by Shift+F10. See [EDITOR_CONTEXT_MENU.md](EDITOR_CONTEXT_MENU.md) |
+| Right-click selected text → **Find in Files** | Search the selected editor text across the workspace: fills the Search sidebar query and runs it, keeping the current filters and toggles. A multi-line selection searches its first non-blank line; a whitespace-only selection offers no row. Also on the same menu opened by `Alt`+`M` or Shift+F10. See [EDITOR_CONTEXT_MENU.md](EDITOR_CONTEXT_MENU.md) |
 | `Ctrl+Shift+s` / `Cmd+Shift+s` | Jump to Source Control. `Ctrl+Shift+s` needs a terminal that reports `Shift` (kitty, Ghostty, WezTerm, Alacritty); others save instead. See [LINUX.md](LINUX.md#the-command-modifier) |
 | `Ctrl+Shift+b` / `Cmd+Shift+b` | Run the build task detected from `.vscode/tasks.json`, Makefile, justfile, package.json, Cargo.toml, pyproject.toml, go.mod or CMakeLists.txt. Saves unsaved editors first (off: `"disable_save_before_debug": true`). Also "Tasks: Run Task", "Tasks: Rerun Last Task" |
 | `Ctrl+Shift+d` / `Cmd+Shift+d` | Jump to Run and Debug |
@@ -705,10 +705,10 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Ctrl`+`F12` | Go to Type Definition. Command id: `go_to_type_definition` |
 | `Cmd`+`F12` | Go to Implementations of a trait / interface. Command id: `go_to_implementations`. On Linux use `Super`+`F12` or the palette |
 | Hover or click/tap (300 ms rest) | Hover popup: any diagnostic at the point first, then type / signature info. On touch screens (Termux), tap an identifier and rest |
-| `Cmd+K` `Cmd+I` | Show or Focus Hover for the symbol or problem at the caret; the next key closes it. Command id: `show_hover`. If the terminal sends `Ctrl`+`I` as `Tab`, use the palette |
+| `Alt`+`D` | Show Definition (Show or Focus Hover) for the symbol or problem at the caret; the next key closes it. Same action as the editor right-click menu's Show Definition row. Command id: `show_hover`. `Cmd+K` `Cmd+I` also works outside Vim mode; in Vim mode use `Alt`+`D` or the palette |
 | Hover a tab (300 ms dwell) | Tooltip with the tab's full path (tells two same-named files apart) |
 | Hover a chrome control (300 ms dwell) | Hint naming the control under the pointer: activity-bar icons, the EXPLORER header toolbar, the Remote / Source Control header actions, and the SEARCH panel's actions and toggles |
-| Right-click | Editor symbol menu: the Go to / Rename / Change All actions above |
+| Right-click | Editor symbol menu: the Go to / Rename / Change All actions above, plus Show Definition: the Show Hover popup for the word under the pointer |
 | `Cmd`+`E` | Toggle vim mode (see below). On Linux use `Super`+`E` or the Command Palette's "Toggle Vim Mode" |
 | `Ctrl`+`W` / `Cmd`+`W` | Close the active editor tab (no-op on the last tab). Unsaved changes ask first: `S` / `Enter` saves and closes, `D` closes without saving, `Esc` / `N` cancels |
 
@@ -808,7 +808,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 
 * Peek popups: a `path:line` header, numbered lines, the definition marked `▶`; references are titled "Reference 2 of 7" and wrap. Any other key closes the popup and keeps its meaning.
 
-* Hover appears after a 300 ms rest; releasing a press keeps it open. Show Hover also works on the word the caret ends; plain `Cmd+K` `I` stays broadcast input.
+* Hover appears after a 300 ms rest; releasing a press keeps it open. Show Definition (`Alt`+`D`) also works on the word the caret ends; plain `Cmd+K` `I` stays broadcast input.
 
 * Control hints cover the EXPLORER toolbar (New File, New Folder, Refresh Explorer, Collapse Folders, Views and More Actions) and the SEARCH actions and toggles (Refresh, Clear Search Results, Match Case, Use Regular Expression, …).
 
@@ -1067,7 +1067,7 @@ Set `"disable_save_before_debug": true` (or VS Code's `"debug.saveBeforeStart": 
 | `Shift+F9` | Add or edit a conditional breakpoint on the cursor's line |
 | `Shift+Alt+F9` | Add or edit a logpoint on the cursor's line (amber diamond; prints instead of pausing) |
 | `Alt+F9` | Toggle break on raised (not just uncaught) exceptions |
-| `F10` | Step over (`Shift+F10` is Show Context Menu, as in VS Code) |
+| `F10` | Step over (`Alt`+`M` / `Shift+F10` is Show Context Menu, as in VS Code) |
 | `F11` / `Shift+F11` | Step into / out (palette: "Debug: Step Into" / "Debug: Step Out"). Command ids: `step_into` / `step_out` |
 
 With the **terminal pane** focused and no debug session live, a bare `F5` / `F9` / `F10` / `F11` goes to the app running in the shell. Modified chords keep their croft meaning everywhere.
@@ -1097,7 +1097,7 @@ The panel's rows take the keys too, as VS Code's VARIABLES, WATCH and CALL STACK
 | `→` / `←` | Expand / collapse a variable or scope; `←` elsewhere steps to the row it sits under |
 | `Enter` / `Space` | What a click on the row does: inspect a frame, expand a variable, jump to a breakpoint, add a watch |
 | `Delete` (`Cmd+Backspace` on a Mac) | Stop watching a WATCH row, or remove a BREAKPOINTS row. Plain `Backspace` edits the prompt, as typing does |
-| `Shift+F10` / Menu key | The row's right-click menu: Copy Value, Copy as Expression, Add to Watch, Remove Expression, Copy Call Stack |
+| `Alt`+`M` / `Shift+F10` / Menu key | The row's right-click menu: Copy Value, Copy as Expression, Add to Watch, Remove Expression, Copy Call Stack |
 
 * Program output keeps its colours (pytest `--color=yes`, chalk, coloured logging) and long lines wrap to the panel's width. The OUTPUT channel shows it at full width, without colour codes.
 
@@ -1318,7 +1318,7 @@ Disabling takes effect immediately: a disabled PDF/CSV viewer opens that file ty
 
 * Problem matchers publish when a command finishes; `background` begins/ends patterns make watch tasks (`tsc --watch`) republish on every recompile.
 
-* Broadcast input (iTerm2's `Cmd+Opt+I`) switches off instantly. In the editor `Cmd+K` `Cmd+I` is Show Hover instead.
+* Broadcast input (iTerm2's `Cmd+Opt+I`) switches off instantly. In the editor `Alt`+`D` is Show Definition instead (`Cmd+K` `Cmd+I` also works outside Vim mode).
 
 * ANSI palette: output looks the same in every host terminal.
 

@@ -3,8 +3,8 @@
 //! under the pointer; [`App::open_context_menu`] builds that item's menu at
 //! a spot and gives its pane the keys. Kept apart so the keyboard can name
 //! the item another way and open the very same menu:
-//! [`App::show_context_menu`] (Shift+F10, the Menu key) names what has the
-//! keys.
+//! [`App::show_context_menu`] (Alt+M, Shift+F10, the Menu key) names what
+//! has the keys.
 
 use super::*;
 use crate::widgets::source_control::KeyStop;
@@ -294,6 +294,7 @@ impl App {
                     open_submenu: None,
                     submenu_selected: 0,
                     target_dir: self.tree.root.clone(),
+                    context_shortcut: false,
                 });
             }
             MenuTarget::Terminal(idx) => self.open_terminal_menu(idx, at),
@@ -301,11 +302,17 @@ impl App {
             MenuTarget::Gutter(line0) => self.open_gutter_menu(line0, at),
             MenuTarget::Text { row, col } => self.open_text_menu(row, col, at),
         }
+        // Every menu opened here is a right-click menu (or the same menu
+        // shown for the keyboard), so its bottom edge names Alt+M.
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.context_shortcut = true;
+        }
     }
 
-    /// Show Context Menu (Shift+F10, the Menu key; #2739): the right-click
-    /// menu of what has the keys, opened just below it, as in VS Code.
-    /// Where what has the keys has no right-click menu, nothing opens.
+    /// Show Context Menu (Alt+M, Shift+F10, the Menu key; #2739): the
+    /// right-click menu of what has the keys, opened just below it, as in
+    /// VS Code. Where what has the keys has no right-click menu, nothing
+    /// opens.
     pub(super) fn show_context_menu(&mut self) {
         if let Some((target, at)) = self.keyboard_menu_target() {
             self.open_context_menu(target, at);
@@ -585,6 +592,7 @@ impl App {
             open_submenu: None,
             submenu_selected: 0,
             target_dir: self.tree.root.clone(),
+            context_shortcut: false,
         });
     }
 
@@ -692,10 +700,16 @@ impl App {
     /// The text's menu at buffer position `(row, col)`.
     pub(super) fn open_text_menu(&mut self, row: usize, col: usize, at: (u16, u16)) {
         self.focus_pane(Pane::Editor);
-        let mut items = vec![(
-            String::from("Go to Definition"),
-            MenuAction::GoToDefinitionAt { row, col },
-        )];
+        let mut items = vec![
+            (
+                String::from("Go to Definition"),
+                MenuAction::GoToDefinitionAt { row, col },
+            ),
+            (
+                String::from("Show Definition"),
+                MenuAction::ShowDefinitionAt { row, col },
+            ),
+        ];
         // Only offer "Go to Declaration" when this file's language
         // server actually implements `textDocument/declaration`.
         // TypeScript's vtsls advertises `declarationProvider: false`,

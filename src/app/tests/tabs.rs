@@ -355,6 +355,7 @@ fn open_tab_menu_on_split_and_move(app: &mut App) {
         open_submenu: None,
         submenu_selected: 0,
         target_dir: std::path::PathBuf::from("/"),
+        context_shortcut: false,
     });
 }
 

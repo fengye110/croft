@@ -922,6 +922,7 @@ impl App {
             open_submenu: None,
             submenu_selected: 0,
             target_dir: self.workspace_root().to_path_buf(),
+            context_shortcut: false,
         });
         // The File icon renders pressed while its menu is open; re-emit it so
         // the active-state PNG replaces the idle one.
@@ -1140,6 +1141,7 @@ impl App {
             open_submenu: None,
             submenu_selected: 0,
             target_dir: self.workspace_root().to_path_buf(),
+            context_shortcut: false,
         });
         self.overlays.activity.mark_dirty();
     }

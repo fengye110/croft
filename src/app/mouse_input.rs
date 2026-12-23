@@ -504,6 +504,25 @@ impl App {
         }
     }
 
+    /// Show Definition at the right-clicked buffer point `(line, c)`: the
+    /// same hover popup Show or Focus Hover opens, anchored at the clicked
+    /// word. Unlike [`Self::show_hover_at_caret`], it does not fall back to
+    /// the word before the point, so right-clicking empty space past a word
+    /// shows nothing, as the pointer's own hover does.
+    pub(super) fn show_definition_at(&mut self, line: usize, c: usize) {
+        self.hover.popup = None;
+        self.hover.diagnostic = None;
+        self.hover.request_id = None;
+        self.hover.dwell.clear();
+        let Some(anchor) = self.editor.cursor_screen_pos() else {
+            return;
+        };
+        self.hover_at(line, c, anchor, true);
+        if self.hover.popup.is_none() && self.hover.request_id.is_none() {
+            self.status = String::from(NO_HOVER_AT_CARET);
+        }
+    }
+
     /// The buffer point Show Hover describes: the caret, or the word ending
     /// at it, as in VS Code, so a hover after typing a name or a word-right
     /// move shows that word.

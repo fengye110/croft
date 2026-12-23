@@ -87,7 +87,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "is_command_palette_key",
             },
             ShortcutEntry {
-                keys: "Shift+F10",
+                keys: "Alt+M / Shift+F10",
                 description: "Open the right-click menu of what has the keys (the Menu key too)",
                 handler: "is_show_context_menu_key",
             },
@@ -837,9 +837,9 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "is_add_cursors_to_line_ends_key",
             },
             ShortcutEntry {
-                keys: "Cmd/Ctrl+K Cmd/Ctrl+I",
-                description: "Show or Focus Hover: type, docs and any problem at the caret",
-                handler: "",
+                keys: "Alt+D",
+                description: "Show Definition (Show or Focus Hover): type, docs and any problem at the caret",
+                handler: "is_show_definition_key",
             },
             ShortcutEntry {
                 keys: "F12",

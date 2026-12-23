@@ -20,7 +20,7 @@ caret: hidden
 11|  R ▏      ▏ Rename                   Ctrl + R  ▕                                                                       |
 12|    ▏      ▏ Select for Compare   Ctrl + K   S  ▕                                                                       |
 13|  X ▏      ▏ Delete                     Delete  ▕mt::Display for Greeting<'_> {                                         |
-14|    ▏      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+14|    ▏      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ Alt + M ▁ fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
 15|  T ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
 16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
 17|    ▏                              ▕   15  │   }                                                                        |
@@ -345,7 +345,11 @@ r13 c113-119 fg=reset bg=#121314
 r14 c000-003 fg=reset bg=#191a1b
 r14 c004-004 fg=#2a2b2c bg=#191a1b
 r14 c005-010 fg=reset bg=#191a1b
-r14 c011-048 fg=#202122 bg=#202122
+r14 c011-038 fg=#202122 bg=#202122
+r14 c039-043 fg=#8c8c8c bg=#333435
+r14 c044-044 fg=#8c8c8c bg=#202122
+r14 c045-047 fg=#8c8c8c bg=#333435
+r14 c048-048 fg=#202122 bg=#202122
 r14 c049-049 fg=#545656 bg=#080909
 r14 c050-052 fg=#2fdba2 bg=#121314
 r14 c053-053 fg=#da70d6 bg=#121314

@@ -785,6 +785,7 @@ fn pane_inline_image_overlay_scroll_clear_and_context_menu_suppression() {
         open_submenu: None,
         submenu_selected: 0,
         target_dir: PathBuf::new(),
+        context_shortcut: false,
     });
     app.update_terminal_image_overlay();
     assert!(

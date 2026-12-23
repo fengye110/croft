@@ -47,7 +47,7 @@ editor | alt+cmd+\ | caret=8:1 sel=3:10-8:1
 editor | alt+cmd+f | status="Replace: Tab switches field, Enter replaces, Cmd+Opt+Enter replaces all, Esc close" +find
 editor | alt+cmd+left | -
 editor | alt+cmd+right | -
-editor | alt+d | -
+editor | alt+d | status="No hover information at the caret"
 editor | alt+delete | tabs=*● main.rs text=15L#bb0bf786
 editor | alt+down | tabs=*● main.rs text=15L#1cf61342 caret=5:8
 editor | alt+f | status="Align Cursors (Pad Front) needs more than one caret"
@@ -55,6 +55,7 @@ editor | alt+f12 | status="No language server for this file"
 editor | alt+f9 | status="Start debugging first to set exception breakpoints"
 editor | alt+l | -
 editor | alt+left | caret=4:4
+editor | alt+m | +menu("Go to Definition" > "Go to Definition")
 editor | alt+o | -
 editor | alt+p | -
 editor | alt+r | -
@@ -172,7 +173,6 @@ editor | ctrl+k ctrl+9 | -
 editor | ctrl+k ctrl+c | tabs=main.rs,*Clipboard ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: Clipboard ↔ main.rs"
 editor | ctrl+k ctrl+d | tabs=main.rs,*main.rs (on disk) ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: main.rs (on disk) ↔ main.rs"
 editor | ctrl+k ctrl+f | status="Select something to format"
-editor | ctrl+k ctrl+i | status="No hover information at the caret"
 editor | ctrl+k ctrl+j | -
 editor | ctrl+k ctrl+l | caret=3:8 folded=4-7
 editor | ctrl+k ctrl+m | status="No bookmarks (Cmd+Opt+Shift+K sets one)"
@@ -308,7 +308,6 @@ editor | pageup | caret=0:2
 editor | r | tabs=*● main.rs text=15L#3c36005e caret=4:9
 editor | right | caret=4:9
 editor | s | tabs=*● main.rs text=15L#4b2ef75d caret=4:9
-editor | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:4
 editor | shift+cmd+\ | caret=8:0
 editor | shift+cmd+t | focus=panel
 editor | shift+down | caret=5:8 sel=4:8-5:8
@@ -327,6 +326,7 @@ editor | shift+left | caret=4:7 sel=4:8-4:7
 editor | shift+pagedown | caret=14:8 sel=4:8-14:8 scroll=14:0
 editor | shift+pageup | caret=0:2 sel=4:8-0:2
 editor | shift+right | caret=4:9 sel=4:8-4:9
+editor | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:4
 editor | shift+up | caret=3:8 sel=4:8-3:8
 editor | space | tabs=*● main.rs text=15L#867a5b88 caret=4:9
 editor | tab | tabs=*● main.rs text=15L#5cff89ae caret=4:12
@@ -339,7 +339,7 @@ selection | alt+cmd+\ | caret=8:1 sel=3:10-8:1
 selection | alt+cmd+f | status="Replace: Tab switches field, Enter replaces, Cmd+Opt+Enter replaces all, Esc close" +find
 selection | alt+cmd+left | -
 selection | alt+cmd+right | -
-selection | alt+d | -
+selection | alt+d | status="No hover information at the caret"
 selection | alt+delete | tabs=*● main.rs text=15L#bb0bf786 caret=4:8 sel=-
 selection | alt+down | tabs=*● main.rs text=15L#1cf61342 caret=5:13 sel=5:8-5:13
 selection | alt+f | status="Align Cursors (Pad Front) needs more than one caret"
@@ -347,6 +347,7 @@ selection | alt+f12 | status="No language server for this file"
 selection | alt+f9 | status="Start debugging first to set exception breakpoints"
 selection | alt+l | -
 selection | alt+left | caret=4:8 sel=-
+selection | alt+m | +menu("Go to Definition" > "Go to Definition")
 selection | alt+o | -
 selection | alt+p | -
 selection | alt+r | -
@@ -464,7 +465,6 @@ selection | ctrl+k ctrl+9 | -
 selection | ctrl+k ctrl+c | tabs=main.rs,*Clipboard ↔ main.rs text=0L#811c9dc5 caret=0:0 sel=- status="Diff: Clipboard ↔ main.rs"
 selection | ctrl+k ctrl+d | tabs=main.rs,*main.rs (on disk) ↔ main.rs text=0L#811c9dc5 caret=0:0 sel=- status="Diff: main.rs (on disk) ↔ main.rs"
 selection | ctrl+k ctrl+f | status="No language server for this file"
-selection | ctrl+k ctrl+i | status="No hover information at the caret"
 selection | ctrl+k ctrl+j | -
 selection | ctrl+k ctrl+l | caret=3:11 folded=4-7
 selection | ctrl+k ctrl+m | status="No bookmarks (Cmd+Opt+Shift+K sets one)"
@@ -600,7 +600,6 @@ selection | pageup | caret=0:2 sel=-
 selection | r | tabs=*● main.rs text=15L#cb7d5fe6 caret=4:9 sel=-
 selection | right | caret=4:14 sel=-
 selection | s | tabs=*● main.rs text=15L#00c81b13 caret=4:9 sel=-
-selection | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:9 sel=4:4-4:9
 selection | shift+cmd+\ | caret=8:0 sel=-
 selection | shift+cmd+t | focus=panel
 selection | shift+down | caret=5:13 sel=4:8-5:13
@@ -619,6 +618,7 @@ selection | shift+left | caret=4:12 sel=4:8-4:12
 selection | shift+pagedown | caret=14:13 sel=4:8-14:13 scroll=14:0
 selection | shift+pageup | caret=0:2 sel=4:8-0:2
 selection | shift+right | caret=4:14 sel=4:8-4:14
+selection | shift+tab | tabs=*● main.rs text=15L#11abec9e caret=4:9 sel=4:4-4:9
 selection | shift+up | caret=3:11 sel=4:8-3:11
 selection | space | tabs=*● main.rs text=15L#cdca88e0 caret=4:9 sel=-
 selection | tab | tabs=*● main.rs text=15L#5f6f8816 caret=4:12 sel=-
@@ -639,6 +639,7 @@ explorer | alt+f12 | -
 explorer | alt+f9 | status="Start debugging first to set exception breakpoints"
 explorer | alt+l | -
 explorer | alt+left | -
+explorer | alt+m | +menu("New File" > "New File")
 explorer | alt+o | -
 explorer | alt+p | -
 explorer | alt+r | -
@@ -756,7 +757,6 @@ explorer | ctrl+k ctrl+9 | -
 explorer | ctrl+k ctrl+c | focus=editor tabs=main.rs,*Clipboard ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: Clipboard ↔ main.rs"
 explorer | ctrl+k ctrl+d | focus=editor tabs=main.rs,*main.rs (on disk) ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: main.rs (on disk) ↔ main.rs"
 explorer | ctrl+k ctrl+f | status="Select something to format"
-explorer | ctrl+k ctrl+i | status="Broadcast input needs at least two terminal panes (Cmd+T splits)"
 explorer | ctrl+k ctrl+j | -
 explorer | ctrl+k ctrl+l | caret=3:8 folded=4-7
 explorer | ctrl+k ctrl+m | status="No bookmarks (Cmd+Opt+Shift+K sets one)"
@@ -891,7 +891,6 @@ explorer | pageup | tree=./+,.vscode/,docs/,main.rs > .
 explorer | r | -
 explorer | right | status="Opened <root>/main.rs"
 explorer | s | -
-explorer | shift+tab | -
 explorer | shift+cmd+\ | -
 explorer | shift+cmd+t | focus=panel
 explorer | shift+down | -
@@ -910,6 +909,7 @@ explorer | shift+left | -
 explorer | shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
 explorer | shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | shift+right | status="Opened <root>/main.rs"
+explorer | shift+tab | -
 explorer | shift+up | tree=./+,.vscode/,docs/,main.rs > docs marked=docs,main.rs
 explorer | space | -
 explorer | tab | -
@@ -930,6 +930,7 @@ terminal | alt+f12 | typed=0:"\u{1b}[24;3~"
 terminal | alt+f9 | status="Start debugging first to set exception breakpoints"
 terminal | alt+l | typed=0:"\u{1b}l"
 terminal | alt+left | typed=0:"\u{1b}b"
+terminal | alt+m | +menu("Paste" > "Paste")
 terminal | alt+o | typed=0:"\u{1b}o"
 terminal | alt+p | typed=0:"\u{1b}p"
 terminal | alt+r | typed=0:"\u{1b}r"
@@ -1047,7 +1048,6 @@ terminal | ctrl+k ctrl+9 | typed=0:"\u{b}"
 terminal | ctrl+k ctrl+c | typed=0:"\u{b}\u{3}"
 terminal | ctrl+k ctrl+d | typed=0:"\u{b}\u{4}"
 terminal | ctrl+k ctrl+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" typed=0:"\u{b}" +terminal_find
-terminal | ctrl+k ctrl+i | typed=0:"\u{b}\t"
 terminal | ctrl+k ctrl+j | focus=editor panel=hidden typed=0:"\u{b}"
 terminal | ctrl+k ctrl+l | typed=0:"\u{b}\u{c}"
 terminal | ctrl+k ctrl+m | typed=0:"\u{b}\r"
@@ -1183,7 +1183,6 @@ terminal | pageup | typed=0:"\u{1b}[5~"
 terminal | r | typed=0:"r"
 terminal | right | typed=0:"\u{1b}[C"
 terminal | s | typed=0:"s"
-terminal | shift+tab | typed=0:"\u{1b}[Z"
 terminal | shift+cmd+\ | typed=0:"\\"
 terminal | shift+cmd+t | -
 terminal | shift+down | typed=0:"\u{1b}[1;2B"
@@ -1202,6 +1201,7 @@ terminal | shift+left | typed=0:"\u{1b}[1;2D"
 terminal | shift+pagedown | -
 terminal | shift+pageup | -
 terminal | shift+right | typed=0:"\u{1b}[1;2C"
+terminal | shift+tab | typed=0:"\u{1b}[Z"
 terminal | shift+up | typed=0:"\u{1b}[1;2A"
 terminal | space | typed=0:" "
 terminal | tab | typed=0:"\t"
@@ -1222,6 +1222,7 @@ search | alt+f12 | -
 search | alt+f9 | status="Start debugging first to set exception breakpoints"
 search | alt+l | -
 search | alt+left | search="total" @Query:0 hits=4@0
+search | alt+m | -
 search | alt+o | -
 search | alt+p | status="Search: Preserve Case on" search="total" @Query:5 +preserve hits=4@0
 search | alt+r | status="Search: Use Regular Expression on" search="total" @Query:5 +regex hits=0@0
@@ -1339,7 +1340,6 @@ search | ctrl+k ctrl+9 | -
 search | ctrl+k ctrl+c | focus=editor tabs=main.rs,*Clipboard ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: Clipboard ↔ main.rs" search="total" hits=4@0
 search | ctrl+k ctrl+d | focus=editor tabs=main.rs,*main.rs (on disk) ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: main.rs (on disk) ↔ main.rs" search="total" hits=4@0
 search | ctrl+k ctrl+f | status="Select something to format"
-search | ctrl+k ctrl+i | status="Broadcast input needs at least two terminal panes (Cmd+T splits)"
 search | ctrl+k ctrl+j | -
 search | ctrl+k ctrl+l | caret=3:8 folded=4-7
 search | ctrl+k ctrl+m | status="No bookmarks (Cmd+Opt+Shift+K sets one)"
@@ -1475,7 +1475,6 @@ search | pageup | -
 search | r | search="totalr" @Query:6 hits=0@0
 search | right | -
 search | s | search="totals" @Query:6 hits=0@0
-search | shift+tab | -
 search | shift+cmd+\ | status="Search: unhandled Cmd+\\"
 search | shift+cmd+t | focus=panel search="total" hits=4@0
 search | shift+down | search="total" @Query:5 hits=4@1
@@ -1494,6 +1493,7 @@ search | shift+left | search="total" @Query:4 hits=4@0
 search | shift+pagedown | -
 search | shift+pageup | -
 search | shift+right | -
+search | shift+tab | -
 search | shift+up | -
 search | space | search="total " @Query:6 hits=0@0
 search | tab | -
@@ -1514,6 +1514,7 @@ scm | alt+f12 | -
 scm | alt+f9 | status="Start debugging first to set exception breakpoints"
 scm | alt+l | -
 scm | alt+left | scm="Ship it"@6 +focus StagedModified:docs/notes.md Untracked:todo.txt
+scm | alt+m | -
 scm | alt+o | -
 scm | alt+p | -
 scm | alt+r | -
@@ -1631,7 +1632,6 @@ scm | ctrl+k ctrl+9 | -
 scm | ctrl+k ctrl+c | focus=editor tabs=main.rs,*Clipboard ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: Clipboard ↔ main.rs" scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+k ctrl+d | focus=editor tabs=main.rs,*main.rs (on disk) ↔ main.rs text=0L#811c9dc5 caret=0:0 status="Diff: main.rs (on disk) ↔ main.rs" scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+k ctrl+f | status="Select something to format"
-scm | ctrl+k ctrl+i | status="Broadcast input needs at least two terminal panes (Cmd+T splits)"
 scm | ctrl+k ctrl+j | -
 scm | ctrl+k ctrl+l | caret=3:8 folded=4-7
 scm | ctrl+k ctrl+m | status="No bookmarks (Cmd+Opt+Shift+K sets one)"
@@ -1767,7 +1767,6 @@ scm | pageup | -
 scm | r | scm="Ship itr"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | right | -
 scm | s | scm="Ship its"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
-scm | shift+tab | scm="Ship it"@7 +focus +commits StagedModified:docs/notes.md Untracked:todo.txt
 scm | shift+cmd+\ | -
 scm | shift+cmd+t | focus=panel scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | shift+down | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1786,6 +1785,7 @@ scm | shift+left | scm="Ship it"@6 +focus StagedModified:docs/notes.md Untracked
 scm | shift+pagedown | -
 scm | shift+pageup | -
 scm | shift+right | -
+scm | shift+tab | scm="Ship it"@7 +focus +commits StagedModified:docs/notes.md Untracked:todo.txt
 scm | shift+up | -
 scm | space | scm="Ship it "@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | tab | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1806,6 +1806,7 @@ palette | alt+f12 | -
 palette | alt+f9 | -
 palette | alt+l | ~palette("l" @1 > "View: Toggle Primary Side Bar")
 palette | alt+left | -
+palette | alt+m | ~palette("m" @1 > "Move Line Up")
 palette | alt+o | ~palette("o" @1 > "View: Keep Editor")
 palette | alt+p | ~palette("p" @1 > "Git: Push")
 palette | alt+r | ~palette("r" @1 > "Redo")
@@ -1924,7 +1925,6 @@ palette | ctrl+k ctrl+9 | -
 palette | ctrl+k ctrl+c | -
 palette | ctrl+k ctrl+d | -
 palette | ctrl+k ctrl+f | ~palette("" @0 > "Join Lines")
-palette | ctrl+k ctrl+i | -
 palette | ctrl+k ctrl+j | ~palette("" @0 > "Move Line Down")
 palette | ctrl+k ctrl+l | -
 palette | ctrl+k ctrl+m | -
@@ -2062,7 +2062,6 @@ palette | pageup | -
 palette | r | ~palette("r" @1 > "Redo")
 palette | right | -
 palette | s | ~palette("s" @1 > "File: Save")
-palette | shift+tab | -
 palette | shift+cmd+\ | -
 palette | shift+cmd+t | -
 palette | shift+down | ~palette("" @0 > "Move Line Down")
@@ -2081,6 +2080,7 @@ palette | shift+left | -
 palette | shift+pagedown | ~palette("" @0 > "Editor: Scroll Line Up")
 palette | shift+pageup | -
 palette | shift+right | -
+palette | shift+tab | -
 palette | shift+up | -
 palette | space | ~palette(" " @1 > "Move Line Up")
 palette | tab | -
@@ -2101,6 +2101,7 @@ confirm | alt+f12 | -
 confirm | alt+f9 | -
 confirm | alt+l | -
 confirm | alt+left | -
+confirm | alt+m | -
 confirm | alt+o | -
 confirm | alt+p | -
 confirm | alt+r | -
@@ -2219,7 +2220,6 @@ confirm | ctrl+k ctrl+9 | -
 confirm | ctrl+k ctrl+c | -
 confirm | ctrl+k ctrl+d | -
 confirm | ctrl+k ctrl+f | -
-confirm | ctrl+k ctrl+i | -
 confirm | ctrl+k ctrl+j | -
 confirm | ctrl+k ctrl+l | -
 confirm | ctrl+k ctrl+m | -
@@ -2357,7 +2357,6 @@ confirm | pageup | -
 confirm | r | -
 confirm | right | -
 confirm | s | tabs=*main.rs files=27L#afbd942b +quit -unsaved
-confirm | shift+tab | -
 confirm | shift+cmd+\ | -
 confirm | shift+cmd+t | -
 confirm | shift+down | -
@@ -2376,6 +2375,7 @@ confirm | shift+left | -
 confirm | shift+pagedown | -
 confirm | shift+pageup | -
 confirm | shift+right | -
+confirm | shift+tab | -
 confirm | shift+up | -
 confirm | space | -
 confirm | tab | -
