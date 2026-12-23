@@ -674,6 +674,241 @@ fn alt_w_closes_the_active_editor_tab() {
     assert_eq!(app.status, "Closed tab");
 }
 
+/// `Alt+J` / `Alt+K` switch to the next / previous open editor tab (wrapping
+/// at the ends), both outside and inside Vim mode. An open context menu
+/// keeps the chords for its own highlight navigation instead.
+#[test]
+fn alt_j_and_alt_k_switch_open_editor_tabs_outside_the_context_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "alpha\n");
+    let a = tmp.path().join("a.txt");
+    let b = tmp.path().join("b.txt");
+    let c = tmp.path().join("c.txt");
+    std::fs::write(&b, "bravo\n").unwrap();
+    std::fs::write(&c, "charlie\n").unwrap();
+    app.editor.open_pinned(&b).unwrap();
+    app.editor.open_pinned(&c).unwrap();
+    assert_eq!(app.editor.active_index(), 2);
+    let next = |app: &mut App| {
+        app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+            .unwrap();
+    };
+    let prev = |app: &mut App| {
+        app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+            .unwrap();
+    };
+
+    next(&mut app);
+    assert_eq!(app.editor.active_index(), 0, "Alt+J wraps to the first tab");
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    assert_eq!(app.status, "Tab 1");
+    next(&mut app);
+    assert_eq!(app.editor.active_index(), 1);
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert_eq!(app.status, "Tab 2");
+    prev(&mut app);
+    assert_eq!(app.editor.active_index(), 0);
+    prev(&mut app);
+    assert_eq!(app.editor.active_index(), 2, "Alt+K wraps to the last tab");
+    assert_eq!(app.editor.path.as_deref(), Some(c.as_path()));
+    assert_eq!(app.status, "Tab 3");
+
+    // Shifted and Ctrl+Alt forms are not the chord.
+    app.handle_key(key(
+        KeyCode::Char('J'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert_eq!(app.editor.active_index(), 2);
+    app.handle_key(key(
+        KeyCode::Char('j'),
+        KeyModifiers::ALT | KeyModifiers::CONTROL,
+    ))
+    .unwrap();
+    assert_eq!(app.editor.active_index(), 2);
+
+    // Vim mode: Alt+J / Alt+K switch tabs ahead of the modal key layer.
+    app.vim.enabled = true;
+    next(&mut app);
+    assert_eq!(app.editor.active_index(), 0);
+    prev(&mut app);
+    assert_eq!(app.editor.active_index(), 2);
+    app.vim.enabled = false;
+
+    // An open context menu claims Alt+J / Alt+K for its own highlight.
+    let mut menu = ContextMenu::flat(
+        (2, 2),
+        vec![
+            (String::from("First"), MenuAction::AddWorkspaceFolder),
+            (
+                String::from("Second"),
+                MenuAction::SelectForCompare(tmp.path().to_path_buf()),
+            ),
+        ],
+        tmp.path().to_path_buf(),
+    );
+    menu.keyed = true;
+    menu.selected = 0;
+    app.context_menu = Some(menu);
+    next(&mut app);
+    assert_eq!(
+        app.editor.active_index(),
+        2,
+        "the menu, not the tabs, moved"
+    );
+    assert_eq!(app.context_menu.as_ref().unwrap().selected, 1);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.context_menu.is_none());
+    next(&mut app);
+    assert_eq!(
+        app.editor.active_index(),
+        0,
+        "Alt+J switches tabs again once the menu closes"
+    );
+}
+
+/// Switching tabs with `Alt+J` / `Alt+K` dismisses a completion popup with
+/// its pending request and ends a live snippet session first, so the old
+/// tab's candidates cannot anchor or accept into the new file.
+#[test]
+fn alt_j_dismisses_completion_and_snippet_before_switching_tabs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "alpha\n");
+    let b = tmp.path().join("b.txt");
+    std::fs::write(&b, "bravo\n").unwrap();
+    app.editor.open_pinned(&b).unwrap();
+    app.editor.select(0);
+
+    app.expand_snippet("${1:one} ${2:two}", 0);
+    assert!(
+        app.editor.snippet_active(),
+        "setup: the snippet has live stops"
+    );
+    app.completion.popup = Some(crate::widgets::completion_popup::CompletionPopup::new(
+        vec![crate::lsp::CompletionItem {
+            label: String::from("old-candidate"),
+            ..Default::default()
+        }],
+        String::new(),
+        (0, 0),
+        tmp.path().join("a.txt"),
+        7,
+    ));
+    app.completion.request_id = Some(7);
+    app.signature_help_popup = Some(
+        crate::widgets::signature_help_popup::SignatureHelpPopup::new(
+            Vec::new(),
+            0,
+            (0, 0),
+            tmp.path().join("a.txt"),
+            9,
+        ),
+    );
+    app.signature_help_request_id = Some(9);
+    app.signature_help_anchor = Some((0, 0, 0));
+
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.active_index(), 1);
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert!(app.completion.popup.is_none(), "the old popup is dismissed");
+    assert!(
+        app.completion.request_id.is_none(),
+        "the pending request is dropped"
+    );
+    assert!(
+        app.signature_help_popup.is_none(),
+        "parameter hints are dismissed"
+    );
+    assert!(app.signature_help_request_id.is_none());
+    assert!(app.signature_help_anchor.is_none());
+
+    // Enter now edits the new tab normally and cannot accept the old item.
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.editor
+            .lines
+            .iter()
+            .all(|l| !l.contains("old-candidate")),
+        "the old completion must not be accepted into the new file: {:?}",
+        app.editor.lines
+    );
+
+    // The outgoing tab's snippet session was ended as well, not left live
+    // for when the user switches back to it.
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.active_index(), 0);
+    assert!(!app.editor.snippet_active(), "the old tab's session ended");
+}
+
+/// `Alt+J` in Vim Insert mode leaves Insert before switching: the outgoing
+/// tab's `.` session and undo group are ended and the new tab starts in
+/// Normal, so the two files' keystrokes never replay together.
+#[test]
+fn alt_j_in_vim_insert_mode_ends_the_session_before_switching_tabs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "alpha\n");
+    let a = tmp.path().join("a.txt");
+    let b = tmp.path().join("b.txt");
+    std::fs::write(&b, "bravo\n").unwrap();
+    app.editor.open_pinned(&b).unwrap();
+    app.editor.select(0);
+    app.vim.enabled = true;
+
+    app.handle_key(key(KeyCode::Char('i'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), crate::vim::VimMode::Insert);
+    app.handle_key(key(KeyCode::Char('X'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Xalpha");
+    assert!(app.editor.undo_group_open(), "the Insert change is open");
+
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert_eq!(
+        app.vim.mode(),
+        crate::vim::VimMode::Normal,
+        "Alt+J leaves Insert mode before switching"
+    );
+    assert!(app.vim_insert_session.is_none(), "the Insert session ended");
+    assert!(
+        !app.editor.undo_group_open(),
+        "the new tab has no open group"
+    );
+    assert_eq!(app.editor.lines[0], "bravo", "X did not follow the switch");
+
+    // A fresh Insert change on b.txt repeats only its own keys with `.`.
+    app.handle_key(key(KeyCode::Char('i'), KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('Z'), KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "Zbravo");
+    app.handle_key(key(KeyCode::Char('.'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.lines[0], "ZZbravo",
+        "`.` repeats only b.txt's Insert, not a.txt's X"
+    );
+
+    // Back on a.txt, its Insert is one closed undo step.
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    assert!(
+        !app.editor.undo_group_open(),
+        "a.txt's undo group was closed"
+    );
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.lines[0], "alpha");
+}
+
 /// #862, #941: clean tabs and mirrored split copies close without asking;
 /// Close on a dirty tab prompts; Close Others, Close to the Right, and Close
 /// All (including across splits) keep dirty tabs open and report accurate

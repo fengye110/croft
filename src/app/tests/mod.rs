@@ -332,6 +332,8 @@ fn key_predicates() -> Vec<(&'static str, KeyPredicate)> {
         is_editor_kill_to_bol_key,
         is_editor_open_line_below_key,
         is_editor_open_line_above_key,
+        is_next_tab_key,
+        is_prev_tab_key,
         is_close_tab_key,
     ];
     predicates.push(("is_save_key", is_save_key_reporting_shift));

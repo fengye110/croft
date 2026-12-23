@@ -1059,6 +1059,38 @@ fn editor_command_and_bookmark_key_predicates() {
             ch('m', NONE),
             false,
         ),
+        ("next tab Alt+j", is_next_tab_key, ch('j', ALT), true),
+        (
+            "next tab rejects Alt+Shift+j",
+            is_next_tab_key,
+            ch('J', ALT | SHIFT),
+            false,
+        ),
+        (
+            "next tab rejects Ctrl+Alt+j",
+            is_next_tab_key,
+            ch('j', CTRL | ALT),
+            false,
+        ),
+        (
+            "next tab rejects Alt+k",
+            is_next_tab_key,
+            ch('k', ALT),
+            false,
+        ),
+        ("previous tab Alt+k", is_prev_tab_key, ch('k', ALT), true),
+        (
+            "previous tab rejects Alt+Shift+k",
+            is_prev_tab_key,
+            ch('K', ALT | SHIFT),
+            false,
+        ),
+        (
+            "previous tab rejects bare k",
+            is_prev_tab_key,
+            ch('k', NONE),
+            false,
+        ),
         ("close tab Alt+w", is_close_tab_key, ch('w', ALT), true),
         (
             "close tab rejects Alt+Shift+w",

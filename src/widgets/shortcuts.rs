@@ -592,6 +592,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "is_close_tab_key",
             },
             ShortcutEntry {
+                keys: "Alt+J / Alt+K",
+                description: "Switch to the next / previous open editor tab (wraps at the ends; an open context menu keeps these chords for moving its highlight)",
+                handler: "is_next_tab_key is_prev_tab_key",
+            },
+            ShortcutEntry {
                 keys: "Cmd+K →",
                 description: "Close the tabs right of the active one (palette: View: Close Editors to the Right in Group)",
                 handler: "",

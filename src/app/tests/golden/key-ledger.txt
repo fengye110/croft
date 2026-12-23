@@ -53,6 +53,8 @@ editor | alt+down | tabs=*● main.rs text=15L#1cf61342 caret=5:8
 editor | alt+f | status="Align Cursors (Pad Front) needs more than one caret"
 editor | alt+f12 | status="No language server for this file"
 editor | alt+f9 | status="Start debugging first to set exception breakpoints"
+editor | alt+j | -
+editor | alt+k | -
 editor | alt+l | -
 editor | alt+left | caret=4:4
 editor | alt+m | +menu("Go to Definition" > "Go to Definition")
@@ -345,6 +347,8 @@ selection | alt+down | tabs=*● main.rs text=15L#1cf61342 caret=5:13 sel=5:8-5:
 selection | alt+f | status="Align Cursors (Pad Front) needs more than one caret"
 selection | alt+f12 | status="No language server for this file"
 selection | alt+f9 | status="Start debugging first to set exception breakpoints"
+selection | alt+j | -
+selection | alt+k | -
 selection | alt+l | -
 selection | alt+left | caret=4:8 sel=-
 selection | alt+m | +menu("Go to Definition" > "Go to Definition")
@@ -637,6 +641,8 @@ explorer | alt+down | -
 explorer | alt+f | -
 explorer | alt+f12 | -
 explorer | alt+f9 | status="Start debugging first to set exception breakpoints"
+explorer | alt+j | -
+explorer | alt+k | -
 explorer | alt+l | -
 explorer | alt+left | -
 explorer | alt+m | +menu("New File" > "New File")
@@ -928,6 +934,8 @@ terminal | alt+down | typed=0:"\u{1b}[1;3B"
 terminal | alt+f | typed=0:"\u{1b}f"
 terminal | alt+f12 | typed=0:"\u{1b}[24;3~"
 terminal | alt+f9 | status="Start debugging first to set exception breakpoints"
+terminal | alt+j | typed=0:"\u{1b}j"
+terminal | alt+k | typed=0:"\u{1b}k"
 terminal | alt+l | typed=0:"\u{1b}l"
 terminal | alt+left | typed=0:"\u{1b}b"
 terminal | alt+m | +menu("Paste" > "Paste")
@@ -1220,6 +1228,8 @@ search | alt+down | search="total" @Query:5 hits=4@1
 search | alt+f | -
 search | alt+f12 | -
 search | alt+f9 | status="Start debugging first to set exception breakpoints"
+search | alt+j | -
+search | alt+k | -
 search | alt+l | -
 search | alt+left | search="total" @Query:0 hits=4@0
 search | alt+m | -
@@ -1512,6 +1522,8 @@ scm | alt+down | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/
 scm | alt+f | -
 scm | alt+f12 | -
 scm | alt+f9 | status="Start debugging first to set exception breakpoints"
+scm | alt+j | -
+scm | alt+k | -
 scm | alt+l | -
 scm | alt+left | scm="Ship it"@6 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | alt+m | -
@@ -1804,6 +1816,8 @@ palette | alt+down | ~palette("" @0 > "Move Line Down")
 palette | alt+f | ~palette("f" @1 > "Quick Fix")
 palette | alt+f12 | -
 palette | alt+f9 | -
+palette | alt+j | ~palette("j" @1 > "Join Lines")
+palette | alt+k | ~palette("k" @1 > "View: Keep Editor")
 palette | alt+l | ~palette("l" @1 > "View: Toggle Primary Side Bar")
 palette | alt+left | -
 palette | alt+m | ~palette("m" @1 > "Move Line Up")
@@ -2099,6 +2113,8 @@ confirm | alt+down | -
 confirm | alt+f | -
 confirm | alt+f12 | -
 confirm | alt+f9 | -
+confirm | alt+j | -
+confirm | alt+k | -
 confirm | alt+l | -
 confirm | alt+left | -
 confirm | alt+m | -

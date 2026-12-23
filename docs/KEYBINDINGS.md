@@ -710,6 +710,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | Hover a chrome control (300 ms dwell) | Hint naming the control under the pointer: activity-bar icons, the EXPLORER header toolbar, the Remote / Source Control header actions, and the SEARCH panel's actions and toggles |
 | Right-click | Editor symbol menu: the Go to / Rename / Change All actions above, plus Show Definition: the Show Hover popup for the word under the pointer |
 | `Cmd`+`E` | Toggle vim mode (see below). On Linux use `Super`+`E` or the Command Palette's "Toggle Vim Mode" |
+| `Alt`+`J` / `Alt`+`K` | Switch to the next / previous open editor tab in the focused group, wrapping at the ends (`Tab 1`… in the status line); works in Vim mode too. With a right-click menu open over the editor, these chords move the menu highlight instead |
 | `Ctrl`+`W` / `Cmd`+`W` / `Alt`+`W` | Close the active editor tab (no-op on the last tab). Unsaved changes ask first: `S` / `Enter` saves and closes, `D` closes without saving, `Esc` / `N` cancels. `Alt`+`W` works in the editor, including Vim mode; the Search side bar keeps it for Match Whole Word and the terminal passes it to its app |
 
 * Arrows: `Down` on the last line goes to its end and `Up` on the first line to its start.

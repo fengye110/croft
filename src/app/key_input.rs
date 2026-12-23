@@ -4125,6 +4125,26 @@ pub(super) fn is_editor_open_line_above_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::SUPER) || key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
+/// `Alt+J`: switch to the next open editor tab in the focused group
+/// (wrapping at the end). Rejects Shift, Ctrl and the command modifier;
+/// while a context menu is open the menu handler claims the chord first.
+pub(super) fn is_next_tab_key(key: KeyEvent) -> bool {
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+    key.modifiers == KeyModifiers::ALT && c.eq_ignore_ascii_case(&'j')
+}
+
+/// `Alt+K`: switch to the previous open editor tab in the focused group
+/// (wrapping at the start). Rejects Shift, Ctrl and the command modifier;
+/// while a context menu is open the menu handler claims the chord first.
+pub(super) fn is_prev_tab_key(key: KeyEvent) -> bool {
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+    key.modifiers == KeyModifiers::ALT && c.eq_ignore_ascii_case(&'k')
+}
+
 /// Close active tab: `Ctrl+W` / `Cmd+W`, plus `Alt+W` in the editor.
 /// `Alt+W` must be the only modifier; the Search side bar keeps its
 /// `Alt+W` for Match Whole Word and the terminal passes it through.

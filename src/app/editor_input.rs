@@ -429,6 +429,14 @@ impl App {
                 return;
             }
         }
+        // Alt+J / Alt+K step to the next / previous open editor tab, unless
+        // a right-click menu is open: the top-level router gives every key
+        // to the menu's own navigation first. Like Alt+W, this sits above
+        // the read-only view guards so every tab type switches.
+        if is_next_tab_key(key) || is_prev_tab_key(key) {
+            self.switch_editor_tab(is_next_tab_key(key));
+            return;
+        }
         // F7 / Shift+F7 in a buffer with merge conflicts: jump between the
         // blocks, the same chord the diff view uses for its hunks (VS Code's
         // "Go to Next/Previous Conflict"). Only claimed while conflicts
@@ -1195,10 +1203,7 @@ impl App {
             return;
         }
         if let Some(idx) = jump_to_tab_index(key) {
-            if self.editor.select(idx) {
-                self.sync_open_file_poll_mtime();
-                self.status = format!("Tab {}", idx + 1);
-            }
+            self.select_editor_tab(idx);
             return;
         }
         if matches!(key.code, KeyCode::Esc) && self.editor.selection.is_some() {
@@ -6008,6 +6013,32 @@ impl App {
         }
     }
 
+    /// Select tab `idx` in the focused editor group, refresh the open-file
+    /// poll baseline and report `Tab N` in the status line.
+    fn select_editor_tab(&mut self, idx: usize) -> bool {
+        if !self.editor.select(idx) {
+            return false;
+        }
+        self.sync_open_file_poll_mtime();
+        self.status = format!("Tab {}", idx + 1);
+        true
+    }
+
+    /// The next / previous open tab in the focused group, wrapping at both
+    /// ends; `None` only when the group has no tabs at all.
+    fn stepped_tab_index(&self, forward: bool) -> Option<usize> {
+        let count = self.editor.tab_count();
+        if count == 0 {
+            return None;
+        }
+        let active = self.editor.active_index();
+        Some(if forward {
+            (active + 1) % count
+        } else {
+            (active + count - 1) % count
+        })
+    }
+
     fn vim_switch_tab(&mut self, idx: usize) {
         let count = self.editor.tab_count();
         if count == 0 {
@@ -6015,34 +6046,63 @@ impl App {
         }
         let old = self.editor.path.clone();
         let idx = idx % count;
-        if self.editor.select(idx) {
+        if self.select_editor_tab(idx) {
             if old != self.editor.path {
                 if let Some(old) = old {
                     self.vim_alternate_path = Some(old);
                 }
             }
-            self.sync_open_file_poll_mtime();
             self.focus_pane(Pane::Editor);
-            self.status = format!("Tab {}", idx + 1);
+        }
+    }
+
+    /// Drop the transient edit state that belongs to the outgoing tab before
+    /// another tab takes the caret: the completion popup and its pending
+    /// request, parameter hints, a live snippet session, and a Vim Insert /
+    /// Replace / Visual / command state (via its Esc) so the `.` record, undo
+    /// group and command line stay on the file they were typed in. With no
+    /// other tab to switch to, leave the Vim mode as it is.
+    fn leave_editor_tab(&mut self, switching: bool) {
+        self.dismiss_completion_popup();
+        self.dismiss_signature_help();
+        if self.editor.snippet_active() {
+            self.editor.cancel_snippet();
+        }
+        if switching
+            && self.vim.enabled
+            && (self.vim.mode() != crate::vim::VimMode::Normal || self.vim.has_pending())
+        {
+            let _ = self.vim_feed_editor_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        }
+    }
+
+    /// `Alt+J` / `Alt+K`: switch to the next / previous open editor tab in
+    /// the focused group, wrapping at the ends. A right-click menu open over
+    /// the editor keeps these chords for its own highlight navigation.
+    pub(super) fn switch_editor_tab(&mut self, forward: bool) {
+        let switching = self.editor.tab_count() > 1;
+        self.leave_editor_tab(switching);
+        if !switching {
+            return;
+        }
+        let Some(idx) = self.stepped_tab_index(forward) else {
+            return;
+        };
+        if self.select_editor_tab(idx) {
+            self.focus_pane(Pane::Editor);
         }
     }
 
     pub(super) fn vim_next_tab(&mut self) {
-        let count = self.editor.tab_count();
-        if count == 0 {
-            return;
+        if let Some(idx) = self.stepped_tab_index(true) {
+            self.vim_switch_tab(idx);
         }
-        let idx = (self.editor.active_index() + 1) % count;
-        self.vim_switch_tab(idx);
     }
 
     pub(super) fn vim_prev_tab(&mut self) {
-        let count = self.editor.tab_count();
-        if count == 0 {
-            return;
+        if let Some(idx) = self.stepped_tab_index(false) {
+            self.vim_switch_tab(idx);
         }
-        let idx = (self.editor.active_index() + count - 1) % count;
-        self.vim_switch_tab(idx);
     }
 
     pub(super) fn vim_goto_tab(&mut self, one_based: usize) {

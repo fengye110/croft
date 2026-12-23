@@ -712,6 +712,16 @@ impl App {
         Some(())
     }
 
+    /// Dismiss the completion popup and forget its pending request. Both
+    /// belong to the tab and caret they were asked at: switching tabs (or
+    /// an Alt+letter host chord, which closes the popup and falls through)
+    /// must drop them so the old candidates cannot re-anchor or accept into
+    /// another buffer.
+    pub(super) fn dismiss_completion_popup(&mut self) {
+        self.completion.popup = None;
+        self.completion.request_id = None;
+    }
+
     /// Route the key through the completion popup when one is open.
     /// Up/Down navigate, Enter/Tab accept and replace the typed prefix
     /// with the chosen completion's full text, Esc dismisses. Printable
@@ -803,8 +813,7 @@ impl App {
                     || key.modifiers.contains(KeyModifiers::ALT)
                     || key.modifiers.contains(KeyModifiers::SUPER)
                 {
-                    self.completion.popup = None;
-                    self.completion.request_id = None;
+                    self.dismiss_completion_popup();
                     return false;
                 }
                 self.type_char_in_editor(c);
