@@ -63,6 +63,27 @@ impl SettingsEditor {
         self.selected = self.selected.saturating_add_signed(delta).min(len - 1);
     }
 
+    /// Move one setting down, wrapping from the last row to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let len = self.visible().len();
+        if len == 0 {
+            return;
+        }
+        let cur = self.selected.min(len - 1);
+        self.selected = if cur + 1 < len { cur + 1 } else { 0 };
+    }
+
+    /// Move one setting up, wrapping from the first row to the last (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let len = self.visible().len();
+        if len == 0 {
+            return;
+        }
+        let cur = self.selected.min(len - 1);
+        self.selected = if cur > 0 { cur - 1 } else { len - 1 };
+    }
+
     /// Caret position in `query`, as a char index.
     pub fn query_caret(&self) -> usize {
         crate::widgets::line_edit::opt_caret(&self.query, self.query_caret)
@@ -231,6 +252,23 @@ mod tests {
         let prov =
             std::collections::BTreeMap::from([(String::from("auto_save"), LayerKind::Workspace)]);
         SettingsEditor::new(crate::settings_editor::rows(&prefs, &prov))
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends_and_an_empty_filter_stays_put() {
+        let mut ed = editor();
+        let last = ed.visible().len() - 1;
+        assert!(last > 0);
+        ed.select_prev_wrapped();
+        assert_eq!(ed.selected, last, "Alt+P wraps from the first to the last");
+        ed.select_next_wrapped();
+        assert_eq!(ed.selected, 0, "Alt+N wraps from the last to the first");
+
+        ed.type_query_text("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+        assert!(ed.visible().is_empty());
+        ed.select_next_wrapped();
+        ed.select_prev_wrapped();
+        assert_eq!(ed.selected, 0);
     }
 
     #[test]

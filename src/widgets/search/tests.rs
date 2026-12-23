@@ -206,6 +206,170 @@ fn header_layout_offsets_and_no_paste_button() {
     assert_eq!(panel.results_start_offset, collapsed_offset + 8);
 }
 
+/// F3 / Alt+F3 hint: both drawn on the SEARCH header, left of its action
+/// icons (keycaps on Croft Loch, plain text on boxed themes), and dropped
+/// rather than colliding with the title when the panel is too narrow.
+#[test]
+fn header_shows_f3_and_alt_f3_hint_only_when_there_is_room() {
+    let tmp = TempDir::new().unwrap();
+    let mut panel = SearchPanel::new(tmp.path().to_path_buf());
+
+    // Croft Loch: keycap chips between the title and the header actions.
+    let cx = ViewCx::default();
+    let buf = draw_rect(&mut panel, &cx, 60, 12);
+    let (fx, fy) = cell_of(&buf, "F3");
+    let (sx, sy) = cell_of(&buf, "Alt+F3");
+    let (tx, ty) = cell_of(&buf, "SEARCH");
+    assert_eq!(fy, panel.last_inner.y, "hint sits on the header row");
+    assert_eq!(sy, fy);
+    assert_eq!(ty, fy);
+    assert!(
+        fx >= tx + 6 + 1,
+        "hint must clear the SEARCH title: F3 at {fx}, title at {tx}"
+    );
+    assert!(sx > fx, "the Alt+F3 chip follows the F3 chip");
+    assert!(
+        sx + 6 < panel.refresh_x,
+        "hint must leave the header actions clear (ends {}, refresh at {})",
+        sx + 6,
+        panel.refresh_x
+    );
+    let next = panel.f3_hint_rect;
+    let prev = panel.alt_f3_hint_rect;
+    assert!(next.width > 0 && prev.width > 0, "both chips must hit-test");
+    assert_eq!(panel.step_hint_at(next.x, next.y), Some(true));
+    assert_eq!(
+        panel.step_hint_at(prev.x + prev.width - 1, prev.y),
+        Some(false)
+    );
+    assert_eq!(
+        panel.tooltip_at(next.x, next.y),
+        Some("Next Search Result (F3)")
+    );
+    assert_eq!(
+        panel.tooltip_at(prev.x, prev.y),
+        Some("Previous Search Result (Alt+F3)")
+    );
+
+    // Boxed theme: the same two keys as plain text.
+    let black = ViewCx {
+        theme: crate::theme::Theme::BLACK,
+        focused: true,
+        ..ViewCx::default()
+    };
+    let buf = draw_rect(&mut panel, &black, 60, 12);
+    let (fx, _) = cell_of(&buf, "F3");
+    let (sx, _) = cell_of(&buf, "Alt+F3");
+    assert!(sx > fx, "boxed header must show both hints");
+
+    // Narrow: the action icons still fit (inner width 20), but the hint is
+    // dropped instead of running into the title.
+    let buf = draw_rect(&mut panel, &cx, 22, 12);
+    let row: String = (panel.last_inner.x..panel.last_inner.x + panel.last_inner.width)
+        .map(|x| buf[(x, panel.last_inner.y)].symbol())
+        .collect();
+    assert!(
+        !row.contains("F3") && !row.contains('\u{21e7}'),
+        "narrow header must drop the hint: {row:?}"
+    );
+    assert_eq!(panel.f3_hint_rect, Rect::default());
+    assert_eq!(panel.alt_f3_hint_rect, Rect::default());
+}
+
+/// Editing is a state of the panel, not just of a field: `end_editing` drops
+/// selection and paints no field focus/caret, while `focus_field` (Tab, click,
+/// `/`) puts the keyboard back into the field.
+#[test]
+fn end_editing_hides_field_focus_and_focus_field_restores_it() {
+    let tmp = TempDir::new().unwrap();
+    let mut panel = SearchPanel::new(tmp.path().to_path_buf());
+    panel.query = String::from("needle");
+    panel.select_all_query();
+    assert!(panel.editing);
+    assert_eq!(panel.selection_range(), Some((0, 6)));
+
+    let cx = ViewCx {
+        focused: true,
+        ..ViewCx::default()
+    };
+    draw_rect(&mut panel, &cx, 60, 12);
+    assert!(
+        panel.cursor_screen_pos(true).is_some(),
+        "an editing field paints its caret"
+    );
+
+    panel.end_editing();
+    assert!(!panel.editing);
+    assert_eq!(
+        panel.selection_range(),
+        None,
+        "leaving editing drops the query selection"
+    );
+    draw_rect(&mut panel, &cx, 60, 12);
+    assert_eq!(
+        panel.cursor_screen_pos(true),
+        None,
+        "an idle panel paints no field caret"
+    );
+
+    panel.focus_field(SearchField::Query);
+    assert!(panel.editing);
+    draw_rect(&mut panel, &cx, 60, 12);
+    assert!(
+        panel.cursor_screen_pos(true).is_some(),
+        "focusing the field restores its caret"
+    );
+
+    // Every visible input follows the same panel-wide gate: open the Replace
+    // and include/exclude rows, then check each one paints its caret only
+    // while the panel is editing.
+    panel.open_replace();
+    panel.toggle_details();
+    for field in [
+        SearchField::Query,
+        SearchField::Replace,
+        SearchField::Include,
+        SearchField::Exclude,
+    ] {
+        panel.focus_field(field);
+        assert!(panel.editing, "{field:?} focus enters editing");
+        draw_rect(&mut panel, &cx, 60, 16);
+        assert!(
+            panel.cursor_screen_pos(true).is_some(),
+            "{field:?} paints a caret while editing"
+        );
+        panel.end_editing();
+        draw_rect(&mut panel, &cx, 60, 16);
+        assert_eq!(
+            panel.cursor_screen_pos(true),
+            None,
+            "{field:?} paints no caret while idle"
+        );
+    }
+}
+
+/// `step_selected` walks the hits forward and back with wrap-around, and
+/// leaves an empty list alone.
+#[test]
+fn step_selected_wraps_forward_and_back() {
+    let tmp = TempDir::new().unwrap();
+    let mut panel = make_panel_with_hits(&tmp, 3);
+    panel.step_selected(true);
+    assert_eq!(panel.selected, 1);
+    panel.step_selected(true);
+    assert_eq!(panel.selected, 2);
+    panel.step_selected(true);
+    assert_eq!(panel.selected, 0, "forward wraps past the last hit");
+    panel.step_selected(false);
+    assert_eq!(panel.selected, 2, "back wraps before the first hit");
+
+    let mut empty = SearchPanel::new(tmp.path().to_path_buf());
+    empty.step_selected(true);
+    assert_eq!(empty.selected, 0);
+    empty.step_selected(false);
+    assert_eq!(empty.selected, 0);
+}
+
 /// Boxed themes (`Theme::BLACK`) draw a 3-row bordered input box, a collapse/
 /// expand chevron (`▸` -> `▾`), and pipe-separated `Aa │ ab │ .*` toggles.
 #[test]

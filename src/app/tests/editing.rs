@@ -1937,7 +1937,7 @@ fn find_and_replace_bar_focus_and_seeding_rules() {
 
     // Off any word: starts in Query; Tab moves typing to Replace without touching Query.
     let mut app = app_with_open_file(tmp.path(), "a.txt", "- alpha beta");
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     type_keys(&mut app, "alpha");
     assert_eq!(app.editor_find.as_ref().unwrap().query, "alpha");
     app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
@@ -1950,7 +1950,7 @@ fn find_and_replace_bar_focus_and_seeding_rules() {
     // Caret in word: seeded with word, starts in Query so typing replaces seed.
     let mut app = app_with_open_file(tmp.path(), "app.py", LOG_PY);
     (app.editor.cursor_row, app.editor.cursor_col) = (3, 12);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     let s = app.editor_find.as_ref().unwrap();
     assert_eq!(s.query, "start");
     assert_eq!(s.focus, FindField::Query);
@@ -1968,24 +1968,24 @@ fn find_and_replace_bar_focus_and_seeding_rules() {
     // One-line selection -> seeded and starts in Replace.
     let mut app = app_with_open_file(tmp.path(), "app.py", LOG_PY);
     select(&mut app, (3, 4), (3, 9));
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     let s = app.editor_find.as_ref().unwrap();
     assert_eq!((s.query.as_str(), s.focus), ("debug", FindField::Replace));
 
-    // Open Find bar with typed query + Replace chord -> moves to Replace.
+    // Open Find bar with typed query + Replace in File -> moves to Replace.
     let mut app = app_with_open_file(tmp.path(), "app.py", LOG_PY);
     (app.editor.cursor_row, app.editor.cursor_col) = (3, 12);
     app.handle_key(key(KeyCode::Char('f'), KeyModifiers::SUPER))
         .unwrap();
     type_keys(&mut app, "debug");
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     let s = app.editor_find.as_ref().unwrap();
     assert_eq!((s.query.as_str(), s.focus), ("debug", FindField::Replace));
 
     // Multi-line selection -> starts in Query.
     let mut app = app_with_open_file(tmp.path(), "app.py", LOG_PY);
     select(&mut app, (3, 0), (4, 3));
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     assert_eq!(app.editor_find.as_ref().unwrap().focus, FindField::Query);
 }
 
@@ -2026,7 +2026,7 @@ fn find_in_selection_range_tracks_longer_and_multiline_replacements() {
         head: (4, 12),
     });
     (app.editor.cursor_row, app.editor.cursor_col) = (5, 0);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     type_char(&mut app, 'x');
     alt_l(&mut app);
     assert_eq!(find_count(&app), 2);
@@ -2045,7 +2045,7 @@ fn find_in_selection_range_tracks_longer_and_multiline_replacements() {
     // Step-by-step Enter replacements advance the range end too.
     let mut app = app_with_open_file(tmp.path(), "g.py", FIND_IN_SELECTION_SRC);
     (app.editor.cursor_row, app.editor.cursor_col) = (5, 0);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     type_char(&mut app, 'x');
     app.editor.selection = Some(crate::widgets::editor::EditorSelection {
         anchor: (4, 0),

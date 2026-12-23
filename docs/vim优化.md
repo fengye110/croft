@@ -720,7 +720,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
 
 - **需求**：之前仅靠配置无法把光标下的 word 填入左侧全局 `SEARCH` 面板并执行搜索（`show_search` 只打开面板并全选已有 query，`*` 仅是编辑器内搜索）。新增内置命令 `search_word_under_cursor`，便于用户配置 `<leader>gf` 等映射。
 - **命令定义**：
-  - `Command::SearchWordUnderCursor`，id `search_word_under_cursor`，title `"Search: Search Word Under Cursor"`，无默认快捷键（`hint: ""`，palette-only，由用户自行绑定）。
+  - `Command::SearchWordUnderCursor`，id `search_word_under_cursor`，title `"Search: Search Word Under Cursor"`，默认快捷键 `Ctrl+Alt+F`（macOS `Cmd+Opt+F`，`hint: "Cmd+Opt+F"`）；仍可由用户额外绑定（如 `<leader>gf`）。
   - `keybindings.json` 映射示例：
     ```json
     [
@@ -735,7 +735,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
     2. 否则取光标当前列的完整 word（`word_string_at`）；
     3. 否则尝试光标左邻一列（光标紧跟在单词末尾时的常见情况）；
     4. 仍取不到 word：状态栏提示 `No word under cursor`，不修改 Search 面板的 query / 结果 / 焦点。
-  - **打开并执行搜索**：取到 word 后关闭编辑器内 find bar；调用 `set_sidebar_view(SidebarView::Search)`（若侧栏隐藏会自动展开并聚焦 Tree）；只替换全局搜索的 query 并聚焦 Query 字段，随后 `select_all_query()`（方便直接改写新词）并调用 `submit_search_query()` 用现有 worker 执行搜索。
+  - **打开并执行搜索**：取到 word 后关闭编辑器内 find bar；调用 `set_sidebar_view(SidebarView::Search)`（若侧栏隐藏会自动展开并聚焦 Tree）；只替换全局搜索的 query 并聚焦 Query 字段，调用 `submit_search_query()` 用现有 worker 执行搜索，随后调用 `end_editing()` 让面板落在非编辑态且不选中 query（不调用 `select_all_query()`；`/`、`Tab` 或点击输入框才进入编辑，`Alt+J/K`、F3/`Alt+F3` 直接作用于结果）。
   - **保留状态**：只替换 `query`，**保留** 现有 `include`、`exclude`、`replace`、`opts`（Aa / ab / .* / Preserve Case）、`replace_open`、`details_open` 等状态；不调用 `SearchPanel::seed`（该函数会 wholesale 清空 include/exclude，仅适用于终端命令 seed）。
   - **与 `*`/`#` 的关系**：不改变 Vim 原生 `*`/`#`/`g*`/`g#` 的编辑器内搜索高亮与跳转行为；`search_word_under_cursor` 专用于全局 Search 侧栏。
 - **实现位置**：
@@ -743,7 +743,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
   - `src/app/commands.rs`：`Cmd::SearchWordUnderCursor => self.search_word_under_cursor()`。
   - `src/widgets/search/fields.rs`：新增 `SearchPanel::set_query(&mut self, query: String)`，替换 query、清空 query 的旧选区与 caret（避免旧字节范围落到更短文本上越界）、把 `field` 切到 `Query`、清空 `field_selection`；不触碰 include/exclude/opts/replace。
   - `src/app/search.rs`：把 `editor_find_seed` 的取词逻辑抽成 `editor_search_seed(&self) -> String` 供两处复用；新增 `search_word_under_cursor(&mut self)` 实现取词、关闭 find bar、切换侧栏、设 query 并提交。
-  - `docs/KEYBINDINGS.md`：搜索快捷键附近补充该命令及配置示例（无默认快捷键）。
+  - `docs/KEYBINDINGS.md`：搜索快捷键附近补充该命令及配置示例（2026-12-23 已改为默认 `Ctrl+Alt+F` / `Cmd+Opt+F`）。
 - **边界与风险**：
   - 命令会把焦点从编辑器移到 Search 侧栏（这是“打开并执行全局搜索”的预期行为）；Vim 模式状态保持不变，后续按键由 Search 面板处理。
   - 取词基于编辑器的 `word_at` 规则（字母/数字/下划线），不包含 `-` 连接符等；与 Vim `*` 的 keyword 规则可能有差异。
@@ -751,7 +751,7 @@ croft 当前的 Vim 模式是内置的纯 Rust 状态机模拟层，核心代码
   - 无词时不改变面板状态，也不关闭已打开的编辑器内 find bar。
   - 多行选区不整段作为 query，回退到光标下 word；全局搜索 query 仍受原有单行匹配语义约束。
 - **测试与验证（已完成）**：
-  - 单元测试（`src/app/tests/search.rs::search_word_under_cursor_seeds_the_global_search_panel`）：`SearchWordUnderCursor` 在 `ALL_COMMANDS` 与 `from_id` 中；光标在词中取完整 word；光标位于词尾后取左邻 word；单行选区优先、多行选区回退光标下 word；无词提示 `No word under cursor` 且不破坏已有 query/opts/include/exclude/sidebar；验证 `include`/`exclude`/`replace`/`opts` 保留、编辑器内 find bar 关闭、新 query 全选并递增 search run。
+  - 单元测试（`src/app/tests/search.rs::search_word_under_cursor_seeds_the_global_search_panel`）：`SearchWordUnderCursor` 在 `ALL_COMMANDS` 与 `from_id` 中；光标在词中取完整 word；光标位于词尾后取左邻 word；单行选区优先、多行选区回退光标下 word；无词提示 `No word under cursor` 且不破坏已有 query/opts/include/exclude/sidebar；验证 `include`/`exclude`/`replace`/`opts` 保留、编辑器内 find bar 关闭、新 query 不被全选、面板落于非编辑态并递增 search run。
   - 真实 PTY Suite 9（`docs/vim_pty_test.py`）：工作区 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），`keybindings.json` 将 `<leader>gf`（默认 leader `\`）绑定到 `search_word_under_cursor`；`w` 把光标移到 `wr32` 词头（Ln 1, Col 5），发送 `\gf` 后等待左侧出现 `SEARCH`、`? wr32` 与 `2 results in 2 files`，断言 `a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 均出现、编辑器光标/文件内容不变；再用仅有空白行的 `empty.txt` 发送 `\gf`，断言状态栏 `No word under cursor` 且屏幕无 `SEARCH`。`docs/VIM_TESTING.md` 已同步（套件数 9、Suite 9 覆盖说明、校准表、计数）与本文件 6.8 的套件计数。
   - Golden：用 `CROFT_BLESS=1` 更新了 `src/app/tests/golden/commands.txt`（插入 `SearchWordUnderCursor` 行、其后位置号顺延）、`command-palette.txt` 与 `key-ledger.txt` 中的命令数（437 → 438）；`key-ledger.txt` 仅保留这 6 行命令数变化，其他 bless 副作用已还原。
 

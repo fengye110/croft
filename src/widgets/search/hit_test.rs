@@ -36,12 +36,33 @@ impl SearchPanel {
         self.clear_x != 0 && row == self.clear_y && col == self.clear_x
     }
 
+    /// Which way a click on the header's `F3` / `Alt+F3` hint steps the
+    /// results: `Some(true)` for the next (`F3`) chip, `Some(false)` for the
+    /// previous (`Alt+F3`) chip.
+    pub fn step_hint_at(&self, col: u16, row: u16) -> Option<bool> {
+        let on = |r: Rect| r.width != 0 && row == r.y && col >= r.x && col < r.x + r.width;
+        if on(self.f3_hint_rect) {
+            Some(true)
+        } else if on(self.alt_f3_hint_rect) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// The hover-tooltip label for whatever actionable control sits under
     /// `(col, row)`, or `None` over plain text/fields/empty space. Reuses the
     /// same hit-tests the click handler uses, so a hint targets exactly the
     /// cells that act. Text inputs deliberately return `None`: their purpose is
     /// shown by the inline placeholder, not a tooltip.
     pub fn tooltip_at(&self, col: u16, row: u16) -> Option<&'static str> {
+        if let Some(forward) = self.step_hint_at(col, row) {
+            return Some(if forward {
+                "Next Search Result (F3)"
+            } else {
+                "Previous Search Result (Alt+F3)"
+            });
+        }
         if self.refresh_at(col, row) {
             return Some("Refresh");
         }

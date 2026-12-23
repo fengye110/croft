@@ -1639,6 +1639,22 @@ impl App {
             self.handle_menu_key(key);
             return Ok(());
         }
+        // F3 / Alt+F3 while the Search side bar is open with hits: step to
+        // the next / previous result from any pane and reveal it without
+        // moving focus, so F3 keeps stepping. Shift+F3 is left alone (the
+        // editor Find bar and hex find use it), and with no hits (an empty
+        // query, a fresh panel, a cleared list) F3 falls through to its old
+        // meaning — the editor Find bar, hex find, a terminal app's F3.
+        if matches!(key.code, KeyCode::F(3))
+            && key.modifiers.difference(KeyModifiers::ALT).is_empty()
+            && self.show_tree
+            && self.sidebar_view == SidebarView::Search
+            && !self.search.hits.is_empty()
+        {
+            let forward = !key.modifiers.contains(KeyModifiers::ALT);
+            self.step_search_hit(forward);
+            return Ok(());
+        }
         // Cmd+E toggles native modal (vim) editing. Global (above the focus
         // dispatch) so it works from any pane and even with no file open: the
         // mode is a single app-wide flag that only affects the editor, but it
@@ -2179,13 +2195,13 @@ pub(super) fn is_terminal_find_key(key: KeyEvent) -> bool {
     cfg!(not(target_os = "macos")) || key.modifiers.contains(KeyModifiers::SUPER)
 }
 
-/// VS Code-style `Cmd+Opt+F` / `Ctrl+Alt+F` inside the editor: open the
-/// find bar expanded with the replace row (VS Code's
-/// `editor.action.startFindReplaceAction`). The iTerm2 / Ghostty
-/// forwarders deliver the macOS chord as CSI-u decoding to ALT|SUPER;
-/// Linux kitty-protocol terminals report Ctrl+Alt+F as ALT|CONTROL.
-/// Shift excluded: `Cmd+Opt+Shift+F` is Format Document.
-pub(super) fn is_editor_replace_key(key: KeyEvent) -> bool {
+/// `Ctrl+Alt+F` / `Cmd+Opt+F` inside the editor: Find in Files on the word
+/// under the caret (or a one-line selection), seeding and running the global
+/// Search side bar. Linux kitty-protocol terminals report Ctrl+Alt+F as
+/// ALT|CONTROL; the iTerm2 / Ghostty forwarders deliver the macOS chord as
+/// CSI-u decoding to ALT|SUPER. Shift excluded: `Cmd+Opt+Shift+F` is Format
+/// Document.
+pub(super) fn is_editor_find_in_files_key(key: KeyEvent) -> bool {
     let KeyCode::Char(c) = key.code else {
         return false;
     };
@@ -3360,13 +3376,14 @@ impl App {
             || self.context_menu.is_some()
     }
 
-    /// Whether a side-bar input that consumes `Ctrl+w` (Search's fields, the
-    /// Explorer's `/` query and Source Control's commit box) owns it, so
-    /// Vim's window prefix must not steal it. Other views keep `Ctrl+w` for
-    /// window navigation.
+    /// Whether a side-bar input that consumes `Ctrl+w` (Search's fields while
+    /// editing, the Explorer's `/` query and Source Control's commit box)
+    /// owns it, so Vim's window prefix must not steal it. Every other view —
+    /// including Search after Ctrl+Alt+F, which lands out of editing — keeps
+    /// `Ctrl+w` for window navigation.
     fn sidebar_text_input_active(&self) -> bool {
         match self.sidebar_view {
-            SidebarView::Search => true,
+            SidebarView::Search => self.search.editing,
             SidebarView::Explorer => self.tree.search_input_active(),
             SidebarView::SourceControl => {
                 self.source_control.keys == crate::widgets::source_control::KeyStop::Message

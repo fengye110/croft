@@ -700,16 +700,44 @@ impl App {
     /// The text's menu at buffer position `(row, col)`.
     pub(super) fn open_text_menu(&mut self, row: usize, col: usize, at: (u16, u16)) {
         self.focus_pane(Pane::Editor);
-        let mut items = vec![
-            (
-                String::from("Go to Definition"),
-                MenuAction::GoToDefinitionAt { row, col },
-            ),
-            (
+        // Selected text, or the word at the clicked position (the caret's
+        // word when Shift+F10 opens the menu), can be searched across the
+        // workspace from the first menu row. Show Definition sits second
+        // right below it; without Find in Files the menu keeps its original
+        // Go to Definition / Show Definition order so Show Definition is
+        // always the second row.
+        let selection_query = self.editor_selection_search_query().is_some();
+        let word_at_click = !selection_query
+            && self.editor.selection_text().is_empty()
+            && self.editor_word_search_query_at(row, col).is_some();
+        let mut items = Vec::new();
+        let find_in_files = if selection_query {
+            Some(MenuAction::SearchSelection)
+        } else if word_at_click {
+            Some(MenuAction::SearchWordAt { row, col })
+        } else {
+            None
+        };
+        if let Some(action) = find_in_files {
+            items.push((String::from("Find in Files"), action));
+            items.push((
                 String::from("Show Definition"),
                 MenuAction::ShowDefinitionAt { row, col },
-            ),
-        ];
+            ));
+            items.push((
+                String::from("Go to Definition"),
+                MenuAction::GoToDefinitionAt { row, col },
+            ));
+        } else {
+            items.push((
+                String::from("Go to Definition"),
+                MenuAction::GoToDefinitionAt { row, col },
+            ));
+            items.push((
+                String::from("Show Definition"),
+                MenuAction::ShowDefinitionAt { row, col },
+            ));
+        }
         // Only offer "Go to Declaration" when this file's language
         // server actually implements `textDocument/declaration`.
         // TypeScript's vtsls advertises `declarationProvider: false`,
@@ -824,15 +852,6 @@ impl App {
         if !clipboard.is_empty() {
             menu.items.push(MenuEntry::Separator);
             menu.items.extend(clipboard);
-        }
-        // Selected text can be searched across the workspace from the menu,
-        // after the clipboard group and before the palette row.
-        if self.editor_selection_search_query().is_some() {
-            menu.items.push(MenuEntry::Separator);
-            menu.items.push(MenuEntry::item(
-                "Find in Files",
-                MenuAction::SearchSelection,
-            ));
         }
         menu.items.push(MenuEntry::Separator);
         menu.items.push(MenuEntry::item(

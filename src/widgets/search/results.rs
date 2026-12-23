@@ -146,6 +146,23 @@ impl SearchPanel {
         self.ensure_selected_visible();
     }
 
+    /// F3 / Alt+F3: step the result selection one hit forward or back,
+    /// wrapping at the ends, and keep it inside the viewport. No-op with no
+    /// hits.
+    pub fn step_selected(&mut self, forward: bool) {
+        let n = self.hits.len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.selected % n;
+        self.selected = if forward {
+            (cur + 1) % n
+        } else {
+            (cur + n - 1) % n
+        };
+        self.ensure_selected_visible();
+    }
+
     /// Pull `scroll` so the current `selected` row sits inside the viewport.
     /// Only invoked from keyboard-driven moves; wheel scroll and scrollbar
     /// drag must NOT call this - the user's wheel position is sacrosanct

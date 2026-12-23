@@ -274,6 +274,23 @@ impl App {
                 _ => {}
             }
         }
+        if key.modifiers == KeyModifiers::ALT {
+            match key.code {
+                KeyCode::Char('n' | 'N') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.select_next_wrapped();
+                    }
+                    return;
+                }
+                KeyCode::Char('p' | 'P') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.select_prev_wrapped();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Esc => self.close_path_picker(),
             KeyCode::Enter

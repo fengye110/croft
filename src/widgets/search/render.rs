@@ -477,6 +477,8 @@ impl SearchPanel {
         self.refresh_y = inner.y;
         self.clear_x = 0;
         self.clear_y = inner.y;
+        self.f3_hint_rect = Rect::default();
+        self.alt_f3_hint_rect = Rect::default();
         if inner.width > 16 {
             let clear_x = inner.x + inner.width - 1;
             let refresh_x = clear_x - 3;
@@ -496,6 +498,51 @@ impl SearchPanel {
                     Style::default().fg(cx.theme.ui(Color::Rgb(0x8b, 0x94, 0xa4)))
                 };
                 buf.set_string(x, inner.y, glyph.to_string(), style);
+            }
+            // F3 / Alt+F3: clickable chips that step through the results
+            // while the side bar stays open. Written without keycap padding
+            // so both fit in a narrow sidebar; right-aligned left of the
+            // actions and only drawn when there is room to clear the SEARCH
+            // title.
+            const NEXT_LABEL: &str = "F3";
+            const PREV_LABEL: &str = "Alt+F3";
+            let next_w = NEXT_LABEL.width() as u16;
+            let prev_w = PREV_LABEL.width() as u16;
+            let prev_x = refresh_x.saturating_sub(prev_w + 1);
+            let next_x = prev_x.saturating_sub(next_w + 1);
+            if next_x >= inner.x.saturating_add(7) {
+                let next = Rect {
+                    x: next_x,
+                    y: inner.y,
+                    width: next_w,
+                    height: 1,
+                };
+                let prev = Rect {
+                    x: prev_x,
+                    y: inner.y,
+                    width: prev_w,
+                    height: 1,
+                };
+                let chip_style = |r: Rect| {
+                    let hot = cx
+                        .pointer
+                        .is_some_and(|(px, py)| py == r.y && px >= r.x && px < r.x + r.width);
+                    match tones {
+                        Some(t) => Style::default()
+                            .fg(if hot { t.text() } else { t.muted() })
+                            .bg(if hot {
+                                t.hover_on(t.chrome)
+                            } else {
+                                t.keycap_on(t.chrome())
+                            }),
+                        None if hot => Style::default().fg(accent),
+                        None => Style::default().fg(cx.theme.ui(Color::Rgb(0x8b, 0x94, 0xa4))),
+                    }
+                };
+                buf.set_string(next_x, inner.y, NEXT_LABEL, chip_style(next));
+                buf.set_string(prev_x, inner.y, PREV_LABEL, chip_style(prev));
+                self.f3_hint_rect = next;
+                self.alt_f3_hint_rect = prev;
             }
             self.refresh_x = refresh_x;
             self.clear_x = clear_x;
@@ -563,7 +610,7 @@ impl SearchPanel {
         let mut origins = self.field_origin;
 
         // Query field: filled single row, magnifier lead, inset toggles.
-        let query_focused = cx.focused && self.field == SearchField::Query;
+        let query_focused = cx.focused && self.editing && self.field == SearchField::Query;
         self.query_input_rect = render_field(
             buf,
             FieldArgs {
@@ -574,7 +621,11 @@ impl SearchPanel {
                 text: &self.query,
                 caret: self.field_caret(SearchField::Query),
                 placeholder: "Search",
-                selection: self.selection_range(),
+                selection: if self.editing {
+                    self.selection_range()
+                } else {
+                    None
+                },
                 field_focused: query_focused,
                 accent,
                 bg,
@@ -663,7 +714,7 @@ impl SearchPanel {
             // and the replace fill ends two cells short of it.
             let replace_all_x = inner_right;
             let replace_fill_right = replace_all_x.saturating_sub(2).max(bar_x + 1);
-            let replace_focused = cx.focused && self.field == SearchField::Replace;
+            let replace_focused = cx.focused && self.editing && self.field == SearchField::Replace;
             self.replace_input_rect = render_field(
                 buf,
                 FieldArgs {
@@ -674,7 +725,7 @@ impl SearchPanel {
                     text: &self.replace,
                     caret: self.field_caret(SearchField::Replace),
                     placeholder: "Replace (Tab switches)",
-                    selection: if self.field == SearchField::Replace {
+                    selection: if self.editing && self.field == SearchField::Replace {
                         self.active_selection()
                     } else {
                         None
@@ -753,7 +804,7 @@ impl SearchPanel {
                     cx.theme,
                 );
                 next_y += 1;
-                let inc_focused = cx.focused && self.field == SearchField::Include;
+                let inc_focused = cx.focused && self.editing && self.field == SearchField::Include;
                 self.include_input_rect = render_field(
                     buf,
                     FieldArgs {
@@ -764,7 +815,7 @@ impl SearchPanel {
                         text: &self.include,
                         caret: self.field_caret(SearchField::Include),
                         placeholder: "e.g. src/**/*.rs",
-                        selection: if self.field == SearchField::Include {
+                        selection: if self.editing && self.field == SearchField::Include {
                             self.active_selection()
                         } else {
                             None
@@ -793,7 +844,7 @@ impl SearchPanel {
                     cx.theme,
                 );
                 next_y += 1;
-                let exc_focused = cx.focused && self.field == SearchField::Exclude;
+                let exc_focused = cx.focused && self.editing && self.field == SearchField::Exclude;
                 self.exclude_input_rect = render_field(
                     buf,
                     FieldArgs {
@@ -804,7 +855,7 @@ impl SearchPanel {
                         text: &self.exclude,
                         caret: self.field_caret(SearchField::Exclude),
                         placeholder: "e.g. target, dist",
-                        selection: if self.field == SearchField::Exclude {
+                        selection: if self.editing && self.field == SearchField::Exclude {
                             self.active_selection()
                         } else {
                             None

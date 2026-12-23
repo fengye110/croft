@@ -270,6 +270,36 @@ impl App {
         // Reset the blink so the caret is solidly visible right after any key,
         // matching the commit box; the panel is focused whenever this fires.
         self.poke_cursor();
+        // Alt+J / Alt+K while the Search side bar has the keys: step the
+        // result selection and reveal each hit, keeping focus in the side
+        // bar so the next chord keeps navigating instead of switching tabs
+        // in the editor. The editor's Alt+J/K only runs when the editor has
+        // focus.
+        let next_tab = is_next_tab_key(key);
+        if next_tab || is_prev_tab_key(key) {
+            if !self.search.hits.is_empty() {
+                self.step_search_hit(next_tab);
+            }
+            return;
+        }
+        // Ctrl+Alt+F lands the panel out of editing: only navigation, Enter,
+        // Esc and the panel-wide toggles work; `/`, Tab or a click puts the
+        // keyboard back into a field.
+        if !self.search.editing {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Up | KeyCode::Down => {}
+                KeyCode::Tab if key.modifiers.is_empty() => {
+                    self.search.focus_next_field();
+                    return;
+                }
+                KeyCode::Char('/') if key.modifiers.is_empty() => {
+                    self.search.focus_field(SearchField::Query);
+                    return;
+                }
+                _ if search_toggle_for_key(key).is_some() || is_search_details_key(key) => {}
+                _ => return,
+            }
+        }
         // In vim mode `Ctrl+w` deletes the word before the caret, as in the
         // prompt and Insert-mode fields, instead of navigating panes.
         if self.vim.enabled
@@ -463,9 +493,23 @@ impl App {
         self.search_in_files(query);
     }
 
+    /// Editor right-click "Find in Files" with no selection: seed and run the
+    /// global Search side bar with the word at the clicked buffer position
+    /// `(row, col)` (or just left of it).
+    pub(super) fn search_word_at(&mut self, row: usize, col: usize) {
+        let Some(query) = self.editor_word_search_query_at(row, col) else {
+            self.status = String::from("No word under cursor");
+            return;
+        };
+        self.search_in_files(query);
+    }
+
     /// Replace the global Search query with `query`, open the side bar and
     /// run it, keeping the include/exclude filters, Replace text and search
-    /// toggles. False (and the panel is left alone) for an empty query.
+    /// toggles. The new query is not selected and the panel lands in its
+    /// non-editing navigation state (`Ctrl+Alt+F`), so Alt+J/K and F3 step
+    /// the results without typing into the query. False (and the panel is
+    /// left alone) for an empty query.
     fn search_in_files(&mut self, query: String) -> bool {
         if query.is_empty() {
             return false;
@@ -473,7 +517,7 @@ impl App {
         self.close_editor_find();
         self.set_sidebar_view(SidebarView::Search);
         self.search.set_query(query);
-        self.search.select_all_query();
+        self.search.end_editing();
         self.submit_search_query();
         true
     }
@@ -624,6 +668,27 @@ impl App {
     }
 
     pub(super) fn open_search_hit(&mut self, hit: &crate::search::SearchHit) {
+        if self.reveal_search_hit(hit) {
+            self.focus_pane(Pane::Editor);
+        }
+    }
+
+    /// F3 / Alt+F3 while the Search side bar has hits: step the result
+    /// selection one hit forward or back (wrapping) and reveal that hit,
+    /// keeping the keyboard focus where it was so the user can keep stepping
+    /// from any pane.
+    pub(super) fn step_search_hit(&mut self, forward: bool) {
+        self.search.step_selected(forward);
+        let hit = self.search.selected_hit().cloned();
+        if let Some(hit) = hit {
+            self.reveal_search_hit(&hit);
+        }
+    }
+
+    /// Open `hit` in the editor's preview slot, land on its first match and
+    /// centre its line, without moving the keyboard focus. Returns whether
+    /// the file opened.
+    fn reveal_search_hit(&mut self, hit: &crate::search::SearchHit) -> bool {
         match self.editor.open_preview(&hit.path) {
             Ok(()) => {
                 self.sync_open_file_poll_mtime();
@@ -672,10 +737,11 @@ impl App {
                     self.status_path(&hit.path),
                     hit.line_no
                 );
-                self.focus_pane(Pane::Editor);
+                true
             }
             Err(e) => {
                 self.status = format!("Open failed: {e}");
+                false
             }
         }
     }
@@ -967,6 +1033,10 @@ impl App {
             // leader, Ctrl+F find or Ctrl+B sidebar toggle.
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => finder.select_next(),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => finder.select_prev(),
+            // Alt+N / Alt+P wrap through the results from the last row to
+            // the first and back.
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => finder.select_next_wrapped(),
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => finder.select_prev_wrapped(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => finder.page_down(),
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => finder.page_up(),
             (KeyCode::PageUp, _) => {
@@ -1251,10 +1321,11 @@ impl App {
         self.status = String::from("Find: type to search, Enter next, Shift+Enter prev, Esc close");
     }
 
-    /// `Cmd+Opt+F` (VS Code `editor.action.startFindReplaceAction`): open
-    /// the find bar expanded with the replace row, or toggle the row on an
-    /// already-open bar. Read-only tabs (diff / sheet / image previews)
-    /// get the plain find bar — there is nothing to replace into.
+    /// Replace in File (VS Code `editor.action.startFindReplaceAction`, no
+    /// default chord; run from the command palette): open the find bar
+    /// expanded with the replace row, or toggle the row on an already-open
+    /// bar. Read-only tabs (diff / sheet / image previews) get the plain find
+    /// bar — there is nothing to replace into.
     pub(super) fn open_editor_replace(&mut self) {
         if !self.editor_is_text() {
             self.open_editor_find();
@@ -1807,13 +1878,19 @@ impl App {
             return selection;
         }
         let (row, col) = (self.editor.cursor_row, self.editor.cursor_col);
+        self.editor_word_search_query_at(row, col).unwrap_or_default()
+    }
+
+    /// The whole word at buffer position `(row, col)` or just left of it
+    /// (None when there is none). Used by the editor's search-word seed and
+    /// the right-click Find in Files row when no text is selected.
+    pub(super) fn editor_word_search_query_at(&self, row: usize, col: usize) -> Option<String> {
         self.editor
             .word_string_at(row, col)
             .or_else(|| {
                 col.checked_sub(1)
                     .and_then(|c| self.editor.word_string_at(row, c))
             })
-            .unwrap_or_default()
     }
 
     /// What Ctrl+F puts in the find bar: a one-line selection, else the
@@ -1837,8 +1914,8 @@ impl App {
     }
 
     pub(super) fn handle_editor_find_key(&mut self, key: KeyEvent) {
-        if is_editor_replace_key(key) {
-            self.open_editor_replace();
+        if is_editor_find_in_files_key(key) {
+            self.search_word_under_cursor();
             return;
         }
         if is_editor_find_key(key) {

@@ -339,6 +339,28 @@ impl ListPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move one matched row down, wrapping from the last row to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.visible_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one matched row up, wrapping from the first row to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.visible_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// The matched items as paging rows: group headers are kept distinct so a
     /// page turn can carry one along with its first item.
     fn page_rows(&self, display: &[DisplayRow]) -> Vec<crate::widgets::picker_rows::PageRow> {
@@ -750,6 +772,23 @@ mod tests {
                 label: "stash@{1}: WIP on feature".into(),
             },
         ]
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends_and_empty_lists_stay_put() {
+        let mut p = ListPicker::new(ListPurpose::StashApply, "Apply Stash", rows());
+        p.select_prev_wrapped();
+        assert_eq!(p.selected, 1, "Alt+P wraps from the first to the last row");
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "Alt+N wraps from the last to the first row");
+
+        for c in "zzzz".chars() {
+            p.push_char(c);
+        }
+        assert_eq!(p.visible_count(), 0);
+        p.select_next_wrapped();
+        p.select_prev_wrapped();
+        assert_eq!(p.selected, 0, "an empty match list stays selected 0");
     }
 
     #[test]

@@ -381,6 +381,26 @@ impl PathPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move one row down, wrapping from the last row to the first (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.row_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one row up, wrapping from the first row to the last (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.row_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// The display rows as paging rows: headers stay distinct so a page turn
     /// can keep one with its section's first selectable row.
     fn page_rows(&self, display: &[DisplayRow]) -> Vec<picker_rows::PageRow> {
@@ -1298,6 +1318,23 @@ mod tests {
             Some("dir"),
             "selection walks from suggestions into the folder rows"
         );
+
+        // Alt+P / Alt+N wrap across the unified suggestions + folder rows.
+        p.select_next(); // last folder row
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "Alt+N wraps to the first suggestion");
+        p.select_prev_wrapped();
+        assert_eq!(
+            p.selected,
+            p.row_count() - 1,
+            "Alt+P wraps back to the last folder row"
+        );
+
+        let mut empty = PathPicker::new(PathPickerMode::OpenFile, PathBuf::from("/x"));
+        assert_eq!(empty.row_count(), 0);
+        empty.select_next_wrapped();
+        empty.select_prev_wrapped();
+        assert_eq!(empty.selected, 0);
         p.select_prev();
         p.select_prev();
         p.select_prev();

@@ -219,7 +219,7 @@ fn key_predicates() -> Vec<(&'static str, KeyPredicate)> {
         is_search_jump_key,
         is_editor_find_key,
         is_terminal_find_key,
-        is_editor_replace_key,
+        is_editor_find_in_files_key,
         is_file_finder_key,
         is_command_palette_key,
         is_go_to_symbol_key,
@@ -523,6 +523,7 @@ fn menu_row_actions(app: &App, file: &Path) -> Vec<MenuAction> {
         MenuAction::EditorCopy,
         MenuAction::EditorPaste,
         MenuAction::SearchSelection,
+        MenuAction::SearchWordAt { row, col },
         MenuAction::ShowCommandPalette,
         MenuAction::ShowShortcuts,
         MenuAction::OpenThemePicker,
@@ -1617,9 +1618,15 @@ fn app_with_vscode_settings(vscode: &str) -> (tempfile::TempDir, App) {
 
 // --- In-editor Find & Replace ---------------------------------------------
 
-/// The Cmd+Opt+F chord as crossterm decodes the forwarded CSI-u sequence
-/// (ALT|SUPER on macOS; Ctrl+Alt+F arrives as ALT|CONTROL on Linux).
-fn replace_chord() -> KeyEvent {
+/// The Linux Ctrl+Alt+F chord as crossterm decodes the kitty-protocol
+/// sequence (ALT|CONTROL).
+fn find_in_files_chord() -> KeyEvent {
+    key(KeyCode::Char('f'), KeyModifiers::ALT | KeyModifiers::CONTROL)
+}
+
+/// The macOS Cmd+Opt+F chord as crossterm decodes the forwarded CSI-u
+/// sequence (ALT|SUPER); the same predicate accepts it.
+fn find_in_files_mac_chord() -> KeyEvent {
     key(KeyCode::Char('f'), KeyModifiers::ALT | KeyModifiers::SUPER)
 }
 
@@ -1636,7 +1643,7 @@ fn find_in_selection_app(tmp: &Path) -> App {
         head: (5, 0),
     });
     (app.editor.cursor_row, app.editor.cursor_col) = (5, 0);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     app.handle_key(key(KeyCode::Char('x'), KeyModifiers::NONE))
         .unwrap();
     app

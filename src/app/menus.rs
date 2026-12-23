@@ -112,9 +112,11 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::EditorCut => Some("⌘X"),
         MenuAction::EditorCopy => Some("⌘C"),
         MenuAction::EditorPaste => Some("⌘V"),
-        // Find in Files has no built-in chord; Alt+M / Shift+F10 opens the
-        // same menu and its own keys reach the row.
-        MenuAction::SearchSelection => None,
+        // The Find in Files row shows the Ctrl+Alt+F / Cmd+Opt+F chord on
+        // its right edge (user request), spelled by shortcut_for for the
+        // platform: Cmd+Opt+F on macOS, Ctrl+Alt+F elsewhere.
+        MenuAction::SearchSelection => Some("⌥⌘F"),
+        MenuAction::SearchWordAt { .. } => Some("⌥⌘F"),
         MenuAction::ShowCommandPalette => Some("⌘⇧P"),
         MenuAction::ShowShortcuts => Some("F1"),
         MenuAction::CheckForUpdates => None,
@@ -722,6 +724,25 @@ impl ContextMenu {
         }
     }
 
+    /// Move the cursor up/down within the active level, skipping dividers and
+    /// headers and wrapping from the last selectable row back to the first
+    /// (or from the first back to the last).
+    pub(super) fn move_cursor_wrapped(&mut self, down: bool) {
+        let entries = self.level_entries();
+        let n = entries.len();
+        if n == 0 {
+            return;
+        }
+        let mut i = self.level_selected().min(n - 1);
+        for _ in 0..n {
+            i = if down { (i + 1) % n } else { (i + n - 1) % n };
+            if entries[i].is_selectable() {
+                self.set_level_selected(i);
+                return;
+            }
+        }
+    }
+
     /// The entry currently under the cursor at the active level.
     pub(super) fn cursor_entry(&self) -> Option<&MenuEntry> {
         self.level_entries().get(self.level_selected())
@@ -1315,6 +1336,24 @@ impl App {
                     }
                     return;
                 }
+                // Alt+N / Alt+P wrap through the menu's selectable rows from
+                // the last row to the first and back.
+                KeyCode::Char(c)
+                    if key.modifiers == KeyModifiers::ALT && c.eq_ignore_ascii_case(&'n') =>
+                {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.move_cursor_wrapped(true);
+                    }
+                    return;
+                }
+                KeyCode::Char(c)
+                    if key.modifiers == KeyModifiers::ALT && c.eq_ignore_ascii_case(&'p') =>
+                {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.move_cursor_wrapped(false);
+                    }
+                    return;
+                }
                 KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
                     let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
@@ -1753,6 +1792,7 @@ impl App {
                 self.paste_clipboard_into_editor(text.as_deref());
             }
             MenuAction::SearchSelection => self.search_selection_in_files(),
+            MenuAction::SearchWordAt { row, col } => self.search_word_at(row, col),
             MenuAction::ShowCommandPalette => self.open_command_palette(),
             MenuAction::ShowShortcuts => self.open_shortcuts_modal(),
             MenuAction::CheckForUpdates => self.check_remote_update_manually(),

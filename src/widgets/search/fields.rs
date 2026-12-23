@@ -30,6 +30,7 @@ impl SearchPanel {
         self.include = include;
         self.exclude = exclude;
         self.field = SearchField::Query;
+        self.editing = true;
         self.selection = None;
         self.field_selection = None;
         for f in [
@@ -48,9 +49,26 @@ impl SearchPanel {
     pub fn set_query(&mut self, query: String) {
         self.query = query;
         self.field = SearchField::Query;
+        self.editing = true;
         self.selection = None;
         self.field_selection = None;
         self.carets[SearchField::Query.index()] = None;
+    }
+
+    /// Put the keyboard into the focused field: typed keys edit it and the
+    /// renderer draws its focus bar and caret again.
+    pub fn begin_editing(&mut self) {
+        self.editing = true;
+    }
+
+    /// Leave text editing while keeping the Search panel focused. Typed keys
+    /// stop reaching the inputs (the panel navigates results instead) and no
+    /// field paints focus, selection or a caret.
+    pub fn end_editing(&mut self) {
+        self.editing = false;
+        self.selection = None;
+        self.field_selection = None;
+        self.caret_cell = None;
     }
 
     /// The focused field's caret as a char index into its text.
@@ -123,6 +141,7 @@ impl SearchPanel {
             self.selection = Some((0, self.query.len()));
         }
         self.carets[SearchField::Query.index()] = None;
+        self.editing = true;
     }
 
     #[cfg(test)]
@@ -268,11 +287,14 @@ impl SearchPanel {
     }
 
     /// Set the focused field, clearing selection in the field being left.
+    /// Focusing a field is an editing gesture (Tab, a click, opening Replace),
+    /// so it also leaves the panel's non-editing navigation state.
     pub fn focus_field(&mut self, field: SearchField) {
         if self.field != field {
             self.set_active_selection(None);
             self.field = field;
         }
+        self.editing = true;
     }
 
     /// Visible (focusable) fields, in tab order, honouring which rows are

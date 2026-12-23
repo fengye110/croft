@@ -32,14 +32,15 @@ const CMD_OPT_C_HEX: &str = "0x1b 0x5b 0x39 0x39 0x3b 0x31 0x31 0x75";
 /// NSUserKeyEquivalents relocation is needed; the forwarder claims it.
 const CMD_OPT_M_KEY: &str = "0x6d-0x180000-0x2e";
 const CMD_OPT_M_HEX: &str = "0x1b 0x5b 0x31 0x30 0x39 0x3b 0x31 0x31 0x75";
-/// `Cmd+Opt+F` -> "Replace in File" (the editor find bar expanded with the
-/// replace row). Modifier mask 0x180000 (Cmd 0x100000 | Opt 0x80000),
+/// `Cmd+Opt+F` -> Find in Files (search the editor selection or the word
+/// under the caret in the global Search side bar). Modifier mask 0x180000
+/// (Cmd 0x100000 | Opt 0x80000),
 /// `kVK_ANSI_F` = 0x03. CSI-u `ESC [ 102 ; 11 u` (102 = 'f'; modbyte 11 =
 /// 1 + Alt(2) + Super(8)) so crossterm decodes it as ALT|SUPER. iTerm2
 /// binds this chord to "Password Manager" by default (MainMenu.xib,
 /// verified 2026-07-04), so the NSUserKeyEquivalents relocation below
-/// moves that item to Cmd+Opt+Ctrl+F for the forwarder to claim the bare
-/// chord.
+/// moves that item to Cmd+Opt+Ctrl+P for the forwarder to claim the bare
+/// chord (the relocated "Find..." item uses Cmd+Opt+Ctrl+G).
 const CMD_OPT_F_KEY: &str = "0x66-0x180000-0x3";
 const CMD_OPT_F_HEX: &str = "0x1b 0x5b 0x31 0x30 0x32 0x3b 0x31 0x31 0x75";
 /// `Cmd+Opt+Return` -> Replace All in the editor find bar. Return reports
@@ -500,8 +501,12 @@ const CMD_SHIFT_SLASH_KEY: &str = "0x3f-0x120000-0x2c";
 /// which `is_tree_make_parent_root_key` accepts via its `Char('?')`
 /// branch.
 const CMD_SHIFT_SLASH_HEX: &str = "0x1b 0x5b 0x36 0x33 0x3b 0x31 0x30 0x75";
+/// Relocations for iTerm2's two Find menu items. "Find Globally..." (default
+/// Cmd+Shift+F) moves to Cmd+Opt+Ctrl+F and "Find..." (default Cmd+F) to
+/// Cmd+Opt+Ctrl+G; neither chord is forwarded by croft, and Cmd+Opt+F is kept
+/// free for croft's `CMD_OPT_F` Find in Files forwarder.
 const FIND_GLOBALLY_MENU_EQUIV: &str = "@~^f";
-const FIND_MENU_EQUIV: &str = "@~f";
+const FIND_MENU_EQUIV: &str = "@~^g";
 /// macOS calls the Help-menu Cmd+? Search shortcut "Show Help Menu" in
 /// its keyboard-shortcuts UI; that is the menu-item title NSUserKeyEquivalents
 /// recognizes. Setting it here in iTerm2's plist overrides the system
@@ -674,8 +679,9 @@ pub fn apply_croft_key_settings(plist: &mut Value) -> Result<(), ITerm2Error> {
         FIND_GLOBALLY_MENU_EQUIV.to_string(),
     );
     // Relocate iTerm's "Find" menu item off Cmd+F so the GlobalKeyMap
-    // binding below wins reliably. Users that still want iTerm's
-    // in-pane find can use Cmd+Opt+F.
+    // binding below wins reliably. Users that still want iTerm's in-pane find
+    // can use Cmd+Opt+Ctrl+G; Cmd+Opt+F stays free for croft's Find in Files
+    // forwarder.
     set_string(menu, "Find...", FIND_MENU_EQUIV.to_string());
     // Reclaim Cmd+Shift+/ from the macOS Help-menu Search field.
     // AppKit binds Cmd+? to the Help menu at the app level, ahead of
@@ -758,9 +764,10 @@ pub fn apply_croft_key_settings(plist: &mut Value) -> Result<(), ITerm2Error> {
     // the iTerm2 action reachable on a chord croft does not use.
     set_string(menu, "Paste Selection", "@~V".to_string());
     // Relocate iTerm2's "Password Manager" off Cmd+Opt+F so croft's
-    // Replace in File chord can claim it. Cmd+Opt+Ctrl+F keeps the
-    // password manager reachable on a chord croft does not use.
-    set_string(menu, "Password Manager", "@~^f".to_string());
+    // Find in Files chord can claim it. Cmd+Opt+Ctrl+P keeps the password
+    // manager reachable on a chord croft does not use and distinct from the
+    // "Find Globally..." and "Find..." relocations above.
+    set_string(menu, "Password Manager", "@~^p".to_string());
     // Relocate iTerm2's "Show Toolbelt" off Cmd+Shift+B so croft's Run
     // Build Task chord can claim it. Cmd+Ctrl+B keeps the toolbelt
     // reachable on a chord croft does not use.
@@ -1466,8 +1473,8 @@ mod tests {
         let menu = dict_in(top, "NSUserKeyEquivalents");
 
         for (item, expected) in [
-            ("Find Globally...", FIND_GLOBALLY_MENU_EQUIV),
-            ("Find...", FIND_MENU_EQUIV),
+            ("Find Globally...", "@~^f"),
+            ("Find...", "@~^g"),
             (HELP_MENU_KEY, HELP_MENU_EQUIV),
             ("Copy", "@~c"),
             ("Cut", "@~x"),
@@ -1487,7 +1494,7 @@ mod tests {
             (CLEAR_BUFFER_MENU_KEY, CLEAR_BUFFER_MENU_EQUIV),
             ("Restore Closed Session", "@~T"),
             ("Paste Selection", "@~V"),
-            ("Password Manager", "@~^f"),
+            ("Password Manager", "@~^p"),
             ("Show Toolbelt", "@^b"),
             (NEW_TAB_MENU_KEY, NEW_TAB_MENU_EQUIV),
             (PREV_PANE_MENU_KEY, PREV_PANE_MENU_EQUIV),

@@ -726,6 +726,26 @@ impl App {
             self.refresh_command_history_results();
             return;
         }
+        // Alt+N / Alt+P wrap through the history from the last result to
+        // the first and back; otherwise Alt+P / Alt+N would be typed into
+        // the search query as ordinary characters.
+        if key.modifiers == KeyModifiers::ALT {
+            match key.code {
+                KeyCode::Char('n' | 'N') => {
+                    if let Some(pop) = self.command_history_popup.as_mut() {
+                        pop.select_next_wrapped();
+                    }
+                    return;
+                }
+                KeyCode::Char('p' | 'P') => {
+                    if let Some(pop) = self.command_history_popup.as_mut() {
+                        pop.select_prev_wrapped();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Esc => {
                 self.command_history_popup = None;

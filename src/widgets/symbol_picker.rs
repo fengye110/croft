@@ -148,6 +148,28 @@ impl SymbolPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move one result down, wrapping from the last result to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one result up, wrapping from the first result to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F) and select its first
     /// row; at the end of the list this leaves the selection alone. PageDown
     /// keeps its own fixed 10-row step in the key handler.
@@ -488,6 +510,20 @@ mod tests {
     fn empty_query_lists_every_symbol_in_order() {
         let p = picker();
         assert_eq!(p.results, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut p = picker();
+        p.select_prev_wrapped();
+        assert_eq!(p.selected, 2, "Alt+P wraps from the first to the last row");
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "Alt+N wraps from the last to the first row");
+
+        p.results.clear();
+        p.select_next_wrapped();
+        p.select_prev_wrapped();
+        assert_eq!(p.selected, 0);
     }
 
     /// In line mode (`:42`) the list area renders only a "Go to line" hint,

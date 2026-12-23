@@ -492,6 +492,8 @@ fn menu_actions_advertise_expected_shortcuts() {
             MenuAction::ChangeAllOccurrencesAt { row: 0, col: 0 },
             Some("⌘F2"),
         ),
+        (MenuAction::SearchSelection, Some("⌥⌘F")),
+        (MenuAction::SearchWordAt { row: 0, col: 0 }, Some("⌥⌘F")),
         (MenuAction::ToggleCollapseTerminal(0), None),
         (MenuAction::ToggleMaximizeTerminal(0), Some("⌘K M")),
     ] {
@@ -547,6 +549,8 @@ fn off_macos_menu_shortcuts_use_linux_chords_without_mac_glyphs() {
         (MenuAction::SplitTerminal, "Ctrl+Shift+T"),
         (MenuAction::KillTerminal(0), "Ctrl+Shift+W"),
         (MenuAction::CloseTab(0), "Ctrl+W"),
+        (MenuAction::SearchSelection, "Ctrl+Alt+F"),
+        (MenuAction::SearchWordAt { row: 0, col: 0 }, "Ctrl+Alt+F"),
     ] {
         assert_eq!(
             platform_shortcut_for(&action, false).as_deref(),

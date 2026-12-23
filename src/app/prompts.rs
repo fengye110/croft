@@ -1496,6 +1496,14 @@ impl App {
                 picker.select_prev();
                 selection_maybe_changed = true;
             }
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => {
+                picker.select_next_wrapped();
+                selection_maybe_changed = true;
+            }
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => {
+                picker.select_prev_wrapped();
+                selection_maybe_changed = true;
+            }
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
                 picker.page_down();
                 selection_maybe_changed = true;

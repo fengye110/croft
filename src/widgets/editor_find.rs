@@ -32,7 +32,8 @@ pub struct EditorFind {
     /// that counts exhaustively cannot inherit a `N+` left behind by a log
     /// tab searched a moment earlier.
     count_truncated: bool,
-    /// Second input row (VS Code's expanded find widget, `Cmd+Opt+F`).
+    /// Second input row (VS Code's expanded find widget, toggled by the
+    /// Replace in File command).
     pub replace_visible: bool,
     pub replace: String,
     pub focus: FindField,

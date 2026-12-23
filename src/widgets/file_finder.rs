@@ -453,6 +453,28 @@ impl FileFinder {
         }
     }
 
+    /// Move one result down, wrapping from the last result to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one result up, wrapping from the first result to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F): the top row becomes
     /// `scroll + page_rows()`, and that new first row is selected. A page is
     /// the rows the last render showed, or 10 before the first frame; when
@@ -2317,6 +2339,34 @@ mod tests {
             ],
             "shorter relative path wins within exact tier"
         );
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut f = FileFinder::new(Arc::new(vec![
+            entry("alpha.rs"),
+            entry("beta.rs"),
+            entry("gamma.rs"),
+        ]));
+        let last = f.results.len() - 1;
+        assert_eq!(f.selected_index(), 0);
+        f.select_prev_wrapped();
+        assert_eq!(
+            f.selected_index(),
+            last,
+            "Alt+P wraps from the first to the last result"
+        );
+        f.select_next_wrapped();
+        assert_eq!(
+            f.selected_index(),
+            0,
+            "Alt+N wraps from the last to the first result"
+        );
+        f.set_query("zzzz-no-match");
+        assert!(f.results.is_empty());
+        f.select_next_wrapped();
+        f.select_prev_wrapped();
+        assert_eq!(f.selected_index(), 0, "an empty result list stays put");
     }
 
     /// Query cursor editing, selection clamping/reset, and mouse row hit-testing

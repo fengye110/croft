@@ -475,8 +475,8 @@ impl App {
             self.open_editor_find();
             return;
         }
-        if is_editor_replace_key(key) {
-            self.open_editor_replace();
+        if is_editor_find_in_files_key(key) {
+            self.search_word_under_cursor();
             return;
         }
         // `.http`/`.rest` (#370): Cmd/Ctrl+Enter sends the request under
@@ -7617,8 +7617,13 @@ impl App {
             }
         }
         if self.sidebar_view == SidebarView::Search && self.focus == Pane::Tree {
-            self.paste_str_into_search(s);
-            self.status = format!("Pasted {} chars", s.chars().count());
+            // The panel can sit out of editing (Ctrl+Alt+F): a bracketed
+            // paste is swallowed there instead of silently rewriting the
+            // query the user is navigating away from.
+            if self.search.editing {
+                self.paste_str_into_search(s);
+                self.status = format!("Pasted {} chars", s.chars().count());
+            }
             return false;
         }
         // Source Control commit message box: bracketed paste must

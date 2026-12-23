@@ -4480,6 +4480,8 @@ impl App {
             (KeyCode::Down, _) => picker.select_next(),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => picker.select_next(),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => picker.select_prev(),
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => picker.select_next_wrapped(),
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => picker.select_prev_wrapped(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => picker.page_down(),
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => picker.page_up(),
             (KeyCode::PageUp, _) => {

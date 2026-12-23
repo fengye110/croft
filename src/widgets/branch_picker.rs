@@ -205,6 +205,26 @@ impl BranchPicker {
         }
     }
 
+    /// Move one row down, wrapping from the last row to the first (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.row_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one row up, wrapping from the first row to the last (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.row_count();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F) and select its first
     /// row; at the end of the list this leaves the selection alone. PageDown
     /// keeps its own fixed 10-row step in the key handler.
@@ -480,6 +500,26 @@ mod tests {
             Some(BranchAction::Checkout("main".to_string())),
             "first row is the current branch; Enter switches to it (harmless no-op in git)"
         );
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut p = sample();
+        let last = p.row_count() - 1;
+        p.select_prev_wrapped();
+        assert_eq!(
+            p.selected, last,
+            "Alt+P wraps from the first to the last row"
+        );
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "Alt+N wraps from the last to the first row");
+
+        for c in "no-such-branch".chars() {
+            p.push_char(c);
+        }
+        p.selected = 0;
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "a single create row stays selected");
     }
 
     #[test]

@@ -309,30 +309,33 @@ fn run_menu_item_1117(app: &mut App, label: &str) {
 /// selection and never offering Cut/Paste).
 #[test]
 fn editor_context_menu_clipboard_and_palette_actions() {
-    // 1) Source buffer with selection: Cut, Copy, Paste, Find in Files and
-    // Command Palette.
+    // 1) Source buffer with selection: Find in Files, Show Definition and
+    // Go to Definition lead the menu; Cut, Copy, Paste and Command Palette
+    // close it.
     let (_tmp, mut app) = editor_menu_1117(true);
     let labels: Vec<String> = menu_labels(&app.context_menu.as_ref().unwrap().items)
         .into_iter()
         .map(str::to_string)
         .collect();
+    assert_eq!(
+        labels
+            .iter()
+            .take(3)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Find in Files", "Show Definition", "Go to Definition"],
+        "{labels:?}"
+    );
     let tail: Vec<&str> = labels
         .iter()
         .rev()
-        .take(6)
+        .take(5)
         .rev()
         .map(String::as_str)
         .collect();
     assert_eq!(
         tail,
-        [
-            "Copy",
-            "Paste",
-            "---",
-            "Find in Files",
-            "---",
-            "Command Palette"
-        ],
+        ["Cut", "Copy", "Paste", "---", "Command Palette"],
         "{labels:?}"
     );
     assert!(labels.contains(&String::from("Cut")), "{labels:?}");
@@ -350,10 +353,13 @@ fn editor_context_menu_clipboard_and_palette_actions() {
     run_menu_item_1117(&mut app, "Paste");
     assert_eq!(app.editor.lines[0], "let label = value;");
 
-    // 2) Source buffer without selection: Go to Definition + Paste, no Cut/Copy.
+    // 2) Source buffer without selection: Find in Files (word at the click),
+    // Show Definition, Go to Definition and Paste, no Cut/Copy.
     let (_tmp, mut app) = editor_menu_1117(false);
     let labels = menu_labels(&app.context_menu.as_ref().unwrap().items);
-    assert_eq!(labels.first(), Some(&"Go to Definition"), "{labels:?}");
+    assert_eq!(labels.first(), Some(&"Find in Files"), "{labels:?}");
+    assert_eq!(labels.get(1), Some(&"Show Definition"), "{labels:?}");
+    assert_eq!(labels.get(2), Some(&"Go to Definition"), "{labels:?}");
     assert!(labels.contains(&"Paste"), "{labels:?}");
     assert!(
         !labels.contains(&"Cut") && !labels.contains(&"Copy"),
@@ -458,6 +464,68 @@ fn alt_j_and_alt_k_navigate_the_open_context_menu() {
     // A shifted Alt+J is not the chord, and leaves the menu alone.
     press(&mut app, 'j', KeyModifiers::ALT | KeyModifiers::SHIFT);
     assert_eq!(selected(&app), 0);
+}
+
+/// Alt+N / Alt+P wrap an open context menu's highlight from the last
+/// selectable row to the first and from the first back to the last, skipping
+/// dividers and headers at both ends, in the top level and in an open submenu.
+#[test]
+fn alt_n_and_alt_p_wrap_the_open_context_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let mut menu = ContextMenu::flat(
+        (2, 2),
+        vec![
+            (String::from("First"), MenuAction::AddWorkspaceFolder),
+            (
+                String::from("Second"),
+                MenuAction::SelectForCompare(tmp.path().to_path_buf()),
+            ),
+        ],
+        tmp.path().to_path_buf(),
+    );
+    menu.items.insert(1, MenuEntry::Separator);
+    menu.items.insert(2, MenuEntry::header("Group"));
+    app.context_menu = Some(menu);
+
+    let selected = |app: &App| app.context_menu.as_ref().unwrap().selected;
+    let press = |app: &mut App, c, mods| {
+        app.handle_key(key(KeyCode::Char(c), mods)).unwrap();
+    };
+    assert_eq!(selected(&app), 0);
+    press(&mut app, 'p', KeyModifiers::ALT);
+    assert_eq!(
+        selected(&app),
+        3,
+        "Alt+P wraps from the first row to the last, skipping the separator and header"
+    );
+    press(&mut app, 'n', KeyModifiers::ALT);
+    assert_eq!(
+        selected(&app),
+        0,
+        "Alt+N wraps from the last row to the first, skipping the header and separator"
+    );
+    assert!(app.context_menu.is_some(), "navigation never closes it");
+
+    // The active level is the open submenu; wrapping stays inside it.
+    let mut menu = ContextMenu::flat((2, 2), vec![], tmp.path().to_path_buf());
+    menu.items.push(MenuEntry::Submenu {
+        label: String::from("More"),
+        items: vec![
+            MenuEntry::item("Alpha", MenuAction::AddWorkspaceFolder),
+            MenuEntry::Separator,
+            MenuEntry::item("Beta", MenuAction::AddWorkspaceFolder),
+        ],
+    });
+    menu.open_submenu = Some(0);
+    menu.submenu_selected = 0;
+    app.context_menu = Some(menu);
+    let sub_selected = |app: &App| app.context_menu.as_ref().unwrap().submenu_selected;
+    assert_eq!(sub_selected(&app), 0);
+    press(&mut app, 'p', KeyModifiers::ALT);
+    assert_eq!(sub_selected(&app), 2, "Alt+P wraps inside the submenu");
+    press(&mut app, 'n', KeyModifiers::ALT);
+    assert_eq!(sub_selected(&app), 0, "Alt+N wraps inside the submenu");
 }
 
 /// The shortcut a right-click menu labels on its bottom edge is Alt+M,

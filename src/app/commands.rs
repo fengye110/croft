@@ -592,6 +592,10 @@ impl App {
             // leader, Ctrl+F find or Ctrl+B sidebar toggle.
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => palette.select_next(),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => palette.select_prev(),
+            // Alt+N / Alt+P wrap through the results from the last row to
+            // the first and back.
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => palette.select_next_wrapped(),
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => palette.select_prev_wrapped(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => palette.page_down(),
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => palette.page_up(),
             (KeyCode::PageUp, _) => {

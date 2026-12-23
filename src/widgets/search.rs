@@ -86,6 +86,11 @@ pub struct SearchPanel {
     /// Which input field currently receives typed characters. Tab cycles
     /// through the visible fields; clicking an input focuses it directly.
     pub field: SearchField,
+    /// Whether typed keys edit `field` and the inputs paint focus/caret.
+    /// Find in Files (`Ctrl+Alt+F`) lands with this off so the panel starts
+    /// in result navigation with the new query unselected, until the user
+    /// clicks a field, presses Tab, or presses `/` to edit.
+    pub editing: bool,
     /// The number of the search run the panel shows: the worker's events
     /// for any other run are dropped (#2608).
     pub run: u64,
@@ -121,6 +126,11 @@ pub struct SearchPanel {
     pub refresh_y: u16,
     pub clear_x: u16,
     pub clear_y: u16,
+    /// The header's `F3` / `Alt+F3` hint rects captured during the last
+    /// render: clicking the first steps to the next result, the second to the
+    /// previous.
+    pub f3_hint_rect: Rect,
+    pub alt_f3_hint_rect: Rect,
     /// Content rects of each input box's editable area, for click-to-focus.
     pub query_input_rect: Rect,
     pub replace_input_rect: Rect,
@@ -220,6 +230,7 @@ impl SearchPanel {
             replace_open: false,
             details_open: false,
             field: SearchField::Query,
+            editing: true,
             run: 0,
             progress: SearchProgress::Running,
             field_selection: None,
@@ -235,6 +246,8 @@ impl SearchPanel {
             refresh_y: 0,
             clear_x: 0,
             clear_y: 0,
+            f3_hint_rect: Rect::default(),
+            alt_f3_hint_rect: Rect::default(),
             query_input_rect: Rect::default(),
             replace_input_rect: Rect::default(),
             include_input_rect: Rect::default(),

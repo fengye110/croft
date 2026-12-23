@@ -218,6 +218,28 @@ impl CommandPalette {
         }
     }
 
+    /// Move one result down, wrapping from the last result to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one result up, wrapping from the first result to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F): the top row becomes
     /// `scroll + page_rows()`, and that new first row is selected. A page is
     /// the rows the last render showed, or 10 before the first frame; when
@@ -640,6 +662,28 @@ mod tests {
         (rect.x..rect.right())
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect()
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut palette = CommandPalette::new();
+        palette.set_query("");
+        let last = palette.results.len() - 1;
+        assert!(last > 0, "the palette has several results");
+        palette.select_prev_wrapped();
+        assert_eq!(
+            palette.selected, last,
+            "Alt+P wraps from the first to the last result"
+        );
+        palette.select_next_wrapped();
+        assert_eq!(
+            palette.selected, 0,
+            "Alt+N wraps from the last to the first result"
+        );
+        palette.results.clear();
+        palette.select_next_wrapped();
+        palette.select_prev_wrapped();
+        assert_eq!(palette.selected, 0, "an empty result list stays put");
     }
 
     /// Croft Loch renders a titleless card hugging its results with split

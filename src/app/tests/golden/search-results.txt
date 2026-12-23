@@ -7,7 +7,7 @@ settled after: 1 frame
 caret: row 3 col 15
 --- symbols
 00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕ · main.rs ✕                                                                [  _  # |
-01|  · ▏SEARCH                    ↻  ×▕ src › · main.rs                                                                    |
+01|  · ▏SEARCH          F3 Alt+F3 ↻  ×▕ src › · main.rs                                                                    |
 02|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 03|  F ▏▸ ▏? greet         Aa ab .*  …▕    1  //! A tiny greeter.                                                  ━ ⠭⠭⠁   |
 04|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕    2                                                                         ⢻⣿⡟⠃  |
@@ -71,7 +71,11 @@ r01 c002-002 fg=#8c8c8c bg=#191a1b
 r01 c003-003 fg=reset bg=#191a1b
 r01 c004-004 fg=#2a2b2c bg=#191a1b
 r01 c005-010 fg=#f4f4f4 bg=#191a1b
-r01 c011-030 fg=reset bg=#191a1b
+r01 c011-020 fg=reset bg=#191a1b
+r01 c021-022 fg=#8c8c8c bg=#2d2d2e
+r01 c023-023 fg=reset bg=#191a1b
+r01 c024-029 fg=#8c8c8c bg=#2d2d2e
+r01 c030-030 fg=reset bg=#191a1b
 r01 c031-031 fg=#8c8c8c bg=#191a1b
 r01 c032-033 fg=reset bg=#191a1b
 r01 c034-034 fg=#8c8c8c bg=#191a1b

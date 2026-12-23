@@ -1092,6 +1092,10 @@ enum MenuAction {
     /// Editor right-click: seed the global Search side bar with the selected
     /// editor text and run it ("Find in Files").
     SearchSelection,
+    /// Editor right-click with no selection: seed the global Search side bar
+    /// with the word at the clicked buffer position and run it ("Find in
+    /// Files").
+    SearchWordAt { row: usize, col: usize },
     /// Editor right-click (#1117): open the Command Palette.
     ShowCommandPalette,
     /// Settings gear → "Help": open the Keyboard Shortcuts modal, same as F1.

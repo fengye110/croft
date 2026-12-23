@@ -24,7 +24,7 @@ python3 docs/vim_pty_test.py
 成功时退出码为 0，并输出：
 
 ```text
-ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
+ALL 12 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
 ```
 
 - 可通过环境变量 `CROFT_BIN=/path/to/croft` 指定被测二进制；否则自动从仓库根目录的 `cargo metadata` 解析 `target_directory`，使用其中的 `debug/croft`。
@@ -35,13 +35,14 @@ ALL 10 REAL-ENVIRONMENT PTY VIM SUITES PASSED!
 cargo test --bin croft -- --test-threads=4 vim
 ```
 
-- 复用同一 `RealCroftPty` 工具的其他真实 PTY 脚本（各自有独立入口，不改变这里的 10 个 Vim 套件）：
+- 复用同一 `RealCroftPty` 工具的其他真实 PTY 脚本（各自有独立入口，不改变这里的 12 个 Vim 套件）：
   - `docs/vim_vsplit_pty_test.py`：Vim Ex `:vs[plit]`（含 `:vsp` 等缩写）与 `:sp[lit]` 缩写分屏，见 `docs/VIM_VSPLIT.md`；
   - `docs/settings_menu_help_pty_test.py`：齿轮菜单 `Help` 行（与 F1 同效），见 `docs/SETTINGS_MENU.md`；
   - `docs/explorer_keyboard_pty_test.py`：Explorer `j`/`k`、`h`/`l`（`h` 在文件上折叠其所在目录）、`o`、`Ctrl+O` 激活、`/` 名称搜索（含 `n`/`p`/`Esc`），以及打开文件自动展开并居中、活动文件/目录高亮（含鼠标点击文件与颜色断言，以及 `TERM=xterm` 16 色下活动/聚焦/失焦选中行的可见底色断言），见 `docs/EXPLORER_KEYBOARD.md`；
   - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`；
   - `docs/quick_open_prefix_pty_test.py`：Go to File 无提示符与 Command Palette `>` 退格回 Go to File，见 `docs/QUICK_OPEN_PREFIX.md`；
-  - `docs/quick_open_nav_highlight_pty_test.py`：Quick Open `Ctrl+J`/`Ctrl+K` 结果导航与整行高亮（含 `TERM=xterm` 16 色下 ANSI Blue 色带、目录/名称可读性及选中行随导航移动），见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`。
+  - `docs/quick_open_nav_highlight_pty_test.py`：Quick Open `Ctrl+J`/`Ctrl+K` 结果导航与整行高亮（含 `TERM=xterm` 16 色下 ANSI Blue 色带、目录/名称可读性及选中行随导航移动），见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`；
+  - `docs/search_keyboard_pty_test.py`：SEARCH 侧栏 `Ctrl+W h/l` 面板导航、`Ctrl+Alt+F` 非编辑态（不选中查询、忽略字符/Backspace/`Ctrl+A`/粘贴）、`F3`/`Alt+F3`/`Alt+J`/`Alt+K` 结果导航，以及 `Alt+F3` 的 Meta 前缀（`ESC ESC O R`）、xterm（`CSI 1;3R`）与 kitty CSI-u（`CSI 57366;3u`）编码回归。
 
 ## 3. 测试环境与夹具
 
@@ -83,9 +84,9 @@ cargo test --bin croft -- --test-threads=4 vim
 - 提供 `plain_text()`（去除控制序列后的原始文本）与 `screen_text()`（网格快照）。
 - **限制**：它不是完整终端模拟器，不处理滚动、宽字符、完整 CSI 和颜色；因此屏幕断言用于辅助检查（模式、showcmd、光标形态、标签等），最终内容始终以保存后的文件为准。
 
-## 4. 十个测试套件与覆盖点
+## 4. 十二个测试套件与覆盖点
 
-脚本中 `run_all_tests()` 按顺序执行 10 个套件，每个套件独立临时工作区、独立进程，验证后保存/退出并断言文件内容。
+脚本中 `run_all_tests()` 按顺序执行 12 个套件，每个套件独立临时工作区、独立进程，验证后保存/退出并断言文件内容。
 
 ### Suite 1：模式、光标形态、Insert/Replace、Undo/Redo 与 `.` 重复
 
@@ -177,6 +178,21 @@ cargo test --bin croft -- --test-threads=4 vim
 - 断言左侧切换到 `SEARCH` 侧栏、查询显示 `? wr32`、结果 `2 results in 2 files` 且 `a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 均出现；文件内容未被修改。
 - 收尾用 `F6`（`\x1b[17~`）把焦点从 Search 侧栏切回编辑器后再退出。
 
+### Suite 11：编辑器右键菜单 `Find in Files`（无选区搜索点击位置 word）
+
+- 工作区 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），打开 `a.txt`。
+- Normal 模式 `w` 落在 `wr32` 词头（Ln 1, Col 5），不产生选区；从屏幕读取 `wr32` 的 1-based 屏幕列/行，在该 word 上发送真实 SGR 鼠标右键，断言编辑器菜单含 `Go to Definition` 与 `Find in Files`。
+- 真实 SGR 左键点击 `Find in Files` 行，断言 `SEARCH` 侧栏打开、`? wr32`、`2 results in 2 files`、`a.txt:1: let wr32 = 1;` 与 `b.txt:1: wr32 and more` 均出现，文件内容未被修改。
+- 收尾同样用 `F6`（`\x1b[17~`）切回编辑器后退出。
+
+### Suite 12：`Ctrl+Alt+F` 全局 Find in Files（光标所在 word）
+
+- 工作区 `a.txt`（`let wr32 = 1;`）与 `b.txt`（`wr32 and more`），打开 `a.txt`。
+- `w` 落在 `wr32` 词头后发送真实 kitty CSI-u `Ctrl+Alt+f` 序列 `\x1b[102;7u`（modifier byte 7 = 1 + Alt(2) + Ctrl(4)）：
+  - 断言 `SEARCH` 侧栏、`? wr32`、`2 results in 2 files` 与两文件命中出现；
+  - 断言编辑器光标仍在 Ln 1, Col 5，文件内容未被修改。
+- 无词场景：打开仅有空白行的 `empty.txt`，发送同一序列，断言状态栏 `No word under cursor` 且屏幕不出现 `SEARCH`。
+
 ## 5. 与标准 Vim 的校准记录
 
 编写或修改断言前，用真实 Vim 对同一按键序列验证；当前已确认的差异点：
@@ -190,8 +206,8 @@ cargo test --bin croft -- --test-threads=4 vim
 | `(`/`)` | 句首/段首/空行/EOF 均是边界；句首再退到上一句/空行 | 多行无标点段落视为同一句 |
 | `gf` | 光标移到文件名后 `gf` 打开并解析 `:line` | 测试中先行 `w` 到 `second.txt:2` |
 | Normal/Visual `Space` | 标准 Vim 为 `l`（右移/扩展一格） | **Croft 有意定制为向下翻页（PageDown）**；Operator-pending `d<Space>` 仍按标准右移，Insert 仍输入空格 |
-| `search_word_under_cursor` | 标准 Vim 没有全局 Search 侧栏命令；`*`/`#` 只做编辑器内搜索 | Croft 新增的内置命令，无默认快捷键，由用户映射（如 `<leader>gf`）；取词规则同 `Ctrl+F`（单行选区优先，其次光标下/左邻完整 word），保留现有过滤与搜索选项 |
-| 编辑器右键 `Find in Files` | 标准 Vim 没有此右键菜单项 | Croft 定制：选中非空白文字后右键菜单出现该项；单行选区原样搜索，多行选区取第一条非空行；空白选区不显示；点击后填充并执行全局 Search，保留过滤/选项 |
+| `search_word_under_cursor` | 标准 Vim 没有全局 Search 侧栏命令；`*`/`#` 只做编辑器内搜索 | Croft 新增的内置命令，默认快捷键 `Ctrl+Alt+F`（macOS `Cmd+Opt+F`），仍可用户映射（如 `<leader>gf`）；取词规则同 `Ctrl+F`（单行选区优先，其次光标下/左邻完整 word），保留现有过滤与搜索选项 |
+| 编辑器右键 `Find in Files` | 标准 Vim 没有此右键菜单项 | Croft 定制：有可搜索选区时单行原样搜索、多行取第一条非空行；无选区时搜索右键点击位置（键盘菜单为光标位置）的完整 word 或左邻 word；空白选区或点击位置无 word 不显示；点击后填充并执行全局 Search，保留过滤/选项 |
 
 可以用如下方式快速验证标准 Vim：
 

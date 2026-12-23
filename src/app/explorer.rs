@@ -2106,6 +2106,8 @@ impl App {
             (KeyCode::Down, _) => jump.select_next(),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => jump.select_next(),
             (KeyCode::Char('k'), KeyModifiers::CONTROL) => jump.select_prev(),
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => jump.select_next_wrapped(),
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => jump.select_prev_wrapped(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) => jump.page_down(),
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => jump.page_up(),
             (KeyCode::PageUp, _) => {

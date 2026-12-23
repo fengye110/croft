@@ -78,22 +78,22 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+P",
-                description: "Quick Open: fuzzy-search workspace files by name (Ctrl+J/K navigate, Ctrl+F/B page to its first row)",
+                description: "Quick Open: fuzzy-search workspace files by name (Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends)",
                 handler: "is_file_finder_key",
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+Shift+P",
-                description: "Command Palette: fuzzy-search and run any named command (Ctrl+J/K navigate, Ctrl+F/B page to its first row)",
+                description: "Command Palette: fuzzy-search and run any named command (Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends)",
                 handler: "is_command_palette_key",
             },
             ShortcutEntry {
                 keys: "Alt+M / Shift+F10",
-                description: "Open the right-click menu of what has the keys (the Menu key too)",
+                description: "Open the right-click menu of what has the keys (the Menu key too); inside it Alt+J/K walk the rows, Ctrl+J/K too, and Alt+N/P wrap at the ends",
                 handler: "is_show_context_menu_key",
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+Shift+O",
-                description: "Go to Symbol in Editor: fuzzy-jump to a symbol (or `:` then a line number); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
+                description: "Go to Symbol in Editor: fuzzy-jump to a symbol (or `:` then a line number); Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends",
                 handler: "is_go_to_symbol_key",
             },
             ShortcutEntry {
@@ -363,7 +363,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd+Z",
-                description: "Jump to a directory via zoxide; re-roots the workspace and cd's the active terminal (also the palette's Explorer: Jump to Directory (zoxide)); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
+                description: "Jump to a directory via zoxide; re-roots the workspace and cd's the active terminal (also the palette's Explorer: Jump to Directory (zoxide)); Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends",
                 handler: "is_tree_zoxide_jump_key",
             },
             ShortcutEntry {
@@ -403,8 +403,8 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd+Opt+F / Ctrl+Alt+F",
-                description: "Replace in current file (Tab switches field, Enter replaces, Cmd+Opt+Enter all)",
-                handler: "is_editor_replace_key",
+                description: "Find in Files: search the selection or the word under the caret in the Search sidebar",
+                handler: "is_editor_find_in_files_key",
             },
             ShortcutEntry {
                 keys: "Arrows / Home / End",
@@ -543,7 +543,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+.",
-                description: "Quick Fix: code actions at the cursor (auto-import, fixes, refactors); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
+                description: "Quick Fix: code actions at the cursor (auto-import, fixes, refactors); Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends",
                 handler: "is_quick_fix_key",
             },
             ShortcutEntry {
@@ -593,7 +593,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Alt+J / Alt+K",
-                description: "Switch to the next / previous open editor tab (wraps at the ends; an open context menu keeps these chords for moving its highlight)",
+                description: "Switch to the next / previous open editor tab (wraps at the ends; an open context menu keeps these chords for moving its highlight, where Alt+N/P also wrap at the ends)",
                 handler: "is_next_tab_key is_prev_tab_key",
             },
             ShortcutEntry {
@@ -808,7 +808,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "F3",
-                description: "Find the next match, in the Find bar and in the hex view",
+                description: "Next match: in the Find bar and the hex view, or the next search result while the Search side bar is open",
+                handler: "",
+            },
+            ShortcutEntry {
+                keys: "Alt+F3",
+                description: "Previous search result while the Search side bar is open (the Find bar and hex view use Shift+F3)",
                 handler: "",
             },
         ],
@@ -863,12 +868,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Shift+F12",
-                description: "Go to references (project-wide)",
+                description: "Go to references (project-wide; several matches open a picker where Ctrl+J/K move, Ctrl+F/B page and Alt+N/P wrap)",
                 handler: "is_go_to_references_key",
             },
             ShortcutEntry {
                 keys: "Cmd+F12",
-                description: "Go to implementations (off macOS Ctrl+F12 is Type Definition: the palette's Go to Implementations)",
+                description: "Go to implementations (off macOS Ctrl+F12 is Type Definition: the palette's Go to Implementations); several matches open a picker where Ctrl+J/K move, Ctrl+F/B page and Alt+N/P wrap",
                 handler: "is_go_to_implementation_key",
             },
             ShortcutEntry {
@@ -1173,7 +1178,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Ctrl+F5",
-                description: "Attach to a running Python process; Ctrl+J/K navigate, Ctrl+F/B page to its first row",
+                description: "Attach to a running Python process; Ctrl+J/K navigate, Ctrl+F/B page to its first row, Alt+N/P wrap at the ends",
                 handler: "",
             },
             ShortcutEntry {
@@ -1414,6 +1419,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutEntry {
                 keys: "Up / Down + Enter",
                 description: "Open the file at the matched line",
+                handler: "",
+            },
+            ShortcutEntry {
+                keys: "Alt+J / Alt+K",
+                description: "Next / previous search result while the Search sidebar has focus: open it in the preview tab without leaving the sidebar",
                 handler: "",
             },
             ShortcutEntry {

@@ -88,6 +88,28 @@ impl HistoryPopup {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move one result down, wrapping from the last result to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one result up, wrapping from the first result to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     pub fn selected_entry(&self) -> Option<&HistoryEntry> {
         self.results.get(self.selected)
     }
@@ -268,5 +290,42 @@ pub fn render_history_popup(
             let band = Rect::new(rect.x, y, rect.width.saturating_sub(1), 1);
             crate::widgets::surface::paint_selected_row(buf, band, t, t.raised, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(cmd: &str) -> HistoryEntry {
+        HistoryEntry {
+            cmd: cmd.to_string(),
+            cwd: String::new(),
+            host: String::new(),
+            exit: Some(0),
+            dur_ms: 1,
+            ts: 0,
+        }
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut pop = HistoryPopup::new();
+        pop.set_results(vec![entry("one"), entry("two"), entry("three")]);
+        pop.select_prev_wrapped();
+        assert_eq!(
+            pop.selected, 2,
+            "Alt+P wraps from the first to the last result"
+        );
+        pop.select_next_wrapped();
+        assert_eq!(
+            pop.selected, 0,
+            "Alt+N wraps from the last to the first result"
+        );
+
+        pop.set_results(vec![]);
+        pop.select_next_wrapped();
+        pop.select_prev_wrapped();
+        assert_eq!(pop.selected, 0, "an empty result list stays put");
     }
 }

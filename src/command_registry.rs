@@ -354,7 +354,7 @@ commands! {
     ReplaceInFile {
         id: "replace_in_file",
         title: "Replace in File",
-        hint: "Cmd+Opt+F",
+        hint: "",
     }
     ToggleFindInSelection {
         id: "toggle_find_in_selection",
@@ -1346,13 +1346,14 @@ commands! {
         title: "Search: Replace in Files",
         hint: "Cmd+Shift+H",
     }
-    /// Search: Search Word Under Cursor: seed the global Search side bar
-    /// with a one-line selection or the word under the editor caret and
-    /// run it. Palette-only; users bind it (e.g. `<leader>gf` in Vim mode).
+    /// Search: Search Word Under Cursor (Find in Files): seed the global
+    /// Search side bar with a one-line selection or the word under the editor
+    /// caret and run it. Also the default `Ctrl+Alt+F` / `Cmd+Opt+F` chord;
+    /// users can additionally bind it (e.g. `<leader>gf` in Vim mode).
     SearchWordUnderCursor {
         id: "search_word_under_cursor",
         title: "Search: Search Word Under Cursor",
-        hint: "",
+        hint: "Cmd+Opt+F",
     }
     /// The Search side bar's `Aa` / `ab` / `.*` toggles and its `...`
     /// include / exclude row, from the keyboard (#860).

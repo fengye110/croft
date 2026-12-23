@@ -46,7 +46,7 @@
 43 | ToggleWordWrap | toggle_word_wrap | View: Toggle Word Wrap |  | Alt+Z | Alt+Z |
 44 | ExpandSelection | expand_selection | Expand Selection |  | Shift+Alt+→ | Shift+Alt+→ |
 45 | ShrinkSelection | shrink_selection | Shrink Selection |  | Shift+Alt+← | Shift+Alt+← |
-46 | ReplaceInFile | replace_in_file | Replace in File |  | Cmd+Opt+F | Ctrl+Alt+F |
+46 | ReplaceInFile | replace_in_file | Replace in File |  |  |  |
 47 | ToggleFindInSelection | toggle_find_in_selection | Find: Toggle Find in Selection |  | Alt+L | Alt+L |
 48 | MergeAcceptCurrent | merge_accept_current | Merge Conflict: Accept Current |  | Cmd+. | Ctrl+. |
 49 | MergeAcceptIncoming | merge_accept_incoming | Merge Conflict: Accept Incoming |  | Cmd+. | Ctrl+. |
@@ -227,7 +227,7 @@
 224 | FocusBreadcrumbs | breadcrumbs_focus_and_select | View: Focus and Select Breadcrumbs |  | Cmd+Shift+. | Ctrl+Shift+. |
 225 | ShowSearch | show_search | View: Show Search |  | Cmd+Shift+F | Ctrl+Shift+F |
 226 | ReplaceInFiles | replace_in_files | Search: Replace in Files |  | Cmd+Shift+H | Ctrl+Shift+H |
-227 | SearchWordUnderCursor | search_word_under_cursor | Search: Search Word Under Cursor |  |  |  |
+227 | SearchWordUnderCursor | search_word_under_cursor | Search: Search Word Under Cursor |  | Cmd+Opt+F | Ctrl+Alt+F |
 228 | SearchToggleMatchCase | search_toggle_match_case | Search: Toggle Match Case |  | Alt+C | Alt+C |
 229 | SearchToggleWholeWord | search_toggle_whole_word | Search: Toggle Match Whole Word |  | Alt+W | Alt+W |
 230 | SearchToggleRegex | search_toggle_regex | Search: Toggle Use Regular Expression |  | Alt+R | Alt+R |

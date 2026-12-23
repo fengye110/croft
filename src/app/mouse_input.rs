@@ -488,20 +488,8 @@ impl App {
     /// for the caret, anchored at the caret's cell. Says so when there is
     /// nothing to show, where the pointer's hover stays silent.
     pub(super) fn show_hover_at_caret(&mut self) {
-        self.hover.popup = None;
-        self.hover.diagnostic = None;
-        self.hover.request_id = None;
-        // A pointer that came to rest just before the command would fire its
-        // own hover next frame and take this one's place.
-        self.hover.dwell.clear();
-        let Some(anchor) = self.editor.cursor_screen_pos() else {
-            return;
-        };
         let (line, c) = self.caret_hover_point();
-        self.hover_at(line, c, anchor, true);
-        if self.hover.popup.is_none() && self.hover.request_id.is_none() {
-            self.status = String::from(NO_HOVER_AT_CARET);
-        }
+        self.show_hover_at_point(line, c);
     }
 
     /// Show Definition at the right-clicked buffer point `(line, c)`: the
@@ -510,9 +498,18 @@ impl App {
     /// the word before the point, so right-clicking empty space past a word
     /// shows nothing, as the pointer's own hover does.
     pub(super) fn show_definition_at(&mut self, line: usize, c: usize) {
+        self.show_hover_at_point(line, c);
+    }
+
+    /// Clear any previous hover state, resolve the hover at buffer
+    /// `(line, c)` anchored at the caret, and report `NO_HOVER_AT_CARET`
+    /// when no popup or request is in flight.
+    fn show_hover_at_point(&mut self, line: usize, c: usize) {
         self.hover.popup = None;
         self.hover.diagnostic = None;
         self.hover.request_id = None;
+        // A pointer that came to rest just before the command would fire its
+        // own hover next frame and take this one's place.
         self.hover.dwell.clear();
         let Some(anchor) = self.editor.cursor_screen_pos() else {
             return;
@@ -2830,7 +2827,16 @@ impl App {
                 }
                 if in_tree && self.sidebar_view == SidebarView::Search {
                     self.focus_pane(Pane::Tree);
+                    // Header F3 / Shift+F3 hints step to the next / previous
+                    // result, as the keys do.
+                    if let Some(forward) = self.search.step_hint_at(m.column, m.row) {
+                        self.step_search_hit(forward);
+                        return;
+                    }
                     if self.search.paste_button_at(m.column, m.row) {
+                        // Clicking the field's paste affordance is an editing
+                        // gesture: leave the idle navigation state first.
+                        self.search.begin_editing();
                         let text = self.clipboard_text();
                         self.paste_clipboard_into_search(text.as_deref());
                         return;

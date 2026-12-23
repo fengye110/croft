@@ -53,6 +53,28 @@ impl ProcessPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move one target down, wrapping from the last target to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.targets.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one target up, wrapping from the first target to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.targets.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F) and select its first
     /// row; at the end of the list this leaves the selection alone. PageDown
     /// keeps its own fixed 10-row step in the key handler.
@@ -314,6 +336,26 @@ mod tests {
     fn empty_picker_has_no_selection() {
         let p = ProcessPicker::new(vec![]);
         assert_eq!(p.selected_target(), None);
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut p = ProcessPicker::new(vec![target(1), target(2), target(3)]);
+        p.select_prev_wrapped();
+        assert_eq!(p.selected, 2, "Alt+P wraps from the first to the last row");
+        p.select_next_wrapped();
+        assert_eq!(p.selected, 0, "Alt+N wraps from the last to the first row");
+
+        let mut one = ProcessPicker::new(vec![target(1)]);
+        one.select_next_wrapped();
+        assert_eq!(one.selected, 0);
+        one.select_prev_wrapped();
+        assert_eq!(one.selected, 0);
+
+        let mut empty = ProcessPicker::new(vec![]);
+        empty.select_next_wrapped();
+        empty.select_prev_wrapped();
+        assert_eq!(empty.selected, 0);
     }
 
     #[test]

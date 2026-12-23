@@ -251,6 +251,28 @@ impl ZoxideJump {
         }
     }
 
+    /// Move one result down, wrapping from the last result to the first
+    /// (Alt+N).
+    pub fn select_next_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur + 1 < count { cur + 1 } else { 0 };
+    }
+
+    /// Move one result up, wrapping from the first result to the last
+    /// (Alt+P).
+    pub fn select_prev_wrapped(&mut self) {
+        let count = self.results.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        self.selected = if cur > 0 { cur - 1 } else { count - 1 };
+    }
+
     /// Move the viewport down one visible page (Ctrl+F) and select its first
     /// row; at the end of the list this leaves the selection alone. PageDown
     /// keeps its own fixed 10-row step in the key handler.
@@ -915,6 +937,31 @@ mod tests {
         assert_eq!(j.selected_path(), Some(Path::new("/two")));
         j.select_prev();
         assert_eq!(j.selected_path(), Some(Path::new("/one")));
+    }
+
+    #[test]
+    fn wrapped_navigation_cycles_both_ends() {
+        let mut j = ZoxideJump::new();
+        j.set_results(Some(paths(&["/one", "/two", "/three"])));
+        j.select_prev_wrapped();
+        assert_eq!(j.selected, 2, "Alt+P wraps from the first to the last row");
+        j.select_next_wrapped();
+        assert_eq!(j.selected, 0, "Alt+N wraps from the last to the first row");
+
+        j.set_results(Some(paths(&["/only"])));
+        j.select_next_wrapped();
+        assert_eq!(j.selected, 0, "a single row stays selected");
+        j.select_prev_wrapped();
+        assert_eq!(j.selected, 0);
+
+        j.set_results(Some(paths(&[])));
+        j.select_next_wrapped();
+        j.select_prev_wrapped();
+        assert!(
+            j.results.is_empty(),
+            "an empty list stays empty and selected 0"
+        );
+        assert_eq!(j.selected, 0);
     }
 
     #[test]

@@ -460,5 +460,13 @@ strip = "symbols"
 # tokens alone briefly took ~90 MB. Drop this once upstream reads messages
 # the same way. `cargo publish` leaves [patch] out of the published manifest,
 # so `cargo install croft-software` builds against the crates.io release.
+#
+# crossterm 0.29.0 as published, with two changes: a modified F3
+# (Shift+F3, CSI 1;2 R) reaches the app as a key instead of being dropped as
+# a cursor position report and kitty's F1..F12 functional key codes are
+# mapped; a Meta ESC prefix before SS3/CSI (ESC ESC O R for Alt+F3) stays one
+# Alt-modified key instead of typing its tail as text
+# (vendor/crossterm/PATCHED.md). Drop this once upstream handles them.
 [patch.crates-io]
 async-lsp = { path = "vendor/async-lsp" }
+crossterm = { path = "vendor/crossterm" }

@@ -3669,3 +3669,235 @@ fn menu_paging_does_not_stick_on_a_header_at_the_last_window() {
     app.handle_key(ctrl_chord('b')).unwrap();
     assert_eq!(state(&app), (0, 0), "Ctrl+B returns to the first page");
 }
+
+/// Alt+N / Alt+P move the highlight down / up and wrap from the last row to
+/// the first and from the first back to the last in every modal list: the
+/// pickers, the Settings editor and the command history popup. They own the
+/// keyboard, so the letters never leak into the query.
+#[test]
+fn alt_n_and_alt_p_wrap_in_every_picker() {
+    use crate::command_history::HistoryEntry;
+    use crate::dap::discovery::PyTarget;
+    use crate::dap::remote_attach::PyVersion;
+    use crate::git::BranchInfo;
+    use crate::lsp::manager::{OutlineKind, OutlineSymbol, WorkspaceSymbolItem};
+    use crate::widgets::branch_picker::BranchPicker;
+    use crate::widgets::history_popup::HistoryPopup;
+    use crate::widgets::list_picker::{ListPicker, ListPurpose, ListRow};
+    use crate::widgets::path_picker::{PathEntry, PathPicker, PathPickerMode};
+    use crate::widgets::process_picker::ProcessPicker;
+    use crate::widgets::symbol_picker::SymbolPicker;
+    use crate::widgets::workspace_symbols::WorkspaceSymbolPicker;
+    use crate::widgets::zoxide_jump::ZoxideJump;
+
+    let alt = |c: char| key(KeyCode::Char(c), KeyModifiers::ALT);
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["alpha.rs", "beta.rs", "gamma.rs"] {
+        std::fs::write(tmp.path().join(name), "").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    // Quick Open / Go to File.
+    app.open_file_finder();
+    let last = app.file_finder.as_ref().unwrap().results.len() - 1;
+    assert!(last >= 2);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.file_finder.as_ref().unwrap().selected_index(), last);
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.file_finder.as_ref().unwrap().selected_index(), 0);
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+    app.file_finder = None;
+
+    // Command Palette.
+    app.open_command_palette();
+    let last = app.command_palette.as_ref().unwrap().results.len() - 1;
+    assert!(last > 0);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.command_palette.as_ref().unwrap().selected, last);
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "");
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.command_palette.as_ref().unwrap().selected, 0);
+    assert_eq!(app.command_palette.as_ref().unwrap().query, "");
+    app.command_palette = None;
+
+    // Go to Symbol in Editor.
+    app.go_to_symbol = Some(SymbolPicker::new(
+        tmp.path().join("alpha.rs"),
+        (0..3)
+            .map(|i| OutlineSymbol {
+                name: format!("sym{i}"),
+                detail: None,
+                kind: OutlineKind::Function,
+                depth: 0,
+                line: i,
+                character: 0,
+                range_start_line: i,
+                range_end_line: i,
+                range_start_character: 0,
+                range_end_character: u32::MAX,
+            })
+            .collect(),
+    ));
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().selected, 0);
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, "");
+    app.go_to_symbol = None;
+
+    // Go to Symbol in Workspace.
+    let mut ws = WorkspaceSymbolPicker::new(tmp.path().to_path_buf(), "");
+    ws.set_results(
+        (0..3)
+            .map(|i| WorkspaceSymbolItem {
+                name: format!("ws{i}"),
+                kind: OutlineKind::Function,
+                path: tmp.path().join(format!("f{i}.rs")),
+                line: i,
+                character: 0,
+                container: None,
+            })
+            .collect(),
+    );
+    app.workspace_symbols = Some(ws);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.workspace_symbols.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.workspace_symbols.as_ref().unwrap().selected, 0);
+    app.workspace_symbols = None;
+
+    // Attach to Python Process.
+    app.process_picker = Some(ProcessPicker::new(
+        (0..3)
+            .map(|i| PyTarget {
+                pid: 1000 + i,
+                version: PyVersion {
+                    major: 3,
+                    minor: 14,
+                    patch: 2,
+                },
+                exe: PathBuf::from("/usr/bin/python3.14"),
+                label: format!("PID {}", 1000 + i),
+            })
+            .collect(),
+    ));
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.process_picker.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.process_picker.as_ref().unwrap().selected, 0);
+    app.process_picker = None;
+
+    // Branch picker.
+    app.branch_picker = Some(BranchPicker::new(
+        (0..3)
+            .map(|i| BranchInfo {
+                display: format!("branch{i}"),
+                checkout_name: format!("branch{i}"),
+                is_current: i == 0,
+                is_remote: false,
+                track: None,
+            })
+            .collect(),
+    ));
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.branch_picker.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.branch_picker.as_ref().unwrap().selected, 0);
+    app.branch_picker = None;
+
+    // Zoxide jump.
+    let mut jump = ZoxideJump::new();
+    jump.set_results(Some(vec![
+        tmp.path().join("a"),
+        tmp.path().join("b"),
+        tmp.path().join("c"),
+    ]));
+    app.zoxide_jump = Some(jump);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.zoxide_jump.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.zoxide_jump.as_ref().unwrap().selected, 0);
+    app.zoxide_jump = None;
+
+    // Path picker.
+    let mut picker = PathPicker::new(PathPickerMode::OpenFile, tmp.path().to_path_buf());
+    picker.set_entries(
+        (0..3)
+            .map(|i| PathEntry {
+                name: format!("item{i}"),
+                path: tmp.path().join(format!("item{i}")),
+                is_dir: true,
+            })
+            .collect(),
+    );
+    app.path_picker = Some(picker);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.path_picker.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.path_picker.as_ref().unwrap().selected, 0);
+    assert_eq!(app.path_picker.as_ref().unwrap().query, "");
+    app.path_picker = None;
+
+    // List picker (stash).
+    let rows = (0..3)
+        .map(|i| ListRow {
+            id: i.to_string(),
+            label: format!("item-{i}"),
+        })
+        .collect();
+    app.list_picker = Some(ListPicker::new(ListPurpose::DeleteTag, "Delete Tag", rows));
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.list_picker.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.list_picker.as_ref().unwrap().selected, 0);
+    assert_eq!(app.list_picker.as_ref().unwrap().query, "");
+    app.list_picker = None;
+
+    // Settings editor.
+    app.open_settings_editor();
+    let last = app.settings_editor.as_ref().unwrap().visible().len() - 1;
+    assert!(last > 0);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.settings_editor.as_ref().unwrap().selected, last);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.settings_editor.as_ref().unwrap().selected, 0);
+    assert_eq!(app.settings_editor.as_ref().unwrap().query, "");
+    app.settings_editor = None;
+
+    // Command history popup.
+    let mut pop = HistoryPopup::new();
+    pop.set_results(vec![
+        HistoryEntry {
+            cmd: String::from("one"),
+            cwd: String::new(),
+            host: String::new(),
+            exit: Some(0),
+            dur_ms: 1,
+            ts: 0,
+        },
+        HistoryEntry {
+            cmd: String::from("two"),
+            cwd: String::new(),
+            host: String::new(),
+            exit: Some(0),
+            dur_ms: 1,
+            ts: 0,
+        },
+        HistoryEntry {
+            cmd: String::from("three"),
+            cwd: String::new(),
+            host: String::new(),
+            exit: Some(0),
+            dur_ms: 1,
+            ts: 0,
+        },
+    ]);
+    app.command_history_popup = Some(pop);
+    app.handle_key(alt('p')).unwrap();
+    assert_eq!(app.command_history_popup.as_ref().unwrap().selected, 2);
+    app.handle_key(alt('n')).unwrap();
+    assert_eq!(app.command_history_popup.as_ref().unwrap().selected, 0);
+    assert_eq!(app.command_history_popup.as_ref().unwrap().query, "");
+    app.command_history_popup = None;
+}

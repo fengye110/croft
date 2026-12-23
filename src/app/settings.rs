@@ -965,6 +965,8 @@ impl App {
             (KeyCode::Esc, _) => self.settings_editor = None,
             (KeyCode::Up, _) => ed.move_selection(-1),
             (KeyCode::Down, _) => ed.move_selection(1),
+            (KeyCode::Char('n' | 'N'), KeyModifiers::ALT) => ed.select_next_wrapped(),
+            (KeyCode::Char('p' | 'P'), KeyModifiers::ALT) => ed.select_prev_wrapped(),
             (KeyCode::PageUp, _) => ed.move_selection(-10),
             (KeyCode::PageDown, _) => ed.move_selection(10),
             (KeyCode::Tab, _) | (KeyCode::BackTab, _) => {

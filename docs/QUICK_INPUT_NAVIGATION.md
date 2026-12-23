@@ -2,7 +2,7 @@
 
 状态：**已实现**
 
-本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）、Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）以及 Go to Symbol 等选择器窗口的行/页导航：`Ctrl+J`/`Ctrl+K` 上下移动一行，`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页并选中新页的第一行（置顶高亮）。第 1–4 节为最初的 Go to File / Command Palette 调整，第 5 节记录随后扩展到其余选择器窗口的实现与验证。
+本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）、Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）以及 Go to Symbol 等选择器窗口的行/页导航：`Ctrl+J`/`Ctrl+K` 上下移动一行，`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页并选中新页的第一行（置顶高亮）。第 1–4 节为最初的 Go to File / Command Palette 调整，第 5 节记录随后扩展到其余选择器窗口的实现与验证，第 6 节记录 `Alt+N` / `Alt+P` 的循环导航。
 
 相关代码与文档：
 
@@ -176,3 +176,45 @@
   - 既有三个 quick-input PTY 脚本（`quick_input_nav_pty_test.py`、`quick_open_nav_highlight_pty_test.py`、`quick_open_prefix_pty_test.py`）复跑通过。
 - 其他相关回归：`widgets::` 全量、`app::tests::golden`、`app::tests::keybindings`、`app::tests::key_ledger`、`app::tests::settings`、`app::tests::menus`、`app::tests::popups`、`app::tests::explorer`、`app::tests::scm` 与 `i18n::` 均通过（`app::tests::debug` 中需要本机 `lldb-dap` 的两项因环境未安装 LLVM 而失败，与本次改动无关）。
 - 验证顺序按 `AGENTS.md`：每次改动后先 `cargo build --bin croft`，运行 `python3 docs/picker_nav_pty_test.py` 与既有三个 quick-input PTY 脚本通过，再运行定向单元/集成/golden 测试与文档/release 检查。
+
+## 6. `Alt+N` / `Alt+P` 循环导航
+
+### 6.1 行为
+
+在原有的 `Ctrl+J`/`Ctrl+K`（到两端停住）之外新增两条循环导航键：
+
+- `Alt+N`：选中下一项；当选中项是最后一项时，下一次回到第一项。
+- `Alt+P`：选中上一项；当选中项是第一项时，下一次回到最后一项。
+
+空列表（或过滤后无匹配）按键无操作；只有一项时选中项不变；带分组标题或分隔符的列表只在这两者之间循环，`ListPicker` 的分组标题仍随其首个条目显示；`ContextMenu` 在顶层及已打开的子菜单当前层内跳过 `Separator` / `Header`，并且不关闭菜单。带滚动视口的 picker 在循环到看不见的行时，由渲染时的滚动同步把选中行带入视野。
+
+### 6.2 按键接入与范围
+
+- 为每个列表组件新增 `select_next_wrapped()` / `select_prev_wrapped()`：`CommandPalette`、`FileFinder`、`SymbolPicker`、`WorkspaceSymbolPicker`、`ProcessPicker`、`BranchPicker`、`ZoxideJump`、`PathPicker`、`ListPicker`、`HistoryPopup`、`SettingsEditor`；`ContextMenu` 新增 `move_cursor_wrapped(down)`。
+- 在各模态 handler 中拦截 `KeyModifiers::ALT` 的 `n`/`p`：
+  - `src/app/commands.rs`（Command Palette）
+  - `src/app/search.rs`（Go to File）
+  - `src/app/language_servers/go_to_symbol.rs` 与 `workspace_symbols.rs`
+  - `src/app/debugger/attach.rs`
+  - `src/app/explorer.rs`（zoxide jump）
+  - `src/app/path_picker.rs`
+  - `src/app/scm.rs`（Checkout / Create Branch）
+  - `src/app/prompts.rs`（ListPicker，含颜色主题实时预览）
+  - `src/app/terminal_tools.rs`（命令历史弹窗；在普通字符输入分支之前拦截，避免 `n`/`p` 被写进查询）
+  - `src/app/settings.rs`（Settings editor）
+  - `src/app/menus.rs`（`ContextMenu`，顶层与子菜单）
+- 这些按键都在 picker/菜单自己的模态分发中处理，因此不会到达背后的编辑器/终端/侧栏；Search 侧栏输入框的 `Alt+P`（Preserve Case）不受影响（没有打开任何 picker 时仍由 `handle_search_key` → `search_toggle_for_key` 处理）。`Ctrl+J/K`、菜单内的 `Alt+J/K`/`Ctrl+J/K` 及 `Ctrl+F/B` 的既有行为保持不变（仍在两端停住，不循环）。
+- 编辑器内已有的 `Alt+J`/`Alt+K` 标签页切换（循环）不变；`Alt+N/P` 不绑定到编辑器动作。
+
+### 6.3 界面与文档
+
+- `src/widgets/shortcuts.rs` 的 Quick Open、Command Palette、Go to Symbol、zoxide、Quick Fix、References/Implementations、Attach to Python Process、菜单导航与 `Alt+J/K` 描述补充 `Alt+N/P` 循环说明。
+- `docs/KEYBINDINGS.md` 同步补充各选择器、Path picker、Branch picker、References、Attach 与右键菜单段落。
+- 编辑器右键菜单显示 `Find in Files` 时该行位于第一项、`Show Definition` 第二项，并按平台显示 `Ctrl+Alt+F`（macOS `⌥⌘F`），见 `docs/EDITOR_CONTEXT_MENU.md`。
+
+### 6.4 测试与验证
+
+- Widget 单元测试：`wrapped_navigation_cycles_both_ends` 覆盖命令面板、文件查找、Go to Symbol、Workspace Symbols、进程选择、分支选择、zoxide、路径选择、ListPicker、命令历史与 Settings editor（首→尾、尾→首、单项与空列表）。
+- App 集成测试：`app::tests::palette::alt_n_and_alt_p_wrap_in_every_picker` 通过真实 `handle_key` 路由验证所有 picker handler 并断言查询文本不被 `n`/`p` 污染；`app::tests::menus::alt_n_and_alt_p_wrap_the_open_context_menu` 覆盖跳过分隔符/标题、顶层与子菜单内回绕；`app::tests::keybindings` 增加菜单快捷键显示为 `⌥⌘F` / `Ctrl+Alt+F` 的断言。
+- 真实 PTY 测试：`python3 docs/alt_n_p_wrap_pty_test.py`（最新 `cargo build --bin croft` 后运行）在 surfaces 与 boxed 两种主题下覆盖 Go to Symbol、Go to File、Command Palette、stash ListPicker；在默认主题（vim off）下覆盖编辑器右键菜单（`Alt+N/P` 单步与首尾回绕，并断言首行为 `Find in Files` 且快捷键区域显示 `Ctrl+Alt+F`、第二行为 `Show Definition`、第三行为 `Go to Definition`）；并验证 Search 侧栏 `Alt+P` 仍切换 Preserve Case on/off。
+- key-ledger：Command Palette 上下文中 `alt+p` 从“输入字符 p”变为“选中上一项（回绕到最后一项）”，对应行已在 `src/app/tests/golden/key-ledger.txt` 中更新。

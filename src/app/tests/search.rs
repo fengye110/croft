@@ -401,12 +401,17 @@ fn search_panel_scrollbar_wheel_and_paste_button_click() {
     app.search.paste_button_x = 40;
     app.search.paste_button_y = 1;
     app.search.paste_button_w = 5;
+    app.search.end_editing();
     let original_status = app.status.clone();
     app.handle_mouse(mouse(
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
         42,
         1,
     ));
+    assert!(
+        app.search.editing,
+        "clicking Paste in the idle state enters editing first"
+    );
     assert_ne!(
         app.status, original_status,
         "click on Paste button must invoke the clipboard paste path"
@@ -1179,29 +1184,31 @@ fn editor_find_caret_clicks_replace_field_and_whole_query_caret() {
     assert_eq!(app.editor_find.as_ref().unwrap().caret(), 2);
 }
 
-/// Replace chord opens or toggles the replace row; Enter replaces one match and
-/// advances; Replace All rewrites all matches in one undo step and recounts
-/// remaining matches (e.g. `a` -> `aa`).
+/// Replace in File (the palette command; no default chord) opens or toggles
+/// the replace row; Enter replaces one match and advances; Replace All
+/// rewrites all matches in one undo step and recounts remaining matches
+/// (e.g. `a` -> `aa`).
 #[test]
-fn editor_replace_chord_toggles_and_replaces_single_or_all_with_undo() {
+fn editor_replace_command_toggles_and_replaces_single_or_all_with_undo() {
+    use crate::widgets::command_palette::Command;
     let tmp = tempfile::tempdir().unwrap();
     let mut app = app_with_open_file(tmp.path(), "a.txt", "- alpha beta\ngamma alpha");
     app.handle_key(key(KeyCode::Char('f'), KeyModifiers::SUPER))
         .unwrap();
     assert!(!app.editor_find.as_ref().unwrap().replace_visible);
-    app.handle_key(replace_chord()).unwrap();
+    app.run_command(Command::ReplaceInFile);
     assert!(app.editor_find.as_ref().unwrap().replace_visible);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     assert!(!app.editor_find.as_ref().unwrap().replace_visible);
     app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
 
     // Open directly with replace row (caret at (0,0) on '-', off any word).
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     assert!(
         app.editor_find
             .as_ref()
-            .expect("Cmd+Opt+F opens the find bar")
+            .expect("Replace in File opens the find bar")
             .replace_visible
     );
     type_keys(&mut app, "alpha");
@@ -1298,7 +1305,7 @@ fn find_in_selection_steps_replaces_toggles_off_and_scopes_to_tab() {
         .unwrap();
     assert!(app.editor_find.is_none());
     assert_eq!(app.editor.editors[0].find_range, None);
-    app.handle_key(replace_chord()).unwrap();
+    app.open_editor_replace();
     assert_eq!(app.editor_find.as_ref().unwrap().in_selection, None);
     type_char(&mut app, 'l');
     let state = app.editor_find.as_ref().unwrap();
@@ -2753,8 +2760,12 @@ fn search_word_under_cursor_seeds_the_global_search_panel() {
     assert_eq!(app.search.query, "shared_word");
     assert_eq!(
         app.search.selection_range(),
-        Some((0, 11)),
-        "the new query is selected for immediate editing"
+        None,
+        "Find in Files must not select the whole query"
+    );
+    assert!(
+        !app.search.editing,
+        "Find in Files lands in the panel's non-editing navigation state"
     );
     assert!(app.search.run > old_run, "the global search runs");
     assert!(app.search.opts.case_sensitive && app.search.opts.whole_word);
@@ -2803,10 +2814,86 @@ fn search_word_under_cursor_seeds_the_global_search_panel() {
     assert_eq!(app.sidebar_view, SidebarView::Explorer);
 }
 
-/// Editor right-click "Find in Files": offered only for a searchable
-/// selection, placed after the clipboard group and before Command Palette,
-/// and it seeds/runs the global Search side bar with the selected text while
-/// keeping the filters and toggles.
+/// `Ctrl+Alt+F` (and the macOS `Cmd+Opt+F` spelling) runs Find in Files on
+/// the selection or the word under the caret, closing an open find bar and
+/// leaving the Search panel alone when there is no word.
+#[test]
+fn editor_find_in_files_chord_searches_word_or_selection() {
+    use crate::widgets::editor::EditorSelection;
+    use crate::widgets::search::SearchField;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "let shared_word = 1;\nsecond line\n");
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 7);
+    app.search.opts.whole_word = true;
+    app.search.include = String::from("*.txt");
+    app.open_editor_find();
+    assert!(app.editor_find.is_some(), "fixture: the find bar is open");
+    let old_run = app.search.run;
+    app.handle_key(find_in_files_chord()).unwrap();
+    assert!(app.editor_find.is_none(), "the live find bar closes");
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert!(app.focus == Pane::Tree);
+    assert_eq!(app.search.field, SearchField::Query);
+    assert_eq!(app.search.query, "shared_word");
+    assert_eq!(
+        app.search.selection_range(),
+        None,
+        "the seeded query is not selected"
+    );
+    assert!(
+        !app.search.editing,
+        "Ctrl+Alt+F lands out of editing for result navigation"
+    );
+    assert!(app.search.run > old_run, "the global search runs");
+    assert!(app.search.opts.whole_word);
+    assert_eq!(app.search.include, "*.txt");
+
+    // The macOS spelling is the same gesture: a caret just past the word end
+    // takes the word to its left.
+    let mut app = app_with_open_file(tmp.path(), "b.txt", "let shared_word = 1;\n");
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 15);
+    app.handle_key(find_in_files_mac_chord()).unwrap();
+    assert_eq!(app.search.query, "shared_word");
+    assert_eq!(app.search.selection_range(), None);
+    assert!(!app.search.editing);
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+
+    // A one-line selection wins over the word under the caret.
+    let mut app = app_with_open_file(tmp.path(), "c.txt", "let shared_word = 1;\n");
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 4),
+        head: (0, 10),
+    });
+    app.handle_key(find_in_files_chord()).unwrap();
+    assert_eq!(app.search.query, "shared");
+
+    // A multi-line selection falls back to the word at the caret.
+    let mut app = app_with_open_file(tmp.path(), "d.txt", "let shared_word = 1;\nsecond line\n");
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 0),
+        head: (1, 0),
+    });
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 5);
+    app.handle_key(find_in_files_chord()).unwrap();
+    assert_eq!(app.search.query, "shared_word");
+
+    // No word under the caret: say so and leave the panel alone.
+    let mut app = app_with_open_file(tmp.path(), "e.txt", "   \n");
+    app.search.query = String::from("keep_me");
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.focus_pane(Pane::Editor);
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 1);
+    app.handle_key(find_in_files_chord()).unwrap();
+    assert_eq!(app.status, "No word under cursor");
+    assert_eq!(app.search.query, "keep_me");
+    assert_eq!(app.sidebar_view, SidebarView::Explorer);
+}
+
+/// Editor right-click "Find in Files": offered for a searchable selection or,
+/// with no selection, for the word at the clicked buffer position; placed
+/// first in the menu with Show Definition second, it seeds/runs the global
+/// Search side bar while keeping the filters and toggles.
 #[test]
 fn search_selection_in_files_menu_action_seeds_global_search() {
     use crate::widgets::editor::EditorSelection;
@@ -2829,16 +2916,44 @@ fn search_selection_in_files_menu_action_seeds_global_search() {
     std::fs::write(tmp.path().join("b.txt"), "shared_word more\n").unwrap();
     let mut app = app_with_open_file(tmp.path(), "a.txt", "let shared_word = 1;\nsecond line\n");
 
-    // No selection: the editor menu does not offer Find in Files.
+    // No selection but the click is on a word: the row offers Find in Files
+    // for the word at the clicked buffer position.
     app.open_text_menu(0, 4, (10, 10));
-    assert!(
-        !labels(&app).iter().any(|l| l.starts_with("Find in Files")),
-        "{:?}",
-        labels(&app)
+    let word_row = "Find in Files:SearchWordAt { row: 0, col: 4 }";
+    let word_labels = labels(&app);
+    assert_eq!(
+        word_labels.first().map(String::as_str),
+        Some(word_row),
+        "Find in Files is the first menu row: {word_labels:?}"
     );
+    assert!(
+        word_labels
+            .get(1)
+            .is_some_and(|l| l.starts_with("Show Definition:")),
+        "Show Definition is the second menu row: {word_labels:?}"
+    );
+    assert!(
+        word_labels
+            .get(2)
+            .is_some_and(|l| l.starts_with("Go to Definition:")),
+        "Go to Definition follows: {word_labels:?}"
+    );
+    app.context_menu = None;
+    let old_run = app.search.run;
+    app.dispatch_menu_action(
+        MenuAction::SearchWordAt { row: 0, col: 4 },
+        tmp.path().to_path_buf(),
+    );
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert!(app.focus == Pane::Tree);
+    assert_eq!(app.search.field, SearchField::Query);
+    assert_eq!(app.search.query, "shared_word");
+    assert_eq!(app.search.selection_range(), None);
+    assert!(!app.search.editing);
+    assert!(app.search.run > old_run, "the global search runs");
 
-    // A selected word: the row appears after the clipboard group and before
-    // Command Palette.
+    // A selected word: Find in Files leads the menu, Show Definition is
+    // second and Go to Definition third.
     app.context_menu = None;
     app.editor.selection = Some(EditorSelection {
         anchor: (0, 4),
@@ -2851,12 +2966,19 @@ fn search_selection_in_files_menu_action_seeds_global_search() {
         .iter()
         .position(|l| l == row)
         .unwrap_or_else(|| panic!("{row} missing from {items:?}"));
-    let copy = items.iter().position(|l| l == "Copy:EditorCopy").unwrap();
-    let palette = items
-        .iter()
-        .position(|l| l == "Command Palette:ShowCommandPalette")
-        .unwrap();
-    assert!(copy < at && at < palette, "{items:?}");
+    assert_eq!(at, 0, "Find in Files is the first menu row: {items:?}");
+    assert!(
+        items
+            .get(1)
+            .is_some_and(|l| l.starts_with("Show Definition:")),
+        "Show Definition is the second menu row: {items:?}"
+    );
+    assert!(
+        items
+            .get(2)
+            .is_some_and(|l| l.starts_with("Go to Definition:")),
+        "Go to Definition follows: {items:?}"
+    );
 
     // Preserve the global search filters, Replace text and toggles; close a
     // live find bar; select the new query for editing.
@@ -2876,7 +2998,8 @@ fn search_selection_in_files_menu_action_seeds_global_search() {
     assert!(app.focus == Pane::Tree);
     assert_eq!(app.search.field, SearchField::Query);
     assert_eq!(app.search.query, "shared_word");
-    assert_eq!(app.search.selection_range(), Some((0, 11)));
+    assert_eq!(app.search.selection_range(), None);
+    assert!(!app.search.editing);
     assert!(app.search.run > old_run, "the global search runs");
     assert!(app.search.opts.case_sensitive && app.search.opts.whole_word);
     assert_eq!(app.search.include, "*.txt");
@@ -2938,4 +3061,524 @@ fn search_selection_in_files_menu_action_seeds_global_search() {
     assert_eq!(blank.status, "No text selected");
     assert_eq!(blank.search.query, "keep_me");
     assert_eq!(blank.sidebar_view, before_view);
+
+    // No selection and no word at the click (blank line): the menu offers no
+    // row, and dispatching the action reports it without touching the panel.
+    blank.editor.selection = None;
+    blank.context_menu = None;
+    blank.open_text_menu(0, 0, (1, 1));
+    let blank_labels = labels(&blank);
+    assert!(
+        !blank_labels.iter().any(|l| l.starts_with("Find in Files")),
+        "{blank_labels:?}"
+    );
+    assert!(
+        blank_labels
+            .first()
+            .is_some_and(|l| l.starts_with("Go to Definition:")),
+        "without Find in Files the menu keeps Go to Definition first: {blank_labels:?}"
+    );
+    assert!(
+        blank_labels
+            .get(1)
+            .is_some_and(|l| l.starts_with("Show Definition:")),
+        "Show Definition stays second: {blank_labels:?}"
+    );
+    blank.context_menu = None;
+    blank.dispatch_menu_action(
+        MenuAction::SearchWordAt { row: 0, col: 0 },
+        tmp.path().to_path_buf(),
+    );
+    assert_eq!(blank.status, "No word under cursor");
+    assert_eq!(blank.search.query, "keep_me");
+    assert_eq!(blank.sidebar_view, before_view);
+}
+
+/// F3 / Alt+F3 with the Search side bar open and results: step through the
+/// hits (wrapping at both ends) and reveal each hit without moving the
+/// keyboard focus, from the Search panel, the editor and the terminal alike.
+#[test]
+fn f3_steps_search_hits_from_any_pane_without_moving_focus() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "needle one\nneedle two\n").unwrap();
+    std::fs::write(tmp.path().join("b.txt"), "needle three\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.show_terminal = true;
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.query = String::from("needle");
+    app.search.run_query();
+    assert_eq!(app.search.hits.len(), 3, "precondition: three hit rows");
+    assert_eq!(app.search.selected, 0);
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "precondition: Search holds the keyboard"
+    );
+
+    // F3 from the Search panel: steps to the second hit, opens it, keeps focus.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Tree, "F3 must not move keyboard focus");
+    let hit = app.search.hits[1].clone();
+    assert_eq!(app.editor.path.as_deref(), Some(hit.path.as_path()));
+    assert_eq!(app.editor.cursor_row, hit.line_no - 1);
+    assert!(
+        app.status.starts_with("Opened "),
+        "status: {:?}",
+        app.status
+    );
+
+    // Alt+F3 goes back and wraps before the first hit; F3 wraps past the
+    // last one.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 0);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 2, "Alt+F3 wraps to the last hit");
+    assert_eq!(app.editor.cursor_row, app.search.hits[2].line_no - 1);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 0, "F3 wraps past the last hit");
+
+    // From the editor: is it still stepping the search hits, focus kept?
+    app.focus_pane(Pane::Editor);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Editor, "F3 keeps editor focus");
+
+    // From the terminal: same, and the shell does not receive F3.
+    app.focus_pane(Pane::Terminal);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 2);
+    assert_eq!(app.focus, Pane::Terminal, "F3 keeps terminal focus");
+}
+
+/// F3 / Alt+F3 only take over while the Search side bar is the visible side
+/// bar and the chord has no modifier besides Alt. Another view, a hidden side
+/// bar, Ctrl+F3 and Alt+Shift+F3 leave the search selection alone.
+#[test]
+fn f3_only_steps_search_results_while_the_search_sidebar_is_showing() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "needle one\nneedle two\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.show_tree = true;
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.query = String::from("needle");
+    app.search.run_query();
+    app.search.progress = crate::widgets::search::SearchProgress::Finished;
+    assert_eq!(app.search.hits.len(), 2, "precondition: two hits");
+    assert_eq!(app.search.selected, 0);
+
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "F3 in Explorer must not step hidden Search results"
+    );
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "Alt+F3 in Explorer must not step hidden Search results"
+    );
+
+    app.set_sidebar_view(SidebarView::Search);
+    app.show_tree = false;
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "a hidden Search side bar must not take F3"
+    );
+
+    app.show_tree = true;
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.search.selected, 0, "Ctrl+F3 is not the Search chord");
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT | KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "Alt+Shift+F3 is not the Search chord"
+    );
+
+    // The plain chord still works after those non-matching combinations.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+}
+
+/// With the Search side bar open but no hits, F3 keeps its old meaning: the
+/// editor Find bar still advances to its next inline match.
+#[test]
+fn f3_with_empty_search_results_falls_through_to_editor_find() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("f.txt");
+    std::fs::write(&p, "needle one\nneedle two\nneedle three\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::Search);
+    assert!(app.search.hits.is_empty());
+    app.focus_pane(Pane::Editor);
+    app.editor.open(&p).unwrap();
+    app.open_editor_find();
+    app.editor_find_set_query(String::from("needle"));
+    let before = app.editor_find.as_ref().unwrap().match_index;
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.search.hits.is_empty());
+    assert_ne!(
+        app.editor_find.as_ref().unwrap().match_index,
+        before,
+        "F3 must still jump to the next inline find match"
+    );
+}
+
+/// With search results present, F3 belongs to the Search side bar even while
+/// the editor Find bar is open: the result selection steps and the inline
+/// find bar stays put.
+#[test]
+fn f3_prefers_search_results_over_an_open_editor_find_bar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("f.txt");
+    std::fs::write(&p, "needle one\nneedle two\nneedle three\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.query = String::from("needle");
+    app.search.run_query();
+    assert_eq!(app.search.hits.len(), 3);
+    app.focus_pane(Pane::Editor);
+    app.editor.open(&p).unwrap();
+    app.open_editor_find();
+    app.editor_find_set_query(String::from("needle"));
+    let before = app.editor_find.as_ref().unwrap().match_index;
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 1,
+        "F3 steps the search result selection"
+    );
+    assert_eq!(
+        app.editor_find.as_ref().unwrap().match_index,
+        before,
+        "the inline find bar must not also advance"
+    );
+    assert_eq!(app.focus, Pane::Editor, "focus stays in the editor");
+
+    // Alt+F3 steps back through the search results, still leaving the inline
+    // find bar alone.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "Alt+F3 steps the search selection back"
+    );
+    assert_eq!(
+        app.editor_find.as_ref().unwrap().match_index,
+        before,
+        "Alt+F3 stays on the search results"
+    );
+
+    // Shift+F3 is not a search chord: the open Find bar keeps it and moves to
+    // its previous inline match.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(
+        app.search.selected, 0,
+        "Shift+F3 must not step the search results"
+    );
+    assert_ne!(
+        app.editor_find.as_ref().unwrap().match_index,
+        before,
+        "the Find bar keeps Shift+F3 for its previous match"
+    );
+}
+
+/// Clicking the header F3 / Alt+F3 chips steps the search results just like
+/// the keys, using the hit rects captured by the last render.
+#[test]
+fn clicking_the_header_f3_hints_steps_search_hits() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "needle one\nneedle two\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.query = String::from("needle");
+    app.search.run_query();
+    assert_eq!(app.search.hits.len(), 2);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let next = app.search.f3_hint_rect;
+    let prev = app.search.alt_f3_hint_rect;
+    assert!(
+        next.width > 0 && prev.width > 0,
+        "both hint chips must render"
+    );
+    assert_eq!(app.search.selected, 0);
+
+    use crossterm::event::{MouseButton, MouseEventKind};
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        next.x + next.width / 2,
+        next.y,
+    ));
+    assert_eq!(app.search.selected, 1, "clicking F3 steps to the next hit");
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "clicking the hint keeps Search focused"
+    );
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(app.search.hits[1].path.as_path()),
+        "the clicked hint opens the selected hit"
+    );
+
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        prev.x + prev.width / 2,
+        prev.y,
+    ));
+    assert_eq!(app.search.selected, 0, "clicking Alt+F3 steps back");
+    assert_eq!(app.focus, Pane::Tree);
+}
+
+/// `Ctrl+Alt+F` opens Search with the new query unselected and the panel out
+/// of editing: typing, Backspace, select-all and paste leave the query alone
+/// until `/`, Tab or a click enters a field. Alt+J / Alt+K step the hits and
+/// reveal each one in the preview tab without leaving the Search side bar
+/// focused; the editor's tab-switching Alt+J / Alt+K does not run there.
+#[test]
+fn find_in_files_lands_idle_and_alt_j_k_preview_without_leaving_search() {
+    use crate::widgets::search::SearchField;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let a_path = tmp.path().join("a.txt");
+    let b_path = tmp.path().join("b.txt");
+    std::fs::write(&a_path, "needle one\nneedle two\n").unwrap();
+    std::fs::write(&b_path, "needle three\n").unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "needle one\nneedle two\n");
+    (app.editor.cursor_row, app.editor.cursor_col) = (0, 0);
+
+    app.handle_key(find_in_files_chord()).unwrap();
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.search.field, SearchField::Query);
+    assert_eq!(app.search.query, "needle");
+    assert_eq!(
+        app.search.selection_range(),
+        None,
+        "Ctrl+Alt+F must not select the whole query"
+    );
+    assert!(!app.search.editing, "Find in Files lands out of editing");
+    // The worker answers asynchronously; run the query synchronously so the
+    // test steps a deterministic hit list (a.txt:1, a.txt:2, b.txt:1).
+    app.search.run_query();
+    assert_eq!(app.search.hits.len(), 3);
+
+    // Out of editing, printable keys and editing keys leave the query alone.
+    app.handle_key(key(KeyCode::Char('x'), KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('x'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.search.query, "needle");
+    assert!(!app.search.editing);
+    assert_eq!(app.search.selection_range(), None);
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.search.selection_range(),
+        None,
+        "Ctrl+A does not select the idle query"
+    );
+    app.handle_paste("Z");
+    assert_eq!(app.search.query, "needle", "bracketed paste is ignored");
+
+    // Alt+J steps to the next hit (a.txt line 2) and opens it without moving
+    // focus; Alt+K steps back, then wraps to the last hit (b.txt line 1).
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Tree, "Alt+J keeps Search focused");
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert_eq!(app.editor.path.as_deref(), Some(a_path.as_path()));
+    assert_eq!(app.editor.cursor_row, 1, "a.txt line 2");
+    assert_eq!(app.status, "Opened a.txt at line 2");
+    assert_eq!(app.search.selection_range(), None);
+    assert!(!app.search.editing);
+
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 0);
+    assert_eq!(app.focus, Pane::Tree, "Alt+K keeps Search focused");
+    assert_eq!(app.editor.path.as_deref(), Some(a_path.as_path()));
+    assert_eq!(app.editor.cursor_row, 0, "a.txt line 1");
+
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 2, "Alt+K wraps to the last hit");
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.editor.path.as_deref(), Some(b_path.as_path()));
+    assert_eq!(app.editor.cursor_row, 0, "b.txt line 1");
+
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 0, "Alt+J wraps to the first hit");
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.editor.path.as_deref(), Some(a_path.as_path()));
+
+    // F3 / Alt+F3 keep stepping the results while the panel is non-editing,
+    // still without selecting the query or moving focus.
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.editor.path.as_deref(), Some(a_path.as_path()));
+    assert_eq!(app.editor.cursor_row, 1);
+    app.handle_key(key(KeyCode::F(3), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 0);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.search.selection_range(), None);
+    assert!(!app.search.editing);
+
+    // Up/Down move the result cursor without opening a hit; they keep the
+    // preview on the current hit until Enter opens the newly selected row.
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(
+        app.editor.cursor_row, 0,
+        "Down only moves the result cursor"
+    );
+    assert!(!app.search.editing);
+    app.handle_key(key(KeyCode::Up, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.selected, 0);
+    assert_eq!(app.editor.cursor_row, 0);
+
+    // `/` enters the query field without selecting its text, and typing then
+    // edits it normally.
+    app.handle_key(key(KeyCode::Char('/'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.search.editing, "`/` starts editing the query");
+    assert_eq!(app.search.query, "needle");
+    assert_eq!(app.search.selection_range(), None);
+    app.handle_key(key(KeyCode::Char('!'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.query, "needle!");
+
+    // Clicking the query box is the other way back into editing.
+    app.search.query = String::from("needle");
+    app.search.end_editing();
+    draw(&mut app, 120, 40);
+    let q = app.search.query_input_rect;
+    assert!(q.width > 0, "the query input must be laid out");
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        q.x + 1,
+        q.y,
+    ));
+    assert!(app.search.editing, "clicking the query box starts editing");
+    assert_eq!(app.focus, Pane::Tree);
+
+    // In editing state Alt+J / Alt+K still navigate the search results
+    // instead of typing into the field or switching editor tabs.
+    app.search.select_all_query();
+    app.search.run_query();
+    app.search.selected = 0;
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 1);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.search.query, "needle");
+    assert!(app.search.editing, "Alt+J did not leave the field");
+
+    // With no hits Alt+J / Alt+K do nothing at all (not even a focus move).
+    app.search.query = String::from("absent");
+    app.search.hits.clear();
+    app.search.selected = 0;
+    app.search.end_editing();
+    let path_before = app.editor.path.clone();
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::ALT))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.search.selected, 0);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.editor.path, path_before);
+
+    // Tab from the non-editing state lands in the query field for editing.
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.search.editing, "Tab starts editing the visible field");
+    assert_eq!(app.search.field, SearchField::Query);
+
+    // Re-seed concrete hits: Enter opens the selected hit and focuses the
+    // editor (unlike Alt+J/K, which only preview without moving focus).
+    app.search.query = String::from("needle");
+    app.search.run_query();
+    assert_eq!(app.search.hits.len(), 3);
+    app.search.selected = 1;
+    app.search.end_editing();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.focus, Pane::Editor, "Enter opens the hit for editing");
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert_eq!(app.editor.path.as_deref(), Some(a_path.as_path()));
+    assert_eq!(app.editor.cursor_row, 1, "the selected a.txt line 2 hit");
+    assert_eq!(app.search.query, "needle");
+    assert!(!app.search.editing);
+
+    // Esc out of editing clears the query and results, closes nothing and
+    // stays in the Search side bar.
+    app.focus_pane(Pane::Tree);
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.search.query, "");
+    assert!(app.search.hits.is_empty(), "Esc clears the idle results");
+    assert!(!app.search.editing);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+}
+
+/// Alt+C/W/R/P and Alt+D keep working while Search is out of editing: they
+/// are the panel-wide shortcuts that stay valid in the idle result-navigation
+/// state, and they must not start editing the query.
+#[test]
+fn search_toggles_and_details_still_work_out_of_editing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.query = String::from("needle");
+    app.search.end_editing();
+    app.focus_pane(Pane::Tree);
+    let alt = |c| key(KeyCode::Char(c), KeyModifiers::ALT);
+
+    app.handle_key(alt('c')).unwrap();
+    assert!(app.search.opts.case_sensitive);
+    assert_eq!(app.status, "Search: Match Case on");
+    app.handle_key(alt('w')).unwrap();
+    assert!(app.search.opts.whole_word);
+    app.handle_key(alt('r')).unwrap();
+    assert!(app.search.opts.use_regex);
+    app.handle_key(alt('p')).unwrap();
+    assert!(app.search.opts.preserve_case);
+    app.handle_key(alt('d')).unwrap();
+    assert!(app.search.details_open);
+    assert_eq!(app.search.query, "needle", "toggles never type");
+    assert!(!app.search.editing, "toggles keep the panel out of editing");
+    assert_eq!(app.focus, Pane::Tree);
 }

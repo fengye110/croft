@@ -896,7 +896,9 @@ def exercise_menu(croft_bin: str) -> None:
                 lambda row: row[0] == y0 + 1 and row[1] != line0,
                 "Ctrl+J selects the next context-menu row",
             )
-            assert "Go Back" in moved[1], f"expected Go Back selected: {moved[1]!r}"
+            assert "Show Definition" in moved[1], (
+                f"expected Show Definition selected: {moved[1]!r}"
+            )
 
             tui.send(CTRL_K, settle=0.25)
             back = wait_selected_row(

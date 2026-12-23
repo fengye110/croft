@@ -3187,6 +3187,160 @@ fn vim_ctrl_w_leaves_sidebar_text_inputs_alone() {
         app.search.query, "alpha x",
         "the next key still types into the search field"
     );
+
+    // The Source Control commit message box is the other side-bar text
+    // input: Ctrl+w deletes its last word instead of arming pane navigation.
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.focus_pane(Pane::Tree);
+    app.source_control.status_known = false;
+    app.source_control.keys = crate::widgets::source_control::KeyStop::Message;
+    app.source_control.message = String::from("alpha beta");
+    app.source_control.message_cursor = app.source_control.message.chars().count();
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        !app.vim_pane_window,
+        "Ctrl+w is not the window prefix in the commit box"
+    );
+    assert_eq!(
+        app.source_control.message, "alpha ",
+        "Ctrl+w deletes the last word in the commit box"
+    );
+    assert_eq!(app.focus, Pane::Tree);
+    type_char(&mut app, 'x');
+    assert_eq!(app.source_control.message, "alpha x");
+}
+
+/// `Ctrl+w h/j/k/l` navigates panes from the Search side bar too when it is
+/// out of editing (the state Ctrl+Alt+F lands in), and from every other
+/// side-bar view besides Explorer — only a focused side-bar text input keeps
+/// `Ctrl+w` for deleting a word.
+#[test]
+fn vim_ctrl_w_navigates_from_search_and_every_other_sidebar_view() {
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.end_editing();
+    app.focus_pane(Pane::Tree);
+    draw(&mut app, 140, 40);
+
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        app.vim_pane_window,
+        "idle Search lets Ctrl+w arm the window prefix"
+    );
+    type_char(&mut app, 'l');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "Ctrl+w l crosses from Search to the editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w j reaches the bottom panel from the editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'k');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "Ctrl+w k returns from the bottom panel to the editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(app.focus, Pane::Tree, "Ctrl+w h returns to Search");
+
+    // A key that is not a window direction clears the prefix and leaves
+    // Search exactly where it was (and does not type into its idle query).
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'x');
+    assert!(!app.vim_pane_window);
+    assert_eq!(app.focus, Pane::Tree);
+    assert_eq!(app.search.query, "");
+
+    // Every side-bar view outside a focused text input hands Ctrl+w to the
+    // pane prefix, not just the Explorer file tree.
+    for view in [
+        SidebarView::SourceControl,
+        SidebarView::Remote,
+        SidebarView::RunDebug,
+        SidebarView::Extensions,
+        SidebarView::Testing,
+        SidebarView::CodeQL,
+    ] {
+        app.set_sidebar_view(view);
+        app.focus_pane(Pane::Tree);
+        draw(&mut app, 140, 40);
+        if view == SidebarView::SourceControl {
+            // Drawing settles Source Control's stop to what is on screen; the
+            // view opens on its message box, so pick a non-text stop after
+            // that to leave no field editing.
+            app.source_control.keys = crate::widgets::source_control::KeyStop::Commits;
+        }
+        app.handle_key(ctrl('w')).unwrap();
+        assert!(
+            app.vim_pane_window,
+            "Ctrl+w must arm the window prefix in {view:?}"
+        );
+        type_char(&mut app, 'l');
+        assert_eq!(
+            app.focus,
+            Pane::Editor,
+            "Ctrl+w l must leave {view:?} for the editor"
+        );
+    }
+
+    // Search honours the pane geometry too: a right-docked side bar is
+    // crossed with h from Search and l from the editor, and a left-aligned
+    // bottom panel sits under it so Ctrl+w j drops from Search into it.
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Right;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.end_editing();
+    app.focus_pane(Pane::Tree);
+    draw(&mut app, 140, 40);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'h');
+    assert_eq!(
+        app.focus,
+        Pane::Editor,
+        "Ctrl+w h crosses from a right-docked Search bar to the editor"
+    );
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'l');
+    assert_eq!(
+        app.focus,
+        Pane::Tree,
+        "Ctrl+w l returns to the right-docked Search bar"
+    );
+
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Left;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::Search);
+    app.search.end_editing();
+    app.focus_pane(Pane::Tree);
+    draw(&mut app, 140, 40);
+    app.handle_key(ctrl('w')).unwrap();
+    type_char(&mut app, 'j');
+    assert_eq!(
+        app.focus,
+        Pane::Terminal,
+        "Ctrl+w j drops from Search into a left-aligned bottom panel"
+    );
 }
 
 /// The Explorer's `/` query is a side-bar text input too: in vim mode
