@@ -20,7 +20,7 @@ caret: row 5 col 33
 11|  R ▏             ▏   View: Toggle Primary Side Bar Position                                         ▕                  |
 12|    ▏             ▏   View: Toggle Column Selection Mode                                             ▕                  |
 13|  X ▏             ▏   Accessibility: Toggle Screen Reader Mode                                       ▕                  |
-14|    ▏             ▏ ↑↓ navigate   ↵ run   esc close                                                  ▕t {               |
+14|    ▏             ▏ ↑↓ Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   ↵ run   esc close                ▕t {               |
 15|  T ▏             ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                  |
 16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
 17|    ▏                              ▕   15  │   }                                                                        |
@@ -346,12 +346,20 @@ r14 c004-004 fg=#1c1d1e bg=#121213
 r14 c005-017 fg=#676768 bg=#121213
 r14 c018-018 fg=#191a1b bg=#191a1b
 r14 c019-021 fg=#dddddd bg=#191a1b
-r14 c022-033 fg=#8c8c8c bg=#191a1b
-r14 c034-034 fg=#dddddd bg=#191a1b
-r14 c035-041 fg=#8c8c8c bg=#191a1b
-r14 c042-044 fg=#dddddd bg=#191a1b
-r14 c045-050 fg=#8c8c8c bg=#191a1b
-r14 c051-100 fg=#dddddd bg=#191a1b
+r14 c022-022 fg=#8c8c8c bg=#191a1b
+r14 c023-028 fg=#dddddd bg=#191a1b
+r14 c029-029 fg=#8c8c8c bg=#191a1b
+r14 c030-035 fg=#dddddd bg=#191a1b
+r14 c036-046 fg=#8c8c8c bg=#191a1b
+r14 c047-052 fg=#dddddd bg=#191a1b
+r14 c053-053 fg=#8c8c8c bg=#191a1b
+r14 c054-059 fg=#dddddd bg=#191a1b
+r14 c060-067 fg=#8c8c8c bg=#191a1b
+r14 c068-068 fg=#dddddd bg=#191a1b
+r14 c069-075 fg=#8c8c8c bg=#191a1b
+r14 c076-078 fg=#dddddd bg=#191a1b
+r14 c079-084 fg=#8c8c8c bg=#191a1b
+r14 c085-100 fg=#dddddd bg=#191a1b
 r14 c101-101 fg=#191a1b bg=#191a1b
 r14 c102-102 fg=#122925 bg=#060606
 r14 c103-103 fg=#565758 bg=#0d0d0e

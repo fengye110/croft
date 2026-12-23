@@ -97,6 +97,13 @@ impl App {
                     });
                 } else {
                     picker.pop_char();
+                    // A modified Backspace can delete the leading `:` as
+                    // ordinary text. It is no longer Go to File's mode prefix,
+                    // so a later plain Backspace on the empty query can still
+                    // return to Go to File instead of getting stuck.
+                    if picker.line_prefix && !picker.query.starts_with(':') {
+                        picker.line_prefix = false;
+                    }
                 }
             }
             (KeyCode::Delete, m) => {
@@ -110,6 +117,9 @@ impl App {
                     back_to_finder = Some(picker.query.strip_prefix(':').unwrap_or("").to_string());
                 } else {
                     picker.delete_char();
+                    if picker.line_prefix && !picker.query.starts_with(':') {
+                        picker.line_prefix = false;
+                    }
                 }
             }
             (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) => {

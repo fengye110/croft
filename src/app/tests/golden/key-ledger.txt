@@ -1892,7 +1892,7 @@ palette | ctrl+delete | -
 palette | ctrl+e | -
 palette | ctrl+end | -
 palette | ctrl+enter | tabs=*● main.rs text=15L#614ba9a0 caret=3:8 status="" -palette
-palette | ctrl+f | -
+palette | ctrl+f | ~palette("" @0 > "Join Lines")
 palette | ctrl+f10 | -
 palette | ctrl+f12 | -
 palette | ctrl+f2 | -
@@ -1900,7 +1900,7 @@ palette | ctrl+f5 | -
 palette | ctrl+g g | ~palette("g" @1 > "Go Back")
 palette | ctrl+home | -
 palette | ctrl+insert | -
-palette | ctrl+j | -
+palette | ctrl+j | ~palette("" @0 > "Move Line Down")
 palette | ctrl+k | -
 palette | ctrl+k [ | ~palette("[" @1 > "")
 palette | ctrl+k \ | ~palette("\\" @1 > "")
@@ -1923,9 +1923,9 @@ palette | ctrl+k ctrl+8 | -
 palette | ctrl+k ctrl+9 | -
 palette | ctrl+k ctrl+c | -
 palette | ctrl+k ctrl+d | -
-palette | ctrl+k ctrl+f | -
+palette | ctrl+k ctrl+f | ~palette("" @0 > "Join Lines")
 palette | ctrl+k ctrl+i | -
-palette | ctrl+k ctrl+j | -
+palette | ctrl+k ctrl+j | ~palette("" @0 > "Move Line Down")
 palette | ctrl+k ctrl+l | -
 palette | ctrl+k ctrl+m | -
 palette | ctrl+k ctrl+q | -

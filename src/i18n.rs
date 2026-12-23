@@ -290,7 +290,7 @@ pub const TRANSLATABLE: &[&str] = &[
     "CodeQL",
     "Color Theme",
     "Command Palette",
-    "Command Palette — Esc to close, ↑/↓ to navigate, Enter to run",
+    "Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run",
     "Compare Selected",
     "Copy",
     "Copy Commit Hash",
@@ -784,7 +784,7 @@ mod tests {
             "OUTPUT",
             "UNSAVED CHANGES",
             "DISCARD CHANGES?",
-            "Command Palette — Esc to close, ↑/↓ to navigate, Enter to run",
+            "Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run",
         ] {
             assert!(fresh_all.contains_key(title), "{title:?}");
         }

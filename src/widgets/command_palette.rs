@@ -224,6 +224,35 @@ impl CommandPalette {
         }
     }
 
+    /// Move the selection down one visible page (Ctrl+F / PageDown). The
+    /// page is the rows the last render showed, or 10 before the first frame;
+    /// clamped at the last result.
+    pub fn page_down(&mut self) {
+        if self.results.is_empty() {
+            return;
+        }
+        let step = self.page_rows();
+        self.selected = self
+            .selected
+            .saturating_add(step)
+            .min(self.results.len() - 1);
+    }
+
+    /// Move the selection up one visible page (Ctrl+B / PageUp), clamped at
+    /// the first result.
+    pub fn page_up(&mut self) {
+        let step = self.page_rows();
+        self.selected = self.selected.saturating_sub(step);
+    }
+
+    fn page_rows(&self) -> usize {
+        if self.last_inner_height == 0 {
+            10
+        } else {
+            usize::from(self.last_inner_height)
+        }
+    }
+
     pub fn selected_item(&self) -> Option<PaletteItem> {
         self.results.get(self.selected).cloned()
     }
@@ -340,7 +369,9 @@ pub fn render_command_palette(
     let title = Span::styled(
         format!(
             " {} ",
-            crate::i18n::tr("Command Palette — Esc to close, ↑/↓ to navigate, Enter to run")
+            crate::i18n::tr(
+                "Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run"
+            )
         ),
         Style::default()
             .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
@@ -523,7 +554,8 @@ fn render_palette_card(
             count: &count,
             verb: "run",
             keep: None,
-            ctrl_jk_nav: false,
+            ctrl_jk_nav: true,
+            page_nav: true,
             mode_hints: false,
         },
     );
@@ -668,6 +700,14 @@ mod tests {
         assert!(input.contains("match"), "a count: {input:?}");
         let footer = row_text(&buf, rect, rect.bottom() - 2);
         assert!(footer.contains("esc close"), "{footer:?}");
+        assert!(
+            footer.contains("Ctrl+J/Ctrl+K navigate"),
+            "the footer advertises row navigation: {footer:?}"
+        );
+        assert!(
+            footer.contains("Ctrl+F/Ctrl+B page"),
+            "the footer advertises page movement: {footer:?}"
+        );
 
         let y = rect.y + 3;
         let row = row_text(&buf, rect, y);
@@ -715,6 +755,42 @@ mod tests {
             black_row.contains("Ctrl+J"),
             "plain hint on Croft Black: {black_row:?}"
         );
+    }
+
+    #[test]
+    fn page_movement_uses_the_visible_rows_and_clamps() {
+        let mut palette = CommandPalette::new();
+        let count = palette.results.len();
+        assert!(count > 20, "expected many built-in commands: {count}");
+        palette.last_inner_height = 7;
+        palette.page_down();
+        assert_eq!(
+            palette.selected, 7,
+            "one page down moves by the list height"
+        );
+        palette.page_down();
+        assert_eq!(palette.selected, 14);
+        palette.page_up();
+        assert_eq!(palette.selected, 7, "one page up moves back");
+
+        palette.selected = count - 1;
+        palette.page_down();
+        assert_eq!(palette.selected, count - 1, "clamps at the last command");
+        palette.page_up();
+        assert_eq!(palette.selected, count - 1 - 7);
+
+        palette.last_inner_height = 0;
+        palette.selected = 3;
+        palette.page_down();
+        assert_eq!(
+            palette.selected, 13,
+            "before the first frame a page is 10 rows"
+        );
+        palette.page_up();
+        assert_eq!(palette.selected, 3);
+        palette.selected = 2;
+        palette.page_up();
+        assert_eq!(palette.selected, 0, "clamps at the first command");
     }
 
     /// Croft Loch hands the caret to the terminal (unlike boxed themes), draws

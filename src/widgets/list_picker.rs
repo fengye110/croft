@@ -601,6 +601,7 @@ fn render_picker_card(
             verb: "select",
             keep: titled.then_some(picker.title.as_str()),
             ctrl_jk_nav: false,
+            page_nav: false,
             mode_hints: false,
         },
     );

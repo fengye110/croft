@@ -669,6 +669,175 @@ fn quick_open_ctrl_j_and_ctrl_k_move_the_selection() {
     assert_eq!(app.editor.path.as_deref(), Some(expected.as_path()));
 }
 
+/// Ctrl+F / Ctrl+B page one visible screen of Quick Open results down / up,
+/// clamping at both ends and staying inside Go to File instead of opening
+/// the editor find bar or toggling the sidebar.
+#[test]
+fn quick_open_ctrl_f_and_ctrl_b_page_through_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    for i in 1..=30 {
+        std::fs::write(tmp.path().join(format!("file{i:02}.rs")), "").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_file_finder();
+    draw(&mut app, 120, 40);
+    let finder = app.file_finder.as_ref().unwrap();
+    let count = finder.results.len();
+    let page = usize::from(finder.last_inner_height);
+    assert_eq!(count, 30, "all files are listed");
+    assert!(
+        page > 1 && page < count,
+        "page size {page} for {count} results"
+    );
+    assert_eq!(finder.selected, 0);
+
+    let tree = app.show_tree;
+    let terminal = app.show_terminal;
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected,
+        page,
+        "Ctrl+F moves one visible page down"
+    );
+    assert!(app.file_finder.is_some(), "Ctrl+F stays in Go to File");
+    assert!(
+        app.editor_find.is_none(),
+        "Ctrl+F does not open the editor find bar"
+    );
+    assert_eq!(app.show_tree, tree, "Ctrl+F leaves the sidebar alone");
+
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected,
+        0,
+        "Ctrl+B moves one page back up"
+    );
+    assert_eq!(app.show_tree, tree, "Ctrl+B leaves the sidebar alone");
+    assert_eq!(
+        app.show_terminal, terminal,
+        "Ctrl+B leaves the terminal alone"
+    );
+
+    // Paging clamps at the last result and comes back to the first.
+    for _ in 0..(count / page + 2) {
+        app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected,
+        count - 1,
+        "Ctrl+F clamps at the last result"
+    );
+    assert!(app.file_finder.is_some());
+    for _ in 0..(count / page + 2) {
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected,
+        0,
+        "Ctrl+B clamps at the first result"
+    );
+    app.close_file_finder();
+}
+
+/// The Command Palette accepts Ctrl+J / Ctrl+K for one-row navigation and
+/// Ctrl+F / Ctrl+B for one visible page, without arming the global Ctrl+K
+/// leader or triggering the editor / sidebar / terminal chords behind it.
+#[test]
+fn command_palette_ctrl_j_k_and_page_keys_move_the_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_command_palette();
+    draw(&mut app, 120, 40);
+    let palette = app.command_palette.as_ref().unwrap();
+    let count = palette.results.len();
+    let page = usize::from(palette.last_inner_height);
+    assert!(count > 20, "expected many commands: {count}");
+    assert!(page > 1 && page < count, "page size {page} for {count}");
+    assert_eq!(palette.selected, 0);
+
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.command_palette.as_ref().unwrap().selected,
+        0,
+        "Ctrl+K at the top stays put"
+    );
+    assert!(
+        app.cmd_k_leader.is_none(),
+        "Ctrl+K does not arm the chord leader in the Command Palette"
+    );
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.command_palette.as_ref().unwrap().selected, 1);
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.command_palette.as_ref().unwrap().selected, 2);
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.command_palette.as_ref().unwrap().selected, 1);
+    assert!(
+        app.command_palette.is_some(),
+        "navigation keeps the palette open"
+    );
+
+    let tree = app.show_tree;
+    let terminal = app.show_terminal;
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.command_palette.as_ref().unwrap().selected,
+        1 + page,
+        "Ctrl+F moves one visible page down"
+    );
+    assert!(app.command_palette.is_some());
+    assert!(
+        app.editor_find.is_none(),
+        "Ctrl+F does not open the editor find bar"
+    );
+    assert_eq!(app.show_tree, tree, "Ctrl+F leaves the sidebar alone");
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.command_palette.as_ref().unwrap().selected,
+        1,
+        "Ctrl+B moves one page back up"
+    );
+    assert_eq!(app.show_tree, tree, "Ctrl+B leaves the sidebar alone");
+    assert_eq!(
+        app.show_terminal, terminal,
+        "Ctrl+J leaves the terminal pane alone"
+    );
+
+    for _ in 0..count + 2 {
+        app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.command_palette.as_ref().unwrap().selected,
+        count - 1,
+        "Ctrl+J clamps at the last command"
+    );
+    assert!(app.command_palette.is_some());
+    assert_eq!(
+        app.show_terminal, terminal,
+        "Ctrl+J never toggles the terminal pane behind the palette"
+    );
+    for _ in 0..count + 2 {
+        app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.command_palette.as_ref().unwrap().selected,
+        0,
+        "Ctrl+K clamps at the first command"
+    );
+    app.close_command_palette();
+}
+
 /// While the file finder is open, typed letters and bracketed paste land in
 /// its query rather than the editor behind it, control characters are
 /// stripped from pastes, and Cmd+V reads the system clipboard.
@@ -1168,6 +1337,22 @@ fn quick_open_symbol_prefixes_backspace_return_to_go_to_file() {
         .unwrap();
     assert!(app.go_to_symbol.is_none());
     assert_eq!(app.file_finder.as_ref().unwrap().query, "7");
+
+    // A modified Backspace that deletes the leading `:` clears the
+    // line-prefix source, so a later plain Backspace still returns.
+    app.close_file_finder();
+    quick_open_typing(&mut app, ":");
+    assert!(app.go_to_symbol.as_ref().unwrap().line_prefix);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.go_to_symbol.is_some());
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, "");
+    assert!(!app.go_to_symbol.as_ref().unwrap().line_prefix);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_none());
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
     app.close_file_finder();
 }
 

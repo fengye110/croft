@@ -782,7 +782,7 @@ const CHROME_DE: &str = r#"{
     "PROBLEMS": "PROBLEME",
     "OUTPUT": "AUSGABE",
     "TERMINAL": "KONSOLE",
-    "Command Palette — Esc to close, ↑/↓ to navigate, Enter to run": "Befehlspalette — Esc schließt",
+    "Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run": "Befehlspalette — Esc schließt",
     "UNSAVED CHANGES": "NICHT GESPEICHERT",
     "This tab has unsaved changes:": "Dieser Tab ist nicht gespeichert:",
     "DISCARD CHANGES?": "ÄNDERUNGEN VERWERFEN?",

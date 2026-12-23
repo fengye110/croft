@@ -585,6 +585,15 @@ impl App {
             (KeyCode::Enter, _) => self.run_command_palette_selection(),
             (KeyCode::Up, _) => palette.select_prev(),
             (KeyCode::Down, _) => palette.select_next(),
+            // Ctrl+J / Ctrl+K step through the commands from the home row;
+            // Ctrl+F / Ctrl+B page down / up by the visible list height. The
+            // palette owns the keyboard, so these never reach the global
+            // Ctrl+J terminal toggle, Ctrl+K chord leader, Ctrl+F find or
+            // Ctrl+B sidebar toggle.
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) => palette.select_next(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => palette.select_prev(),
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => palette.page_down(),
+            (KeyCode::Char('b'), KeyModifiers::CONTROL) => palette.page_up(),
             (KeyCode::PageUp, _) => {
                 for _ in 0..10 {
                     palette.select_prev();

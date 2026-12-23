@@ -13,6 +13,7 @@
 - 色深与可读前景：`src/color_depth.rs`（`ColorDepth::fit`、`fit_buffer`、`readable_fg_against`）
 - 键位文档：`docs/KEYBINDINGS.md`、`src/widgets/shortcuts.rs`
 - 模式前缀与退格回退：`docs/QUICK_OPEN_PREFIX.md`
+- Command Palette 行/页导航与 footer 标注：`docs/QUICK_INPUT_NAVIGATION.md`
 - 真实 PTY 验证：`docs/quick_open_nav_highlight_pty_test.py`、`docs/quick_open_prefix_pty_test.py`
 
 ## 1. 需求
@@ -37,7 +38,7 @@
   - `(KeyCode::Char('k'), KeyModifiers::CONTROL)` → `finder.select_prev()`
 - 文件查找打开时按键在 `handle_key` 最前层就被交给 `handle_file_finder_key`，所以 `Ctrl+J` 不会落入全局终端面板切换，`Ctrl+K` 也不会布防 `Cmd+K` chord leader。
 - 选择索引的钳制逻辑沿用 `FileFinder::select_next`/`select_prev`。
-- 导航提示与模式提示：`quick_input::Input` 新增 `ctrl_jk_nav` 与 `mode_hints`，只有 Go to File 都传 `true`。
+- 导航提示与模式提示：`quick_input::Input` 新增 `ctrl_jk_nav` 与 `mode_hints`，只有 Go to File 同时传 `true`（Command Palette 也启用 `ctrl_jk_nav` 与 `page_nav`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
   - 84 列宽的卡片（120 列终端）的 footer 显示 `↑↓ Ctrl+J/Ctrl+K navigate  ↵ open  esc close  @ symbol > cmd # workspace : line`（`Ctrl+J`/`Ctrl+K`/`@`/`>`/`#`/`:` 使用按键前景色，说明文字 muted）。
   - 更宽（100 列卡片）显示完整标签 `@ symbol  > command  # workspace  : line`；更窄时按 `Ctrl+J/Ctrl+K` → `↑↓/Ctrl+J/K`、模式标签 → 裸模式按键 `@ # > :` 的顺序降级，最后在放不下时才舍弃模式说明，始终不挤掉 `↵ open` 与 `esc close`。
   - 这些模式提示只出现在 Go to File；命令面板、列表选择器（`mode_hints: false`）保持原有 3 空格间距与文案不变。boxed 主题的 Go to File 标题同步改为 `↑/↓ or Ctrl+J/K to navigate`。
@@ -84,15 +85,15 @@
 2. **定向单元测试**（清除 SSH 环境变量后运行）：
    - `cargo test --bin croft widgets::file_tree`：**45 passed, 0 failed**（统一 `ansi16_row_bg` 委托后复跑）。
    - `cargo test --bin croft widgets::file_finder`：**20 passed, 0 failed, 1 ignored**（含深色/浅色 surfaces 16 色整行色带与前景对比度测试，以及深/浅色 boxed 主题真彩色/16 色整行铺底测试；2026-12-23 复跑）。
-   - `cargo test --bin croft widgets::quick_input`：**17 passed, 0 failed**（含 footer 模式提示的宽/中/窄三档测试 `go_to_file_footer_extends_with_mode_hints_by_width`）。
+   - `cargo test --bin croft widgets::quick_input`：**18 passed, 0 failed**（含 footer 模式提示的宽/中/窄三档测试与后续新增的 Command Palette 翻页 footer 测试）。
    - `cargo test --bin croft widgets::surface`：**11 passed, 0 failed**（新增 `selected_row_at_16_colours_uses_a_visible_ansi_band`）。
-   - `cargo test --bin croft widgets::command_palette`：**7 passed, 0 failed**。
+   - `cargo test --bin croft widgets::command_palette`：**8 passed, 0 failed**。
    - `cargo test --bin croft widgets::list_picker`：**7 passed, 0 failed**。
-   - `cargo test --bin croft app::tests::palette`：**39 passed, 0 failed**（含 `quick_open_ctrl_j_and_ctrl_k_move_the_selection` 与 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`）。
+   - `cargo test --bin croft app::tests::palette`：**41 passed, 0 failed**（含 `quick_open_ctrl_j_and_ctrl_k_move_the_selection`、`quick_open_symbol_prefixes_backspace_return_to_go_to_file` 与后续新增的翻页/Command Palette 导航测试）。
    - `cargo test --bin croft app::tests::keybindings`：**47 passed, 0 failed**。
    - `cargo test --bin croft app::tests::key_ledger`：**21 passed, 0 failed**。
 3. **golden**：
-   - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**；已用 `CROFT_BLESS=1 cargo test --bin croft app::tests::golden::quick_open_with_a_typed_query` 仅刷新 `src/app/tests/golden/quick-open.txt` 第 10 行 footer 及其样式区间，`command-palette.txt` 未变。
+   - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**；已用 `CROFT_BLESS=1 cargo test --bin croft app::tests::golden::quick_open_with_a_typed_query` 仅刷新 `src/app/tests/golden/quick-open.txt` 第 10 行 footer 及其样式区间（当时 `command-palette.txt` 未变；后续 Command Palette 导航/翻页改动刷新了 `command-palette.txt` 与 `key-ledger.txt`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
 4. **格式**：
    - 已用 `rustfmt --edition 2024` 格式化此前改动的 `src/widgets/file_finder.rs`、`src/widgets/surface.rs`、`src/widgets/file_tree/drawing.rs`，以及本次改动的 `src/widgets/quick_input.rs`、`src/widgets/symbol_picker.rs`、`src/widgets/workspace_symbols.rs`、`src/app/search.rs`、`src/app/commands.rs`、`src/app/language_servers/go_to_symbol.rs`、`src/app/language_servers/workspace_symbols.rs`、`src/app/tests/palette.rs`；`rustfmt --check` 对本次改动文件无差异（仓库其他文件存在既有格式差异，未改动）。
 5. **真实 PTY 说明**：

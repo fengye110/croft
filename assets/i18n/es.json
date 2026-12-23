@@ -6,7 +6,7 @@
   "Close Others": "Cerrar otros",
   "Close Saved": "Cerrar guardados",
   "Command Palette": "Paleta de comandos",
-  "Command Palette — Esc to close, ↑/↓ to navigate, Enter to run": "Paleta de comandos — Esc cierra, ↑/↓ navega, Enter ejecuta",
+  "Command Palette — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to run": "Paleta de comandos — Esc cierra, ↑/↓ o Ctrl+J/K navegan, Ctrl+F/B pasan página, Enter ejecuta",
   "Copy": "Copiar",
   "Copy Path": "Copiar ruta",
   "Copy Relative Path": "Copiar ruta relativa",

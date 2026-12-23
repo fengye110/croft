@@ -8,7 +8,7 @@
 //! ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕   the field's underline
 //! ▎   View: Toggle Terminal     [Ctrl][J]   ▕   selected: band + bar
 //! ▏   Terminal: Create New ...              ▕
-//! ▏ ↑↓ navigate   ↵ run   esc close          ▕   footer on chrome
+//! ▏ ↑↓ Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   ↵ run   esc close  ▕   footer on chrome
 //! ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
 //! ```
 //!
@@ -128,9 +128,14 @@ pub struct Input<'a> {
     /// count does not fit, this part alone stays, cut with `…` if need be.
     pub keep: Option<&'a str>,
     /// Advertise `Ctrl+J` / `Ctrl+K` beside `↑↓` in the footer when the
-    /// caller binds them (Go to File does; the other cards keep the arrows
-    /// alone). A card too narrow for the longer footer falls back to `↑↓`.
+    /// caller binds them (Go to File and the Command Palette do; the other
+    /// cards keep the arrows alone). A card too narrow for the longer footer
+    /// falls back to `↑↓`.
     pub ctrl_jk_nav: bool,
+    /// Advertise `Ctrl+F` / `Ctrl+B` page movement after the navigation keys
+    /// when the caller binds them (the Command Palette does; Go to File's
+    /// footer already spends its row on the navigation keys and mode hints).
+    pub page_nav: bool,
     /// Advertise Go to File's mode prefixes (`@` symbol, `>` command, `#`
     /// workspace, `:` line) after the footer hints when the card has room.
     /// Full labels give way to compact ones (`> cmd`) and then to the bare
@@ -186,13 +191,14 @@ pub fn paint_card(
         let x = rect.x + GLYPH_COL;
         let room = end.saturating_sub(x);
         // nav: 0 arrows only, 1 compact Ctrl+J/K, 2 full Ctrl+J/Ctrl+K.
+        // page: 0 none, 1 compact Ctrl+F/B, 2 full Ctrl+F/Ctrl+B.
         // modes: 0 none, 1 key letters only, 2 compact labels, 3 full labels.
         // Pick the richest footer that fits without pushing Enter/Esc off.
         // Go to File's mode-hint footer uses two-cell group gaps (79 cells
         // for the compact form) so the whole set fits an 84-cell card; cards
         // without mode hints keep their three-cell gaps unchanged.
         let gap = if input.mode_hints { "  " } else { "   " };
-        let footer = |nav: u8, modes: u8| {
+        let footer = |nav: u8, page: u8, modes: u8| {
             let mut spans = vec![Span::styled("\u{2191}\u{2193}", key)];
             match nav {
                 1 => spans.extend([
@@ -209,8 +215,21 @@ pub fn paint_card(
                 ]),
                 _ => {}
             }
+            spans.push(Span::styled(" navigate", word));
+            if page > 0 {
+                spans.extend([
+                    Span::styled("  ", word),
+                    Span::styled("Ctrl+F", key),
+                    Span::styled("/", word),
+                    if page == 2 {
+                        Span::styled("Ctrl+B", key)
+                    } else {
+                        Span::styled("B", key)
+                    },
+                    Span::styled(" page", word),
+                ]);
+            }
             spans.extend([
-                Span::styled(" navigate", word),
                 Span::styled(gap, word),
                 Span::styled("\u{21b5}", key),
                 Span::styled(format!(" {}", input.verb), word),
@@ -250,17 +269,57 @@ pub fn paint_card(
             }
             Line::from(spans)
         };
-        let order: &[(u8, u8)] = match (input.ctrl_jk_nav, input.mode_hints) {
-            (true, true) => &[(2, 3), (2, 2), (1, 2), (2, 1), (1, 1), (0, 1), (0, 0)],
-            (true, false) => &[(2, 0), (1, 0), (0, 0)],
-            (false, true) => &[(0, 3), (0, 2), (0, 1), (0, 0)],
-            (false, false) => &[(0, 0)],
+        let order: &[(u8, u8, u8)] = match (input.ctrl_jk_nav, input.page_nav, input.mode_hints) {
+            (true, true, true) => &[
+                (2, 2, 3),
+                (2, 2, 2),
+                (1, 2, 2),
+                (2, 1, 2),
+                (1, 1, 2),
+                (2, 2, 1),
+                (1, 2, 1),
+                (2, 1, 1),
+                (1, 1, 1),
+                (2, 0, 0),
+                (1, 0, 0),
+                (0, 0, 0),
+            ],
+            (true, true, false) => &[
+                (2, 2, 0),
+                (2, 1, 0),
+                (1, 2, 0),
+                (1, 1, 0),
+                (2, 0, 0),
+                (1, 0, 0),
+                (0, 0, 0),
+            ],
+            (true, false, true) => &[
+                (2, 0, 3),
+                (2, 0, 2),
+                (1, 0, 2),
+                (2, 0, 1),
+                (1, 0, 1),
+                (0, 0, 1),
+                (0, 0, 0),
+            ],
+            (true, false, false) => &[(2, 0, 0), (1, 0, 0), (0, 0, 0)],
+            (false, true, true) => &[
+                (0, 2, 3),
+                (0, 2, 2),
+                (0, 1, 2),
+                (0, 2, 1),
+                (0, 1, 1),
+                (0, 0, 0),
+            ],
+            (false, true, false) => &[(0, 2, 0), (0, 1, 0), (0, 0, 0)],
+            (false, false, true) => &[(0, 0, 3), (0, 0, 2), (0, 0, 1), (0, 0, 0)],
+            (false, false, false) => &[(0, 0, 0)],
         };
         let hints = order
             .iter()
-            .map(|&(nav, modes)| footer(nav, modes))
+            .map(|&(nav, page, modes)| footer(nav, page, modes))
             .find(|line| line.width() <= usize::from(room))
-            .unwrap_or_else(|| footer(0, 0));
+            .unwrap_or_else(|| footer(0, 0, 0));
         buf.set_line(x, fy, &hints, room);
     }
     caret
@@ -679,6 +738,7 @@ mod tests {
             verb: "run",
             keep: None,
             ctrl_jk_nav: false,
+            page_nav: false,
             mode_hints: false,
         }
     }
@@ -915,6 +975,50 @@ mod tests {
         );
         assert!(line.contains("@ # > :"), "bare mode keys: {line:?}");
         assert!(!line.contains("symbol"), "labels dropped: {line:?}");
+    }
+
+    /// The Command Palette advertises both navigation and page keys in an
+    /// 84-cell card; a narrower card drops the page hint before losing the
+    /// full `Ctrl+J` / `Ctrl+K` navigation keys, and still keeps Enter/Esc.
+    #[test]
+    fn footer_advertises_navigation_and_page_keys_for_the_command_palette() {
+        let t = crate::theme::tones(loch()).unwrap();
+        let mut command = input("");
+        command.ctrl_jk_nav = true;
+        command.page_nav = true;
+
+        let area = Rect::new(0, 0, 120, 20);
+        let card = Card::layout(area, 84, 12, 2, false);
+        let mut buf = Buffer::empty(area);
+        paint_card(&mut buf, &card, loch(), t, &command);
+        let fy = card.footer.unwrap();
+        let line = row(&buf, fy, card.rect);
+        assert!(
+            line.contains(
+                "\u{2191}\u{2193} Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   \u{21b5} run   esc close"
+            ),
+            "{line:?}"
+        );
+        let key_x = card.rect.x + 2 + 3;
+        assert_eq!(buf[(key_x, fy)].fg, t.text(), "Ctrl+J is a key");
+        assert_eq!(
+            buf[(key_x + 6, fy)].fg,
+            t.muted(),
+            "the slash between keys is muted"
+        );
+
+        let narrow_area = Rect::new(0, 0, 80, 20);
+        let narrow = Card::layout(narrow_area, 56, 12, 2, false);
+        let mut buf = Buffer::empty(narrow_area);
+        paint_card(&mut buf, &narrow, loch(), t, &command);
+        let line = row(&buf, narrow.footer.unwrap(), narrow.rect);
+        assert!(
+            line.contains("\u{2191}\u{2193} Ctrl+J/Ctrl+K navigate"),
+            "{line:?}"
+        );
+        assert!(!line.contains("Ctrl+F"), "page hint dropped: {line:?}");
+        assert!(line.contains("\u{21b5} run"), "{line:?}");
+        assert!(line.contains("esc close"), "{line:?}");
     }
 
     #[test]

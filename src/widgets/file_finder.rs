@@ -453,6 +453,35 @@ impl FileFinder {
         }
     }
 
+    /// Move the selection down one visible page (Ctrl+F / PageDown). The
+    /// page is the rows the last render showed, or 10 before the first frame;
+    /// clamped at the last result.
+    pub fn page_down(&mut self) {
+        if self.results.is_empty() {
+            return;
+        }
+        let step = self.page_rows();
+        self.selected = self
+            .selected
+            .saturating_add(step)
+            .min(self.results.len() - 1);
+    }
+
+    /// Move the selection up one visible page (Ctrl+B / PageUp), clamped at
+    /// the first result.
+    pub fn page_up(&mut self) {
+        let step = self.page_rows();
+        self.selected = self.selected.saturating_sub(step);
+    }
+
+    fn page_rows(&self) -> usize {
+        if self.last_inner_height == 0 {
+            10
+        } else {
+            usize::from(self.last_inner_height)
+        }
+    }
+
     /// The line suffix typed after the file part of the query, if any.
     pub fn line_hint(&self) -> Option<LineHint> {
         split_line_hint(&self.query).1
@@ -1694,6 +1723,7 @@ fn render_finder_card(
             verb: "open",
             keep: None,
             ctrl_jk_nav: true,
+            page_nav: false,
             mode_hints: true,
         },
     );

@@ -39,7 +39,9 @@ BACKSPACE = b"\x7f"
 BOXED_GO_TO_FILE = (
     "Go to File \u2014 Esc to close, \u2191/\u2193 or Ctrl+J/K to navigate, Enter to open"
 )
-BOXED_PALETTE = "Command Palette \u2014 Esc to close, \u2191/\u2193 to navigate, Enter to run"
+BOXED_PALETTE = (
+    "Command Palette \u2014 Esc to close, \u2191/\u2193 or Ctrl+J/K to navigate, Enter to run"
+)
 
 
 def wait_for(tui: vt.RealCroftPty, pred, what: str, timeout: float = 3.0) -> str:

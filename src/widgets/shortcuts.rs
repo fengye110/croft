@@ -78,12 +78,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+P",
-                description: "Quick Open: fuzzy-search workspace files by name (Ctrl+J/K navigate)",
+                description: "Quick Open: fuzzy-search workspace files by name (Ctrl+J/K navigate, Ctrl+F/B page)",
                 handler: "is_file_finder_key",
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+Shift+P",
-                description: "Command Palette: fuzzy-search and run any named command",
+                description: "Command Palette: fuzzy-search and run any named command (Ctrl+J/K navigate, Ctrl+F/B page)",
                 handler: "is_command_palette_key",
             },
             ShortcutEntry {

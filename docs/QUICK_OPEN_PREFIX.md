@@ -156,7 +156,7 @@
 - **`#`（Workspace Symbols）**：`WorkspaceSymbolPicker` 新增 `return_to_file_finder`，仅在 `#` 分支置 `true`。无修饰 Backspace 且 `cursor == 0` 时回退；其余情况先删文字并照常 requery。
 - **`:`（Go to Line）**：仍由 Go to Symbol 的 line mode 承载；`SymbolPicker` 新增 `line_prefix` 标记，仅在 `:` 分支置 `true`。无修饰 Backspace 在 `cursor == 1` 且查询以 `:` 开头时（光标紧跟 `:`，或已删光数字只剩 `:`）删除 `:` 并回退；无修饰 Delete 在 `cursor == 0` 且查询以 `:` 开头时同样删除 `:` 并回退。携带删除 `:` 后的剩余文本回 Go to File（例如 `:12` 在 `:` 后按退格 → Go to File 查询 `12`；删到只剩 `:` 再删 → 空查询）。在 Go to Symbol 中用户自己输入的 `:`（`line_prefix == false`）仍只是切换 Go to Line，删掉它留在 Go to Symbol，不回退。
 - **直接打开不触发**：`Ctrl+Shift+O` 打开的 Go to Symbol、命令面板打开的 Workspace Symbols 等直接路径 `return_to_file_finder == false`；空查询/开头按退格保持原行为（不关闭、不回退）。
-- **修饰键**：`Ctrl`/`Alt`/`Cmd`+Backspace 不删除模式前缀，继续走 `pop_char()`；`Esc` 仍是关闭当前 picker。
+- **修饰键**：`Ctrl`/`Alt`/`Cmd`+Backspace 不触发前缀回退，继续走 `pop_char()` 文本删除；在 `:` 模式中若文本删除删掉了前导 `:`（例如查询仅为 `:` 时按修饰键 Backspace），会清除 `line_prefix` 来源标志，之后在空查询处按普通 Backspace 仍会回到 Go to File，不会卡在 Go to Symbol。`Esc` 仍是关闭当前 picker。
 - **两个主题**：行为一致；boxed 的 Go to File 标题保留 `↑/↓ or Ctrl+J/K to navigate, Enter to open`，surfaces 的 footer 模式说明见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`。
 
 ### 8.3 涉及改动
@@ -166,7 +166,7 @@
 - `src/widgets/workspace_symbols.rs`：新增 `return_to_file_finder` 字段。
 - `src/app/search.rs`：`follow_quick_open_prefix` 为各 picker 设置返回标记，新增 `back_to_file_finder`；`src/app/commands.rs` 的命令面板回退改用它。
 - `src/app/language_servers/go_to_symbol.rs`、`src/app/language_servers/workspace_symbols.rs`：处理退格/删除模式前缀并回退。
-- `src/app/tests/palette.rs`：新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`，覆盖 `@`/`#`/`:`、先删文本、非空查询在开头退格携带整个 query 回退（`@alpha`、`#main`）、修饰键、直接打开不触发、Go to Symbol 内键入 `:` 不回退、`:12` 删除 `:` 携带 `12`、Delete 删除 `:` 等。
+- `src/app/tests/palette.rs`：新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`，覆盖 `@`/`#`/`:`、先删文本、非空查询在开头退格携带整个 query 回退（`@alpha`、`#main`）、修饰键、`:` 模式下修饰键 Backspace 删掉前导 `:` 后清除 `line_prefix` 且随后普通 Backspace 仍可回退、直接打开不触发、Go to Symbol 内键入 `:` 不回退、`:12` 删除 `:` 携带 `12`、Delete 删除 `:` 等。
 - `docs/quick_open_prefix_pty_test.py`：真实 PTY 覆盖 boxed/surfaces 两主题的 `@`/`#`/`:` 回退；`docs/quick_open_nav_highlight_pty_test.py` 断言 footer 模式说明。
 - `src/app/tests/golden/quick-open.txt`：仅刷新第 10 行 footer 及其样式区间，`command-palette.txt` 未变。
 - `docs/KEYBINDINGS.md`、`src/release_notes/unreleased/quick-open-nav-highlight.md`：同步说明。
@@ -177,10 +177,10 @@
   - `python3 docs/quick_open_prefix_pty_test.py`：通过（boxed Croft Black 与 surfaces Croft Loch 两轮；`>`、`@`、`#`、`:` 的前缀退格回退与先删文本均通过，退出码 0）。
   - `python3 docs/quick_open_nav_highlight_pty_test.py`：通过（truecolor 与 16 色两轮；footer 断言包含 `Ctrl+J/Ctrl+K navigate` 与 `@ symbol`、`> cmd`、`# workspace`、`: line`）。
 - 真实 PTY 通过后才运行定向测试（清除 SSH 环境变量）：
-  - `cargo test --bin croft widgets::quick_input`：**17 passed, 0 failed**。
+  - `cargo test --bin croft widgets::quick_input`：**18 passed, 0 failed**。
   - `cargo test --bin croft widgets::file_finder`：**20 passed, 1 ignored**。
-  - `cargo test --bin croft widgets::command_palette`：**7 passed, 0 failed**。
+  - `cargo test --bin croft widgets::command_palette`：**8 passed, 0 failed**。
   - `cargo test --bin croft widgets::list_picker`：**7 passed, 0 failed**。
-  - `cargo test --bin croft app::tests::palette`：**39 passed, 0 failed**（含新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`）。
-  - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**（仅刷新 `quick-open.txt` footer 行及样式）。
+  - `cargo test --bin croft app::tests::palette`：**41 passed, 0 failed**（含 `quick_open_symbol_prefixes_backspace_return_to_go_to_file` 及后续翻页/Command Palette 导航测试；`:` 模式下修饰键 Backspace 删掉前导 `:` 后清除 `line_prefix` 的回归场景也已覆盖）。
+  - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**（本次前缀改动仅刷新 `quick-open.txt` footer 行及样式；后续翻页改动刷新 `command-palette.txt` 与 `key-ledger.txt`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
 - 验证顺序：本次严格遵守 `AGENTS.md`：先在真实 PTY 验证最新二进制通过，再运行定向测试与 golden；首轮 golden 仅 `quick-open` 场景因 footer 文案变化失败，仅 bless `app::tests::golden::quick_open_with_a_typed_query` 后复跑整个 golden 通过。
