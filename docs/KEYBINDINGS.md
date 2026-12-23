@@ -25,7 +25,7 @@ Per platform:
 | `Ctrl+q` | Quit (not from a focused terminal, where the key goes to its app). Unsaved changes prompt: `S` / `Enter` save all, `D` discard, `Esc` / `N` cancel |
 | `F1` | Open the shortcuts modal; `/` or `Ctrl+F` inside it filters the list |
 | `F6` | Cycle focus across panes (tree → editor → terminal → tree) |
-| `Alt`+`M` / `Shift+F10` / the `Menu` key | Show Context Menu (`View: Show Context Menu`): open the right-click menu of what has the keys, just below it, as in VS Code. The text at the caret in the editor, the selected Explorer row, the picked COMMITS row, the active terminal pane, the selected capture, or the first problem shown. Every right-click menu also labels `Alt`+`M` at its bottom edge. The menu then takes its own keys: arrows, `Enter`, `Esc`. The `Menu` key reaches croft only in a terminal that reports it on the kitty keyboard protocol; `Alt`+`M` and `Shift+F10` work everywhere. Command id: `show_context_menu` |
+| `Alt`+`M` / `Shift+F10` / the `Menu` key | Show Context Menu (`View: Show Context Menu`): open the right-click menu of what has the keys, just below it, as in VS Code. The text at the caret in the editor, the selected Explorer row, the picked COMMITS row, the active terminal pane, the selected capture, or the first problem shown. Every right-click menu also labels `Alt`+`M` at its bottom edge. The menu then takes its own keys: arrows or `Alt`+`J` / `Alt`+`K` (also `Ctrl`+`J` / `Ctrl`+`K`) move the highlight, `Enter` runs it, `Esc` closes it. The `Menu` key reaches croft only in a terminal that reports it on the kitty keyboard protocol; `Alt`+`M` and `Shift+F10` work everywhere. Command id: `show_context_menu` |
 | `Shift+F8` | Screencast Mode (`Developer: Toggle Screencast Mode`): show each key, the command it ran, and clicks. Password and shell input are never shown |
 | `Ctrl+b` / `Cmd+b` | Toggle the primary side bar (left pane) |
 | `Opt+Ctrl+b` / `Opt+Cmd+b` | Toggle the secondary side bar (the active file's Outline) |
@@ -710,7 +710,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | Hover a chrome control (300 ms dwell) | Hint naming the control under the pointer: activity-bar icons, the EXPLORER header toolbar, the Remote / Source Control header actions, and the SEARCH panel's actions and toggles |
 | Right-click | Editor symbol menu: the Go to / Rename / Change All actions above, plus Show Definition: the Show Hover popup for the word under the pointer |
 | `Cmd`+`E` | Toggle vim mode (see below). On Linux use `Super`+`E` or the Command Palette's "Toggle Vim Mode" |
-| `Ctrl`+`W` / `Cmd`+`W` | Close the active editor tab (no-op on the last tab). Unsaved changes ask first: `S` / `Enter` saves and closes, `D` closes without saving, `Esc` / `N` cancels |
+| `Ctrl`+`W` / `Cmd`+`W` / `Alt`+`W` | Close the active editor tab (no-op on the last tab). Unsaved changes ask first: `S` / `Enter` saves and closes, `D` closes without saving, `Esc` / `N` cancels. `Alt`+`W` works in the editor, including Vim mode; the Search side bar keeps it for Match Whole Word and the terminal passes it to its app |
 
 * Arrows: `Down` on the last line goes to its end and `Up` on the first line to its start.
 

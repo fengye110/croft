@@ -636,6 +636,44 @@ fn close_all_and_close_saved_across_splits_and_pinned_tabs() {
     );
 }
 
+/// `Alt+W` closes the active editor tab like `Cmd`/`Ctrl`+`W`, including
+/// in Vim Normal mode; a shifted `Alt`+`W` is not the chord.
+#[test]
+fn alt_w_closes_the_active_editor_tab() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.txt", "alpha\n");
+    let a = tmp.path().join("a.txt");
+    let b = tmp.path().join("b.txt");
+    std::fs::write(&b, "bravo\n").unwrap();
+    app.editor.open_pinned(&b).unwrap();
+    assert_eq!(app.editor.tab_count(), 2);
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+
+    app.handle_key(key(
+        KeyCode::Char('W'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert_eq!(app.editor.tab_count(), 2, "Alt+Shift+W is not the chord");
+
+    app.handle_key(key(KeyCode::Char('w'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.tab_count(), 1);
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    assert_eq!(app.status, "Closed tab");
+
+    // Vim mode: Alt+W is handled above the modal key layer and still closes.
+    app.vim.enabled = true;
+    app.handle_key(key(KeyCode::Char('w'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(app.editor.tab_count(), 1);
+    assert_eq!(
+        app.editor.path, None,
+        "the last tab resets to a blank buffer"
+    );
+    assert_eq!(app.status, "Closed tab");
+}
+
 /// #862, #941: clean tabs and mirrored split copies close without asking;
 /// Close on a dirty tab prompts; Close Others, Close to the Right, and Close
 /// All (including across splits) keep dirty tabs open and report accurate

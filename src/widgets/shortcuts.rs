@@ -587,7 +587,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "is_editor_select_all_key",
             },
             ShortcutEntry {
-                keys: "Cmd/Ctrl+W",
+                keys: "Cmd/Ctrl+W / Alt+W",
                 description: "Close the active tab",
                 handler: "is_close_tab_key",
             },

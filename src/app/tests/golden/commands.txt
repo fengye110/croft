@@ -177,7 +177,7 @@
 174 | OpenMarkdownPreviewToSide | open_markdown_preview_to_side | Markdown: Open Preview to the Side |  | Cmd+K V | Ctrl+K V |
 175 | RunCodeBlockAtCursor | run_code_block_at_cursor | Markdown: Run Code Block at Cursor |  | Cmd+Enter | Ctrl+Enter |
 176 | RestoreSnapshot | restore_snapshot | Local History: Restore Snapshot |  |  |  |
-177 | CloseEditor | close_editor | View: Close Editor |  | Cmd+W | Ctrl+W |
+177 | CloseEditor | close_editor | View: Close Editor |  | Cmd+W / Alt+W | Ctrl+W / Alt+W |
 178 | ReopenClosedEditor | reopen_closed_editor | View: Reopen Closed Editor |  | Cmd+K Shift+W | Ctrl+K Shift+W |
 179 | ZoxideJump | zoxide_jump | Explorer: Jump to Directory (zoxide) |  | Cmd+Z in Explorer | Ctrl+Z in Explorer |
 180 | CloseOtherEditors | close_other_editors | View: Close Other Editors in Group |  | Cmd+K Shift+X | Ctrl+K Shift+X |

@@ -1063,7 +1063,7 @@ commands! {
     CloseEditor {
         id: "close_editor",
         title: "View: Close Editor",
-        hint: "Cmd+W",
+        hint: "Cmd+W / Alt+W",
     }
     ReopenClosedEditor {
         id: "reopen_closed_editor",

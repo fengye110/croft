@@ -4125,7 +4125,9 @@ pub(super) fn is_editor_open_line_above_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::SUPER) || key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
-/// Close active tab: `Ctrl+W` / `Cmd+W`.
+/// Close active tab: `Ctrl+W` / `Cmd+W`, plus `Alt+W` in the editor.
+/// `Alt+W` must be the only modifier; the Search side bar keeps its
+/// `Alt+W` for Match Whole Word and the terminal passes it through.
 pub(super) fn is_close_tab_key(key: KeyEvent) -> bool {
     let KeyCode::Char(c) = key.code else {
         return false;
@@ -4133,7 +4135,8 @@ pub(super) fn is_close_tab_key(key: KeyEvent) -> bool {
     if !c.eq_ignore_ascii_case(&'w') {
         return false;
     }
-    key.modifiers.contains(KeyModifiers::CONTROL)
+    key.modifiers == KeyModifiers::ALT
+        || key.modifiers.contains(KeyModifiers::CONTROL)
         || key.modifiers.contains(KeyModifiers::SUPER)
         || key.modifiers.contains(KeyModifiers::META)
 }

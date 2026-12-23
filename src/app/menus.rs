@@ -1299,28 +1299,31 @@ impl App {
                 _ => {}
             }
         }
-        if key.modifiers == KeyModifiers::CONTROL {
-            let visible = self.menu_visible_rows();
+        // Alt+J / Alt+K and Ctrl+J / Ctrl+K walk the open menu one selectable
+        // row down / up, like the arrows. Ctrl+F / Ctrl+B page it instead.
+        if key.modifiers == KeyModifiers::ALT || key.modifiers == KeyModifiers::CONTROL {
             match key.code {
-                KeyCode::Char('j') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'j') => {
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.move_cursor(true);
                     }
                     return;
                 }
-                KeyCode::Char('k') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'k') => {
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.move_cursor(false);
                     }
                     return;
                 }
-                KeyCode::Char('f') => {
+                KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
+                    let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.page_viewport(true, visible);
                     }
                     return;
                 }
-                KeyCode::Char('b') => {
+                KeyCode::Char('b') if key.modifiers == KeyModifiers::CONTROL => {
+                    let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.page_viewport(false, visible);
                     }

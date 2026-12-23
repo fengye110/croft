@@ -69,7 +69,7 @@ editor | alt+shift+left | -
 editor | alt+shift+right | caret=4:13 sel=4:8-4:13
 editor | alt+shift+up | tabs=*● main.rs text=16L#321d831e
 editor | alt+up | tabs=*● main.rs text=15L#614ba9a0 caret=3:8
-editor | alt+w | -
+editor | alt+w | tabs=*untitled text=0L#811c9dc5 caret=0:0 status="Closed tab"
 editor | alt+x | caret=5:0 status="Ran 1 line in " typed=0:"    let total = add(1, 2);\r"
 editor | alt+z | +wrap
 editor | backspace | tabs=*● main.rs text=15L#9e4f1a90 caret=4:7
@@ -361,7 +361,7 @@ selection | alt+shift+left | -
 selection | alt+shift+right | caret=4:26 sel=4:4-4:26
 selection | alt+shift+up | tabs=*● main.rs text=16L#321d831e
 selection | alt+up | tabs=*● main.rs text=15L#614ba9a0 caret=3:13 sel=3:8-3:13
-selection | alt+w | -
+selection | alt+w | tabs=*untitled text=0L#811c9dc5 caret=0:0 sel=- status="Closed tab"
 selection | alt+x | status="Ran 1 line in " typed=0:"total\r"
 selection | alt+z | +wrap
 selection | backspace | tabs=*● main.rs text=15L#bb0bf786 caret=4:8 sel=-

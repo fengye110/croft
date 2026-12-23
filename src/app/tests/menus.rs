@@ -418,6 +418,48 @@ fn editor_context_menu_clipboard_and_palette_actions() {
     assert_eq!(app.editor.lines[2], "Some rendered body text here.");
 }
 
+/// Alt+J / Alt+K move an open context menu's highlight down / up like the
+/// arrows, skip separators and headers, and stop at the ends without closing
+/// the menu. Both reach the menu through the normal key router.
+#[test]
+fn alt_j_and_alt_k_navigate_the_open_context_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let mut menu = ContextMenu::flat(
+        (2, 2),
+        vec![
+            (String::from("First"), MenuAction::AddWorkspaceFolder),
+            (
+                String::from("Second"),
+                MenuAction::SelectForCompare(tmp.path().to_path_buf()),
+            ),
+        ],
+        tmp.path().to_path_buf(),
+    );
+    menu.items.insert(1, MenuEntry::Separator);
+    menu.items.insert(2, MenuEntry::header("Group"));
+    app.context_menu = Some(menu);
+
+    let selected = |app: &App| app.context_menu.as_ref().unwrap().selected;
+    let press = |app: &mut App, c, mods| {
+        app.handle_key(key(KeyCode::Char(c), mods)).unwrap();
+    };
+    assert_eq!(selected(&app), 0);
+    press(&mut app, 'j', KeyModifiers::ALT);
+    assert_eq!(selected(&app), 3, "Alt+J skips the separator and header");
+    press(&mut app, 'j', KeyModifiers::ALT);
+    assert_eq!(selected(&app), 3, "Alt+J stops at the last row");
+    press(&mut app, 'k', KeyModifiers::ALT);
+    assert_eq!(selected(&app), 0, "Alt+K skips back over both");
+    press(&mut app, 'k', KeyModifiers::ALT);
+    assert_eq!(selected(&app), 0, "Alt+K stops at the first row");
+    assert!(app.context_menu.is_some(), "navigation never closes it");
+
+    // A shifted Alt+J is not the chord, and leaves the menu alone.
+    press(&mut app, 'j', KeyModifiers::ALT | KeyModifiers::SHIFT);
+    assert_eq!(selected(&app), 0);
+}
+
 /// The shortcut a right-click menu labels on its bottom edge is Alt+M,
 /// written with the Mac's Option glyph on macOS like the rows' hints.
 #[test]

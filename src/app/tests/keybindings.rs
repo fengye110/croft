@@ -1059,6 +1059,19 @@ fn editor_command_and_bookmark_key_predicates() {
             ch('m', NONE),
             false,
         ),
+        ("close tab Alt+w", is_close_tab_key, ch('w', ALT), true),
+        (
+            "close tab rejects Alt+Shift+w",
+            is_close_tab_key,
+            ch('W', ALT | SHIFT),
+            false,
+        ),
+        (
+            "close tab rejects bare w",
+            is_close_tab_key,
+            ch('w', NONE),
+            false,
+        ),
         // Bookmarks
         (
             "toggle bookmark Cmd+Opt+Shift+K",
