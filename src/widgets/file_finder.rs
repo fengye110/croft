@@ -1,3 +1,4 @@
+use crate::color_depth::{ColorDepth, MIN_TEXT_CONTRAST};
 use crate::file_index::FileEntry;
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
@@ -1419,9 +1420,10 @@ pub fn render_file_finder(
     theme: crate::theme::Theme,
     center: bool,
     backdrop: bool,
+    color_depth: ColorDepth,
 ) {
     if let Some(t) = crate::theme::tones(theme) {
-        render_finder_card(finder, area, buf, theme, t, center, backdrop);
+        render_finder_card(finder, area, buf, theme, t, center, backdrop, color_depth);
         return;
     }
     finder.last_caret = None;
@@ -1469,11 +1471,31 @@ pub fn render_file_finder(
         crate::widgets::surface::paint_overlay_frame(buf, rect, theme);
         buf.set_span(rect.x + 1, rect.y, &title, title.width() as u16);
     }
-    let sel_bg = if theme.gradient() {
+    // On 16-colour terminals the picker's navy selection and the brand's
+    // dark-teal fill both quantize onto the popup body, so the selected row
+    // loses its band; use ANSI Blue there and choose the row's inks against
+    // it. Truecolor and 256-colour terminals keep the theme's own selection.
+    let sel_bg = if color_depth == ColorDepth::Ansi16 {
+        Color::Blue
+    } else if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
         Color::Rgb(r, g, b)
     } else {
         theme.ui(picker_colours::SELECTION)
+    };
+    let sel_fg = if color_depth == ColorDepth::Ansi16 {
+        color_depth.readable_fg_against(theme.ui(Color::White), sel_bg, MIN_TEXT_CONTRAST)
+    } else {
+        theme.ui(Color::White)
+    };
+    let sel_detail = if color_depth == ColorDepth::Ansi16 {
+        color_depth.readable_fg_against(
+            theme.ui(picker_colours::DETAIL_BRIGHT),
+            sel_bg,
+            MIN_TEXT_CONTRAST,
+        )
+    } else {
+        theme.ui(picker_colours::DETAIL_BRIGHT)
     };
 
     if inner.height == 0 || inner.width == 0 {
@@ -1577,15 +1599,26 @@ pub fn render_file_finder(
     for (offset, result) in finder.results[finder.scroll..end].iter().enumerate() {
         let row_idx = finder.scroll + offset;
         let is_selected = row_idx == finder.selected;
+        // Paint the full row, not only the span text: the selected band must
+        // reach both card edges and the empty cells past the folder.
+        if is_selected {
+            buf.set_style(
+                Rect {
+                    x: list_rect.x,
+                    y: list_rect.y + offset as u16,
+                    width: list_rect.width,
+                    height: 1,
+                },
+                Style::default().bg(sel_bg),
+            );
+        }
         let row_style = if is_selected {
-            Style::default().bg(sel_bg).fg(theme.ui(Color::White))
+            Style::default().bg(sel_bg).fg(sel_fg)
         } else {
             Style::default().fg(theme.ui(picker_colours::TEXT))
         };
         let dir_style = if is_selected {
-            Style::default()
-                .bg(sel_bg)
-                .fg(theme.ui(picker_colours::DETAIL_BRIGHT))
+            Style::default().bg(sel_bg).fg(sel_detail)
         } else {
             Style::default().fg(theme.ui(picker_colours::DETAIL))
         };
@@ -1624,6 +1657,7 @@ fn render_finder_card(
     t: crate::theme::Tones,
     center: bool,
     backdrop: bool,
+    color_depth: ColorDepth,
 ) {
     use crate::widgets::quick_input::{self as qi, Card, Input, Row};
     let width = (area.width.saturating_mul(7) / 10).clamp(40, 100);
@@ -1707,7 +1741,7 @@ fn render_finder_card(
             label.push(Span::styled("  ", dir_style));
             label.extend(qi::highlighted(dir_part, 0, &offsets, dir_style, hit));
         }
-        qi::paint_row(
+        qi::paint_row_at_depth(
             buf,
             &card,
             offset as u16,
@@ -1718,6 +1752,7 @@ fn render_finder_card(
                 label,
                 trail: Vec::new(),
             },
+            color_depth,
         );
     }
     qi::paint_scroll_cue(buf, &card, t, total, finder.scroll);
@@ -1801,6 +1836,7 @@ mod tests {
             crate::theme::Theme::from_id("loch"),
             false,
             false,
+            ColorDepth::TrueColor,
         );
         (f, buf)
     }
@@ -1809,6 +1845,23 @@ mod tests {
         (rect.x..rect.right())
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect()
+    }
+
+    /// Column where `needle` starts on buffer row `y`, or `None`.
+    fn find_text(buf: &Buffer, y: u16, needle: &str) -> Option<u16> {
+        for x in 0..buf.area.width {
+            let mut text = String::new();
+            for col in x..buf.area.width {
+                text.push_str(buf[(col, y)].symbol());
+                if text == needle {
+                    return Some(x);
+                }
+                if text.len() >= needle.len() {
+                    break;
+                }
+            }
+        }
+        None
     }
 
     /// A boxed theme draws Go to File without the `>` prompt in its input row,
@@ -1827,6 +1880,7 @@ mod tests {
             crate::theme::Theme::BLACK,
             false,
             false,
+            ColorDepth::TrueColor,
         );
         let rect = f.last_rect;
         let title = row_text(&buf, rect, rect.y);
@@ -1853,6 +1907,7 @@ mod tests {
             crate::theme::Theme::BLACK,
             false,
             false,
+            ColorDepth::TrueColor,
         );
         let input = row_text(&buf, rect, rect.y + 1);
         assert!(
@@ -1913,6 +1968,177 @@ mod tests {
             .map(|y| row_text(&buf, f.last_rect, y))
             .collect();
         assert!(body.contains("No matching files"), "{body:?}");
+    }
+
+    /// Boxed themes paint the selected row's band across the whole list row,
+    /// including the empty cells to the right of the path; at 16 colours the
+    /// band uses ANSI Blue instead of quantizing onto the popup body.
+    #[test]
+    fn boxed_finder_selected_row_bands_the_full_width_at_every_depth() {
+        let entries: Vec<FileEntry> = vec![entry("src/main.rs"), entry("src/other.rs")];
+        let area = Rect::new(0, 0, 120, 40);
+        for (depth, ansi16) in [(ColorDepth::TrueColor, false), (ColorDepth::Ansi16, true)] {
+            let theme = crate::theme::Theme::DARK_BLUE;
+            let mut f = FileFinder::new(Arc::new(entries.clone()));
+            f.set_query("");
+            let mut buf = Buffer::empty(area);
+            render_file_finder(&mut f, area, &mut buf, theme, false, false, depth);
+            depth.fit_buffer(&mut buf);
+            let rect = f.last_rect;
+            let y = rect.y + 3;
+            let row_bg = buf[(rect.x + 4, y)].bg;
+            assert_ne!(
+                row_bg,
+                buf[(rect.x + 4, y + 1)].bg,
+                "{depth:?}: selected vs plain"
+            );
+            if ansi16 {
+                assert_eq!(
+                    row_bg,
+                    Color::Blue,
+                    "16-colour boxed selection uses ANSI Blue"
+                );
+            }
+            for x in (rect.x + 1)..(rect.right() - 1) {
+                assert_eq!(
+                    buf[(x, y)].bg,
+                    row_bg,
+                    "{depth:?}: the band spans the whole list row at x={x}"
+                );
+            }
+            assert_eq!(
+                buf[(rect.right() - 3, y)].symbol(),
+                " ",
+                "the row-end cell is empty"
+            );
+            assert_eq!(
+                buf[(rect.right() - 3, y)].bg,
+                row_bg,
+                "even the empty tail is banded"
+            );
+        }
+    }
+
+    /// On a 16-colour terminal the surfaces quick-input card's selected row
+    /// keeps a visible full-width ANSI band; without it the accent tint
+    /// quantized to the card body and only the left accent bar showed. The
+    /// row's inks are re-fitted against the band so names and folders stay
+    /// readable.
+    #[test]
+    fn ansi16_surfaces_finder_selected_row_bands_the_full_card_row() {
+        use crate::color_depth::{ColorDepth, MIN_TEXT_CONTRAST};
+        use crate::theme::{Theme, contrast_ratio, tones};
+        let theme = Theme::default();
+        let t = tones(theme).expect("the default theme is a surfaces theme");
+        let entries: Vec<FileEntry> = vec![
+            entry("src/main.rs"),
+            entry("src/other.rs"),
+            entry("src/third.rs"),
+        ];
+        let mut f = FileFinder::new(Arc::new(entries));
+        f.set_query("");
+        let area = Rect::new(0, 0, 120, 40);
+        let mut buf = Buffer::empty(area);
+        render_file_finder(
+            &mut f,
+            area,
+            &mut buf,
+            theme,
+            false,
+            false,
+            ColorDepth::Ansi16,
+        );
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        let rect = f.last_rect;
+        let y = rect.y + 3;
+        let card_bg = ColorDepth::Ansi16.fit(t.raised());
+        assert_eq!(buf[(rect.x, y)].symbol(), crate::widgets::surface::ROW_BAR);
+        assert_ne!(card_bg, Color::Blue, "the band must differ from the card");
+        for x in rect.x..rect.right() {
+            assert_eq!(
+                buf[(x, y)].bg,
+                Color::Blue,
+                "the selected row needs the band at x={x}"
+            );
+        }
+        assert_eq!(
+            buf[(rect.x + 8, y + 1)].bg,
+            card_bg,
+            "the row below keeps the card body"
+        );
+        let first = &f.results[0].entry;
+        let (dir_part, file_part) = split_dir_file(&first.rel, first.filename_start);
+        let name_x = find_text(&buf, y, file_part).expect("file name on the selected row");
+        let dir_x = find_text(&buf, y, dir_part).expect("folder on the selected row");
+        for (x, what) in [(name_x, "name"), (dir_x, "folder"), (rect.x + 2, "icon")] {
+            let cell = &buf[(x, y)];
+            let fg = ColorDepth::Ansi16
+                .shown_rgb(cell.fg)
+                .unwrap_or_else(|| panic!("{what} fg {:?} has no RGB", cell.fg));
+            let bg = ColorDepth::Ansi16
+                .shown_rgb(cell.bg)
+                .unwrap_or_else(|| panic!("{what} bg {:?} has no RGB", cell.bg));
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= MIN_TEXT_CONTRAST,
+                "{what} ({fg:?} on {bg:?}) is only {ratio:.2}:1"
+            );
+        }
+    }
+
+    /// Light surfaces themes use the light ANSI slot distinct from the fitted
+    /// card and keep the selected row's dark inks readable on it.
+    #[test]
+    fn ansi16_light_surfaces_finder_band_differs_and_keeps_ink_readable() {
+        use crate::color_depth::{ColorDepth, MIN_TEXT_CONTRAST};
+        use crate::theme::{contrast_ratio, test_light_surfaces_theme, tones};
+        let theme = test_light_surfaces_theme();
+        let t = tones(theme).expect("the paper fixture is a surfaces theme");
+        let entries: Vec<FileEntry> = vec![entry("src/main.rs"), entry("src/other.rs")];
+        let mut f = FileFinder::new(Arc::new(entries));
+        f.set_query("");
+        let area = Rect::new(0, 0, 120, 40);
+        let mut buf = Buffer::empty(area);
+        render_file_finder(
+            &mut f,
+            area,
+            &mut buf,
+            theme,
+            false,
+            false,
+            ColorDepth::Ansi16,
+        );
+        ColorDepth::Ansi16.fit_buffer(&mut buf);
+        let rect = f.last_rect;
+        let y = rect.y + 3;
+        let card_bg = ColorDepth::Ansi16.fit(t.raised());
+        let band = if card_bg == Color::White {
+            Color::Gray
+        } else {
+            Color::White
+        };
+        assert_ne!(band, card_bg, "the light band differs from the card");
+        for x in rect.x..rect.right() {
+            assert_eq!(buf[(x, y)].bg, band, "the light selected band at x={x}");
+        }
+        let first = &f.results[0].entry;
+        let (dir_part, file_part) = split_dir_file(&first.rel, first.filename_start);
+        let name_x = find_text(&buf, y, file_part).expect("file name on the selected row");
+        let dir_x = find_text(&buf, y, dir_part).expect("folder on the selected row");
+        for (x, what) in [(name_x, "name"), (dir_x, "folder"), (rect.x + 2, "icon")] {
+            let cell = &buf[(x, y)];
+            let fg = ColorDepth::Ansi16
+                .shown_rgb(cell.fg)
+                .unwrap_or_else(|| panic!("{what} fg {:?} has no RGB", cell.fg));
+            let bg = ColorDepth::Ansi16
+                .shown_rgb(cell.bg)
+                .unwrap_or_else(|| panic!("{what} bg {:?} has no RGB", cell.bg));
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= MIN_TEXT_CONTRAST,
+                "{what} ({fg:?} on {bg:?}) is only {ratio:.2}:1"
+            );
+        }
     }
 
     /// Fuzzy scoring and highlight offset matching: subsequence/out-of-order,

@@ -945,6 +945,11 @@ impl App {
             (KeyCode::Enter, _) => self.open_file_finder_selection(),
             (KeyCode::Up, _) => finder.select_prev(),
             (KeyCode::Down, _) => finder.select_next(),
+            // Ctrl+J / Ctrl+K step through the results from the home row.
+            // The finder owns the keyboard, so these never reach the global
+            // Ctrl+J terminal toggle or arm the Ctrl+K chord leader.
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) => finder.select_next(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => finder.select_prev(),
             (KeyCode::PageUp, _) => {
                 for _ in 0..10 {
                     finder.select_prev();
@@ -1145,6 +1150,7 @@ impl App {
 
     pub(super) fn render_file_finder(&mut self, frame: &mut ratatui::Frame) {
         let theme = self.theme;
+        let color_depth = self.color_depth;
         let center = self.quick_input_position == QuickInputPosition::Center;
         // Inline images are baked pixels the scrim cannot dim, so the
         // backdrop stays lit where the terminal draws them.
@@ -1160,6 +1166,7 @@ impl App {
             theme,
             center,
             backdrop,
+            color_depth,
         );
     }
 

@@ -119,11 +119,37 @@ pub fn paint_selected_row(
     base: (u8, u8, u8),
     focused: bool,
 ) {
+    let _ = paint_selected_row_at_depth(
+        buf,
+        row,
+        t,
+        base,
+        focused,
+        crate::color_depth::ColorDepth::TrueColor,
+    );
+}
+
+/// [`paint_selected_row`] at the terminal's colour depth.
+///
+/// On a 16-colour terminal the accent tint that [`selected_row_fill`] calls
+/// for quantizes onto the same ANSI slot as the surface it sits on (ANSI
+/// Black on a dark card), so the band disappears and only the accent bar is
+/// left. This paints [`selected_row_fill_at_depth`]'s visible ANSI fill
+/// instead and returns the fill it laid down, so the caller can re-fit row
+/// inks against that band.
+pub fn paint_selected_row_at_depth(
+    buf: &mut Buffer,
+    row: Rect,
+    t: Tones,
+    base: (u8, u8, u8),
+    focused: bool,
+    depth: crate::color_depth::ColorDepth,
+) -> Color {
     let row = row.intersection(buf.area);
+    let band = selected_row_fill_at_depth(t, base, focused, depth);
     if row.width == 0 || row.height == 0 {
-        return;
+        return band;
     }
-    let band = rgb_color(selected_row_fill(t, base, focused));
     buf.set_style(row, Style::default().bg(band));
     if focused {
         for y in row.top()..row.bottom() {
@@ -133,6 +159,7 @@ pub fn paint_selected_row(
             cell.set_bg(band);
         }
     }
+    band
 }
 
 /// The fill [`paint_selected_row`] lays on surface `base`: the accent band
@@ -144,6 +171,30 @@ pub fn selected_row_fill(t: Tones, base: (u8, u8, u8), focused: bool) -> (u8, u8
         lerp_rgb(base, t.accent, 0.24)
     } else {
         lerp_rgb(base, t.lift, 0.07)
+    }
+}
+
+/// The named ANSI fill a 16-colour terminal shows for a selected row on
+/// surface `base`: ANSI Blue on dark surfaces, or a light slot distinct from
+/// the fitted base on light ones (so dark text and the accent bar stay
+/// readable). Other colour depths keep the truecolor tint.
+pub fn selected_row_fill_at_depth(
+    t: Tones,
+    base: (u8, u8, u8),
+    focused: bool,
+    depth: crate::color_depth::ColorDepth,
+) -> Color {
+    if depth != crate::color_depth::ColorDepth::Ansi16 {
+        return rgb_color(selected_row_fill(t, base, focused));
+    }
+    if t.lift == (0x00, 0x00, 0x00) {
+        if depth.fit(rgb_color(base)) == Color::White {
+            Color::Gray
+        } else {
+            Color::White
+        }
+    } else {
+        Color::Blue
     }
 }
 
@@ -1303,6 +1354,46 @@ mod tests {
             );
         }
         assert_eq!(rgb_color(selected_row_fill(t, t.raised, true)), t.band());
+    }
+
+    /// At 16 colours the accent tint quantizes onto the card, so the
+    /// depth-aware fill picks a visible ANSI band (Blue on dark surfaces, a
+    /// light slot distinct from the fitted base on light ones).
+    #[test]
+    fn selected_row_at_16_colours_uses_a_visible_ansi_band() {
+        use crate::color_depth::ColorDepth;
+        let t = tones(loch()).unwrap();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 2));
+        let band = paint_selected_row_at_depth(
+            &mut buf,
+            Rect::new(0, 0, 8, 1),
+            t,
+            t.raised,
+            true,
+            ColorDepth::Ansi16,
+        );
+        assert_eq!(band, Color::Blue);
+        assert_eq!(
+            selected_row_fill_at_depth(t, t.raised, true, ColorDepth::Ansi16),
+            Color::Blue
+        );
+        for x in 0..8 {
+            assert_eq!(buf[(x, 0)].bg, Color::Blue, "column {x}");
+        }
+        assert_eq!(buf[(0, 0)].symbol(), ROW_BAR);
+        assert_eq!(buf[(0, 0)].fg, t.accent());
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            assert_eq!(
+                selected_row_fill_at_depth(t, t.raised, true, depth),
+                rgb_color(selected_row_fill(t, t.raised, true))
+            );
+        }
+        let light = crate::theme::test_light_surfaces_theme();
+        let lt = tones(light).unwrap();
+        let fit_base = ColorDepth::Ansi16.fit(rgb_color(lt.raised));
+        let light_band = selected_row_fill_at_depth(lt, lt.raised, true, ColorDepth::Ansi16);
+        assert_ne!(light_band, fit_base);
+        assert!(matches!(light_band, Color::White | Color::Gray));
     }
 
     /// Keycaps chip every chord key (preserving `+` as a key), meet WCAG contrast on

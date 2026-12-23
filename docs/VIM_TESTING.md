@@ -40,7 +40,8 @@ cargo test --bin croft -- --test-threads=4 vim
   - `docs/settings_menu_help_pty_test.py`：齿轮菜单 `Help` 行（与 F1 同效），见 `docs/SETTINGS_MENU.md`；
   - `docs/explorer_keyboard_pty_test.py`：Explorer `j`/`k`、`h`/`l`（`h` 在文件上折叠其所在目录）、`o`、`Ctrl+O` 激活、`/` 名称搜索（含 `n`/`p`/`Esc`），以及打开文件自动展开并居中、活动文件/目录高亮（含鼠标点击文件与颜色断言，以及 `TERM=xterm` 16 色下活动/聚焦/失焦选中行的可见底色断言），见 `docs/EXPLORER_KEYBOARD.md`；
   - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`；
-  - `docs/quick_open_prefix_pty_test.py`：Go to File 无提示符与 Command Palette `>` 退格回 Go to File，见 `docs/QUICK_OPEN_PREFIX.md`。
+  - `docs/quick_open_prefix_pty_test.py`：Go to File 无提示符与 Command Palette `>` 退格回 Go to File，见 `docs/QUICK_OPEN_PREFIX.md`；
+  - `docs/quick_open_nav_highlight_pty_test.py`：Quick Open `Ctrl+J`/`Ctrl+K` 结果导航与整行高亮（含 `TERM=xterm` 16 色下 ANSI Blue 色带、目录/名称可读性及选中行随导航移动），见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`。
 
 ## 3. 测试环境与夹具
 

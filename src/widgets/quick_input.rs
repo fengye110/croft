@@ -24,7 +24,7 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Clear, Widget},
 };
@@ -320,26 +320,79 @@ pub struct Row {
 /// room, and `trail` (keycaps) right-aligned against the gutter, dropped
 /// when the label leaves no room for it.
 pub fn paint_row(buf: &mut Buffer, card: &Card, i: u16, t: Tones, row: Row) {
+    paint_row_at_depth(
+        buf,
+        card,
+        i,
+        t,
+        row,
+        crate::color_depth::ColorDepth::TrueColor,
+    );
+}
+
+/// [`paint_row`] at the terminal's colour depth.
+///
+/// Truecolor and 256-colour terminals draw exactly what [`paint_row`] does.
+/// On a 16-colour terminal the selected row's band uses a visible ANSI fill
+/// (see [`surface::selected_row_fill_at_depth`]) and the row's glyph, label,
+/// trail and truncation ellipsis are re-fitted against that band, so the
+/// whole row stays legible instead of collapsing into the card body.
+pub fn paint_row_at_depth(
+    buf: &mut Buffer,
+    card: &Card,
+    i: u16,
+    t: Tones,
+    row: Row,
+    depth: crate::color_depth::ColorDepth,
+) {
     let Row {
         selected,
         glyph,
-        label,
-        trail,
+        mut label,
+        mut trail,
     } = row;
     if i >= card.list.height {
         return;
     }
     let y = card.list.y + i;
     let rect = card.rect;
-    if selected {
-        let row = Rect {
+    let band = if selected {
+        let row_rect = Rect {
             x: rect.x,
             y,
             width: rect.width,
             height: 1,
         };
-        surface::paint_selected_row(buf, row, t, t.raised, true);
+        Some(surface::paint_selected_row_at_depth(
+            buf, row_rect, t, t.raised, true, depth,
+        ))
+    } else {
+        None
+    };
+    let ansi16_band = band.filter(|_| depth == crate::color_depth::ColorDepth::Ansi16);
+    let fit_ink = |span: Span<'static>, band: Color| -> Span<'static> {
+        let fg = match span.style.fg {
+            Some(Color::Reset) | None => t.text(),
+            Some(fg) => fg,
+        };
+        let own_bg = span.style.bg.unwrap_or(band);
+        let readable = depth.readable_fg_against(fg, own_bg, crate::color_depth::MIN_TEXT_CONTRAST);
+        Span::styled(span.content, span.style.fg(readable))
+    };
+    let glyph = match (glyph, ansi16_band) {
+        (Some(g), Some(band)) => Some(fit_ink(g, band)),
+        (g, _) => g,
+    };
+    if let Some(band) = ansi16_band {
+        label = label.into_iter().map(|s| fit_ink(s, band)).collect();
+        trail = trail.into_iter().map(|s| fit_ink(s, band)).collect();
     }
+    let ellipsis_fg = match ansi16_band {
+        Some(band) => {
+            depth.readable_fg_against(t.muted(), band, crate::color_depth::MIN_TEXT_CONTRAST)
+        }
+        None => t.muted(),
+    };
     let end = card.content_end();
     if let Some(g) = glyph {
         let gx = rect.x + GLYPH_COL;
@@ -367,7 +420,7 @@ pub fn paint_row(buf: &mut Buffer, card: &Card, i: u16, t: Tones, row: Row) {
         buf.set_line(x0, y, &line, label_end - x0);
     } else if fit > 0 {
         let (cut, _) = buf.set_line(x0, y, &line, label_end - x0 - 1);
-        buf.set_string(cut, y, "\u{2026}", Style::default().fg(t.muted()));
+        buf.set_string(cut, y, "\u{2026}", Style::default().fg(ellipsis_fg));
     }
 }
 

@@ -579,6 +579,96 @@ fn quick_open_keyboard_lifecycle_filtering_and_excludes() {
     );
 }
 
+/// Ctrl+J / Ctrl+K step to the next / previous Quick Open result while the
+/// finder owns the keyboard, clamping at both ends; they never arm the
+/// global Ctrl+K leader or toggle the terminal pane behind the finder.
+#[test]
+fn quick_open_ctrl_j_and_ctrl_k_move_the_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["alpha.rs", "beta.rs", "gamma.rs"] {
+        std::fs::write(tmp.path().join(name), "").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.open_file_finder();
+    let count = app.file_finder.as_ref().unwrap().results.len();
+    assert!(count >= 3, "expected the three files in the list: {count}");
+
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        0,
+        "Ctrl+K at the top stays put"
+    );
+    assert!(app.file_finder.is_some(), "Ctrl+K leaves Go to File open");
+    assert!(
+        app.cmd_k_leader.is_none(),
+        "Ctrl+K does not arm the chord leader in Quick Open"
+    );
+
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        1,
+        "Ctrl+J moves down one result"
+    );
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        2,
+        "Ctrl+J moves down again"
+    );
+    for _ in 0..count + 2 {
+        app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        count - 1,
+        "Ctrl+J clamps at the last result"
+    );
+    assert!(
+        app.file_finder.is_some(),
+        "Ctrl+J does not toggle the terminal pane"
+    );
+
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        count - 2,
+        "Ctrl+K moves up one result"
+    );
+    for _ in 0..count + 2 {
+        app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL))
+            .unwrap();
+    }
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().selected_index(),
+        0,
+        "Ctrl+K clamps at the first result"
+    );
+    assert!(app.file_finder.is_some(), "Ctrl+K leaves Go to File open");
+
+    // Enter still opens the selected file after navigating with Ctrl+J.
+    app.handle_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .unwrap();
+    let expected = app
+        .file_finder
+        .as_ref()
+        .unwrap()
+        .selected_entry()
+        .unwrap()
+        .path
+        .clone();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.file_finder.is_none(), "Enter closes the finder");
+    assert_eq!(app.editor.path.as_deref(), Some(expected.as_path()));
+}
+
 /// While the file finder is open, typed letters and bracketed paste land in
 /// its query rather than the editor behind it, control characters are
 /// stripped from pastes, and Cmd+V reads the system clipboard.
