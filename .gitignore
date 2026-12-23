@@ -17,6 +17,11 @@ preview*.svg
 
 /target
 
+# Vendored crates are patched into the root build and pinned by the root
+# Cargo.lock; their standalone build output and lockfiles are local artifacts.
+/vendor/*/target/
+/vendor/*/Cargo.lock
+
 # Per-machine cargo build-jobs cap; local-only, never committed. Capping jobs
 # (half the cores is a reasonable default) keeps a build from pinning a shared
 # machine, but the right number is per-machine, so it stays ignored rather than
