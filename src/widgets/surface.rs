@@ -174,6 +174,31 @@ pub fn selected_row_fill(t: Tones, base: (u8, u8, u8), focused: bool) -> (u8, u8
     }
 }
 
+/// The ANSI fill a highlighted row uses on a 16-colour terminal over the
+/// surface colour `base`: ANSI Blue on dark themes, or the light ANSI slot
+/// distinct from the fitted `base` on light ones (Grey on a white card,
+/// White on a grey one) so dark inks and the accent bar stay readable.
+/// `light` names the theme's direction: `Tones::lift == (0, 0, 0)` on a light
+/// surfaces theme, or `Theme::is_light` for a boxed one.
+pub fn ansi16_band(base: Color, light: bool) -> Color {
+    if light {
+        if crate::color_depth::ColorDepth::Ansi16.fit(base) == Color::White {
+            Color::Gray
+        } else {
+            Color::White
+        }
+    } else {
+        Color::Blue
+    }
+}
+
+/// [`ansi16_band`] for a surfaces theme over the surface colour `base`: the
+/// Explorer tree passes its `chrome`, a quick-input card its `raised` card
+/// body. One definition keeps every 16-colour band on the same ANSI rules.
+pub fn ansi16_surface_band(t: Tones, base: Color) -> Color {
+    ansi16_band(base, t.lift == (0x00, 0x00, 0x00))
+}
+
 /// The named ANSI fill a 16-colour terminal shows for a selected row on
 /// surface `base`: ANSI Blue on dark surfaces, or a light slot distinct from
 /// the fitted base on light ones (so dark text and the accent bar stay
@@ -187,15 +212,7 @@ pub fn selected_row_fill_at_depth(
     if depth != crate::color_depth::ColorDepth::Ansi16 {
         return rgb_color(selected_row_fill(t, base, focused));
     }
-    if t.lift == (0x00, 0x00, 0x00) {
-        if depth.fit(rgb_color(base)) == Color::White {
-            Color::Gray
-        } else {
-            Color::White
-        }
-    } else {
-        Color::Blue
-    }
+    ansi16_surface_band(t, rgb_color(base))
 }
 
 /// A key-binding hint as keycaps on a `surfaces` theme: each key of a chord
@@ -1377,6 +1394,9 @@ mod tests {
             selected_row_fill_at_depth(t, t.raised, true, ColorDepth::Ansi16),
             Color::Blue
         );
+        assert_eq!(ansi16_surface_band(t, t.chrome()), Color::Blue);
+        assert_eq!(ansi16_band(Color::White, true), Color::Gray);
+        assert_eq!(ansi16_band(Color::Gray, true), Color::White);
         for x in 0..8 {
             assert_eq!(buf[(x, 0)].bg, Color::Blue, "column {x}");
         }

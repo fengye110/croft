@@ -1473,10 +1473,11 @@ pub fn render_file_finder(
     }
     // On 16-colour terminals the picker's navy selection and the brand's
     // dark-teal fill both quantize onto the popup body, so the selected row
-    // loses its band; use ANSI Blue there and choose the row's inks against
-    // it. Truecolor and 256-colour terminals keep the theme's own selection.
+    // loses its band; use the shared ANSI band over the popup body and choose
+    // the row's inks against it. Truecolor and 256-colour terminals keep the
+    // theme's own selection.
     let sel_bg = if color_depth == ColorDepth::Ansi16 {
-        Color::Blue
+        crate::widgets::surface::ansi16_band(theme.ui(picker_colours::BODY), theme.is_light())
     } else if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
         Color::Rgb(r, g, b)
@@ -1977,45 +1978,57 @@ mod tests {
     fn boxed_finder_selected_row_bands_the_full_width_at_every_depth() {
         let entries: Vec<FileEntry> = vec![entry("src/main.rs"), entry("src/other.rs")];
         let area = Rect::new(0, 0, 120, 40);
-        for (depth, ansi16) in [(ColorDepth::TrueColor, false), (ColorDepth::Ansi16, true)] {
-            let theme = crate::theme::Theme::DARK_BLUE;
-            let mut f = FileFinder::new(Arc::new(entries.clone()));
-            f.set_query("");
-            let mut buf = Buffer::empty(area);
-            render_file_finder(&mut f, area, &mut buf, theme, false, false, depth);
-            depth.fit_buffer(&mut buf);
-            let rect = f.last_rect;
-            let y = rect.y + 3;
-            let row_bg = buf[(rect.x + 4, y)].bg;
-            assert_ne!(
-                row_bg,
-                buf[(rect.x + 4, y + 1)].bg,
-                "{depth:?}: selected vs plain"
-            );
-            if ansi16 {
-                assert_eq!(
+        for theme in [
+            crate::theme::Theme::DARK_BLUE,
+            crate::theme::Theme::from_id("light"),
+        ] {
+            let theme_id = theme.id();
+            for (depth, ansi16) in [(ColorDepth::TrueColor, false), (ColorDepth::Ansi16, true)] {
+                let mut f = FileFinder::new(Arc::new(entries.clone()));
+                f.set_query("");
+                let mut buf = Buffer::empty(area);
+                render_file_finder(&mut f, area, &mut buf, theme, false, false, depth);
+                depth.fit_buffer(&mut buf);
+                let rect = f.last_rect;
+                let y = rect.y + 3;
+                let row_bg = buf[(rect.x + 4, y)].bg;
+                assert_ne!(
                     row_bg,
-                    Color::Blue,
-                    "16-colour boxed selection uses ANSI Blue"
+                    buf[(rect.x + 4, y + 1)].bg,
+                    "{theme_id} {depth:?}: selected vs plain"
+                );
+                if ansi16 {
+                    let body = depth.fit(theme.ui(picker_colours::BODY));
+                    assert_ne!(
+                        row_bg, body,
+                        "{theme_id}: the band stands off the popup body"
+                    );
+                    if !theme.is_light() {
+                        assert_eq!(
+                            row_bg,
+                            Color::Blue,
+                            "{theme_id}: dark 16-colour boxed selection uses ANSI Blue"
+                        );
+                    }
+                }
+                for x in (rect.x + 1)..(rect.right() - 1) {
+                    assert_eq!(
+                        buf[(x, y)].bg,
+                        row_bg,
+                        "{theme_id} {depth:?}: the band spans the whole list row at x={x}"
+                    );
+                }
+                assert_eq!(
+                    buf[(rect.right() - 3, y)].symbol(),
+                    " ",
+                    "{theme_id}: the row-end cell is empty"
+                );
+                assert_eq!(
+                    buf[(rect.right() - 3, y)].bg,
+                    row_bg,
+                    "{theme_id}: even the empty tail is banded"
                 );
             }
-            for x in (rect.x + 1)..(rect.right() - 1) {
-                assert_eq!(
-                    buf[(x, y)].bg,
-                    row_bg,
-                    "{depth:?}: the band spans the whole list row at x={x}"
-                );
-            }
-            assert_eq!(
-                buf[(rect.right() - 3, y)].symbol(),
-                " ",
-                "the row-end cell is empty"
-            );
-            assert_eq!(
-                buf[(rect.right() - 3, y)].bg,
-                row_bg,
-                "even the empty tail is banded"
-            );
         }
     }
 

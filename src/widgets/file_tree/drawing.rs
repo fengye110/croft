@@ -58,19 +58,12 @@ pub(super) fn legible_row_ink(fg: Color, bg: Color, t: crate::theme::Tones) -> C
 
 /// The ANSI background a `surfaces` row band uses on a 16-colour terminal,
 /// where the accent tint would quantize to ANSI Black with the panel chrome.
-/// Dark themes take ANSI Blue under light text; light themes take the light
-/// ANSI fill distinct from the fitted chrome (White on a grey panel, or Grey
-/// on a white one) so dark text and the accent bar stay readable.
+/// The colour choice lives in
+/// [`crate::widgets::surface::ansi16_surface_band`] so the Explorer and
+/// quick-input bands share one rule (the panel's `chrome` is the tree's
+/// surface).
 fn ansi16_row_bg(t: crate::theme::Tones) -> Color {
-    if t.lift == (0x00, 0x00, 0x00) {
-        if crate::color_depth::ColorDepth::Ansi16.fit(t.chrome()) == Color::White {
-            Color::Gray
-        } else {
-            Color::White
-        }
-    } else {
-        Color::Blue
-    }
+    crate::widgets::surface::ansi16_surface_band(t, t.chrome())
 }
 
 /// Fill an emphasized row's band at the terminal's colour depth. Truecolor

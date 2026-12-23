@@ -39,9 +39,11 @@
 ### 3.2 色深感知的整行色带
 
 - `src/widgets/surface.rs` 新增：
-  - `selected_row_fill_at_depth(t, base, focused, depth)`：TrueColor/Ansi256 仍返回原来的 `selected_row_fill` 混合色；Ansi16 下深色 surfaces 主题返回 `Color::Blue`，浅色 surfaces 主题返回与拟合底 `base` 不同的浅色 ANSI 槽（`White`/`Gray`），保证色带不会和卡片底色拟合到同一槽。
+  - `ansi16_band(base, light)`：16 色高亮带的唯一规则来源——深色主题使用 `Color::Blue`，浅色主题根据拟合后的底色选择与其区分的浅色 ANSI 槽（`Grey`/`White`）。`ansi16_surface_band(t, base)` 在它之上按 `Tones::lift` 判定浅/深色，供 surfaces 主题调用。
+  - `selected_row_fill_at_depth(t, base, focused, depth)`：TrueColor/Ansi256 仍返回原来的 `selected_row_fill` 混合色；Ansi16 下调用 `ansi16_surface_band(t, rgb_color(base))`，保证选中行色带不会和卡片底色拟合到同一槽。
   - `paint_selected_row_at_depth(...) -> Color`：按上述色带铺满整行并保留左侧 `ROW_BAR`，返回实际使用的背景色，供调用方重算行内前景。
   - 原 `paint_selected_row` 委托到 Ansi16 感知函数并传 `TrueColor`，既有调用方行为不变。
+  - `src/widgets/file_tree/drawing.rs` 的 `ansi16_row_bg` 改为委托 `surface::ansi16_surface_band(t, t.chrome())`，与 Quick Open 共用同一 16 色色带来源。
 - `src/widgets/quick_input.rs` 新增 `paint_row_at_depth(...)`：
   - 选中行先调用 `surface::paint_selected_row_at_depth` 铺满卡片整行（左右边缘与行尾空白都有背景）。
   - Ansi16 下把该行 glyph、label、trail 以及超长截断的 `…` 统一经 `ColorDepth::readable_fg_against(..., MIN_TEXT_CONTRAST)` 重新选前景色，保证在 ANSI Blue/浅色带上仍满足 4.5:1 可读性；未选中的行保持卡片体。
@@ -49,9 +51,9 @@
 - `src/widgets/file_finder.rs`：
   - `render_file_finder` 增加 `color_depth: ColorDepth` 参数，由 `App::render_file_finder` 传入 `self.color_depth`。
   - surfaces 分支的 `render_finder_card` 改为调用 `qi::paint_row_at_depth(..., color_depth)`。
-  - boxed 分支在 Ansi16 下选中色带使用 `Color::Blue`，前景经 `readable_fg_against` 选色；同时先对选中行整行 `buf.set_style` 铺底色，再绘制文字 span，保证行尾也是整行高亮。
-  - 回归测试 `boxed_finder_selected_row_bands_the_full_width_at_every_depth` 覆盖 boxed 主题在真彩色与 16 色下选中行从列表左内边到右内边整行铺底（含路径之后的空白格）。
-- 256 色和真彩色路径保持原有颜色与文字样式，现有 golden 无变化。
+  - boxed 分支在 Ansi16 下复用 `surface::ansi16_band(theme.ui(picker_colours::BODY), theme.is_light())` 选择与弹窗底色区分的 ANSI 带，前景经 `readable_fg_against` 选色；同时先对选中行整行 `buf.set_style` 铺底色，再绘制文字 span，保证行尾也是整行高亮。
+  - 回归测试 `boxed_finder_selected_row_bands_the_full_width_at_every_depth` 覆盖深色/浅色 boxed 主题在真彩色与 16 色下选中行从列表左内边到右内边整行铺底（含路径之后的空白格）。
+- surfaces 主题在 256 色和真彩色下保持原有颜色与文字样式；boxed 主题的选中行在真彩色下颜色与文字样式不变，但也改为整行铺底（原实现只给文字 span 铺背景）。现有 golden 没有覆盖 boxed Quick Open 选中行的场景，因此无需刷新。
 
 ## 4. 边界条件与风险
 
@@ -70,8 +72,10 @@
      - truecolor 下选中行整行背景为 `#rrggbb` 且不同于未选中行；16 色下整行背景为 `ansi4`（ANSI Blue），未选中行为 `ansi0`；
      - `Ctrl+J` 下移一行、`Ctrl+K` 上移一行，整行色带和文字一起移动，旧行恢复卡片底色；首尾钳制且不关闭查找、不切换终端面板；
      - 16 色下选中行 `▎` 前景（强调色拟合）不同于色带，保持可见；选中行中的文件名、目录 `src` 与图标逐格计算 WCAG 对比度，均 ≥ 4.5:1。
+   - 统一 16 色色带规则后另行运行 `python3 docs/explorer_keyboard_pty_test.py`（覆盖 Explorer 16 色活动/聚焦/失焦选中行），同样通过。
 2. **定向单元测试**（清除 SSH 环境变量后运行）：
-   - `cargo test --bin croft widgets::file_finder`：**20 passed, 0 failed**（新增深色/浅色 surfaces 16 色整行色带与前景对比度测试，以及 boxed 主题真彩色/16 色整行铺底测试）。
+   - `cargo test --bin croft widgets::file_tree`：**45 passed, 0 failed**（统一 `ansi16_row_bg` 委托后复跑）。
+   - `cargo test --bin croft widgets::file_finder`：**20 passed, 0 failed**（新增深色/浅色 surfaces 16 色整行色带与前景对比度测试，以及深/浅色 boxed 主题真彩色/16 色整行铺底测试）。
    - `cargo test --bin croft widgets::quick_input`：**15 passed, 0 failed**。
    - `cargo test --bin croft widgets::surface`：**11 passed, 0 failed**（新增 `selected_row_at_16_colours_uses_a_visible_ansi_band`）。
    - `cargo test --bin croft widgets::command_palette`：**7 passed, 0 failed**。
@@ -80,11 +84,12 @@
    - `cargo test --bin croft app::tests::keybindings`：**47 passed, 0 failed**。
    - `cargo test --bin croft app::tests::key_ledger`：**21 passed, 0 failed**。
 3. **golden**：
-   - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**；本次无需刷新任何 golden（TrueColor 渲染逐字节不变，`quick-open.txt` 保持原样）。
+   - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**；本次无需刷新任何 golden（surfaces 真彩色渲染逐字节不变，`quick-open.txt` 保持原样；boxed 选中行在真彩色下也改为整行铺底，现有 golden 没有 boxed Quick Open 场景覆盖）。
 4. **格式**：
-   - 已用 `rustfmt --edition 2024` 格式化 `src/widgets/file_finder.rs`、`src/widgets/quick_input.rs`；`cargo fmt --check` 对本次改动文件无差异（仓库其他文件存在既有格式差异，未改动）。
+   - 已用 `rustfmt --edition 2024` 格式化 `src/widgets/file_finder.rs`、`src/widgets/quick_input.rs`、`src/widgets/surface.rs`、`src/widgets/file_tree/drawing.rs`；`cargo fmt --check` 对本次改动文件无差异（仓库其他文件存在既有格式差异，未改动）。
 5. **真实 PTY 说明**：
    - 脚本使用 `docs/vim_pty_test.py` 的 `RealCroftPty`，`TERM=xterm` 分支通过 `env_overrides={"TERM": "xterm", "COLORTERM": None}` 触发 `ColorDepth::Ansi16`，按键直接发送原始字节 `Ctrl+P`（0x10）、`Ctrl+J`（0x0A）、`Ctrl+K`（0x0B）。
 6. **验证顺序说明（如实记录）**：
    - 本次首次实现时，先运行了一轮定向单元测试（`widgets::file_finder`、`widgets::surface`、`app::tests::palette::quick_open`），之后才首次构建并运行 `docs/quick_open_nav_highlight_pty_test.py`；这不符合 `AGENTS.md` 要求的“真实 PTY 验证通过前不运行相关定向测试”。
-   - 此后在补充 boxed 主题回归测试并完成最终提交前，已改为先重新 `cargo build --bin croft` 并运行真实 PTY 测试通过，再执行定向测试与 golden 检查。后续改动将严格保持“先最新二进制真实 PTY 验证通过，再运行定向/全量回归测试”的顺序。
+   - 此后在补充 boxed 主题回归测试并完成最终提交前，已改为先重新 `cargo build --bin croft` 并运行真实 PTY 测试通过，再执行定向测试与 golden 检查。
+   - 随后抽取统一 `surface::ansi16_band`/`ansi16_surface_band` 规则时，同样先重新构建最新二进制并运行 `docs/quick_open_nav_highlight_pty_test.py` 与 `docs/explorer_keyboard_pty_test.py` 通过，再执行上面的 `widgets::file_tree`、`widgets::file_finder`、`widgets::surface`、`widgets::quick_input` 定向测试与 `app::tests::golden` 检查。后续改动将严格保持“先最新二进制真实 PTY 验证通过，再运行定向/全量回归测试”的顺序。
