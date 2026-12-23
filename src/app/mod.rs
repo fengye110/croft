@@ -1919,9 +1919,9 @@ pub struct App {
     /// every editor in every group by `sync_focus_flags`, since the gutter
     /// bar paints in every pane, not only the focused one.
     provenance_overlay: bool,
-    /// Indentation guides (#129), VS Code `editor.guides.indentation`: on by
-    /// default, copied to every open tab by `apply_view_prefs`.
-    indent_guides_enabled: bool,
+    /// Indentation guides (#129), VS Code `editor.guides.indentation`: half
+    /// mode by default, copied to every open tab by `apply_view_prefs`.
+    indent_guides: crate::widgets::editor::IndentGuides,
     /// Home walks back one wrapped row per press (`home_walks_wrapped_rows`).
     home_walks_rows: bool,
     /// Bracket-pair colorization (#131): on by default, copied to every
@@ -4303,7 +4303,7 @@ impl App {
             vim_mode_pref: false,
             inline_blame_enabled: !built.disable_inline_blame,
             provenance_overlay: false,
-            indent_guides_enabled: !built.disable_indent_guides,
+            indent_guides: crate::widgets::editor::IndentGuides::from_pref(&built.indent_guides),
             home_walks_rows: built.home_walks_wrapped_rows,
             bracket_colors_enabled: !built.disable_bracket_colors,
             whitespace_mode: crate::widgets::editor::WhitespaceMode::from_pref(
@@ -5368,7 +5368,7 @@ impl App {
         let (langs, ws_global) = (&self.language_prefs, self.whitespace_mode);
         for group in self.editor_layout.all_groups_mut(&mut self.editor) {
             for ed in &mut group.editors {
-                ed.show_indent_guides = self.indent_guides_enabled;
+                ed.indent_guides = self.indent_guides;
                 ed.show_bracket_colors = self.bracket_colors_enabled;
                 ed.whitespace_mode = whitespace_mode_in(langs, ws_global, editor_scope_id(ed));
                 ed.home_walks_rows = self.home_walks_rows;

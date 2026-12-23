@@ -179,7 +179,7 @@ Per platform:
 | `Cmd+K` `Cmd+1` … `Cmd+K` `Cmd+7` | Fold Level 1–7: collapse every fold that many levels deep or deeper, leaving the outer ones open |
 | Command Palette: `Fold Recursively` / `Unfold Recursively` | Collapse or expand the fold at the cursor and every fold inside it. Command ids: `fold_recursively` / `unfold_recursively` |
 | `Cmd+K` `Cmd+8` / `Cmd+K` `Cmd+9` | Fold / Unfold All Regions: collapse or expand every `#region … #endregion` pair |
-| Command Palette: `View: Toggle Indent Guides` | Show or hide indentation guides (on by default; also in Settings) |
+| Command Palette: `View: Toggle Indent Guides` | Cycle indentation guides: cursor (default, only the caret block's one guide) → all → off. Setting: `indent_guides` |
 | Command Palette: `Editor: Toggle Bracket Pair Colorization` | Colour brackets by nesting depth, unmatched closers in red (on by default; also in Settings) |
 | Command Palette: `View: Toggle Render Whitespace` | Cycle whitespace glyphs (`·` spaces, `→` tabs): selection (default) → all → none; also in Settings |
 | Command Palette: `View: Change Line Numbers (On, Relative, Interval, Off)` | Cycle the gutter's numbers: on (default) → relative → interval (every tenth line) → off. Setting: `line_numbers` |
@@ -262,7 +262,7 @@ Per platform:
 
 * Folding: `// region` and similar markers count as regions. Without usable language-server fold ranges, folds come from indentation, `#region` pairs and comment runs; Fold All Block Comments then folds runs of two or more full-line comments.
 
-* Indent guides highlight the cursor's block. Bracket colours leave brackets in strings and comments plain. Indent guides, bracket colours, whitespace, line numbers and inline values are persisted.
+* Indent guides have three modes: cursor (the default, only the focused editor's cursor block's one guide), all (every block, with the cursor's block highlighted), and off. Bracket colours leave brackets in strings and comments plain. Indent guides, bracket colours, whitespace, line numbers and inline values are persisted.
 
 * Relative line numbers: the caret's line shows its number and the rest their distance from it (for Vim counts like `5j`). The caret's number is brighter.
 

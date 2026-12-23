@@ -502,7 +502,7 @@ pub const TABLE: &[Mapping] = &[
         vscode: "oderwat.indent-rainbow",
         croft: "indent guides",
         status: Status::Builtin,
-        note: "indent guides ship built in (disable_indent_guides)",
+        note: "indent guides ship built in (indent_guides)",
     },
     Mapping {
         vscode: "naumovs.color-highlight",

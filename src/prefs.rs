@@ -523,11 +523,13 @@ pub struct Prefs {
     /// config both mean "brackets coloured".
     #[serde(default)]
     pub disable_bracket_colors: bool,
-    /// Opt-out for indentation guides (#129), which are on by default like
-    /// VS Code's `editor.guides.indentation`. Stored as the disable flag so
-    /// the derived `Default` and an older config both mean "guides shown".
+    /// Indentation guides (#129, VS Code `editor.guides.indentation`):
+    /// "cursor" (the default, also what the empty string an older config
+    /// deserializes to means — only the caret block's one guide), "all"
+    /// (every block) or "off". Parsed by `IndentGuides::from_pref`. The old
+    /// bool key `disable_indent_guides` is migrated on load.
     #[serde(default)]
-    pub disable_indent_guides: bool,
+    pub indent_guides: String,
     /// Home on a wrapped line (#1569): with this on, pressing Home on the
     /// start of a continuation row goes to the start of the row above, one
     /// visual row per press, before the line's own stops. Off (the default)
@@ -811,6 +813,46 @@ fn merge_changed(
 /// [`merge_changed`].
 const SERDE_ALIASES: &[(&str, &str)] = &[("dependencies", "rust_dependencies")];
 
+/// Renamed settings: `(current key, legacy key)`. A layer file may still
+/// carry the legacy key, and Settings-Editor writes and resets must clean it
+/// so an old value cannot come back after the new key is removed.
+pub(crate) const LEGACY_SETTING_KEYS: &[(&str, &str)] =
+    &[("indent_guides", "disable_indent_guides")];
+
+/// The old keys a layer file may still hold for `key`.
+pub(crate) fn legacy_keys_for(key: &str) -> impl Iterator<Item = &'static str> + '_ {
+    LEGACY_SETTING_KEYS
+        .iter()
+        .filter(move |(current, _)| *current == key)
+        .map(|(_, legacy)| *legacy)
+}
+
+/// Normalize renamed settings in a layer document. `disable_indent_guides`
+/// was a bool where `true` meant off; `indent_guides` is now a three-mode
+/// string (`true` -> "off", `false` -> "cursor"). A new key already in the
+/// map wins and the old key is removed. Returns a warning when the legacy
+/// value was not a bool.
+pub(crate) fn migrate_legacy_settings(
+    doc: &mut serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let value = doc.remove("disable_indent_guides")?;
+    if doc.contains_key("indent_guides") {
+        return None;
+    }
+    match value.as_bool() {
+        Some(off) => {
+            doc.insert(
+                String::from("indent_guides"),
+                serde_json::Value::String(String::from(if off { "off" } else { "cursor" })),
+            );
+            None
+        }
+        None => Some(String::from(
+            "\"disable_indent_guides\" is not a bool and was ignored",
+        )),
+    }
+}
+
 /// The `config.json` that [`Prefs::load_or_default`] reads, or `None` in
 /// test builds: the user's real `config.json` must never steer a test
 /// (#624), the same rule `config_layers::load_merged` applies to the
@@ -842,11 +884,13 @@ impl Prefs {
     /// merely had a comment, re-enabling disabled extensions among others.
     fn parse(json: &str) -> serde_json::Result<Self> {
         let value: serde_json::Value = serde_json::from_str(&crate::jsonc::strip_jsonc(json))?;
-        let mut prefs: Self = serde_json::from_value(value.clone())?;
-        if let serde_json::Value::Object(map) = value {
+        if let serde_json::Value::Object(mut map) = value {
+            let _ = migrate_legacy_settings(&mut map);
+            let mut prefs: Self = serde_json::from_value(serde_json::Value::Object(map.clone()))?;
             prefs.source = SourceDoc(Some(map));
+            return Ok(prefs);
         }
-        Ok(prefs)
+        serde_json::from_value(value)
     }
 
     /// The preferences a read-modify-write starts from: defaults only when
@@ -1693,11 +1737,11 @@ pub fn save_bracket_colors(enabled: bool) -> Result<()> {
     prefs.save(&path)
 }
 
-/// Persist the indentation-guides toggle (stored as its disable flag).
-pub fn save_indent_guides(enabled: bool) -> Result<()> {
+/// Persist the indentation-guides mode ("cursor" / "all" / "off").
+pub fn save_indent_guides(mode: &str) -> Result<()> {
     let path = config_path();
     let mut prefs = Prefs::load_for_update(&path)?;
-    prefs.disable_indent_guides = !enabled;
+    prefs.indent_guides = mode.to_string();
     prefs.save(&path)
 }
 
@@ -2149,6 +2193,41 @@ mod tests {
         assert!(!text.contains("rust_dependencies"), "{text}");
         let reloaded = Prefs::load(&path).expect("reload").explorer_views;
         assert!(reloaded.dependencies && !reloaded.timeline, "{text}");
+    }
+
+    /// The old bool `disable_indent_guides` key migrates to the three-mode
+    /// `indent_guides` string (`true` = off, `false` = the default cursor
+    /// half mode); a new key wins when both are present, malformed old values
+    /// are dropped without taking the rest of the config down, and saving
+    /// writes the new spelling with no old key left behind.
+    #[test]
+    fn indent_guides_migrates_legacy_disable_key() {
+        let off = Prefs::parse(r#"{"disable_indent_guides": true}"#).unwrap();
+        assert_eq!(off.indent_guides, "off");
+        let half = Prefs::parse(r#"{"disable_indent_guides": false}"#).unwrap();
+        assert_eq!(half.indent_guides, "cursor");
+        let both =
+            Prefs::parse(r#"{"disable_indent_guides": true, "indent_guides": "all"}"#).unwrap();
+        assert_eq!(both.indent_guides, "all");
+        let bad = Prefs::parse(r#"{"disable_indent_guides": "yes", "theme": "black"}"#).unwrap();
+        assert_eq!(bad.indent_guides, "");
+        assert_eq!(bad.theme, "black");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"disable_indent_guides": true, "theme": "black"}"#,
+        )
+        .unwrap();
+        let mut prefs = Prefs::load(&path).expect("load legacy");
+        assert_eq!(prefs.indent_guides, "off");
+        prefs.theme = String::from("dark");
+        prefs.save(&path).expect("save migrated");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("disable_indent_guides"), "{text}");
+        assert!(text.contains("indent_guides"), "{text}");
+        assert_eq!(Prefs::load(&path).unwrap().indent_guides, "off");
     }
 
     /// #624: a test build reads no saved `config.json`, `config_path()` lives

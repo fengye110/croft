@@ -217,15 +217,17 @@ pub fn key_line(text: &str, key: &str) -> Option<usize> {
 /// `text` (a layer file's JSONC object, or empty) with `key` set to
 /// `value`; every other key keeps its value and its place, and a new key
 /// goes last. A `null` value takes the key out instead, so the setting
-/// falls back to its default (#1555). Read as JSONC like the layer loader,
-/// and edited in place, so the file's comments and layout survive
-/// ([`written`], #2904). An error when the text is not a JSON object.
+/// falls back to its default (#1555). A legacy spelling of `key` at the top
+/// level is cleared too. Read as JSONC like the layer loader, and edited in
+/// place, so the file's comments and layout survive ([`written`], #2904). An
+/// error when the text is not a JSON object.
 pub fn set_key(text: &str, key: &str, value: Value) -> Result<String, String> {
     let mut map = if text.trim().is_empty() {
         serde_json::Map::new()
     } else {
         parse_layer(text)?
     };
+    remove_legacy_keys(&mut map, key, None);
     if value.is_null() {
         map.remove(key);
     } else {
@@ -237,6 +239,8 @@ pub fn set_key(text: &str, key: &str, value: Value) -> Result<String, String> {
 /// Like [`set_key`], and also drops `key` from the active `platform` block
 /// (`"macos"` / `"linux"` / `"android"`) when present so a platform-scoped
 /// entry in the same file cannot shadow the newly written flat value (#1055).
+/// A legacy spelling of `key` in the flat map or the active platform block is
+/// cleared with it; other platform blocks keep their entries.
 pub fn set_key_for_platform(
     text: &str,
     key: &str,
@@ -251,12 +255,34 @@ pub fn set_key_for_platform(
     if let Some(Value::Object(block)) = map.get_mut(platform) {
         block.remove(key);
     }
+    remove_legacy_keys(&mut map, key, Some(platform));
     if value.is_null() {
         map.remove(key);
     } else {
         map.insert(key.to_string(), value);
     }
     written(text, map)
+}
+
+/// Remove the legacy spellings of `key` from the flat map and, when given,
+/// the active platform block. Other platform blocks are left alone, matching
+/// the scope of the write or reset that called this. Returns whether one was
+/// removed there.
+fn remove_legacy_keys(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+    platform: Option<&str>,
+) -> bool {
+    let mut removed = false;
+    for legacy in crate::prefs::legacy_keys_for(key) {
+        removed |= map.remove(legacy).is_some();
+        if let Some(platform) = platform
+            && let Some(Value::Object(block)) = map.get_mut(platform)
+        {
+            removed |= block.remove(legacy).is_some();
+        }
+    }
+    removed
 }
 
 /// A layer file's text as its JSON object, read as JSONC like the layer
@@ -291,7 +317,9 @@ fn written(text: &str, map: serde_json::Map<String, Value>) -> Result<String, St
 /// like [`set_key`], in place; `Ok(None)` when the file does not set it,
 /// so nothing is written. Also drops `key` from the active `platform`
 /// scope block (`"linux"` / `"macos"` / `"android"`), which the loader
-/// merges over the flat keys. An error when the text is not a JSON object.
+/// merges over the flat keys, and clears any legacy spelling of `key` in
+/// the flat map and active platform block, which alone counts as removing it.
+/// An error when the text is not a JSON object.
 pub fn remove_key(text: &str, key: &str, platform: &str) -> Result<Option<String>, String> {
     if text.trim().is_empty() {
         return Ok(None);
@@ -301,6 +329,7 @@ pub fn remove_key(text: &str, key: &str, platform: &str) -> Result<Option<String
     if let Some(Value::Object(block)) = map.get_mut(platform) {
         removed |= block.remove(key).is_some();
     }
+    removed |= remove_legacy_keys(&mut map, key, Some(platform));
     if !removed {
         return Ok(None);
     }
@@ -429,6 +458,10 @@ mod tests {
             kind_of("code_scanning"),
             Kind::Choice(vec!["off".into(), "on".into(), "prompt".into()])
         );
+        assert_eq!(
+            kind_of("indent_guides"),
+            Kind::Choice(vec!["cursor".into(), "all".into(), "off".into()])
+        );
     }
 
     /// #612, #1555: single-line value display, underscore-aware search matching,
@@ -482,6 +515,11 @@ mod tests {
         );
         assert_eq!(next_value(&row("p", json!(""), c)), Some(json!("on")));
         assert_eq!(next_value(&row("n", json!(3), Kind::Number)), None);
+        let guides = Kind::Choice(vec!["cursor".into(), "all".into(), "off".into()]);
+        assert_eq!(
+            next_value(&row("indent_guides", json!(""), guides)),
+            Some(json!("all"))
+        );
 
         // Optional choices step from unset to the first real option and wrap back to `null`.
         let langs = Kind::Choice(vec!["".into(), "de".into(), "es".into()]);
@@ -589,6 +627,76 @@ mod tests {
         let v: Value = serde_json::from_str(&crate::jsonc::strip_jsonc(&added)).unwrap();
         assert_eq!(v["format_on_save"], json!(true));
         assert_eq!(v["theme"], json!("dark"));
+    }
+
+    /// The old bool `disable_indent_guides` key cannot outlive a write or a
+    /// reset of `indent_guides` in the scope being edited: writing or
+    /// resetting clears it from the flat map and active platform block,
+    /// resetting finds it when it is the only spelling there, and other
+    /// platform blocks keep their own entries untouched.
+    #[test]
+    fn indent_guides_write_and_reset_clean_the_legacy_key() {
+        let only_old = "{\n  \"disable_indent_guides\": true,\n  \"theme\": \"dark\"\n}";
+        let out = set_key(only_old, "indent_guides", json!("all")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"theme": "dark", "indent_guides": "all"})
+        );
+        let scoped = r#"{"disable_indent_guides": true, "linux": {"disable_indent_guides": false, "theme": "nord"}, "macos": {"disable_indent_guides": true}}"#;
+        let out = set_key_for_platform(scoped, "indent_guides", json!("off"), "linux").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({
+                "linux": {"theme": "nord"},
+                "macos": {"disable_indent_guides": true},
+                "indent_guides": "off"
+            })
+        );
+        let out = set_key(scoped, "indent_guides", json!("off")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({
+                "linux": {"disable_indent_guides": false, "theme": "nord"},
+                "macos": {"disable_indent_guides": true},
+                "indent_guides": "off"
+            })
+        );
+        let out = set_key(only_old, "indent_guides", Value::Null).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"theme": "dark"})
+        );
+
+        let out = remove_key(only_old, "indent_guides", "linux")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"theme": "dark"})
+        );
+        let scoped = r#"{"linux": {"disable_indent_guides": true}, "macos": {"disable_indent_guides": false}}"#;
+        let out = remove_key(scoped, "indent_guides", "linux")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"linux": {}, "macos": {"disable_indent_guides": false}})
+        );
+        let mac_only = r#"{"macos": {"disable_indent_guides": true}}"#;
+        assert_eq!(
+            remove_key(mac_only, "indent_guides", "linux").unwrap(),
+            None,
+            "a reset on linux must not drop macos's legacy entry"
+        );
+
+        let written = set_key(only_old, "indent_guides", json!("all")).unwrap();
+        let reset = remove_key(&written, "indent_guides", "linux")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reset).unwrap(),
+            json!({"theme": "dark"})
+        );
     }
 
     /// #1655, #2904, #2920: `remove_key` clears flat and active-platform entries

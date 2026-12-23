@@ -27,9 +27,9 @@ caret: hidden
 18|    ▏                        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                                      |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕   18  fn main() {                                                                  |
-21|    ▏                              ▕   19  │   let greeting = Greeting { name: "croft", excited: true };                |
-22|    ▏                              ▕   20  │   println!("{greeting}");                                                  |
-23|    ▏                              ▕   21  │   let count = 42;                                                          |
+21|    ▏                              ▕   19      let greeting = Greeting { name: "croft", excited: true };                |
+22|    ▏                              ▕   20      println!("{greeting}");                                                  |
+23|    ▏                              ▕   21      let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
 25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▾  ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
@@ -480,8 +480,7 @@ r21 c035-035 fg=#2a2b2c bg=#191a1b
 r21 c036-036 fg=reset bg=#121314
 r21 c037-041 fg=#515252 bg=#121314
 r21 c042-042 fg=reset bg=#121314
-r21 c043-043 fg=#2a2b2c bg=#121314
-r21 c044-046 fg=#bbbebf bg=#121314
+r21 c043-046 fg=#bbbebf bg=#121314
 r21 c047-049 fg=#ff7b72 bg=#121314 mod=BOLD
 r21 c050-061 fg=#bbbebf bg=#121314
 r21 c062-069 fg=#4ec9b0 bg=#121314
@@ -508,8 +507,7 @@ r22 c035-035 fg=#2a2b2c bg=#191a1b
 r22 c036-036 fg=reset bg=#121314
 r22 c037-041 fg=#515252 bg=#121314
 r22 c042-042 fg=reset bg=#121314
-r22 c043-043 fg=#2a2b2c bg=#121314
-r22 c044-046 fg=#bbbebf bg=#121314
+r22 c043-046 fg=#bbbebf bg=#121314
 r22 c047-054 fg=#2fdba2 bg=#121314
 r22 c055-055 fg=#da70d6 bg=#121314
 r22 c056-067 fg=#a5d6ff bg=#121314
@@ -525,8 +523,7 @@ r23 c035-035 fg=#2a2b2c bg=#191a1b
 r23 c036-036 fg=reset bg=#121314
 r23 c037-041 fg=#515252 bg=#121314
 r23 c042-042 fg=reset bg=#121314
-r23 c043-043 fg=#2a2b2c bg=#121314
-r23 c044-046 fg=#bbbebf bg=#121314
+r23 c043-046 fg=#bbbebf bg=#121314
 r23 c047-049 fg=#ff7b72 bg=#121314 mod=BOLD
 r23 c050-058 fg=#bbbebf bg=#121314
 r23 c059-060 fg=#b5cea8 bg=#121314

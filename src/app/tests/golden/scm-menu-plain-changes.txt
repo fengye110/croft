@@ -23,13 +23,13 @@ caret: hidden
 14|    │▾ STAGED CHANGES   1   + # Tags            › fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {        │      |
 15|  T │ · src/greeting.rs       ───────────────────  let mark = if self.excited { '!' } else { '.' };              │      |
 16|    │▾ CHANGES   1   +2       > Show Git Output    write!(f, "Hello, {}{mark}", self.name)                       │      |
-17|    │ · README.md                M ││  15  │   }                                                                 │      |
+17|    │ · README.md                M ││  15      }                                                                 │      |
 18|    │                              ││  16  }                                                                     │      |
 19|    │                              ││  17                                                                        │      |
 20|    │                              ││ ▾18  fn main() {                                                           │      |
-21|    │                              ││  19  │   let greeting = Greeting { name: "croft", excited: true };         │      |
-22|    │                              ││  20  │   println!("{greeting}");                                           │      |
-23|    │                              ││  21  │   let count = 42;                                                   │      |
+21|    │                              ││  19      let greeting = Greeting { name: "croft", excited: true };         │      |
+22|    │                              ││  20      println!("{greeting}");                                           │      |
+23|    │                              ││  21      let count = 42;                                                   │      |
 24|    │                              │└────────────────────────────────────────────────────────────────────────────┘      |
 25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                             ▾  ▴  |
 26|    │                              │ No problems have been detected in the workspace.                                   |
@@ -449,8 +449,7 @@ r17 c034-034 fg=reset bg=#000000
 r17 c035-035 fg=#a09e7f bg=#000000
 r17 c036-041 fg=darkgray bg=#000000
 r17 c042-042 fg=reset bg=#000000
-r17 c043-043 fg=#343434 bg=#000000
-r17 c044-046 fg=#c0c5ce bg=#000000
+r17 c043-046 fg=#c0c5ce bg=#000000
 r17 c047-047 fg=#da70d6 bg=#000000
 r17 c048-111 fg=reset bg=#000000
 r17 c112-112 fg=reset bg=#303030
@@ -498,8 +497,7 @@ r21 c005-034 fg=reset bg=#000000
 r21 c035-035 fg=#8ea288 bg=#000000
 r21 c036-041 fg=darkgray bg=#000000
 r21 c042-042 fg=reset bg=#000000
-r21 c043-043 fg=#343434 bg=#000000
-r21 c044-046 fg=#c0c5ce bg=#000000
+r21 c043-046 fg=#c0c5ce bg=#000000
 r21 c047-049 fg=#b48ead bg=#000000 mod=BOLD
 r21 c050-061 fg=#c0c5ce bg=#000000
 r21 c062-069 fg=#ebcb8b bg=#000000
@@ -526,8 +524,7 @@ r22 c005-034 fg=reset bg=#000000
 r22 c035-035 fg=#89a38a bg=#000000
 r22 c036-041 fg=darkgray bg=#000000
 r22 c042-042 fg=reset bg=#000000
-r22 c043-043 fg=#343434 bg=#000000
-r22 c044-046 fg=#c0c5ce bg=#000000
+r22 c043-046 fg=#c0c5ce bg=#000000
 r22 c047-054 fg=#8fa1b3 bg=#000000
 r22 c055-055 fg=#da70d6 bg=#000000
 r22 c056-067 fg=#a3be8c bg=#000000
@@ -543,8 +540,7 @@ r23 c005-034 fg=reset bg=#000000
 r23 c035-035 fg=#85a48c bg=#000000
 r23 c036-041 fg=darkgray bg=#000000
 r23 c042-042 fg=reset bg=#000000
-r23 c043-043 fg=#343434 bg=#000000
-r23 c044-046 fg=#c0c5ce bg=#000000
+r23 c043-046 fg=#c0c5ce bg=#000000
 r23 c047-049 fg=#b48ead bg=#000000 mod=BOLD
 r23 c050-058 fg=#c0c5ce bg=#000000
 r23 c059-060 fg=#d08770 bg=#000000

@@ -3,6 +3,53 @@
 
 use super::*;
 
+/// Indentation guides (VS Code `editor.guides.indentation`): which blocks
+/// draw a vertical guide in their indent column. `Cursor` — the default —
+/// draws only the one guide of the block holding the caret; `All` draws every
+/// nesting level; `Off` draws none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IndentGuides {
+    #[default]
+    Cursor,
+    All,
+    Off,
+}
+
+impl IndentGuides {
+    /// The persisted config id (`indent_guides` in config.json).
+    pub fn pref_id(self) -> &'static str {
+        match self {
+            Self::Cursor => "cursor",
+            Self::All => "all",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parse the persisted id; anything unrecognised (including the empty
+    /// string an older config deserializes to) is the default half mode.
+    pub fn from_pref(id: &str) -> Self {
+        match id {
+            "all" => Self::All,
+            "off" => Self::Off,
+            _ => Self::Cursor,
+        }
+    }
+
+    /// Settings/status label.
+    pub fn label(self) -> &'static str {
+        self.pref_id()
+    }
+
+    /// The palette toggle's cycle order (default first).
+    pub fn next(self) -> Self {
+        match self {
+            Self::Cursor => Self::All,
+            Self::All => Self::Off,
+            Self::Off => Self::Cursor,
+        }
+    }
+}
+
 impl Editor {
     /// Leading-whitespace width of `line`, or `None` for a blank line (a blank
     /// line belongs to whatever block surrounds it, so it carries no indent of
@@ -275,10 +322,10 @@ impl Editor {
         let own = self
             .indent_width(cr)
             .unwrap_or_else(|| self.guide_indent_width(cr));
-        let below = (cr + 1..self.lines.len())
+        let below_line = (cr + 1..self.lines.len())
             .take(BLOCK_WALK_CAP)
-            .find_map(|i| self.indent_width(i))
-            .unwrap_or(0);
+            .find_map(|i| self.indent_width(i).map(|w| (i, w)));
+        let (below_line, below) = below_line.unwrap_or((cr, 0));
         let target = own.max(below);
         if target == 0 {
             return None;
@@ -287,8 +334,10 @@ impl Editor {
         // column strictly below it.
         let col = (target - 1) / step * step;
         // Anchor on a row that actually draws the guide: the cursor row for a
-        // body line, the first body row for a header.
-        let anchor = if own > col { cr } else { cr + 1 };
+        // body line, or the first non-blank body row below for a header. A
+        // blank line right under a header borrows the header's shallower
+        // indent from `guide_indent_width`, so it does not draw the guide.
+        let anchor = if own > col { cr } else { below_line };
         if anchor >= self.lines.len() || self.guide_indent_width(anchor) <= col {
             return None;
         }

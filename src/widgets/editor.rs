@@ -76,6 +76,7 @@ pub use disk::is_permission_denied;
 pub use disk::read_regular_text_bytes;
 pub use disk::read_text_for_listing;
 use disk::*;
+pub use folding::IndentGuides;
 pub use gutter::GitMark;
 pub use gutter::LineBlame;
 pub use gutter::LineNumbers;
@@ -868,10 +869,10 @@ pub struct Editor {
     /// original bytes, so it takes the same explicit consent as an encoding
     /// that cannot represent the text.
     pub decode_lossy: bool,
-    /// Indentation guides (VS Code `editor.guides.indentation`): dim vertical
-    /// lines at each indent level in a line's leading whitespace, with the
-    /// cursor's block highlighted. App-synced from prefs; on by default.
-    pub show_indent_guides: bool,
+    /// Indentation guides (VS Code `editor.guides.indentation`): `Cursor`
+    /// draws only the caret block's one guide, `All` every indent level,
+    /// `Off` none. App-synced from prefs; half mode by default.
+    pub indent_guides: IndentGuides,
     /// Home walks back one wrapped row per press on a continuation row's
     /// start (`home_walks_wrapped_rows`, #1569). Off is VS Code's behaviour.
     pub home_walks_rows: bool,
@@ -1375,7 +1376,7 @@ impl Editor {
             bom: false,
             final_newline: false,
             decode_lossy: false,
-            show_indent_guides: true,
+            indent_guides: IndentGuides::default(),
             home_walks_rows: false,
             rulers: Vec::new(),
             show_bracket_colors: true,

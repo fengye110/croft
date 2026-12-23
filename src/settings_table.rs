@@ -150,7 +150,7 @@ pub static SETTINGS: &[Setting] = &[
         "off",
     ])),
     workspace("disable_bracket_colors"),
-    workspace("disable_indent_guides"),
+    workspace("indent_guides").values(Values::OneOf(&["cursor", "all", "off"])),
     user("home_walks_wrapped_rows"),
     workspace("line_numbers").values(Values::OneOf(&["on", "relative", "interval", "off"])),
     workspace("disable_inlay_hints"),

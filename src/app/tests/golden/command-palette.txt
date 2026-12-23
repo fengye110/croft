@@ -22,14 +22,14 @@ caret: row 5 col 33
 13|  X ▏             ▏   Accessibility: Toggle Screen Reader Mode                                       ▕                  |
 14|    ▏             ▏ ↑↓ Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   ↵ run   esc close                ▕t {               |
 15|  T ▏             ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                  |
-16|    ▏                              ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
-17|    ▏                              ▕   15  │   }                                                                        |
+16|    ▏                              ▕   14          write!(f, "Hello, {}{mark}", self.name)                              |
+17|    ▏                              ▕   15      }                                                                        |
 18|    ▏                              ▕   16  }                                                                            |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕   18  fn main() {                                                                  |
-21|    ▏                              ▕   19  │   let greeting = Greeting { name: "croft", excited: true };                |
-22|    ▏                              ▕   20  │   println!("{greeting}");                                          ━       |
-23|    ▏                              ▕   21  │   let count = 42;                                                          |
+21|    ▏                              ▕   19      let greeting = Greeting { name: "croft", excited: true };                |
+22|    ▏                              ▕   20      println!("{greeting}");                                          ━       |
+23|    ▏                              ▕   21      let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
 25|    ▏                              ▕ PROBLEMS  1   OUTPUT   TERMINAL   PORTS   CAPTURES                           ▾  ▴  |
 26|    ▏                              ▕▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔All ▾▔▔▔Grouped▔▔|
@@ -385,10 +385,7 @@ r16 c035-035 fg=#0d0d0e bg=#080809
 r16 c036-036 fg=#2d2d2d bg=#060606
 r16 c037-041 fg=#131313 bg=#060606
 r16 c042-042 fg=#2d2d2d bg=#060606
-r16 c043-043 fg=#0b0c0c bg=#060606
-r16 c044-046 fg=#272728 bg=#060606
-r16 c047-047 fg=#0b0c0c bg=#060606
-r16 c048-050 fg=#272728 bg=#060606
+r16 c043-050 fg=#272728 bg=#060606
 r16 c051-056 fg=#0c2d22 bg=#060606
 r16 c057-057 fg=#082134 bg=#060606
 r16 c058-058 fg=#262a24 bg=#060606
@@ -409,8 +406,7 @@ r17 c035-035 fg=#1c1d1e bg=#121213
 r17 c036-036 fg=#646465 bg=#0d0d0e
 r17 c037-041 fg=#2a2a2b bg=#0d0d0e
 r17 c042-042 fg=#646465 bg=#0d0d0e
-r17 c043-043 fg=#191a1b bg=#0d0d0e
-r17 c044-046 fg=#565758 bg=#0d0d0e
+r17 c043-046 fg=#565758 bg=#0d0d0e
 r17 c047-047 fg=#633762 bg=#0d0d0e
 r17 c048-111 fg=#646465 bg=#0d0d0e
 r17 c112-112 fg=#787879 bg=#2f2f30
@@ -458,8 +454,7 @@ r21 c035-035 fg=#1c1d1e bg=#121213
 r21 c036-036 fg=#646465 bg=#0d0d0e
 r21 c037-041 fg=#2a2a2b bg=#0d0d0e
 r21 c042-042 fg=#646465 bg=#0d0d0e
-r21 c043-043 fg=#191a1b bg=#0d0d0e
-r21 c044-046 fg=#565758 bg=#0d0d0e
+r21 c043-046 fg=#565758 bg=#0d0d0e
 r21 c047-049 fg=#733b38 bg=#0d0d0e
 r21 c050-061 fg=#565758 bg=#0d0d0e
 r21 c062-069 fg=#285c52 bg=#0d0d0e
@@ -486,8 +481,7 @@ r22 c035-035 fg=#1c1d1e bg=#121213
 r22 c036-036 fg=#646465 bg=#0d0d0e
 r22 c037-041 fg=#2a2a2b bg=#0d0d0e
 r22 c042-042 fg=#646465 bg=#0d0d0e
-r22 c043-043 fg=#191a1b bg=#0d0d0e
-r22 c044-046 fg=#565758 bg=#0d0d0e
+r22 c043-046 fg=#565758 bg=#0d0d0e
 r22 c047-054 fg=#1b644c bg=#0d0d0e
 r22 c055-055 fg=#633762 bg=#0d0d0e
 r22 c056-067 fg=#4d6173 bg=#0d0d0e
@@ -503,8 +497,7 @@ r23 c035-035 fg=#1c1d1e bg=#121213
 r23 c036-036 fg=#646465 bg=#0d0d0e
 r23 c037-041 fg=#2a2a2b bg=#0d0d0e
 r23 c042-042 fg=#646465 bg=#0d0d0e
-r23 c043-043 fg=#191a1b bg=#0d0d0e
-r23 c044-046 fg=#565758 bg=#0d0d0e
+r23 c043-046 fg=#565758 bg=#0d0d0e
 r23 c047-049 fg=#733b38 bg=#0d0d0e
 r23 c050-050 fg=#565758 bg=#0d0d0e
 r23 c051-055 fg=#565758 bg=#0d0d0e ul=#5d4e08 mod=UNDERLINED

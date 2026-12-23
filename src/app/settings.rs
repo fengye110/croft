@@ -285,8 +285,8 @@ impl App {
                 id: String::from("toggle:indent_guides"),
                 label: format!(
                     "Editor: Indent Guides: {}{}",
-                    on_off(self.indent_guides_enabled),
-                    prov("disable_indent_guides")
+                    self.indent_guides.pref_id(),
+                    prov("indent_guides")
                 ),
             },
             ListRow {
@@ -493,12 +493,12 @@ impl App {
                 ))
             }
             "toggle:indent_guides" => {
-                let next = !self.indent_guides_enabled;
+                let next = self.indent_guides.next();
                 Some((
-                    "disable_indent_guides",
+                    "indent_guides",
                     "Indent Guides",
-                    serde_json::Value::Bool(!next),
-                    on_off(next),
+                    serde_json::Value::String(next.pref_id().to_string()),
+                    next.pref_id().to_string(),
                 ))
             }
             "toggle:bracket_colors" => {
@@ -1903,7 +1903,7 @@ impl App {
         }
         self.inline_blame_enabled = !p.disable_inline_blame;
         self.editor.blame_enabled = self.inline_blame_enabled;
-        self.indent_guides_enabled = !p.disable_indent_guides;
+        self.indent_guides = crate::widgets::editor::IndentGuides::from_pref(&p.indent_guides);
         self.home_walks_rows = p.home_walks_wrapped_rows;
         self.bracket_colors_enabled = !p.disable_bracket_colors;
         self.whitespace_mode =

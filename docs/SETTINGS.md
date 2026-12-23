@@ -121,7 +121,7 @@ allowlist — appearance and editor/terminal behavior:
 `theme`, `format_on_save`, `default_formatter`, `language_formatters` (the formatter a project names,
 which croft runs only when it has it), `insert_final_newline`, `trim_trailing_whitespace`, `trim_final_newlines`, `format_on_type`, `auto_save`, `auto_save_on_focus_change`,
 `render_whitespace`, `rulers`, `word_based_suggestions`, `disable_inline_blame`, `disable_auto_close_pairs`, `disable_paste_reindent`, `disable_quick_suggestions`,
-`disable_inline_values`, `disable_save_before_debug`, `quick_open_preview`, `disable_bracket_colors`, `disable_indent_guides`, `line_numbers`,
+`disable_inline_values`, `disable_save_before_debug`, `quick_open_preview`, `disable_bracket_colors`, `indent_guides`, `line_numbers`,
 `disable_inlay_hints`, `copy_on_select`, `disable_log_highlight`, `explorer_views`,
 `disable_compact_folders`, `files_exclude`, `search_exclude`, `files_associations`, `languages` (only its
 per-language editor keys; see below), `files_encoding`.
@@ -206,7 +206,7 @@ setting means the same thing on either path.
 | `editor.rulers` | `rulers` (columns such as `[80, 100]`; the object form `{ "column": 100, "color": … }` keeps its column, and croft draws every ruler in one colour) |
 | `editor.wordBasedSuggestions` | `word_based_suggestions` (`off` / `currentDocument` / `matchingDocuments` / `allDocuments`; the older `true` / `false` map to `matchingDocuments` / `off`) |
 | `editor.bracketPairColorization.enabled` | `disable_bracket_colors` (negated) |
-| `editor.guides.indentation` | `disable_indent_guides` (negated) |
+| `editor.guides.indentation` | `indent_guides` (`cursor` / `all` / `off`; VS Code's `true` maps to `all` and `false` to `off`) |
 | `editor.lineNumbers` | `line_numbers` (`on` / `relative` / `interval` / `off`) |
 | `editor.inlayHints.enabled` | `disable_inlay_hints` (negated) |
 | `editor.autoClosingBrackets: "never"` | `disable_auto_close_pairs` |

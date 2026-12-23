@@ -113,9 +113,13 @@ pub const SYNCED_CONFIG_NAME: &str = "config.synced.json";
 /// The keys of a `config.json` document that may travel to another machine
 /// (#262): the appearance and editor toggles a workspace may also set
 /// ([`crate::settings_table::Scope::Workspace`]), read from the flat top
-/// level. `None` when the document has none of them, so a machine with
-/// nothing to share pushes nothing.
+/// level. Legacy spellings are migrated first, so an old key (such as
+/// `disable_indent_guides`) travels as its current setting instead of being
+/// dropped by the filter. `None` when the document has none of them, so a
+/// machine with nothing to share pushes nothing.
 pub fn synced_projection(doc: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut doc = doc.clone();
+    let _ = crate::prefs::migrate_legacy_settings(&mut doc);
     let out: Map<String, Value> = doc
         .iter()
         .filter(|(k, _)| crate::settings_table::workspace_may_set(k))
@@ -477,8 +481,14 @@ fn load_layer_document_inner(
     // or a typo just did nothing (#1607). Checked here, per file, so a key
     // from an `extends` base names that base rather than the file extending
     // it.
+    if let Some(warning) = crate::prefs::migrate_legacy_settings(&mut doc) {
+        warnings.push(format!("{}: {warning}", path.display()));
+    }
     drop_unknown_keys(&mut doc, path, warnings);
     if let Some(Value::Object(block)) = scoped.as_mut() {
+        if let Some(warning) = crate::prefs::migrate_legacy_settings(block) {
+            warnings.push(format!("{}: {warning}", path.display()));
+        }
         drop_unknown_keys(block, path, warnings);
     }
     for (k, v) in doc {
@@ -1444,6 +1454,35 @@ mod tests {
         let trust_only: Map<String, Value> =
             serde_json::from_str(r#"{ "mcp_consented": ["a"] }"#).unwrap();
         assert_eq!(synced_projection(&trust_only), None);
+
+        // A legacy bool key is migrated before the allowlist filter, so it
+        // travels as `indent_guides` instead of being silently dropped.
+        for (legacy, expected) in [
+            (
+                r#"{ "disable_indent_guides": true, "theme": "light" }"#,
+                "off",
+            ),
+            (
+                r#"{ "disable_indent_guides": false, "theme": "light" }"#,
+                "cursor",
+            ),
+        ] {
+            let doc: Map<String, Value> = serde_json::from_str(legacy).unwrap();
+            let projected = synced_projection(&doc).unwrap();
+            assert_eq!(
+                projected.get("indent_guides").and_then(Value::as_str),
+                Some(expected),
+                "{legacy}"
+            );
+            assert!(
+                !projected.contains_key("disable_indent_guides"),
+                "{projected:?}"
+            );
+            assert_eq!(
+                projected.get("theme").and_then(Value::as_str),
+                Some("light")
+            );
+        }
     }
 
     /// `ensure_workspace_local_ignored` appends `config.local.json` once and

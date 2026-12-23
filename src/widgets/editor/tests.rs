@@ -16634,12 +16634,32 @@ fn guide_buf(e: &mut Editor, w: u16, h: u16) -> Buffer {
     buf
 }
 
-/// Indentation guides paint at each level, bridge interior blank lines (for
-/// spaces and tabs) without bridging between blocks, honour horizontal scroll,
-/// and respect `show_indent_guides = false`.
+/// Indentation-guide modes: the default is half (`cursor`), parsing falls
+/// back to it for empty/unknown ids, and the palette cycles cursor→all→off.
+#[test]
+fn indent_guides_modes_ids_defaults_and_cycle() {
+    assert_eq!(IndentGuides::default(), IndentGuides::Cursor);
+    assert_eq!(IndentGuides::from_pref(""), IndentGuides::Cursor);
+    assert_eq!(IndentGuides::from_pref("bogus"), IndentGuides::Cursor);
+    assert_eq!(IndentGuides::from_pref("cursor"), IndentGuides::Cursor);
+    assert_eq!(IndentGuides::from_pref("all"), IndentGuides::All);
+    assert_eq!(IndentGuides::from_pref("off"), IndentGuides::Off);
+    assert_eq!(IndentGuides::Cursor.pref_id(), "cursor");
+    assert_eq!(IndentGuides::All.pref_id(), "all");
+    assert_eq!(IndentGuides::Off.pref_id(), "off");
+    assert_eq!(IndentGuides::Cursor.next(), IndentGuides::All);
+    assert_eq!(IndentGuides::All.next(), IndentGuides::Off);
+    assert_eq!(IndentGuides::Off.next(), IndentGuides::Cursor);
+}
+
+/// Indentation guides in All mode paint at each level, bridge interior blank
+/// lines (for spaces and tabs) without bridging between blocks, and honour
+/// horizontal scroll; Off paints none; the default Cursor mode paints only
+/// the focused editor's caret block's one guide.
 #[test]
 fn indent_guides_render_levels_blank_lines_tabs_toggle_and_scroll() {
     let mut e = editor_with("fn main() {\n    if x {\n        y();\n    }\n}");
+    e.indent_guides = IndentGuides::All;
     let buf = guide_buf(&mut e, 40, 8);
     let text_x = e.last_inner.x + e.last_gutter_width + 1;
     let y0 = e.last_inner.y;
@@ -16663,14 +16683,69 @@ fn indent_guides_render_levels_blank_lines_tabs_toggle_and_scroll() {
         "guides never overwrite text"
     );
 
-    // Toggle off paints plain whitespace.
-    e.show_indent_guides = false;
+    // Off paints plain whitespace.
+    e.indent_guides = IndentGuides::Off;
     let buf = guide_buf(&mut e, 40, 8);
     assert_eq!(buf[(text_x, y0 + 1)].symbol(), " ");
     assert_eq!(buf[(text_x + 4, y0 + 2)].symbol(), " ");
 
+    // Default Cursor mode: only the focused caret block's one guide.
+    e.indent_guides = IndentGuides::default();
+    e.focused = true;
+    e.cursor_row = 2;
+    e.cursor_col = 8;
+    let buf = guide_buf(&mut e, 40, 8);
+    assert_eq!(
+        (
+            buf[(text_x + 4, y0 + 2)].symbol(),
+            buf[(text_x + 4, y0 + 2)].fg
+        ),
+        ("\u{2502}", e.theme.indent_guide_active())
+    );
+    assert_eq!(
+        buf[(text_x, y0 + 2)].symbol(),
+        " ",
+        "outer guide hidden in half mode"
+    );
+    assert_eq!(
+        buf[(text_x, y0 + 1)].symbol(),
+        " ",
+        "other blocks hidden in half mode"
+    );
+    assert_eq!(buf[(text_x, y0 + 3)].symbol(), " ");
+
+    // On the closing brace of the inner block, the enclosing function body's
+    // single guide runs through rows 1..=3 and the inner guide is gone.
+    e.cursor_row = 3;
+    e.cursor_col = 4;
+    let buf = guide_buf(&mut e, 40, 8);
+    for row in 1..=3 {
+        assert_eq!(
+            buf[(text_x, y0 + row)].symbol(),
+            "\u{2502}",
+            "row {row} carries the one half-mode guide"
+        );
+        assert_eq!(buf[(text_x, y0 + row)].fg, e.theme.indent_guide_active());
+    }
+    assert_eq!(
+        buf[(text_x + 4, y0 + 2)].symbol(),
+        " ",
+        "inner guide not drawn in half mode"
+    );
+    assert_eq!(
+        buf[(text_x, y0 + 4)].symbol(),
+        "}",
+        "top-level closer is text, not a guide"
+    );
+
+    // An unfocused editor draws nothing in half mode.
+    e.focused = false;
+    let buf = guide_buf(&mut e, 40, 8);
+    assert_eq!(buf[(text_x, y0 + 1)].symbol(), " ");
+
     // Blank lines continue guides inside a block only, not between top-level blocks.
     let mut blanks = editor_with("def f():\n    a = 1\n\n    b = 2\n\ndef g():\n    pass");
+    blanks.indent_guides = IndentGuides::All;
     assert_eq!(blanks.guide_indent_width(2), 4);
     assert_eq!(blanks.guide_indent_width(4), 0);
     let buf = guide_buf(&mut blanks, 40, 9);
@@ -16685,7 +16760,7 @@ fn indent_guides_render_levels_blank_lines_tabs_toggle_and_scroll() {
         width: 4,
         use_spaces: false,
     });
-    tabs.show_indent_guides = true;
+    tabs.indent_guides = IndentGuides::All;
     let buf = guide_buf(&mut tabs, 40, 6);
     let tx = tabs.last_inner.x + tabs.last_gutter_width + 1;
     let ty = tabs.last_inner.y + 1;
@@ -16697,6 +16772,7 @@ fn indent_guides_render_levels_blank_lines_tabs_toggle_and_scroll() {
     let mut scrolled = editor_with(
         "fn main() {\n    if x {\n        y(); // padding so the pane really scrolls\n    }\n}",
     );
+    scrolled.indent_guides = IndentGuides::All;
     scrolled.scroll_col = 4;
     let buf = guide_buf(&mut scrolled, 40, 8);
     let sx = scrolled.last_inner.x + scrolled.last_gutter_width + 1;
@@ -16711,6 +16787,8 @@ fn indent_guides_render_levels_blank_lines_tabs_toggle_and_scroll() {
 fn active_indent_guide_tracks_cursor_and_header_blocks() {
     let mut e = editor_with("fn a() {\n    x();\n}\nfn b() {\n    y();\n    z();\n}");
     e.focused = true;
+    // All mode shows other guides too; the active block's guide is brighter.
+    e.indent_guides = IndentGuides::All;
     e.cursor_row = 4;
     e.cursor_col = 4;
     assert_eq!(e.active_indent_guide(), Some((0, 4, 5)));
@@ -16729,6 +16807,24 @@ fn active_indent_guide_tracks_cursor_and_header_blocks() {
 
     e.cursor_row = 2;
     assert_eq!(e.active_indent_guide(), None);
+
+    // A blank line right under a header does not hide the block's active
+    // guide: the header anchors on the first non-blank body row below.
+    let mut blank_gap = editor_with("fn a() {\n\n    x();\n}");
+    blank_gap.focused = true;
+    blank_gap.cursor_row = 0;
+    blank_gap.cursor_col = 0;
+    assert_eq!(blank_gap.active_indent_guide(), Some((0, 2, 2)));
+    let buf = guide_buf(&mut blank_gap, 40, 6);
+    let bx = blank_gap.last_inner.x + blank_gap.last_gutter_width + 1;
+    let by = blank_gap.last_inner.y;
+    assert_eq!(buf[(bx, by + 2)].symbol(), "\u{2502}");
+    assert_eq!(buf[(bx, by + 2)].fg, blank_gap.theme.indent_guide_active());
+    assert_eq!(
+        buf[(bx, by + 1)].symbol(),
+        " ",
+        "the blank gap borrows the header's indent and draws nothing"
+    );
 }
 
 // ---- Rulers (editor.rulers, #1524) ----

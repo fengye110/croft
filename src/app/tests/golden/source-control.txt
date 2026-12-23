@@ -15,21 +15,21 @@ caret: row 6 col 7
 06|    ▏▕ Message           ⏎ commit ▏▕    4                                                                         ⡠⠛⠛⠛⠛⠛|
 07|▎ Y ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
 08|   2▏                              ▕    6  pub struct Greeting<'a> {                                              ⠊⠉⠁   |
-09|  D ▏                              ▕    7  │   name: &'a str,                                                           |
-10|    ▏▐        ✓ Commit         ▏▾ ▌▕    8  │   excited: bool,                                                           |
+09|  D ▏                              ▕    7      name: &'a str,                                                           |
+10|    ▏▐        ✓ Commit         ▏▾ ▌▕    8      excited: bool,                                                           |
 11|  R ▏                              ▕    9  }                                                                            |
 12|    ▏                              ▕   10                                                                               |
 13|  X ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕   11  impl fmt::Display for Greeting<'_> {                                         |
-14|    ▏▾ STAGED CHANGES   1   +1     ▕   12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|  T ▏ · greeting.rs src          A ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
-16|    ▏▾ CHANGES   1   +2            ▕   14  │   │   write!(f, "Hello, {}{mark}", self.name)                              |
-17|    ▏ · README.md                M ▕   15  │   }                                                                        |
+14|    ▏▾ STAGED CHANGES   1   +1     ▕   12      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+15|  T ▏ · greeting.rs src          A ▕   13          let mark = if self.excited { '!' } else { '.' };                     |
+16|    ▏▾ CHANGES   1   +2            ▕   14          write!(f, "Hello, {}{mark}", self.name)                              |
+17|    ▏ · README.md                M ▕   15      }                                                                        |
 18|    ▏                              ▕   16  }                                                                            |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕   18  fn main() {                                                                  |
-21|    ▏                              ▕   19  │   let greeting = Greeting { name: "croft", excited: true };                |
-22|    ▏                              ▕   20  │   println!("{greeting}");                                                  |
-23|    ▏                              ▕   21  │   let count = 42;                                                          |
+21|    ▏                              ▕   19      let greeting = Greeting { name: "croft", excited: true };                |
+22|    ▏                              ▕   20      println!("{greeting}");                                                  |
+23|    ▏                              ▕   21      let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
 25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▾  ▴  |
 26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
@@ -209,8 +209,7 @@ r09 c035-035 fg=#2a2b2c bg=#191a1b
 r09 c036-036 fg=reset bg=#121314
 r09 c037-041 fg=#515252 bg=#121314
 r09 c042-042 fg=reset bg=#121314
-r09 c043-043 fg=#2a2b2c bg=#121314
-r09 c044-046 fg=#bbbebf bg=#121314
+r09 c043-046 fg=#bbbebf bg=#121314
 r09 c047-050 fg=#2fdba2 bg=#121314
 r09 c051-054 fg=#bbbebf bg=#121314
 r09 c055-055 fg=#ff7b72 bg=#121314 mod=BOLD
@@ -234,8 +233,7 @@ r10 c035-035 fg=#2a2b2c bg=#191a1b
 r10 c036-036 fg=reset bg=#121314
 r10 c037-041 fg=#515252 bg=#121314
 r10 c042-042 fg=reset bg=#121314
-r10 c043-043 fg=#2a2b2c bg=#121314
-r10 c044-046 fg=#bbbebf bg=#121314
+r10 c043-046 fg=#bbbebf bg=#121314
 r10 c047-053 fg=#2fdba2 bg=#121314
 r10 c054-055 fg=#bbbebf bg=#121314
 r10 c056-059 fg=#4ec9b0 bg=#121314
@@ -301,8 +299,7 @@ r14 c035-035 fg=#2a2b2c bg=#191a1b
 r14 c036-036 fg=reset bg=#121314
 r14 c037-041 fg=#515252 bg=#121314
 r14 c042-042 fg=reset bg=#121314
-r14 c043-043 fg=#2a2b2c bg=#121314
-r14 c044-046 fg=#bbbebf bg=#121314
+r14 c043-046 fg=#bbbebf bg=#121314
 r14 c047-048 fg=#ff7b72 bg=#121314 mod=BOLD
 r14 c049-049 fg=#bbbebf bg=#121314
 r14 c050-052 fg=#2fdba2 bg=#121314
@@ -346,10 +343,7 @@ r15 c035-035 fg=#2a2b2c bg=#191a1b
 r15 c036-036 fg=reset bg=#121314
 r15 c037-041 fg=#515252 bg=#121314
 r15 c042-042 fg=reset bg=#121314
-r15 c043-043 fg=#2a2b2c bg=#121314
-r15 c044-046 fg=#bbbebf bg=#121314
-r15 c047-047 fg=#2a2b2c bg=#121314
-r15 c048-050 fg=#bbbebf bg=#121314
+r15 c043-050 fg=#bbbebf bg=#121314
 r15 c051-053 fg=#ff7b72 bg=#121314 mod=BOLD
 r15 c054-061 fg=#bbbebf bg=#121314
 r15 c062-063 fg=#ff7b72 bg=#121314 mod=BOLD
@@ -388,10 +382,7 @@ r16 c035-035 fg=#2a2b2c bg=#191a1b
 r16 c036-036 fg=reset bg=#121314
 r16 c037-041 fg=#515252 bg=#121314
 r16 c042-042 fg=reset bg=#121314
-r16 c043-043 fg=#2a2b2c bg=#121314
-r16 c044-046 fg=#bbbebf bg=#121314
-r16 c047-047 fg=#2a2b2c bg=#121314
-r16 c048-050 fg=#bbbebf bg=#121314
+r16 c043-050 fg=#bbbebf bg=#121314
 r16 c051-056 fg=#2fdba2 bg=#121314
 r16 c057-057 fg=#179fff bg=#121314
 r16 c058-058 fg=#b5cea8 bg=#121314
@@ -417,8 +408,7 @@ r17 c035-035 fg=#2a2b2c bg=#191a1b
 r17 c036-036 fg=reset bg=#121314
 r17 c037-041 fg=#515252 bg=#121314
 r17 c042-042 fg=reset bg=#121314
-r17 c043-043 fg=#2a2b2c bg=#121314
-r17 c044-046 fg=#bbbebf bg=#121314
+r17 c043-046 fg=#bbbebf bg=#121314
 r17 c047-047 fg=#da70d6 bg=#121314
 r17 c048-111 fg=reset bg=#121314
 r17 c112-112 fg=reset bg=#2a2b2c
@@ -466,8 +456,7 @@ r21 c035-035 fg=#2a2b2c bg=#191a1b
 r21 c036-036 fg=reset bg=#121314
 r21 c037-041 fg=#515252 bg=#121314
 r21 c042-042 fg=reset bg=#121314
-r21 c043-043 fg=#2a2b2c bg=#121314
-r21 c044-046 fg=#bbbebf bg=#121314
+r21 c043-046 fg=#bbbebf bg=#121314
 r21 c047-049 fg=#ff7b72 bg=#121314 mod=BOLD
 r21 c050-061 fg=#bbbebf bg=#121314
 r21 c062-069 fg=#4ec9b0 bg=#121314
@@ -494,8 +483,7 @@ r22 c035-035 fg=#2a2b2c bg=#191a1b
 r22 c036-036 fg=reset bg=#121314
 r22 c037-041 fg=#515252 bg=#121314
 r22 c042-042 fg=reset bg=#121314
-r22 c043-043 fg=#2a2b2c bg=#121314
-r22 c044-046 fg=#bbbebf bg=#121314
+r22 c043-046 fg=#bbbebf bg=#121314
 r22 c047-054 fg=#2fdba2 bg=#121314
 r22 c055-055 fg=#da70d6 bg=#121314
 r22 c056-067 fg=#a5d6ff bg=#121314
@@ -511,8 +499,7 @@ r23 c035-035 fg=#2a2b2c bg=#191a1b
 r23 c036-036 fg=reset bg=#121314
 r23 c037-041 fg=#515252 bg=#121314
 r23 c042-042 fg=reset bg=#121314
-r23 c043-043 fg=#2a2b2c bg=#121314
-r23 c044-046 fg=#bbbebf bg=#121314
+r23 c043-046 fg=#bbbebf bg=#121314
 r23 c047-049 fg=#ff7b72 bg=#121314 mod=BOLD
 r23 c050-058 fg=#bbbebf bg=#121314
 r23 c059-060 fg=#b5cea8 bg=#121314

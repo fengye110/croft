@@ -550,7 +550,7 @@ struct RowFrame<'a> {
     /// Columns between indentation guides.
     guide_step: usize,
     /// The caret block's guide as (column, first line, last line), when
-    /// the focused editor shows guides.
+    /// the focused editor shows guides. Half mode paints this one guide.
     active_guide: Option<(usize, usize, usize)>,
     /// The guides' colour.
     guide_fg: Color,
@@ -1126,9 +1126,10 @@ impl Widget for &mut Editor {
         };
         // Indentation guides: the cursor block's active guide (focused editor
         // only) and the paint colours, resolved once per frame — the active
-        // walk is O(block), not per-row work.
+        // walk is O(block), not per-row work. In the default half mode this
+        // guide is the only one painted; in All mode it only highlights.
         let guide_step = self.guide_step();
-        let active_guide = (self.show_indent_guides && self.focused)
+        let active_guide = (self.indent_guides != IndentGuides::Off && self.focused)
             .then(|| self.active_indent_guide())
             .flatten();
         let guide_fg = self.theme.indent_guide();
@@ -1801,52 +1802,69 @@ impl Editor {
         }
 
         // Indentation guides (VS Code `editor.guides.indentation`): a dim
-        // │ at each indent-unit column of the line's leading whitespace,
-        // with the cursor block's guide highlighted. Painted into blank
-        // cells only, right after the text, so text always wins and the
-        // overlays below (selection band, conflict tints) lay their
-        // backgrounds over the glyph. A wrap continuation row carries no
-        // leading whitespace, so only a line's first segment draws guides;
-        // in the flat path `row_start` is the horizontal scroll and
-        // translates the columns like every other painter here.
-        if self.show_indent_guides && (!frame.wrap || row_start == 0) {
-            let (guide_width, guide_src) = self.guide_indent(line_idx);
-            // A blank line's guides sit where its neighbour's indentation
-            // is drawn, tabs and all, not one cell per level.
-            let src_cells;
-            let geometry = if guide_src == line_idx {
-                &*row_cells
-            } else {
-                src_cells = RowCells::of_line_at(
-                    &self.lines[guide_src],
-                    row_start,
-                    self.row_origin(&self.lines[guide_src], row_start),
-                );
-                &src_cells
-            };
-            for c in (0..guide_width).step_by(frame.guide_step) {
-                if c < row_start {
-                    continue;
-                }
-                let col = geometry.cell(c);
-                if col >= usize::from(row_width) {
-                    break;
-                }
-                let cell = &mut buf[(frame.text_x + col as u16, y)];
-                if cell.symbol() != " " {
-                    continue;
-                }
-                let fg = match frame.active_guide {
-                    Some((ac, lo, hi)) if ac == c && (lo..=hi).contains(&line_idx) => {
-                        frame.guide_active_fg
-                    }
-                    _ => frame.guide_fg,
+        // │ at each indent-unit column of the line's leading whitespace.
+        // Half mode paints only the cursor block's one guide, All paints
+        // every level with the cursor block's guide highlighted, and Off
+        // paints none. Painted into blank cells only, right after the
+        // text, so text always wins and the overlays below (selection band,
+        // conflict tints) lay their backgrounds over the glyph. A wrap
+        // continuation row carries no leading whitespace, so only a line's
+        // first segment draws guides; in the flat path `row_start` is the
+        // horizontal scroll and translates the columns like every other
+        // painter here.
+        if self.indent_guides != IndentGuides::Off && (!frame.wrap || row_start == 0) {
+            let mode = self.indent_guides;
+            let cursor_guide = frame
+                .active_guide
+                .filter(|&(_, lo, hi)| (lo..=hi).contains(&line_idx));
+            if mode != IndentGuides::Cursor || cursor_guide.is_some() {
+                let (guide_width, guide_src) = self.guide_indent(line_idx);
+                // A blank line's guides sit where its neighbour's indentation
+                // is drawn, tabs and all, not one cell per level.
+                let src_cells;
+                let geometry = if guide_src == line_idx {
+                    &*row_cells
+                } else {
+                    src_cells = RowCells::of_line_at(
+                        &self.lines[guide_src],
+                        row_start,
+                        self.row_origin(&self.lines[guide_src], row_start),
+                    );
+                    &src_cells
                 };
-                cell.set_symbol("\u{2502}");
-                // Not italic even over a comment: a slanted guide looks
-                // broken, and the text's modifier is not the guide's.
-                let style = cell.style().fg(fg).remove_modifier(Modifier::ITALIC);
-                cell.set_style(style);
+                let paint = |buf: &mut Buffer, c: usize, fg: Color| {
+                    if c < row_start {
+                        return;
+                    }
+                    let col = geometry.cell(c);
+                    if col >= usize::from(row_width) {
+                        return;
+                    }
+                    let cell = &mut buf[(frame.text_x + col as u16, y)];
+                    if cell.symbol() != " " {
+                        return;
+                    }
+                    cell.set_symbol("\u{2502}");
+                    // Not italic even over a comment: a slanted guide looks
+                    // broken, and the text's modifier is not the guide's.
+                    let style = cell.style().fg(fg).remove_modifier(Modifier::ITALIC);
+                    cell.set_style(style);
+                };
+                if mode == IndentGuides::Cursor {
+                    if let Some((c, _, _)) = cursor_guide
+                        && c < guide_width
+                    {
+                        paint(buf, c, frame.guide_active_fg);
+                    }
+                } else {
+                    for c in (0..guide_width).step_by(frame.guide_step) {
+                        let fg = match cursor_guide {
+                            Some((ac, _, _)) if ac == c => frame.guide_active_fg,
+                            _ => frame.guide_fg,
+                        };
+                        paint(buf, c, fg);
+                    }
+                }
             }
         }
 

@@ -680,6 +680,22 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(sent, serde_json::json!({ "theme": "light" }));
 
+        // A legacy `disable_indent_guides` bool is projected under the new
+        // `indent_guides` mode instead of being dropped by the sync filter.
+        std::fs::write(
+            &config,
+            r#"{ "disable_indent_guides": true, "theme": "light", "mcp_consented": ["srv"] }"#,
+        )
+        .unwrap();
+        let projected = repush_targets_into(std::slice::from_ref(&config), dir.path(), out.path());
+        assert_eq!(projected.len(), 1);
+        let sent: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&projected[0].1).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({ "theme": "light", "indent_guides": "off" })
+        );
+
         for (label, contents) in [
             ("nothing shareable", r#"{ "mcp_consented": ["srv"] }"#),
             ("unreadable json", "not json"),

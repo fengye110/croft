@@ -1556,7 +1556,11 @@ fn workspace_layer_applies_at_startup_and_live_reloads() {
 
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     assert!(app.format_on_save);
-    assert!(!app.indent_guides_enabled);
+    assert_eq!(
+        app.indent_guides,
+        crate::widgets::editor::IndentGuides::Off,
+        "the legacy bool key still turns guides off"
+    );
     assert_eq!(app.rulers, [80, 100]);
     assert_eq!(
         app.whitespace_mode,

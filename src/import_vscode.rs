@@ -186,6 +186,13 @@ fn as_line_numbers(v: &Value) -> Option<Value> {
         .map(Value::from)
 }
 
+/// `editor.guides.indentation`: VS Code's switch shows every block (`all`)
+/// when on and none (`off`) when off; croft's default half mode is separate.
+fn as_indent_guides(v: &Value) -> Option<Value> {
+    v.as_bool()
+        .map(|on| Value::from(if on { "all" } else { "off" }))
+}
+
 fn as_scrollback(v: &Value) -> Option<Value> {
     v.as_u64().map(Value::from)
 }
@@ -330,8 +337,8 @@ const SETTINGS: &[SettingMap] = &[
     },
     SettingMap {
         vscode: "editor.guides.indentation",
-        croft: "disable_indent_guides",
-        convert: negated,
+        croft: "indent_guides",
+        convert: as_indent_guides,
     },
     SettingMap {
         vscode: "editor.lineNumbers",
@@ -2063,6 +2070,7 @@ mod tests {
         let doc = json!({
             "editor.formatOnSave": true,
             "editor.bracketPairColorization.enabled": false,
+            "editor.guides.indentation": false,
             "editor.autoClosingBrackets": "never",
             "editor.renderWhitespace": "all",
             "explorer.compactFolders": false,
@@ -2079,6 +2087,7 @@ mod tests {
         assert_eq!(report.settings["format_on_save"], json!(true));
         assert_eq!(report.settings["disable_compact_folders"], json!(true));
         assert_eq!(report.settings["disable_bracket_colors"], json!(true));
+        assert_eq!(report.settings["indent_guides"], json!("off"));
         assert_eq!(report.settings["disable_auto_close_pairs"], json!(true));
         assert_eq!(report.settings["render_whitespace"], json!("all"));
         assert_eq!(report.settings["terminal_scrollback"], json!(20000));
@@ -2240,6 +2249,13 @@ mod tests {
         );
         assert!(bad_ln.is_empty());
         assert_eq!(bad_ln_unmapped.len(), 1, "{bad_ln_unmapped:?}");
+
+        for (on, id) in [(true, "all"), (false, "off")] {
+            let mut report = Report::default();
+            convert_settings(&json!({ "editor.guides.indentation": on }), &mut report);
+            assert_eq!(report.settings["indent_guides"], json!(id), "on={on}");
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        }
     }
 
     /// #1574: `files.associations` normalises known language ids into

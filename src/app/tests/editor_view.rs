@@ -1338,32 +1338,38 @@ fn every_editor(app: &App) -> Vec<&crate::widgets::editor::Editor> {
 #[test]
 fn view_toggles_cycle_and_sync_to_new_tabs_and_all_split_groups() {
     use crate::widgets::command_palette::Command;
-    use crate::widgets::editor::{LineNumbers, WhitespaceMode};
+    use crate::widgets::editor::{IndentGuides, LineNumbers, WhitespaceMode};
 
     // 1. Defaults, cycles, and frame sync onto tabs opened after toggling.
     let mut app = editor_app_with_lines(&["fn a(x: u8) {", "    x;", "}"]);
-    assert!(app.indent_guides_enabled);
+    assert_eq!(app.indent_guides, IndentGuides::Cursor);
     assert!(app.bracket_colors_enabled);
     assert_eq!(app.whitespace_mode, WhitespaceMode::Selection);
     assert_eq!(app.line_numbers, LineNumbers::On);
 
-    app.run_command(Command::ToggleIndentGuides);
-    assert!(!app.indent_guides_enabled);
-    app.editor
-        .open_text_buffer(std::path::Path::new("later.rs"), "fn x() {\n    y();\n}")
-        .unwrap();
-    assert!(
-        app.editor.show_indent_guides,
-        "fresh tab starts on default before sync"
-    );
-    app.sync_focus_flags();
-    assert!(app.editor.editors.iter().all(|e| !e.show_indent_guides));
-    app.run_command(Command::ToggleIndentGuides);
-    app.editor
-        .open_text_buffer(std::path::Path::new("even-later.rs"), "fn z() {}")
-        .unwrap();
-    app.sync_focus_flags();
-    assert!(app.editor.editors.iter().all(|e| e.show_indent_guides));
+    for (i, (want, status)) in [
+        (IndentGuides::All, "Indent Guides: all"),
+        (IndentGuides::Off, "Indent Guides: off"),
+        (IndentGuides::Cursor, "Indent Guides: cursor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.run_command(Command::ToggleIndentGuides);
+        assert_eq!(app.indent_guides, want);
+        assert_eq!(app.status, status);
+        let name = format!("later-{i}.rs");
+        app.editor
+            .open_text_buffer(std::path::Path::new(&name), "fn x() {\n    y();\n}")
+            .unwrap();
+        assert_eq!(
+            app.editor.indent_guides,
+            IndentGuides::default(),
+            "fresh tab starts on the default before sync"
+        );
+        app.sync_focus_flags();
+        assert!(app.editor.editors.iter().all(|e| e.indent_guides == want));
+    }
 
     app.run_command(Command::ToggleBracketColors);
     assert!(!app.bracket_colors_enabled);
@@ -1432,14 +1438,19 @@ fn view_toggles_cycle_and_sync_to_new_tabs_and_all_split_groups() {
     );
 
     split.apply_merged_settings(&crate::prefs::Prefs {
-        disable_indent_guides: true,
+        indent_guides: String::from("all"),
         disable_bracket_colors: true,
         render_whitespace: String::from("all"),
         line_numbers: String::from("off"),
         ..Default::default()
     });
     for ed in every_editor(&split) {
-        assert!(!ed.show_indent_guides, "{:?}: indent guides", ed.path);
+        assert_eq!(
+            ed.indent_guides,
+            IndentGuides::All,
+            "{:?}: indent guides",
+            ed.path
+        );
         assert!(!ed.show_bracket_colors, "{:?}: bracket colors", ed.path);
         assert_eq!(ed.whitespace_mode, WhitespaceMode::All, "{:?}", ed.path);
         assert_eq!(ed.line_numbers, LineNumbers::Off, "{:?}", ed.path);
@@ -1450,7 +1461,12 @@ fn view_toggles_cycle_and_sync_to_new_tabs_and_all_split_groups() {
     split.run_command(Command::ToggleRenderWhitespace);
     split.run_command(Command::CycleLineNumbers);
     for ed in every_editor(&split) {
-        assert!(ed.show_indent_guides, "{:?}: indent guides", ed.path);
+        assert_eq!(
+            ed.indent_guides,
+            IndentGuides::Off,
+            "{:?}: indent guides",
+            ed.path
+        );
         assert!(ed.show_bracket_colors, "{:?}: bracket colors", ed.path);
         assert_eq!(ed.whitespace_mode, WhitespaceMode::None, "{:?}", ed.path);
         assert_eq!(ed.line_numbers, LineNumbers::On, "{:?}", ed.path);

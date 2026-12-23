@@ -8072,19 +8072,12 @@ impl App {
     }
 
     pub(super) fn toggle_indent_guides(&mut self) {
-        self.indent_guides_enabled = !self.indent_guides_enabled;
+        self.indent_guides = self.indent_guides.next();
         self.apply_view_prefs();
-        self.status = format!(
-            "Indent Guides: {}",
-            if self.indent_guides_enabled {
-                "on"
-            } else {
-                "off"
-            }
-        );
+        self.status = format!("Indent Guides: {}", self.indent_guides.label());
         if !cfg!(test) {
             self.report_unsaved_setting(crate::prefs::save_indent_guides(
-                self.indent_guides_enabled,
+                self.indent_guides.pref_id(),
             ));
         }
     }

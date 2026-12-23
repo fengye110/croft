@@ -1,0 +1,1 @@
+feature: Indentation guides now have three modes in Settings and the palette: cursor (default, only the caret block's one guide), all (every block), and off. The old `disable_indent_guides` setting migrates automatically.

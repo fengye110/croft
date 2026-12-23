@@ -27,18 +27,18 @@ caret: hidden
 18|    ▏       │   disable auto close pairs       false                                      default          │            |
 19|    ▏       │   disable bracket colors         false                                      default          │            |
 20|    ▏       │   disable compact folders        false                                      default          │            |
-21|    ▏       │   disable indent guides          false                                      default          │            |
-22|    ▏       │   disable inlay hints            false                                      default          │    ━       |
-23|    ▏       │   disable inline blame           false                                      default          │            |
-24|    ▏       │   disable inline values          false                                      default          │▁▁▁▁▁▁▁▁▁▁▁▁|
-25|    ▏       │   disable log highlight          false                                      default          │      ▾  ▴  |
-26|    ▏       │   disable paste reindent         false                                      default          │▔▔▔Grouped▔▔|
-27|    ▏       │   disable proactive navigator    false                                      default          │            |
-28|    ▏       │   disable quick suggestions      false                                      default          │            |
-29|    ▏       │   disable remote offer           false                                      default          │            |
-30|    ▏       │   disable save before debug      false                                      default          │            |
-31|    ▏       │   disable secret redaction       false                                      default          │            |
-32|    ▏       │   disabled extensions            []                                         default          │            |
+21|    ▏       │   disable inlay hints            false                                      default          │            |
+22|    ▏       │   disable inline blame           false                                      default          │    ━       |
+23|    ▏       │   disable inline values          false                                      default          │            |
+24|    ▏       │   disable log highlight          false                                      default          │▁▁▁▁▁▁▁▁▁▁▁▁|
+25|    ▏       │   disable paste reindent         false                                      default          │      ▾  ▴  |
+26|    ▏       │   disable proactive navigator    false                                      default          │▔▔▔Grouped▔▔|
+27|    ▏       │   disable quick suggestions      false                                      default          │            |
+28|    ▏       │   disable remote offer           false                                      default          │            |
+29|    ▏       │   disable save before debug      false                                      default          │            |
+30|    ▏       │   disable secret redaction       false                                      default          │            |
+31|    ▏       │   disabled extensions            []                                         default          │            |
+32|    ▏       │   explorer views                 {"agent_lane":true,"dependencies":true,"f… default          │            |
 33|    ▏       └──────────────────────────────────────────────────────────────────────────────────────────────┘            |
 34|  ♥ ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▕                                                                                    |
 35|    ▏▸ OUTLINE                     ▕                                                                                    |

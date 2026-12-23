@@ -15,13 +15,13 @@ caret: hidden
 06|    ▏    · README.md               ▕    4                                                                         ⡠⠛⠛⠛⠛⠛|
 07|  Y ▏                              ▕    5  /// Who to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
 08|    ▏                              ▕    6  pub struct Greeting<'a> {                                              ⠊⠉⠁   |
-09|  D ▏                              ▕    7  │   name: &'a str,                                                           |
-10|    ▏                              ▕    8  │   excited: bool,                                                           |
+09|  D ▏                              ▕    7      name: &'a str,                                                           |
+10|    ▏                              ▕    8      excited: bool,                                                           |
 11|  R ▏                              ▕    9  }                                                                            |
 12|    ▏                              ▕   10                                                                               |
 13|  X ▏                              ▕   11  impl fmt::Display for Greeting<'_> {                                         |
-14|    ▏                              ▕   12  │   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|  T ▏                              ▕   13  │   │   let mark = if self.excited { '!' } else { '.' };                     |
+14|    ▏                              ▕   12      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+15|  T ▏                              ▕   13          let mark = if self.excited { '!' } else { '.' };                     |
 16|    ▏       ▔ ! UNSAVED CHANGES ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔            |
 17|    ▏       ▏ This tab has unsaved changes:                                                                ▕            |
 18|    ▏       ▏                                                                                              ▕            |
@@ -224,8 +224,7 @@ r09 c035-035 fg=#2a2b2c bg=#191a1b
 r09 c036-036 fg=reset bg=#121314
 r09 c037-041 fg=#515252 bg=#121314
 r09 c042-042 fg=reset bg=#121314
-r09 c043-043 fg=#2a2b2c bg=#121314
-r09 c044-046 fg=#bbbebf bg=#121314
+r09 c043-046 fg=#bbbebf bg=#121314
 r09 c047-050 fg=#2fdba2 bg=#121314
 r09 c051-054 fg=#bbbebf bg=#121314
 r09 c055-055 fg=#ff7b72 bg=#121314 mod=BOLD
@@ -242,8 +241,7 @@ r10 c035-035 fg=#2a2b2c bg=#191a1b
 r10 c036-036 fg=reset bg=#121314
 r10 c037-041 fg=#515252 bg=#121314
 r10 c042-042 fg=reset bg=#121314
-r10 c043-043 fg=#2a2b2c bg=#121314
-r10 c044-046 fg=#bbbebf bg=#121314
+r10 c043-046 fg=#bbbebf bg=#121314
 r10 c047-053 fg=#2fdba2 bg=#121314
 r10 c054-055 fg=#bbbebf bg=#121314
 r10 c056-059 fg=#4ec9b0 bg=#121314
@@ -305,8 +303,7 @@ r14 c035-035 fg=#2a2b2c bg=#191a1b
 r14 c036-036 fg=reset bg=#121314
 r14 c037-041 fg=#515252 bg=#121314
 r14 c042-042 fg=reset bg=#121314
-r14 c043-043 fg=#2a2b2c bg=#121314
-r14 c044-046 fg=#bbbebf bg=#121314
+r14 c043-046 fg=#bbbebf bg=#121314
 r14 c047-048 fg=#ff7b72 bg=#121314 mod=BOLD
 r14 c049-049 fg=#bbbebf bg=#121314
 r14 c050-052 fg=#2fdba2 bg=#121314
@@ -343,10 +340,7 @@ r15 c035-035 fg=#2a2b2c bg=#191a1b
 r15 c036-036 fg=reset bg=#121314
 r15 c037-041 fg=#515252 bg=#121314
 r15 c042-042 fg=reset bg=#121314
-r15 c043-043 fg=#2a2b2c bg=#121314
-r15 c044-046 fg=#bbbebf bg=#121314
-r15 c047-047 fg=#2a2b2c bg=#121314
-r15 c048-050 fg=#bbbebf bg=#121314
+r15 c043-050 fg=#bbbebf bg=#121314
 r15 c051-053 fg=#ff7b72 bg=#121314 mod=BOLD
 r15 c054-061 fg=#bbbebf bg=#121314
 r15 c062-063 fg=#ff7b72 bg=#121314 mod=BOLD
