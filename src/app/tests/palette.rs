@@ -1197,8 +1197,8 @@ fn quick_open_prefixes_route_to_pickers_and_go_to_line() {
 
 /// Go to File's `>` prefix hands off to the Command Palette, whose painted
 /// `>` can be deleted with Backspace to return to Go to File carrying the
-/// remaining query; the palette opened directly keeps its empty-Backspace
-/// no-op.
+/// remaining query. The palette opened directly (Ctrl+Shift+P or a menu)
+/// behaves the same: its `>` is a deletable mode prefix too.
 #[test]
 fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1206,13 +1206,11 @@ fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     std::fs::write(tmp.path().join("beta.txt"), "b\n").unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
 
-    // Ctrl+P, then `>`: the finder hands over to the palette, marked as
-    // reached through Go to File's mode prefix.
+    // Ctrl+P, then `>`: the finder hands over to the palette.
     quick_open_typing(&mut app, ">");
     assert!(app.file_finder.is_none(), "`>` leaves Go to File");
     let palette = app.command_palette.as_ref().unwrap();
     assert_eq!(palette.query, "");
-    assert!(palette.return_to_file_finder);
 
     // Backspace deletes the painted `>` and returns to Go to File.
     app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
@@ -1293,7 +1291,6 @@ fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     );
     let palette = app.command_palette.as_ref().unwrap();
     assert_eq!(palette.query, "foo");
-    assert!(palette.return_to_file_finder);
     app.command_palette = None;
 
     // A pasted prefixed query carries its tail into the palette; deleting
@@ -1312,22 +1309,48 @@ fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     assert!(app.file_finder.is_some());
     assert_eq!(app.file_finder.as_ref().unwrap().query, "");
 
-    // Ctrl+Shift+P opens the palette directly: an empty Backspace stays put.
+    // Ctrl+Shift+P opens the palette directly, and its painted `>` is still
+    // a deletable prefix: an empty Backspace returns to Go to File.
     app.close_file_finder();
     app.handle_key(key(
         KeyCode::Char('p'),
         KeyModifiers::SUPER | KeyModifiers::SHIFT,
     ))
     .unwrap();
-    assert!(app.command_palette.is_some());
-    assert!(!app.command_palette.as_ref().unwrap().return_to_file_finder);
+    assert!(
+        app.command_palette.is_some(),
+        "Ctrl+Shift+P opens the palette"
+    );
+    assert!(app.file_finder.is_none());
     app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
         .unwrap();
     assert!(
-        app.command_palette.is_some(),
-        "a directly opened palette stays open"
+        app.command_palette.is_none(),
+        "Backspace deletes the `>` prefix of a directly opened palette"
     );
-    assert!(app.file_finder.is_none());
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // The palette opened from the settings gear menu (and the editor context
+    // menu, which dispatches the same MenuAction) also returns to Go to File.
+    app.close_file_finder();
+    app.open_settings_menu();
+    assert!(app.context_menu.is_some());
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.command_palette.is_some(),
+        "the settings menu opens the palette"
+    );
+    assert!(app.context_menu.is_none());
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.command_palette.is_none());
+    assert!(app.file_finder.is_some());
 }
 
 /// Go to File's other mode prefixes (`@` Go to Symbol, `#` Workspace
@@ -3271,4 +3294,378 @@ fn every_command_matches_the_saved_registry() {
         writeln!(text, "layout | {cmd:?}").unwrap();
     }
     super::golden::check_text("commands", &text);
+}
+
+fn ctrl_chord(c: char) -> KeyEvent {
+    key(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// Go to Symbol (Editor and Workspace) answer Ctrl+J/K row navigation and
+/// Ctrl+F/B viewport paging inside their pickers, leaving the global Ctrl+J,
+/// Ctrl+K, Ctrl+F and Ctrl+B bindings untouched.
+#[test]
+fn symbol_pickers_answer_ctrl_j_k_and_page_keys() {
+    use crate::lsp::manager::{OutlineKind, OutlineSymbol, WorkspaceSymbolItem};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.rs", "fn main() {}\n");
+
+    app.go_to_symbol = Some(crate::widgets::symbol_picker::SymbolPicker::new(
+        tmp.path().join("a.rs"),
+        (0..60)
+            .map(|i| OutlineSymbol {
+                name: format!("sym{i:02}"),
+                detail: None,
+                kind: OutlineKind::Function,
+                depth: 0,
+                line: i,
+                character: 0,
+                range_start_line: i,
+                range_end_line: i,
+                range_start_character: 0,
+                range_end_character: u32::MAX,
+            })
+            .collect(),
+    ));
+    draw(&mut app, 120, 40);
+    let page = usize::from(app.go_to_symbol.as_ref().unwrap().last_inner_height);
+    assert!(page > 1 && page < 60, "a symbol page: {page}");
+    let state = |app: &App| {
+        let p = app.go_to_symbol.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0), "Ctrl+J moves one symbol down");
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0), "Ctrl+K moves one symbol up");
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(
+        state(&app),
+        (page, page),
+        "Ctrl+F selects the first symbol of the next page at the top"
+    );
+    draw(&mut app, 120, 40);
+    assert_eq!(state(&app), (page, page), "rendering keeps the page top");
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0), "Ctrl+B returns to the first page");
+    app.go_to_symbol = None;
+
+    let mut ws = crate::widgets::workspace_symbols::WorkspaceSymbolPicker::new(
+        tmp.path().to_path_buf(),
+        "symbol",
+    );
+    ws.set_results(
+        (0..60)
+            .map(|i| WorkspaceSymbolItem {
+                name: format!("symbol{i:02}"),
+                kind: OutlineKind::Function,
+                path: tmp.path().join(format!("f{i:02}.rs")),
+                line: i,
+                character: 0,
+                container: None,
+            })
+            .collect(),
+    );
+    assert_eq!(ws.results.len(), 60);
+    app.workspace_symbols = Some(ws);
+    draw(&mut app, 120, 40);
+    let page = usize::from(app.workspace_symbols.as_ref().unwrap().last_inner_height);
+    assert!(page > 1 && page < 60, "a workspace symbol page: {page}");
+    let state = |app: &App| {
+        let p = app.workspace_symbols.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(
+        state(&app),
+        (1, 0),
+        "Ctrl+J moves one workspace symbol down"
+    );
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0), "Ctrl+K moves one workspace symbol up");
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (page, page));
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.workspace_symbols.is_some(), "the picker stays open");
+}
+
+/// Process, branch and zoxide pickers share the same Ctrl+J/K row navigation
+/// and Ctrl+F/B viewport paging as Quick Open.
+#[test]
+fn process_branch_and_zoxide_pickers_answer_ctrl_j_k_and_page_keys() {
+    use crate::dap::discovery::PyTarget;
+    use crate::dap::remote_attach::PyVersion;
+    use crate::git::BranchInfo;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    app.process_picker = Some(crate::widgets::process_picker::ProcessPicker::new(
+        (0..60)
+            .map(|i| PyTarget {
+                pid: 1000 + i,
+                version: PyVersion {
+                    major: 3,
+                    minor: 14,
+                    patch: 2,
+                },
+                exe: PathBuf::from("/usr/bin/python3.14"),
+                label: format!("PID {}", 1000 + i),
+            })
+            .collect(),
+    ));
+    draw(&mut app, 120, 40);
+    let page = usize::from(app.process_picker.as_ref().unwrap().last_inner_height);
+    assert!(page > 1 && page < 60, "a process page: {page}");
+    let state = |app: &App| {
+        let p = app.process_picker.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (page, page));
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.process_picker.is_some());
+    app.process_picker = None;
+
+    app.branch_picker = Some(crate::widgets::branch_picker::BranchPicker::new(
+        (0..60)
+            .map(|i| BranchInfo {
+                display: format!("branch{i:02}"),
+                checkout_name: format!("branch{i:02}"),
+                is_current: i == 0,
+                is_remote: false,
+                track: None,
+            })
+            .collect(),
+    ));
+    draw(&mut app, 120, 40);
+    let page = usize::from(app.branch_picker.as_ref().unwrap().last_inner_height);
+    assert!(page > 1 && page < 60, "a branch page: {page}");
+    let state = |app: &App| {
+        let p = app.branch_picker.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (page, page));
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.branch_picker.is_some());
+    app.branch_picker = None;
+
+    let mut jump = crate::widgets::zoxide_jump::ZoxideJump::new();
+    jump.set_results(Some(
+        (0..60)
+            .map(|i| tmp.path().join(format!("dir{i:02}")))
+            .collect(),
+    ));
+    app.zoxide_jump = Some(jump);
+    draw(&mut app, 120, 40);
+    let page = usize::from(app.zoxide_jump.as_ref().unwrap().last_inner_height);
+    assert!(page > 1 && page < 60, "a jump page: {page}");
+    let state = |app: &App| {
+        let p = app.zoxide_jump.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (page, page));
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.zoxide_jump.is_some());
+}
+
+/// ListPicker and PathPicker page by their display rows (headers included):
+/// Ctrl+F lands on the first selectable row of the new page and Ctrl+B
+/// returns to the first row, without triggering the global bindings.
+#[test]
+fn list_and_path_pickers_answer_ctrl_j_k_and_page_keys() {
+    use crate::widgets::list_picker::{ListPicker, ListPurpose, ListRow};
+    use crate::widgets::path_picker::{PathEntry, PathPicker, PathPickerMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    let rows: Vec<ListRow> = (0..60)
+        .map(|i| ListRow {
+            id: i.to_string(),
+            label: format!("item-{i:02}"),
+        })
+        .collect();
+    app.list_picker = Some(ListPicker::new(ListPurpose::DeleteTag, "Delete Tag", rows));
+    draw(&mut app, 120, 40);
+    let visible = usize::from(app.list_picker.as_ref().unwrap().last_list.height);
+    assert!(visible > 1 && visible < 60, "visible list rows: {visible}");
+    let max_scroll = 60 - visible;
+    let first_page = visible.min(max_scroll);
+    let state = |app: &App| {
+        let p = app.list_picker.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (first_page, first_page));
+    draw(&mut app, 120, 40);
+    assert_eq!(state(&app), (first_page, first_page));
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('f')).unwrap();
+    }
+    assert_eq!(state(&app), (max_scroll, max_scroll));
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('b')).unwrap();
+    }
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.list_picker.is_some());
+    app.list_picker = None;
+
+    let mut picker = PathPicker::new(PathPickerMode::OpenFile, tmp.path().to_path_buf());
+    picker.set_entries(
+        (0..60)
+            .map(|i| PathEntry {
+                name: format!("item-{i:02}"),
+                path: tmp.path().join(format!("item-{i:02}")),
+                is_dir: true,
+            })
+            .collect(),
+    );
+    app.path_picker = Some(picker);
+    draw(&mut app, 120, 40);
+    let visible = usize::from(app.path_picker.as_ref().unwrap().last_rows.height);
+    assert!(visible > 2 && visible < 60, "visible path rows: {visible}");
+    let display_len = 61; // the Current folder header plus 60 entries
+    let max_scroll = display_len - visible;
+    let target = visible.min(max_scroll);
+    assert!(target >= 2, "first page target: {target}");
+    let state = |app: &App| {
+        let p = app.path_picker.as_ref().unwrap();
+        (p.selected, p.scroll)
+    };
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (target - 1, target));
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        state(&app),
+        (target - 1, target),
+        "rendering keeps the first selectable row of the new page at the top"
+    );
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('f')).unwrap();
+    }
+    assert_eq!(state(&app), (max_scroll - 1, max_scroll));
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('b')).unwrap();
+    }
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.path_picker.is_some());
+}
+
+/// The Go to References / Go to Implementations location picker shares the
+/// context menu's keys; Ctrl+J/K move one row and Ctrl+F/B page from the
+/// viewport top, highlighting the new page's first row.
+#[test]
+fn location_picker_menu_answers_ctrl_j_k_and_page_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.rs", "fn main() {}\n");
+    let targets: Vec<(PathBuf, u32, u32)> = (0..60)
+        .map(|i| (tmp.path().join(format!("loc{i:02}.rs")), i as u32, 0))
+        .collect();
+    app.open_location_picker(targets, "references");
+    draw(&mut app, 120, 40);
+    let visible = app.menu_visible_rows();
+    assert!(visible > 1 && visible < 60, "visible menu rows: {visible}");
+    let max_top = 60 - visible;
+    let page = visible.min(max_top);
+    let state = |app: &App| {
+        let m = app.context_menu.as_ref().unwrap();
+        (m.selected, m.scroll.get())
+    };
+    assert_eq!(state(&app), (0, 0));
+    app.handle_key(ctrl_chord('j')).unwrap();
+    assert_eq!(state(&app), (1, 0));
+    app.handle_key(ctrl_chord('k')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    assert!(
+        app.cmd_k_leader.is_none(),
+        "Ctrl+K navigates the open menu instead of arming the chord leader"
+    );
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (page, page));
+    draw(&mut app, 120, 40);
+    assert_eq!(state(&app), (page, page));
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('f')).unwrap();
+    }
+    assert_eq!(state(&app), (max_top, max_top));
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0));
+    for _ in 0..20 {
+        app.handle_key(ctrl_chord('b')).unwrap();
+    }
+    assert_eq!(state(&app), (0, 0));
+    assert!(app.context_menu.is_some(), "the location picker stays open");
+}
+
+/// Ctrl+F pages an open menu from its viewport top to the final window even
+/// when a header directly above the target would pull the page back one row.
+#[test]
+fn menu_paging_does_not_stick_on_a_header_at_the_last_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let mut menu = ContextMenu::flat((1, 1), vec![], tmp.path().to_path_buf());
+    menu.items = (0..26)
+        .map(|i| {
+            if i == 7 {
+                MenuEntry::header("Group")
+            } else {
+                MenuEntry::item(format!("item{i}"), MenuAction::AddWorkspaceFolder)
+            }
+        })
+        .collect();
+    app.context_menu = Some(menu);
+    draw(&mut app, 100, 20);
+    let visible = app.menu_visible_rows();
+    assert_eq!(visible, 18, "the 26-row menu is clipped to the frame");
+    let state = |app: &App| {
+        let m = app.context_menu.as_ref().unwrap();
+        (m.selected, m.scroll.get())
+    };
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(
+        state(&app),
+        (8, 8),
+        "Ctrl+F reaches the last window instead of stopping on its header"
+    );
+    draw(&mut app, 100, 20);
+    assert_eq!(
+        state(&app),
+        (8, 8),
+        "rendering keeps the final window and its last row visible"
+    );
+    app.handle_key(ctrl_chord('f')).unwrap();
+    assert_eq!(state(&app), (8, 8), "at the bottom stays put");
+    app.handle_key(ctrl_chord('b')).unwrap();
+    assert_eq!(state(&app), (0, 0), "Ctrl+B returns to the first page");
 }

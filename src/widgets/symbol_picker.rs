@@ -20,6 +20,7 @@ use crate::lsp::manager::OutlineSymbol;
 use crate::widgets::file_finder::fuzzy_score;
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
+use crate::widgets::picker_rows;
 
 pub struct SymbolPicker {
     pub query: String,
@@ -147,6 +148,30 @@ impl SymbolPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// Move the viewport down one visible page (Ctrl+F) and select its first
+    /// row; at the end of the list this leaves the selection alone. PageDown
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_down_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_up_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
     /// The result index at screen row `y`, if `y` lands on a visible row.
     /// The list body starts three rows below `last_rect.y` (top border, the
     /// query prompt, then the separator) and runs `last_inner_height` rows,
@@ -221,7 +246,7 @@ pub fn render_symbol_picker(
     picker.last_rect = rect;
     Widget::render(Clear, rect, buf);
     let title = Span::styled(
-        " Go to Symbol — Esc to close, ↑/↓ to navigate, Enter to go, : for line ",
+        " Go to Symbol — ↑/↓ Ctrl+J/K navigate, Ctrl+F/B page, Enter go, : line, Esc close ",
         Style::default()
             .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
             .add_modifier(Modifier::BOLD),
@@ -240,7 +265,8 @@ pub fn render_symbol_picker(
     Widget::render(block, rect, buf);
     if theme.framed_overlays() {
         crate::widgets::surface::paint_overlay_frame(buf, rect, theme);
-        buf.set_span(rect.x + 1, rect.y, &title, title.width() as u16);
+        let max_w = (title.width() as u16).min(rect.width.saturating_sub(2));
+        buf.set_span(rect.x + 1, rect.y, &title, max_w);
     }
     let sel_bg = if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
@@ -528,6 +554,74 @@ mod tests {
         assert_eq!(p.selected_target(), Some((5, 0)));
         p.select_prev();
         assert_eq!(p.selected_target(), Some((1, 0)));
+    }
+
+    #[test]
+    fn page_movement_uses_the_rendered_viewport_top() {
+        let mut p = SymbolPicker::new(
+            PathBuf::from("f.rs"),
+            (0..30)
+                .map(|i| sym(&format!("s{i:02}"), OutlineKind::Function, 0, i))
+                .collect(),
+        );
+        p.last_inner_height = 6;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (6, 6),
+            "one page down selects the next page's first row at the top"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (12, 12));
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (6, 6));
+
+        // Paging follows the viewport top, not `selected / page`: after
+        // arrow scrolling moved the viewport one row below the selection.
+        p.selected = 8;
+        p.scroll = 2;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (8, 8),
+            "the next page starts one viewport below the scrolled viewport top"
+        );
+
+        p.selected = 0;
+        p.scroll = 0;
+        for _ in 0..20 {
+            p.page_down();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (24, 24),
+            "clamps at the first row of the last page"
+        );
+        for _ in 0..20 {
+            p.page_up();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (0, 0),
+            "clamps at the first row of the first page"
+        );
+    }
+
+    #[test]
+    fn a_long_title_is_clipped_to_the_popup_width() {
+        let mut p = picker();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        render_symbol_picker(&mut p, area, &mut buf, crate::theme::Theme::BLACK, true);
+        let r = p.last_rect;
+        assert!(r.right() < area.right(), "the popup leaves a margin");
+        for x in r.right()..area.right() {
+            assert_eq!(
+                buf[(x, r.y)].symbol(),
+                " ",
+                "the title wrote past the popup at x={x}"
+            );
+        }
     }
 
     /// Croft Loch: the selected row is the band with the accent bar on the

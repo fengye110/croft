@@ -2104,6 +2104,10 @@ impl App {
             }
             (KeyCode::Up, _) => jump.select_prev(),
             (KeyCode::Down, _) => jump.select_next(),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) => jump.select_next(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => jump.select_prev(),
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => jump.page_down(),
+            (KeyCode::Char('b'), KeyModifiers::CONTROL) => jump.page_up(),
             (KeyCode::PageUp, _) => {
                 for _ in 0..10 {
                     jump.select_prev();

@@ -38,6 +38,70 @@ pub enum PickerMouse {
 /// The rows one notch of the wheel moves the selection.
 const WHEEL_ROWS: usize = 3;
 
+/// The rows one visible page holds in a picker: the list height its last
+/// render recorded, or 10 before the first frame.
+pub fn page_rows(last_inner_height: u16) -> usize {
+    if last_inner_height == 0 {
+        10
+    } else {
+        usize::from(last_inner_height)
+    }
+}
+
+/// Where Ctrl+F moves a scrolled list: one visible page down from the
+/// viewport top `scroll`, selecting the new page's first row at the top.
+/// `None` when no row lies past the current viewport (the end is already
+/// visible) or the list is empty.
+pub fn page_down_row(scroll: usize, page: usize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let target = scroll.saturating_add(page.max(1));
+    (target < len).then_some(target)
+}
+
+/// Where Ctrl+B moves a scrolled list: one visible page up from the viewport
+/// top `scroll`, selecting the new page's first row at the top. `None` when
+/// the list is already at the top or empty.
+pub fn page_up_row(scroll: usize, page: usize, len: usize) -> Option<usize> {
+    if len == 0 || scroll == 0 {
+        return None;
+    }
+    Some(scroll.saturating_sub(page.max(1)))
+}
+
+/// One display row of a picker whose list mixes selectable rows with
+/// non-selectable ones (group headers, separators, notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRow {
+    /// A selectable row carrying its selection index.
+    Selectable(usize),
+    /// A group header naming the rows directly below it.
+    Header,
+    /// Any other non-selectable row, such as a separator or a note.
+    Other,
+}
+
+/// Where a page turn lands in a display of [`PageRow`]s: the first
+/// selectable row at or after `target`, paired with the display offset to
+/// show from. A group header directly above that row becomes the page's
+/// first line so it travels with the group it names; otherwise the
+/// selectable row itself is at the top. `None` when no selectable row lies at
+/// or after `target`.
+pub fn page_start_row(display: &[PageRow], target: usize) -> Option<(usize, usize)> {
+    let pos = (target.min(display.len())..display.len())
+        .find(|&i| matches!(display[i], PageRow::Selectable(_)))?;
+    let PageRow::Selectable(row) = display[pos] else {
+        return None;
+    };
+    let top = if pos > 0 && display[pos - 1] == PageRow::Header {
+        pos - 1
+    } else {
+        pos
+    };
+    Some((top, row))
+}
+
 /// Answer `m` over an open `picker`: the wheel moves the selection three
 /// rows, a left or right press outside the picker asks to close it, and a
 /// left press on a row selects that row and asks to take it.
@@ -231,5 +295,43 @@ mod tests {
             );
             assert_eq!(rows.selected, 2, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn page_start_row_keeps_a_group_header_with_its_first_item() {
+        let display = [
+            PageRow::Header,
+            PageRow::Selectable(0),
+            PageRow::Selectable(1),
+            PageRow::Header,
+            PageRow::Selectable(2),
+            PageRow::Other,
+            PageRow::Selectable(3),
+        ];
+        assert_eq!(
+            page_start_row(&display, 0),
+            Some((0, 0)),
+            "a header directly before the first item stays at the page top"
+        );
+        assert_eq!(
+            page_start_row(&display, 2),
+            Some((2, 1)),
+            "a mid-group item starts the page on its own row"
+        );
+        assert_eq!(
+            page_start_row(&display, 3),
+            Some((3, 2)),
+            "a page landing on a header keeps it above its first item"
+        );
+        assert_eq!(
+            page_start_row(&display, 5),
+            Some((6, 3)),
+            "non-header rows are skipped so a selectable row starts the page"
+        );
+        assert_eq!(
+            page_start_row(&display, display.len()),
+            None,
+            "past the end there is no selectable row"
+        );
     }
 }

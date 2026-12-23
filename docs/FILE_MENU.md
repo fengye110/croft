@@ -67,19 +67,19 @@ Both Open File and Open Folder use one centered modal `PathPicker` whose
 layout follows the reference dialog:
 
 ```
-╭─ Open Folder — type a path with auto-complete, or click a folder ──────╮
-│  [🔍 /root/y                                             (×)]         │
-│  Suggestions   3 matches · ↑/↓ choose · Tab cycle · Enter complete     │
-│    📁 yaoj           ~/yaoj                                            │
-│    📁 .sisyphus      ~/.sisyphus                 ← highlighted         │
-│    📁 .electron-gyp  ~/.electron-gyp                                   │
-│  ─────────────────────────────────────────────────────────────────────  │
-│  Current folder  ~  (/root) · click a folder to open it                │
-│    › 📁 .agents   › 📁 .android   › 📁 .bun   › 📁 .cache   ...         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│  ↑/↓ choose · Tab cycle · Enter complete · Esc cancel                  │
-│                                          [ Cancel ]  [ Select Folder ] │
-╰────────────────────────────────────────────────────────────────────────╯
+╭─ Open Folder — type a path with auto-complete, or click a folder ─────────────────────╮
+│  [🔍 /root/y                                             (×)]                        │
+│  Suggestions   3 matches · ↑↓ Ctrl+J/K · Ctrl+F/B page · Tab cycle · Enter complete  │
+│    📁 yaoj           ~/yaoj                                                          │
+│    📁 .sisyphus      ~/.sisyphus                 ← highlighted                       │
+│    📁 .electron-gyp  ~/.electron-gyp                                                 │
+│  ─────────────────────────────────────────────────────────────────────               │
+│  Current folder  ~  (/root) · click a folder to open it                              │
+│    › 📁 .agents   › 📁 .android   › 📁 .bun   › 📁 .cache   ...                      │
+│  ─────────────────────────────────────────────────────────────────────               │
+│  ↑↓ Ctrl+J/K choose · Ctrl+F/B page · Tab · Enter · Esc                              │
+│                                          [ Cancel ]  [ Select Folder ]               │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 * **Manual input with auto-complete.** The top field is editable and keeps
@@ -90,8 +90,11 @@ layout follows the reference dialog:
 * **Multiple matches are listed.** When the input has matches, a
   `Suggestions` section appears directly under the field, showing icon + name
   + `~/…`-collapsed path for each candidate. Suggestions are completion
-  candidates: ↑/↓ chooses one, and **Tab / Shift+Tab navigates the suggestion
-  list while filling the newly selected candidate's path into the input**
+  candidates: ↑/↓ or `Ctrl+J`/`Ctrl+K` moves the highlight, `Ctrl+F`/`Ctrl+B`
+  pages the list down/up with the new page's first selectable row at the top
+  (a section header above its first row travels with it), and **Tab /
+  Shift+Tab navigates the suggestion list while filling the newly selected
+  candidate's path into the input**
   (directories with a trailing `/`) on every press. The first Tab fills the
   currently highlighted candidate without skipping it; once that candidate's
   path is in the input, further Tab / Shift+Tab presses advance / retreat
@@ -125,8 +128,11 @@ layout follows the reference dialog:
   it, click the `×` hit target to clear the input, click `Cancel` to dismiss,
   or click the primary button (`Open File` / `Select Folder`) to confirm.
   Wheel scrolling works over either list. Keyboard has a parallel path: ↑/↓
-  moves the highlight through suggestions and folder rows, Tab / Shift+Tab
-  cycles only the suggestion highlight, Enter completes a suggestion or
+  or `Ctrl+J`/`Ctrl+K` moves the highlight through suggestions and folder
+  rows, `Ctrl+F`/`Ctrl+B` pages down/up to the new page's first selectable
+  row (section headers stay with their first row), `PageUp`/`PageDown` keep
+  their fixed 10-row step, Tab / Shift+Tab cycles only the suggestion
+  highlight, Enter completes a suggestion or
   activates a current-folder row, Left/Right and Home/End move the input
   caret, Backspace/Delete edit the input, `Ctrl+Enter` confirms the
   input/current folder, and Esc or clicking outside cancels. A long input
@@ -284,7 +290,9 @@ the hot-exit backup and sets `quit = true` as before.
   the picker's current directory before the key hints, so at 140 columns the
   cwd text used up the row and cut off `Tab complete · Esc cancel`. The
   `Current folder` header already names the cwd, so the footer now carries
-  only `↑/↓ choose · Tab cycle · Enter complete · Esc cancel`.
+  only the compact navigation hints `↑↓ Ctrl+J/K choose · Ctrl+F/B page ·
+  Tab · Enter · Esc` (the `Suggestions` header keeps `Tab cycle · Enter
+  complete`).
 * **Suggestions Enter is completion only:** pressing Enter on a
   `Suggestions` row used to enter the directory or open the file immediately.
   That made typing `/root/.config` and pressing Enter change the picker's

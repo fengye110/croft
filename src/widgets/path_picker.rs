@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
+use crate::widgets::picker_rows;
 
 /// Cap on the suggestion rows a completion returns. Large folders stay
 /// scrollable instead of flooding the popup.
@@ -380,6 +381,64 @@ impl PathPicker {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    /// The display rows as paging rows: headers stay distinct so a page turn
+    /// can keep one with its section's first selectable row.
+    fn page_rows(&self, display: &[DisplayRow]) -> Vec<picker_rows::PageRow> {
+        display
+            .iter()
+            .map(|row| match row {
+                DisplayRow::Header(_) => picker_rows::PageRow::Header,
+                DisplayRow::Separator | DisplayRow::Note(_) => picker_rows::PageRow::Other,
+                DisplayRow::Item { row_idx } => picker_rows::PageRow::Selectable(*row_idx),
+            })
+            .collect()
+    }
+
+    /// Move the viewport down one visible page (Ctrl+F), selecting the new
+    /// page's first selectable row (with its section header when there is
+    /// one) and leaving the selection alone when the end is already visible.
+    /// PageDown keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let display = self.display_rows();
+        let visible = picker_rows::page_rows(self.last_rows.height);
+        let max_scroll = display.len().saturating_sub(visible);
+        if self.scroll >= max_scroll {
+            return;
+        }
+        let target = (self.scroll + visible).min(max_scroll);
+        if let Some((top, row)) = picker_rows::page_start_row(&self.page_rows(&display), target) {
+            // At the final window, keeping a section header above the first
+            // row would start the page at `max_scroll - 1` and the next
+            // Ctrl+F would land there again. A one-row viewport can also
+            // pull the header back to the current top. Start at `target`
+            // in both cases so Ctrl+F always advances.
+            let top = if top <= self.scroll || (target == max_scroll && top < target) {
+                target
+            } else {
+                top
+            };
+            self.scroll = top;
+            self.selected = row;
+        }
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B), selecting the new
+    /// page's first selectable row (with its section header when there is
+    /// one) and leaving the selection alone at the top of the list. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        if self.scroll == 0 {
+            return;
+        }
+        let display = self.display_rows();
+        let visible = picker_rows::page_rows(self.last_rows.height);
+        let target = self.scroll.saturating_sub(visible);
+        if let Some((top, row)) = picker_rows::page_start_row(&self.page_rows(&display), target) {
+            self.scroll = top;
+            self.selected = row;
+        }
+    }
+
     /// The unified row index drawn at screen row `y`, from the last render's
     /// display map. Headers, separators, notes and rows outside the list
     /// return `None`.
@@ -401,7 +460,7 @@ impl PathPicker {
             let n = self.suggestions.len();
             let noun = if n == 1 { "match" } else { "matches" };
             rows.push(DisplayRow::Header(format!(
-                "Suggestions  {n} {noun} \u{b7} \u{2191}/\u{2193} choose \u{b7} Tab cycle \u{b7} Enter complete"
+                "Suggestions  {n} {noun} \u{b7} \u{2191}\u{2193} Ctrl+J/K \u{b7} Ctrl+F/B page \u{b7} Tab cycle \u{b7} Enter complete"
             )));
             if n == 0 {
                 rows.push(DisplayRow::Note(String::from(
@@ -455,6 +514,7 @@ impl PathPicker {
         let selected_pos = display.iter().position(
             |row| matches!(row, DisplayRow::Item { row_idx } if *row_idx == self.selected),
         );
+        let max_scroll = display.len().saturating_sub(visible);
         if let Some(pos) = selected_pos {
             if pos >= self.scroll + visible {
                 self.scroll = pos + 1 - visible;
@@ -463,8 +523,10 @@ impl PathPicker {
                 self.scroll = pos;
             }
             // At the top of a section, bring its header back into view rather
-            // than leaving the first selected row pinned to the fold.
+            // than leaving the first selected row pinned to the fold. At the
+            // final window, keeping the header would hide the last row.
             if self.scroll > 0
+                && self.scroll < max_scroll
                 && pos == self.scroll
                 && matches!(
                     display.get(self.scroll - 1),
@@ -474,7 +536,6 @@ impl PathPicker {
                 self.scroll -= 1;
             }
         }
-        let max_scroll = display.len().saturating_sub(visible);
         if self.scroll > max_scroll {
             self.scroll = max_scroll;
         }
@@ -735,7 +796,7 @@ pub fn render_path_picker(
             // The current folder is already named in the "Current folder"
             // header above; keep the footer to the key hints so the whole
             // line fits beside the buttons on a normal terminal.
-            let hint = " \u{2191}/\u{2193} choose \u{b7} Tab cycle \u{b7} Enter complete \u{b7} Esc cancel";
+            let hint = " \u{2191}\u{2193} Ctrl+J/K choose \u{b7} Ctrl+F/B page \u{b7} Tab \u{b7} Enter \u{b7} Esc ";
             buf.set_stringn(
                 inner.x,
                 footer_y,
@@ -1465,6 +1526,109 @@ mod tests {
             p.scroll, 0,
             "returning to the first row scrolls back to the top"
         );
+    }
+
+    #[test]
+    fn page_movement_keeps_section_headers_and_selects_the_first_row() {
+        let mut p = PathPicker::new(PathPickerMode::OpenFile, PathBuf::from("/tmp"));
+        p.set_entries(
+            (0..30)
+                .map(|i| entry(&format!("item-{i:02}"), true))
+                .collect(),
+        );
+        p.last_rows = Rect::new(0, 0, 60, 6);
+        assert_eq!((p.selected, p.scroll), (0, 0));
+
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0), "at the top stays put");
+
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (5, 6),
+            "the Current folder header starts the new page and row 5 follows it"
+        );
+        p.page_up();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (0, 0),
+            "paging up lands on the first selectable folder row under its header"
+        );
+
+        for _ in 0..20 {
+            p.page_down();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (24, 25),
+            "the last page starts with the final window of folder rows"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (24, 25));
+    }
+
+    /// When the final window starts at the first folder row under the
+    /// Current folder header, Ctrl+F reaches that window instead of sticking
+    /// on the header one row above it.
+    #[test]
+    fn page_down_at_the_last_window_does_not_stick_on_the_folder_header() {
+        let mut p = PathPicker::new(PathPickerMode::OpenFile, PathBuf::from("/tmp"));
+        p.set_entries(
+            (0..6)
+                .map(|i| entry(&format!("item-{i:02}"), true))
+                .collect(),
+        );
+        // display = Current folder header + 6 entries = 7; visible 6 →
+        // max_scroll 1, with display[0] the header and display[1] row 0.
+        p.last_rows = Rect::new(0, 0, 60, 6);
+        assert_eq!((p.selected, p.scroll), (0, 0));
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (0, 1),
+            "the final window starts at max_scroll despite the header above"
+        );
+        let display = p.display_rows();
+        p.sync_scroll_for_display(&display, 6);
+        assert_eq!(
+            (p.selected, p.scroll),
+            (0, 1),
+            "rendering keeps the final window so the last entry stays visible"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (0, 1), "at the bottom stays put");
+    }
+
+    /// Page steps skip a separator and keep the section header with the
+    /// first row of the section it names.
+    #[test]
+    fn page_movement_with_suggestions_skips_separators() {
+        let mut p = PathPicker::new(PathPickerMode::OpenFile, PathBuf::from("/tmp"));
+        p.set_entries(
+            (0..30)
+                .map(|i| entry(&format!("item-{i:02}"), true))
+                .collect(),
+        );
+        p.set_query(String::from("s"));
+        p.set_suggestions(
+            (0..5)
+                .map(|i| entry(&format!("sugg-{i:02}"), true))
+                .collect(),
+        );
+        p.last_rows = Rect::new(0, 0, 60, 6);
+
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (5, 7),
+            "the wrapper's header over the separator starts the new page"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (10, 13));
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (5, 7));
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
+use crate::widgets::picker_rows;
 use crate::zoxide::InstallState;
 
 pub struct ZoxideJump {
@@ -250,6 +251,30 @@ impl ZoxideJump {
         }
     }
 
+    /// Move the viewport down one visible page (Ctrl+F) and select its first
+    /// row; at the end of the list this leaves the selection alone. PageDown
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_down_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_up_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
     pub fn selected_path(&self) -> Option<&Path> {
         self.results.get(self.selected).map(|p| p.as_path())
     }
@@ -466,9 +491,9 @@ pub fn render_zoxide_jump(
 
     Widget::render(Clear, rect, buf);
     let title_text = if jump.add_folder {
-        " Add Folder to Workspace — type path or pick, Enter to add "
+        " Add Folder to Workspace — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter add, Esc "
     } else {
-        " Jump (zoxide) — Esc to close, ↑/↓ to navigate, Enter to jump "
+        " Jump (zoxide) — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter go, Esc "
     };
     let title = Span::styled(
         title_text,
@@ -890,6 +915,46 @@ mod tests {
         assert_eq!(j.selected_path(), Some(Path::new("/two")));
         j.select_prev();
         assert_eq!(j.selected_path(), Some(Path::new("/one")));
+    }
+
+    #[test]
+    fn page_movement_uses_the_rendered_viewport_top() {
+        let rels: Vec<String> = (0..30).map(|i| format!("/dir{i:02}")).collect();
+        let refs: Vec<&str> = rels.iter().map(String::as_str).collect();
+        let mut j = ZoxideJump::new();
+        j.set_results(Some(paths(&refs)));
+        j.last_inner_height = 6;
+        j.page_down();
+        assert_eq!(
+            (j.selected, j.scroll),
+            (6, 6),
+            "one page down selects the next page's first row at the top"
+        );
+        j.page_up();
+        assert_eq!((j.selected, j.scroll), (0, 0));
+
+        j.selected = 8;
+        j.scroll = 2;
+        j.page_down();
+        assert_eq!(
+            (j.selected, j.scroll),
+            (8, 8),
+            "paging follows the scrolled viewport top"
+        );
+        j.selected = 0;
+        j.scroll = 0;
+        for _ in 0..20 {
+            j.page_down();
+        }
+        assert_eq!(
+            (j.selected, j.scroll),
+            (24, 24),
+            "clamps at the first row of the last page"
+        );
+        for _ in 0..20 {
+            j.page_up();
+        }
+        assert_eq!((j.selected, j.scroll), (0, 0));
     }
 
     #[test]

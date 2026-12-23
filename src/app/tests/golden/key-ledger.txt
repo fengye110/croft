@@ -1822,7 +1822,7 @@ palette | alt+up | -
 palette | alt+w | ~palette("w" @1 > "File: Save with Sudo")
 palette | alt+x | ~palette("x" @1 > "Quick Fix")
 palette | alt+z | ~palette("z" @1 > "View: Toggle Zen Mode")
-palette | backspace | -
+palette | backspace | status="Go to File: 3 files indexed — Esc to close" -palette +quick_open("" @0 > ".vscode/launch.json")
 palette | cmd+[ | -
 palette | cmd+\ | -
 palette | cmd+] | -

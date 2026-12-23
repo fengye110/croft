@@ -1,8 +1,8 @@
-# Quick Open 与 Command Palette 导航与翻页
+# Quick Open 与选择器窗口导航与翻页
 
 状态：**已实现**
 
-本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）与 Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）的行/页导航调整：`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页并选中新页的第一行，以及 Command Palette 的 `Ctrl+J`/`Ctrl+K` 行导航和界面用法标注。
+本文记录 Go to File（`Ctrl+P`，占位符 `Search files by name`）、Command Palette（`Ctrl+Shift+P`，或在 Go to File 输入 `>`）以及 Go to Symbol 等选择器窗口的行/页导航：`Ctrl+J`/`Ctrl+K` 上下移动一行，`Ctrl+F` 向下翻一页、`Ctrl+B` 向上翻一页并选中新页的第一行（置顶高亮）。第 1–4 节为最初的 Go to File / Command Palette 调整，第 5 节记录随后扩展到其余选择器窗口的实现与验证。
 
 相关代码与文档：
 
@@ -13,6 +13,7 @@
 - 标题本地化：`src/i18n.rs`、`assets/i18n/de.json`、`assets/i18n/es.json`
 - 真实 PTY 验证：`docs/quick_input_nav_pty_test.py`
 - 相关文档：`docs/QUICK_OPEN_NAV_HIGHLIGHT.md`（Go to File footer 与 16 色高亮）、`docs/QUICK_OPEN_PREFIX.md`（模式前缀退格回 Go to File）
+- 其他选择器窗口的导航（第 5 节）：`src/widgets/picker_rows.rs`（共享页步长与分组页首 helper）、`src/widgets/{symbol_picker,workspace_symbols,process_picker,zoxide_jump,branch_picker,list_picker,path_picker}.rs`、`src/app/tests/palette.rs`、`docs/picker_nav_pty_test.py`
 
 ## 1. 需求
 
@@ -97,3 +98,81 @@
    - `python3 scripts/check_doc_ownership.py 340971a88 HEAD`：通过。
 4. **验证顺序**：
    - 本次严格按 `AGENTS.md`：先 `cargo build --bin croft` 构建最新二进制，再运行真实 PTY 脚本通过，之后才运行定向测试、key-ledger 与 golden。首轮 footer/ledger 改动按要求先 PTY 后测试并仅刷新对应 golden；第二轮翻页定位调整（选中新页第一行并置顶）重新构建最新二进制后，真实 PTY 脚本按新断言（`y1 == y0`、连续翻页到末页保持第一行置顶）通过；第三轮按审查反馈把翻页基准从 `selected / step` 改为视口顶行 `scroll` 后，重新构建最新二进制并先跑真实 PTY（含 `Ctrl+J` 连按 20 次滚到底再 `Ctrl+F` 落到下一个结果顶行），之后运行定向测试（`app::tests::palette` 含新增滚动后翻页回归测试共 43 passed）、palette key-ledger 与 golden，均通过且无需刷新 golden。
+
+## 5. 扩展到 Go to Symbol 与其他选择器窗口
+
+### 5.1 纳入范围
+
+同一类带列表的选择器窗口全部接入 `Ctrl+J`/`Ctrl+K` 行导航与 `Ctrl+F`/`Ctrl+B` 视口翻页：
+
+- 无分组列表：`SymbolPicker`（Go to Symbol in Editor）、`WorkspaceSymbolPicker`（Go to Symbol in Workspace）、`ProcessPicker`（Attach to Python Process）、`ZoxideJump`（Jump / Add Folder to Workspace）、`BranchPicker`（Checkout / Create Branch）。
+- 带分组标题/分隔符的列表：`ListPicker`（Quick Fix、Color Theme、Settings、Stash 等所有列表选择器）、`PathPicker`（Open File / Open Folder）。
+- 复用 `ContextMenu` 的 Go to References / Go to Implementations 位置选择器：在 `handle_menu_key` 中把 `Ctrl+J`/`Ctrl+K` 映射到 `move_cursor`，把 `Ctrl+F`/`Ctrl+B` 映射到新增的 `ContextMenu::page_viewport`（视口顶行基准 + `page_start_row`）。
+- Go to Line（`:` 模式的 `InputPrompt`）是单行输入、Go to Definition/Declaration/Type Definition 直接跳转，不存在列表，无需导航。
+
+### 5.2 共享翻页 helper 与视口基准
+
+`src/widgets/picker_rows.rs` 增加：
+
+- `page_rows(last_inner_height)`：可见页行数取上次渲染的列表高度，首帧前回退 10（与 FileFinder/CommandPalette 原有行为一致）。
+- `page_down_row(scroll, page, len)` / `page_up_row(scroll, page, len)`：以视口顶行 `scroll` 为基准加减一页；`target >= len` 或 `scroll == 0` 时保持不动。FileFinder、CommandPalette 与原实现等价地复用这两个 helper。
+- `PageRow`（`Selectable(sel_idx)` / `Header` / `Other`）与 `page_start_row(display, target)`：在混合了分组标题、分隔符、提示行的显示行列表中，从 `target` 起找到首个可选项；若它正上方紧邻分组标题，则把标题作为新页第一行（标题置顶、其下首个可选项高亮），其余非可选行（分隔符、Note）跳过。
+
+各无分组 picker 的 `page_down`/`page_up` 与 FileFinder 相同：`selected = scroll = target`，新页第一行置顶高亮，尾页保持完整逻辑（`target < len` 才移动）。
+
+`ListPicker` / `PathPicker` 的 `scroll` 是**显示行**偏移（含组头/分隔符/Note），而 `selected` 是匹配项/统一项索引，因此：
+
+- `ListPicker` 以 `last_list.height` 为可见行数；`PathPicker` 以 `last_rows.height` 为可见行数。
+- 翻页时将目标限制在最后一屏内：`max_scroll = display.len() - visible`；`scroll >= max_scroll` 时 `Ctrl+F` 不动，否则 `target = min(scroll + visible, max_scroll)`（`Ctrl+B` 为 `target = scroll - visible`），再用 `page_start_row` 落到首个可选项并保留紧邻组头。
+- 边界防卡死：若 `target` 正好是 `max_scroll`、而紧邻 `display[target]` 上方的组头会让页顶回退到 `max_scroll - 1`（或单行视口使页顶回到当前 `scroll`），则直接以 `target` 为页顶并选中该处可选项；渲染的 `sync_scroll_for_display` 在 `scroll == max_scroll` 时也不再为顶行组头/分隔符回退（`scroll < max_scroll` 时才保留原回退行为），保证最后一行可见且下一次 `Ctrl+F` 不会重复原页。`ContextMenu::page_viewport` 对同一情形（头行在 `max_top - 1`）采用相同回退逻辑。
+- 结果：新页以首个可选项（或其紧邻分组标题）开头，高亮落在首个可选项；底部屏幕与逐行滚动时的 `sync_scroll_for_display` 上限保持一致。
+- 初始未渲染时高度 0 由 `page_rows(0)=10` 处理；进行中的输入过滤会重置 `scroll/selected`，不影响翻页。
+
+### 5.3 按键接入
+
+各模态 handler 都在 `key_input.rs` 的模态分发中优先于全局键，新增精确的 `KeyModifiers::CONTROL` 匹配：
+
+- `handle_go_to_symbol_key`、`handle_workspace_symbols_key`、`handle_process_picker_key`、`handle_branch_picker_key`、`handle_zoxide_jump_key`：`Ctrl+J`→`select_next`、`Ctrl+K`→`select_prev`、`Ctrl+F`→`page_down`、`Ctrl+B`→`page_up`；原有 `PageUp`/`PageDown` 保持循环 10 次 `select_prev`/`select_next`。
+- `handle_path_picker_key`：在 `match key.code` 前拦截 `CONTROL` 字母键做同样四件事。
+- `handle_list_picker_key`：同样四键，并置 `selection_maybe_changed`，颜色主题选择器翻页也实时预览新选中主题。
+- `handle_menu_key`（位置选择器/普通菜单）：`Ctrl+J`/`Ctrl+K` 调用 `move_cursor`；`Ctrl+F`/`Ctrl+B` 调用 `page_viewport`——以菜单当前层 `scroll` 为顶行，向下目标 `min(scroll + step, len - step)`、向上 `scroll - step`，用 `PageRow`/`page_start_row` 跳过分割线与标题并保留标题，选中新页首个可选条目并同步 `scroll`/`submenu_scroll`。
+- `key_input.rs` 的 `Cmd+K` leader 布防在菜单模态分发之前，因此在非 vim 编辑器等 `Ctrl+K` 会进入 leader 的焦点下，给 `context_menu.is_some()` 且精确 `Ctrl+K` 的情况放行：让该键落到菜单模态分发而不是布防 leader；`handle_menu_key` 收到后按上一行处理，也不会残留等待中的 leader 状态。
+- 由于模态优先，选择器内的这些组合键不会触发全局 `Ctrl+J`（终端面板）、`Ctrl+K`（leader）、`Ctrl+F`（编辑器查找）或 `Ctrl+B`（侧栏）。
+
+### 5.4 界面标注
+
+- `SymbolPicker` 标题：`Go to Symbol — ↑/↓ Ctrl+J/K navigate, Ctrl+F/B page, Enter go, : line, Esc close`。
+- `WorkspaceSymbolPicker` 标题：`Go to Symbol in Workspace — ↑↓ Ctrl+J/K nav, Ctrl+F/B page, Enter go, Alt+Enter tab, Esc`。
+- `ProcessPicker` 标题：`Attach to Python Process — ↑/↓ Ctrl+J/K, Ctrl+F/B page, Enter attach, Esc close`。
+- `BranchPicker` 标题：`Checkout / Create Branch — ↑/↓ Ctrl+J/K, Ctrl+F/B page, Enter, Esc`。
+- `ZoxideJump` 标题：`Jump (zoxide) — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter go, Esc`；Add Folder 模式为 `Add Folder to Workspace — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter add, Esc`。
+- `ListPicker`：boxed 标题改为 `{title} — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter select, Esc`；surfaces 卡片传入 `ctrl_jk_nav: true, page_nav: true`（`mode_hints: false`），footer 自动按宽度降级显示导航与翻页提示。
+- `PathPicker`：Suggestions 标题更新为保留原说明的 `Suggestions  N matches · ↑↓ Ctrl+J/K · Ctrl+F/B page · Tab cycle · Enter complete`（`N matches` 按单复数变化），底部提示更新为 `↑↓ Ctrl+J/K choose · Ctrl+F/B page · Tab · Enter · Esc`。
+- `src/widgets/shortcuts.rs` 与 `docs/KEYBINDINGS.md` 同步补充 Go to Symbol、zoxide、Quick Fix、Attach to Python Process、branch picker 与 References/Implementations 选择器的导航说明；F1 与文档写明的 `PageUp`/`PageDown` 固定 10 行步长不变。
+- 标题变长后，`render_symbol_picker`、`render_workspace_symbols`、`render_process_picker`、`render_branch_picker`、`render_list_picker` 在 `framed_overlays()` 分支重绘标题时都按 `rect.width.saturating_sub(2)` 截断 `set_span`，不会越过边框覆盖弹窗旁的背景。
+- 以上标题并非经 `tr()` 翻译的字符串，未新增 i18n key；`assets/i18n/*` 无需改动。
+
+### 5.5 测试与验证
+
+- Widget 单元测试（`cargo test --bin croft page_`：**42 passed, 0 failed**）：
+  - `picker_rows::tests::page_start_row_keeps_a_group_header_with_its_first_item`：组头前置、组中命中、分割/提示行跳过与末尾边界。
+  - `symbol_picker`、`workspace_symbols`、`process_picker`、`zoxide_jump`、`branch_picker` 各新增 `page_movement_uses_the_rendered_viewport_top`：翻页到新页首行、`Ctrl+B` 返回、`selected/scroll` 分离时以 `scroll` 为基准、末页/首页钳制。
+  - `list_picker` 新增分组翻页（Beta 组头 + 首个 item 置顶高亮、末页钳制）、`page_down_at_the_last_window_does_not_stick_on_a_group_header`（末页组头不再卡死，渲染回退也不会覆盖末页窗口）与 boxed 标题 / surfaces footer 导航标注测试；`widgets::list_picker`：**10 passed, 0 failed**。
+  - `path_picker` 新增无查询翻页（Current folder 组头保持）、带 suggestions 翻页（跳过分隔符、Current folder 组头保持）与 `page_down_at_the_last_window_does_not_stick_on_the_folder_header` 测试；`widgets::path_picker`：**20 passed, 0 failed**。
+  - 标题截断回归 `long_title_is_clipped`（symbol/workspace/process/branch 四个 picker，外加 `list_picker` 的框内断言）全部通过（**4 passed, 0 failed**）。
+- 整机测试 `src/app/tests/palette.rs`：**48 passed, 0 failed**：
+  - `symbol_pickers_answer_ctrl_j_k_and_page_keys`（Go to Symbol Editor/Workspace）
+  - `process_branch_and_zoxide_pickers_answer_ctrl_j_k_and_page_keys`
+  - `list_and_path_pickers_answer_ctrl_j_k_and_page_keys`
+  - `location_picker_menu_answers_ctrl_j_k_and_page_keys`（Go to References/Implementations 菜单）
+  - `menu_paging_does_not_stick_on_a_header_at_the_last_window`（`ContextMenu::page_viewport` 在末尾窗口遇到头行时仍推进到 `max_top`，渲染后保持且再次 `Ctrl+F` 不动）
+  这些测试在按键间调用 `draw(&mut app, 120, 40)`，用实际记录的列表高度计算页大小并断言按键路由不会触发全局快捷键。
+- 真实 PTY 测试：新增并扩展 `docs/picker_nav_pty_test.py`，在最新构建的二进制中通过，覆盖：
+  - 分别用 surfaces（默认）与 boxed（`theme: black`）打开 Go to Symbol（`Ctrl+P` → `@`）与 Checkout / Create Branch（命令面板 `Git: Checkout to…`），验证 `Ctrl+J`/`Ctrl+K` 上下移动、`Ctrl+F`/`Ctrl+B` 翻页置顶新页首行、末页保持不变，以及标题中列出导航键；
+  - 同样两种主题下的 ListPicker（命令面板 `Git: View Stash…`，30 个 stash）：`Ctrl+J`/`Ctrl+K` 逐行移动，`Ctrl+F` 逐页选中新页首项（`stash@{7}` → `stash@{14}` → `stash@{21}` → `stash@{23}`）并显示末项 `stash@{29}`，末页再次 `Ctrl+F` 不动，`Ctrl+B` 回到第一页；
+  - 分组 ListPicker（命令面板 `Preferences: Color Theme`）：`Ctrl+F` 持续翻页并稳定停留在包含 `High Contrast Light` 的最后一页，再按 `Ctrl+F` 画面不变，`Ctrl+B` 能翻回上一页；
+  - PathPicker（`File` 菜单 → `Open File…`，20 行终端和 8 个文件，列表比视口多一行）：初始看不到 `file07.txt`，`Ctrl+F` 必须到达末页窗口使 `file07.txt` 可见并把 `..` 置顶选中（验证 Current folder 组头不会把末页卡回上一行），再次 `Ctrl+F` 不动，`Ctrl+B` 回到带 `Current folder` 标题的第一页；
+  - 以 `vim_mode: false` 的编辑器用 `Shift+F10` 打开右键菜单，验证 `Ctrl+J`/`Ctrl+K` 移动选中行且 `Ctrl+K` 不会布防全局 leader；
+  - 既有三个 quick-input PTY 脚本（`quick_input_nav_pty_test.py`、`quick_open_nav_highlight_pty_test.py`、`quick_open_prefix_pty_test.py`）复跑通过。
+- 其他相关回归：`widgets::` 全量、`app::tests::golden`、`app::tests::keybindings`、`app::tests::key_ledger`、`app::tests::settings`、`app::tests::menus`、`app::tests::popups`、`app::tests::explorer`、`app::tests::scm` 与 `i18n::` 均通过（`app::tests::debug` 中需要本机 `lldb-dap` 的两项因环境未安装 LLVM 而失败，与本次改动无关）。
+- 验证顺序按 `AGENTS.md`：每次改动后先 `cargo build --bin croft`，运行 `python3 docs/picker_nav_pty_test.py` 与既有三个 quick-input PTY 脚本通过，再运行定向单元/集成/golden 测试与文档/release 检查。

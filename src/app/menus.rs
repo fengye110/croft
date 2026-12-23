@@ -550,6 +550,71 @@ impl ContextMenu {
         }
     }
 
+    /// Page the active level from the viewport top (Ctrl+F / Ctrl+B): move
+    /// the highlight to the first selectable entry at `scroll ± visible`,
+    /// keeping that entry (with a section header directly above it) at the
+    /// top of the panel. Stops at either end, or when the whole level fits.
+    pub(super) fn page_viewport(&mut self, down: bool, visible: usize) -> bool {
+        let entries = self.level_entries();
+        let n = entries.len();
+        if n == 0 {
+            return false;
+        }
+        let step = visible.max(1);
+        let current_top = if self.open_submenu.is_some() {
+            self.submenu_scroll.get()
+        } else {
+            self.scroll.get()
+        };
+        let max_top = n.saturating_sub(step);
+        let target = if down {
+            if current_top >= max_top {
+                return false;
+            }
+            (current_top + step).min(max_top)
+        } else {
+            if current_top == 0 {
+                return false;
+            }
+            current_top.saturating_sub(step)
+        };
+        let rows: Vec<crate::widgets::picker_rows::PageRow> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| match entry {
+                MenuEntry::Header(_) => crate::widgets::picker_rows::PageRow::Header,
+                MenuEntry::Separator => crate::widgets::picker_rows::PageRow::Other,
+                _ if entry.is_selectable() => crate::widgets::picker_rows::PageRow::Selectable(i),
+                _ => crate::widgets::picker_rows::PageRow::Other,
+            })
+            .collect();
+        let Some((mut top, mut idx)) = crate::widgets::picker_rows::page_start_row(&rows, target)
+        else {
+            return false;
+        };
+        // At the final window, keeping a header directly above the target
+        // would start the page one row above `max_top` and the next Ctrl+F
+        // would land there again. Start at `target` instead and select the
+        // first selectable entry from there, so the last row is reachable.
+        if down && (top <= current_top || (target == max_top && top < target)) {
+            let Some(sel) = rows[target..].iter().find_map(|row| match row {
+                crate::widgets::picker_rows::PageRow::Selectable(i) => Some(*i),
+                _ => None,
+            }) else {
+                return false;
+            };
+            top = target;
+            idx = sel;
+        }
+        self.set_level_selected(idx);
+        if self.open_submenu.is_some() {
+            self.submenu_scroll.set(top);
+        } else {
+            self.scroll.set(top);
+        }
+        true
+    }
+
     /// Jump the active level's highlight to its first / last selectable row
     /// (Home / End), skipping headers and dividers. The panel offset follows
     /// through scroll_for / submenu_scroll_for.
@@ -1171,6 +1236,36 @@ impl App {
                 KeyCode::Esc if !self.crumb_filter.0.is_empty() => {
                     self.crumb_filter.0.clear();
                     self.apply_crumb_filter();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key.modifiers == KeyModifiers::CONTROL {
+            let visible = self.menu_visible_rows();
+            match key.code {
+                KeyCode::Char('j') => {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.move_cursor(true);
+                    }
+                    return;
+                }
+                KeyCode::Char('k') => {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.move_cursor(false);
+                    }
+                    return;
+                }
+                KeyCode::Char('f') => {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.page_viewport(true, visible);
+                    }
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        menu.page_viewport(false, visible);
+                    }
                     return;
                 }
                 _ => {}

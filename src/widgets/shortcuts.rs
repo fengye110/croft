@@ -93,7 +93,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+Shift+O",
-                description: "Go to Symbol in Editor: fuzzy-jump to a symbol (or `:` then a line number)",
+                description: "Go to Symbol in Editor: fuzzy-jump to a symbol (or `:` then a line number); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
                 handler: "is_go_to_symbol_key",
             },
             ShortcutEntry {
@@ -363,7 +363,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd+Z",
-                description: "Jump to a directory via zoxide; re-roots the workspace and cd's the active terminal (also the palette's Explorer: Jump to Directory (zoxide))",
+                description: "Jump to a directory via zoxide; re-roots the workspace and cd's the active terminal (also the palette's Explorer: Jump to Directory (zoxide)); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
                 handler: "is_tree_zoxide_jump_key",
             },
             ShortcutEntry {
@@ -543,7 +543,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Cmd/Ctrl+.",
-                description: "Quick Fix: code actions at the cursor (auto-import, fixes, refactors)",
+                description: "Quick Fix: code actions at the cursor (auto-import, fixes, refactors); Ctrl+J/K navigate, Ctrl+F/B page to its first row",
                 handler: "is_quick_fix_key",
             },
             ShortcutEntry {
@@ -1168,7 +1168,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Ctrl+F5",
-                description: "Attach to a running Python process",
+                description: "Attach to a running Python process; Ctrl+J/K navigate, Ctrl+F/B page to its first row",
                 handler: "",
             },
             ShortcutEntry {

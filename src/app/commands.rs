@@ -609,11 +609,12 @@ impl App {
             (KeyCode::Home, _) => palette.move_cursor_home(),
             (KeyCode::End, _) => palette.move_cursor_end(),
             (KeyCode::Backspace, m) => {
-                // The palette reached from Go to File's `>` prefix draws the
-                // `>` as a mode glyph; a plain Backspace at the start of the
-                // query deletes it and hands the remaining query back to Go
-                // to File. Modified Backspaces keep their text-delete role.
-                if m.is_empty() && palette.return_to_file_finder && palette.cursor == 0 {
+                // The palette's painted `>` is a deletable mode prefix from
+                // every entry point (Go to File's `>`, Ctrl+Shift+P, the
+                // menus): a plain Backspace at the start of the query deletes
+                // it and hands the remaining query back to Go to File.
+                // Modified Backspaces keep their text-delete role.
+                if m.is_empty() && palette.cursor == 0 {
                     return_to_file_finder = true;
                 } else {
                     palette.pop_char();

@@ -102,6 +102,10 @@ impl App {
             (KeyCode::Enter, _) => self.attach_process_picker_selection(),
             (KeyCode::Up, _) => picker.select_prev(),
             (KeyCode::Down, _) => picker.select_next(),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) => picker.select_next(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => picker.select_prev(),
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => picker.page_down(),
+            (KeyCode::Char('b'), KeyModifiers::CONTROL) => picker.page_up(),
             (KeyCode::PageUp, _) => {
                 for _ in 0..10 {
                     picker.select_prev();

@@ -39,7 +39,7 @@ Per platform:
 | `Ctrl+p` / `Cmd+p` | Quick Open: fuzzy-search workspace files and open one. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. Append `:236` for a line, `:236:7` for a column, `:236-239` to select those lines |
 | `Ctrl+p` / `Cmd+p`, then `#` | Go to Symbol in Workspace; Enter opens the definition |
 | `Ctrl+p` / `Cmd+p`, then `>`, `@` or `:` | The first character picks the mode: `>` runs commands, `@` goes to a symbol in the open file, `:12` goes to line 12. Go to File draws no prompt glyph; its footer lists the `@ symbol`, `> command`, `# workspace` and `: line` modes. Plain Backspace on an empty mode prefix (or deleting the leading `:` in line mode) deletes `>`/`@`/`#`/`:` and returns to Go to File with the remaining text. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md) |
-| `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. The surfaces card footer lists these navigation and page keys; the boxed title lists `↑/↓ or Ctrl+J/K` |
+| `Ctrl+Shift+p` / `Cmd+Shift+p` | Command Palette: fuzzy-search every command and run it; each shows its keybinding. `↑`/`↓` or `Ctrl+j`/`Ctrl+k` move the selection; `Ctrl+f`/`Ctrl+b` move one page, landing on the new page's first row. The surfaces card footer lists these navigation and page keys; the boxed title lists `↑/↓ or Ctrl+J/K`. Plain Backspace at the start of the query deletes the painted `>` prefix and returns to Go to File with the remaining text, also when the palette was opened from the settings gear menu or the editor right-click menu |
 | `Ctrl+Shift+e` / `Cmd+Shift+e` | Jump to the Explorer sidebar |
 | `Ctrl+Shift+f` / `Cmd+Shift+f` | Jump to the Search sidebar |
 | Right-click selected text → **Find in Files** | Search the selected editor text across the workspace: fills the Search sidebar query and runs it, keeping the current filters and toggles. A multi-line selection searches its first non-blank line; a whitespace-only selection offers no row. Also on the same menu opened by Shift+F10. See [EDITOR_CONTEXT_MENU.md](EDITOR_CONTEXT_MENU.md) |
@@ -59,7 +59,7 @@ Per platform:
 | Click activity-bar icons | Switch between Explorer, Search, Source Control, Run and Debug, Remote, Extensions, and Testing |
 | Click the File activity icon (top of the activity bar) | Open the File menu: **Open File…**, **Open Folder…**, **Open Recent ▸**, and **Exit** (same unsaved-changes guard as `Ctrl+Q`) |
 | File menu → Open Recent | A submenu of recently opened workspaces, newest first (local folders, `.code-workspace` files, and SSH rows tagged `[SSH: host]`). Top row **Reopen Closed Editor** runs the same command as `Cmd`/`Ctrl`+`K` `Shift`+`W`; bottom row **Clear Recently Opened** empties the list. Right/Enter/click opens the submenu, Left/Esc backs out, arrows/Home/End/PageUp/PageDown/wheel move or scroll, Enter/click reopens the highlighted workspace. Long paths are clipped in the middle with `…` |
-| Path picker (Open File… / Open Folder…) | Type a path for live auto-complete: ↑/↓ choose, Left/Right and Home/End move the input caret (long paths scroll horizontally to keep the caret visible); Tab / Shift+Tab fills the highlighted suggestion first and then walks the list (wrapping at both ends) while putting each selected path into the input; Enter/click completes an incomplete suggestion without changing the current folder, Enter opens a file suggestion already filled into the input, and Enter confirms a user-typed path ending in `/` (including `/`) immediately; a directory path just filled by Tab opens for browsing instead (so Tab then Enter never re-roots the workspace by accident — use `Ctrl+Enter` / `Select Folder` to confirm it); Enter/click on a `Current folder` row opens it (first row is `..` for the parent folder, default selection skips `..` to the first real entry); `Ctrl+Enter` confirms the typed path or current folder, keeping the picker open with a notice for a missing path or a non-folder; Backspace on an empty input goes to the parent folder; Esc or click outside cancels; wheel scrolls, and the footer `Cancel` / `Open File` / `Select Folder` buttons work |
+| Path picker (Open File… / Open Folder…) | Type a path for live auto-complete: ↑/↓ or `Ctrl`+`J`/`Ctrl`+`K` move one row, `Ctrl`+`F`/`Ctrl`+`B` page down/up with the new page's first selectable row at the top (a group heading above its first row stays with it; `PageUp`/`PageDown` keep their fixed 10-row step), Left/Right and Home/End move the input caret (long paths scroll horizontally to keep the caret visible); Tab / Shift+Tab fills the highlighted suggestion first and then walks the list (wrapping at both ends) while putting each selected path into the input; Enter/click completes an incomplete suggestion without changing the current folder, Enter opens a file suggestion already filled into the input, and Enter confirms a user-typed path ending in `/` (including `/`) immediately; a directory path just filled by Tab opens for browsing instead (so Tab then Enter never re-roots the workspace by accident — use `Ctrl+Enter` / `Select Folder` to confirm it); Enter/click on a `Current folder` row opens it (first row is `..` for the parent folder, default selection skips `..` to the first real entry); `Ctrl+Enter` confirms the typed path or current folder, keeping the picker open with a notice for a missing path or a non-folder; Backspace on an empty input goes to the parent folder; Esc or click outside cancels; wheel scrolls, and the footer `Cancel` / `Open File` / `Select Folder` buttons work |
 | Click the settings gear | Open the gear menu: **Color Theme** picker (Croft Black, Croft Loch, Croft Present, Croft Dark Blue, Croft Light, the default Dark 2026, twelve editor-inspired dark themes, High Contrast, High Contrast Light), **Customize Layout**, **Command Palette** (same as `Cmd`/`Ctrl`+`Shift`+`P`), or **Help** (same as `F1`) |
 | Click the sponsor heart (just above the gear) | Open croft's GitHub Sponsors page in the browser (palette: "Help: Sponsor croft") |
 | Click the layout icons (top-right of the editor / welcome) | Toggle the primary side bar, toggle the panel, or open the **Customize Layout** popup |
@@ -74,7 +74,7 @@ Per platform:
 
 * `Ctrl+Alt+s` / `Cmd+Opt+s`: a tab changed on disk, with an encoding that would lose characters, an unresolved merge, or a hex or sheet edit is left for its own `Cmd+S`.
 
-* Quick-pick popups (Quick Open, Command Palette, Go to Symbol, the branch and directory pickers): click a row to open it, wheel to move the selection.
+* Quick-pick popups (Quick Open, Command Palette, Go to Symbol in Editor/Workspace, the branch, directory, file/folder path, process and list pickers, and the Go to References/Implementations picker): click a row to open it and wheel to move the selection. `Ctrl`+`J` / `Ctrl`+`K` move one row down/up; `Ctrl`+`F` / `Ctrl`+`B` page down/up with the new page's first selectable row at the top (a group heading above its first row stays with it). `PageUp` / `PageDown` keep their fixed 10-row step. Inside an open picker these chords never trigger the global `Ctrl`+`J` terminal, `Ctrl`+`K` leader, `Ctrl`+`F` find or `Ctrl`+`B` sidebar action.
 
 * `File: Save As…`: the prompt takes a workspace-relative path, prefilled with the file's own.
 
@@ -438,7 +438,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Ctrl`+`C` / `Cmd`+`C` | Copy selected paths to the explorer clipboard |
 | `Ctrl`+`X` / `Cmd`+`X` | Cut selected paths |
 | `Ctrl`+`V` / `Cmd`+`V` | Paste into the focused folder (move on Cut, copy on Copy) |
-| `Ctrl`+`Z` / `Cmd`+`Z` | Zoxide jump: pick a directory from a fuzzy popup; croft re-roots the workspace and `cd`s the terminal. If zoxide or its shell hook is missing, the popup offers setup |
+| `Ctrl`+`Z` / `Cmd`+`Z` | Zoxide jump: pick a directory from a fuzzy popup; croft re-roots the workspace and `cd`s the terminal. `Ctrl`+`J`/`Ctrl`+`K` move one row and `Ctrl`+`F`/`Ctrl`+`B` page to the new page's first row. If zoxide or its shell hook is missing, the popup offers setup |
 | Drag a row onto a folder | Move the selection into it (`Alt`-drag to copy instead) |
 | `Delete` / `Backspace` / `Cmd`+`Backspace` | Move every selected path to the OS Trash after a confirmation popup (`Enter` to trash, `Esc` to keep) |
 | `Cmd`+`Opt`+`R` (local macOS only) | Reveal the selected entry in Finder |
@@ -524,7 +524,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | Click `+` on a selected unstaged row | Stage that file |
 | Click `↶` on a selected unstaged row | Discard that file (confirms first; deletes untracked files) |
 | Click `−` on a selected staged row | Unstage that file |
-| Click the branch name | Checkout / Create Branch picker: type to filter, `Enter` to switch, or a new name and `Enter` to create it. A remote branch checks out as a local tracking branch |
+| Click the branch name | Checkout / Create Branch picker: type to filter, `Enter` to switch, or a new name and `Enter` to create it. `Ctrl`+`J`/`Ctrl`+`K` move one row and `Ctrl`+`F`/`Ctrl`+`B` page to the new page's first row. A remote branch checks out as a local tracking branch |
 | Click the `▾` caret next to Commit | Quick actions menu: Commit & Push, Push, Pull, Sync (Pull, Push), Checkout / Create Branch, Stash, Pop Stash, View Staged Changes, View Changes vs previous, View Changes vs `<default>`. A click outside it closes it and still lands where it falls; `Esc` closes it |
 | `Cmd+K` `Shift+C` (Command Palette "Git: Show Commit Actions") | Open the same quick actions menu from anywhere but the terminal, Source Control coming up first: `Up` / `Down` move, `Enter` runs the row, `Esc` closes |
 | Click the `⋯` icon in the header | Open the full Source Control actions menu with fly-out submenus (listed below the table); `Esc` closes |
@@ -664,7 +664,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Ctrl`+`K` / `Ctrl`+`U` | Kill to line end / start (yanks to clipboard). On Linux (outside vim mode) and Termux `Ctrl`+`K` is the `Cmd+K` leader; use "Kill to End of Line" or bind `kill_to_end_of_line` |
 | `Cmd`+`Enter` (or `Cmd`+`o`) / `Cmd`+`Shift`+`Enter` | Insert Line Below / Above: open a new line under / over the current one, inheriting indent (in a Markdown fence `Cmd`+`Enter` runs the block instead) |
 | `Enter` in a Markdown list or quote, or a doc comment | Continue it: bullets repeat, numbered items count up, task boxes return unticked, `>` quotes and doc comments carry over. `Enter` on an empty item ends the list |
-| `Ctrl`+`Shift`+`o` / `Cmd`+`Shift`+`O` | Go to Symbol in Editor: fuzzy-search the file's symbols and jump (type `:` then a number to go to a line) |
+| `Ctrl`+`Shift`+`o` / `Cmd`+`Shift`+`O` | Go to Symbol in Editor: fuzzy-search the file's symbols and jump (type `:` then a number to go to a line). `Ctrl`+`J`/`Ctrl`+`K` move one row and `Ctrl`+`F`/`Ctrl`+`B` page to the new page's first row |
 | `Cmd`+`g` `g` | Go to the top of the file. For line N: `Cmd`+`g` N `g`, `Cmd`+`g` N `Enter`, or `Cmd`+`N` `Cmd`+`g` `g`. `Esc` cancels the chord |
 | `Cmd`+`Shift`+`G` | Go to the bottom of the file (with a leading count, that line) |
 | `Cmd`+`Shift`+`K` / `Ctrl`+`Shift`+`K` | Delete Line: remove every line touched by a cursor or its selection; yanks to clipboard |
@@ -700,7 +700,7 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Alt`+`F12` | Peek Definition: an excerpt popup at the caret; `Enter` jumps to the definition, `Esc` closes (palette: "Peek Definition") |
 | `Alt`+`Shift`+`F12` | Peek References: the same popup for each reference to the symbol at the caret; `Up` / `Down` step, `Enter` jumps, `Esc` closes |
 | `Ctrl`+`F10` | Debug: Run to Cursor. With the debugger paused, resume and stop once at the caret line, without leaving a breakpoint behind |
-| `Shift`+`F12` | Go to References (project-wide; one use jumps, several open a picker). Command id: `go_to_references` |
+| `Shift`+`F12` | Go to References (project-wide; one use jumps, several open a picker; `Ctrl`+`J`/`Ctrl`+`K` move one row and `Ctrl`+`F`/`Ctrl`+`B` page to the new page's first row). Command id: `go_to_references` |
 | `Ctrl`+`Shift`+`F12` | Go to Declaration (where the server implements it; hidden for TypeScript). Command id: `go_to_declaration` |
 | `Ctrl`+`F12` | Go to Type Definition. Command id: `go_to_type_definition` |
 | `Cmd`+`F12` | Go to Implementations of a trait / interface. Command id: `go_to_implementations`. On Linux use `Super`+`F12` or the palette |
@@ -1060,7 +1060,7 @@ Set `"disable_save_before_debug": true` (or VS Code's `"debug.saveBeforeStart": 
 | `F5` | Start debugging (the selected `launch.json` configuration, or the active file when none is selected), or resume when paused |
 | `Shift+F5` | Stop the debug session |
 | `Shift+Cmd+F5` | Restart the debug session |
-| `Ctrl+F5` | Attach to a running Python process |
+| `Ctrl+F5` | Attach to a running Python process. `Ctrl`+`J`/`Ctrl`+`K` move one row and `Ctrl`+`F`/`Ctrl`+`B` page to the new page's first row |
 | `F6` | Pause (interrupt) a running program |
 | `Cmd+Opt+Shift+G` | Switch to the next debug session of a compound |
 | `F9` | Toggle a breakpoint on the cursor's line (a red dot in the gutter) |

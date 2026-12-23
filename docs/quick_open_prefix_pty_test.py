@@ -13,6 +13,9 @@ bytes:
   * Backspace deletes the `>` prefix and returns to Go to File;
   * typed palette text deletes first, then one more Backspace returns to
     Go to File;
+  * the Command Palette opened directly with Ctrl+Shift+P, from the editor's
+    right-click menu, or from the settings gear menu also deletes its `>`
+    prefix with Backspace and returns to Go to File;
   * `@` (Go to Symbol), `#` (Workspace Symbols) and `:` (Go to Line) also
     delete their text first, then one more Backspace deletes the mode prefix
     and returns to Go to File.
@@ -35,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vim_pty_test as vt  # noqa: E402
 
 CTRL_P = b"\x10"
+CTRL_Q = b"\x11"
+CTRL_SHIFT_P = b"\x1b[112;6u"  # CSI-u `p` with Ctrl+Shift (disambiguated keyboard)
 BACKSPACE = b"\x7f"
 BOXED_GO_TO_FILE = (
     "Go to File \u2014 Esc to close, \u2191/\u2193 or Ctrl+J/K to navigate, Enter to open"
@@ -134,6 +139,122 @@ def finish(tui: vt.RealCroftPty) -> None:
     assert rc == 0, f"croft exited with {rc}"
 
 
+def screen_cell(screen: str, needle: str) -> tuple[int, int]:
+    """1-based (col, row) of `needle` on the rendered screen."""
+    for y, line in enumerate(screen.splitlines(), start=1):
+        pos = line.find(needle)
+        if pos >= 0:
+            return pos + 1, y
+    raise AssertionError(f"{needle!r} not on screen:\n{screen}")
+
+
+def sgr_left_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
+    """Real xterm SGR mouse left press + release at 1-based (col, row)."""
+    tui.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m", settle=0.35)
+
+
+def find_gear(screen: str) -> tuple[int, int]:
+    """1-based (col, row) of the settings gear fallback below the heart."""
+    lines = screen.splitlines()
+    for i, line in enumerate(lines):
+        if "\u2665" not in line:
+            continue
+        for j in range(i + 1, min(i + 4, len(lines))):
+            col = lines[j].find("*")
+            if col >= 0:
+                return col + 1, j + 1
+    raise AssertionError(f"settings gear not found:\n{screen}")
+
+
+def exercise_menu_palettes(croft_bin: str) -> None:
+    """Command Palettes opened from the editor menu and settings menu also
+    delete their `>` prefix with Backspace and return to Go to File."""
+    # Right-click in the editor (non-vim so Ctrl+Q exits cleanly).
+    with tempfile.TemporaryDirectory(prefix="croft-qopen-rmenu-") as ws_str:
+        ws = Path(ws_str)
+        (ws / "alpha.txt").write_text("alpha one\nbeta two\ngamma three\n")
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "alpha.txt",
+            rows=40,
+            cols=120,
+            config={"vim_mode": False},
+        )
+        try:
+            screen = tui.wait_contains("alpha one", timeout=8.0)
+            tui.pump(0.40)
+            col, row = screen_cell(screen, "alpha one")
+            col += 3
+            tui.send(f"\x1b[<2;{col};{row}M\x1b[<2;{col};{row}m", settle=0.35)
+            screen = wait_for(
+                tui,
+                lambda s: "Command Palette" in s and "Go to Definition" in s,
+                "editor right-click opens the context menu",
+            )
+            col, row = screen_cell(screen, "Command Palette")
+            sgr_left_click(tui, col + 5, row)
+            wait_for(
+                tui,
+                lambda s: "Type a command" in s and "Go to Definition" not in s,
+                "the right-click menu opens the Command Palette",
+            )
+            tui.send(BACKSPACE, settle=0.30)
+            wait_for(
+                tui,
+                lambda s: "Search files by name" in s,
+                "Backspace in the right-click palette returns to Go to File",
+            )
+            tui.send(b"\x1b", settle=0.25)
+            tui.send(CTRL_Q, settle=0.10)
+            rc = tui.wait_exit(timeout=5.0)
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
+    print("  Right-click Command Palette: ok")
+
+    # Settings gear menu -> Command Palette.
+    with tempfile.TemporaryDirectory(prefix="croft-qopen-gmenu-") as ws_str:
+        ws = Path(ws_str)
+        (ws / "alpha.txt").write_text("alpha one\n")
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "alpha.txt",
+            rows=40,
+            cols=120,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.pump(0.50)
+            gear_col, gear_row = find_gear(tui.screen_text())
+            sgr_left_click(tui, gear_col, gear_row)
+            screen = wait_for(
+                tui,
+                lambda s: "Color Theme" in s and "Command Palette" in s,
+                "the settings gear opens the settings menu",
+            )
+            col, row = screen_cell(screen, "Command Palette")
+            sgr_left_click(tui, col + 5, row)
+            wait_for(
+                tui,
+                lambda s: "Type a command" in s and "Color Theme" not in s,
+                "the settings menu opens the Command Palette",
+            )
+            tui.send(BACKSPACE, settle=0.30)
+            wait_for(
+                tui,
+                lambda s: "Search files by name" in s,
+                "Backspace in the settings-menu palette returns to Go to File",
+            )
+            tui.send(b"\x1b", settle=0.25)
+            finish(tui)
+        finally:
+            tui.close()
+    print("  Settings menu Command Palette: ok")
+
+
 def run_boxed(croft_bin: str) -> None:
     with tempfile.TemporaryDirectory(prefix="croft-qopen-boxed-") as ws_str:
         ws = Path(ws_str)
@@ -201,6 +322,15 @@ def run_boxed(croft_bin: str) -> None:
                 "after deleting the prefix, Go to File has no `>` prompt:\n" + screen
             )
             exercise_symbol_prefix_returns(tui, True, "boxed")
+
+            # Ctrl+Shift+P opens the Command Palette directly; its `>` prompt
+            # is still deletable and Backspace returns to Go to File.
+            tui.send(b"\x1b", settle=0.25)
+            tui.send(CTRL_SHIFT_P, settle=0.30)
+            tui.wait_contains(BOXED_PALETTE)
+            tui.send(BACKSPACE, settle=0.30)
+            screen = tui.wait_contains(BOXED_GO_TO_FILE)
+            assert "Command Palette:" not in screen
             finish(tui)
         finally:
             tui.close()
@@ -248,6 +378,22 @@ def run_surfaces(croft_bin: str) -> None:
                 f"back in Go to File the `\u203a` glyph is gone: {input_row!r}\n{screen}"
             )
             exercise_symbol_prefix_returns(tui, False, "surfaces")
+
+            # Ctrl+Shift+P opens the Command Palette directly; Backspace on
+            # its empty query deletes the `>` prompt and returns to Go to File.
+            tui.send(b"\x1b", settle=0.25)
+            tui.send(CTRL_SHIFT_P, settle=0.30)
+            screen = tui.wait_contains("Type a command")
+            input_row = next(
+                (line for line in screen.splitlines() if "Type a command" in line),
+                "",
+            )
+            assert "> Type a command" in input_row, (
+                f"Ctrl+Shift+P shows the palette `>` prompt: {input_row!r}\n{screen}"
+            )
+            tui.send(BACKSPACE, settle=0.30)
+            screen = tui.wait_contains("Search files by name")
+            assert "Go to File:" in screen
             finish(tui)
         finally:
             tui.close()
@@ -259,6 +405,7 @@ def run() -> None:
     print("Go to File prefix / Command Palette backspace Real PTY test...")
     run_boxed(croft_bin)
     run_surfaces(croft_bin)
+    exercise_menu_palettes(croft_bin)
     print("QUICK OPEN PREFIX REAL-ENVIRONMENT PTY TEST PASSED!")
 
 

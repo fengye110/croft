@@ -1021,7 +1021,6 @@ impl App {
             '>' => {
                 self.open_command_palette();
                 if let Some(palette) = self.command_palette.as_mut() {
-                    palette.return_to_file_finder = true;
                     palette.set_query(rest);
                 }
             }

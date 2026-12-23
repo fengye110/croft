@@ -80,11 +80,6 @@ pub struct CommandPalette {
     /// The user's menu commands (`menu.json`), listed first while the query
     /// is empty and marked with a star.
     pub pinned: Vec<Command>,
-    /// Opened by typing `>` in Go to File: the painted `>` prompt acts as a
-    /// deletable mode prefix, so Backspace at the start of the query returns
-    /// to Go to File with the remaining query rather than doing nothing.
-    /// False for the palette opened directly (Ctrl+Shift+P, menu, welcome).
-    pub return_to_file_finder: bool,
     pub selected: usize,
     pub scroll: usize,
     pub last_rect: Rect,
@@ -105,7 +100,6 @@ impl CommandPalette {
             hidden: Vec::new(),
             hint_overrides: Vec::new(),
             pinned: Vec::new(),
-            return_to_file_finder: false,
             selected: 0,
             scroll: 0,
             last_rect: Rect::default(),
@@ -230,14 +224,12 @@ impl CommandPalette {
     /// the viewport already ends at the last result this leaves the selection
     /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
-        if self.results.is_empty() {
+        let page = crate::widgets::picker_rows::page_rows(self.last_inner_height);
+        let Some(target) =
+            crate::widgets::picker_rows::page_down_row(self.scroll, page, self.results.len())
+        else {
             return;
-        }
-        let step = self.page_rows();
-        let target = self.scroll.saturating_add(step);
-        if target >= self.results.len() {
-            return;
-        }
+        };
         self.selected = target;
         self.scroll = target;
     }
@@ -246,21 +238,14 @@ impl CommandPalette {
     /// row; at the top of the list this leaves the selection alone. PageUp
     /// keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
-        if self.results.is_empty() || self.scroll == 0 {
+        let page = crate::widgets::picker_rows::page_rows(self.last_inner_height);
+        let Some(target) =
+            crate::widgets::picker_rows::page_up_row(self.scroll, page, self.results.len())
+        else {
             return;
-        }
-        let step = self.page_rows();
-        let target = self.scroll.saturating_sub(step);
+        };
         self.selected = target;
         self.scroll = target;
-    }
-
-    fn page_rows(&self) -> usize {
-        if self.last_inner_height == 0 {
-            10
-        } else {
-            usize::from(self.last_inner_height)
-        }
     }
 
     pub fn selected_item(&self) -> Option<PaletteItem> {

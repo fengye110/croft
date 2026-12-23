@@ -1488,6 +1488,22 @@ impl App {
                 picker.select_next();
                 selection_maybe_changed = true;
             }
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                picker.select_next();
+                selection_maybe_changed = true;
+            }
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                picker.select_prev();
+                selection_maybe_changed = true;
+            }
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
+                picker.page_down();
+                selection_maybe_changed = true;
+            }
+            (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
+                picker.page_up();
+                selection_maybe_changed = true;
+            }
             (KeyCode::PageUp, _) => {
                 for _ in 0..10 {
                     picker.select_prev();

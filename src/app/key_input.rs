@@ -1569,7 +1569,12 @@ impl App {
         // keystroke is interpreted by `handle_cmd_k_chord`, checked at the top
         // of this fn. Cmd is SUPER everywhere; off macOS Ctrl+K arms it too,
         // except in a focused shell and the vim-mode editor (`ctrl_k_leads`).
-        if is_cmd_k_leader_key(key, self.ctrl_k_leads_here()) {
+        // An open menu takes Ctrl+K as "previous row" instead: the modal
+        // context-menu block below must see the key rather than the leader.
+        let menu_takes_ctrl_k = self.context_menu.is_some()
+            && key.code == KeyCode::Char('k')
+            && key.modifiers == KeyModifiers::CONTROL;
+        if !menu_takes_ctrl_k && is_cmd_k_leader_key(key, self.ctrl_k_leads_here()) {
             self.cmd_k_leader = Some(CmdKLeader {
                 at: std::time::Instant::now(),
                 label: screencast::key_label(key, cfg!(target_os = "macos"))

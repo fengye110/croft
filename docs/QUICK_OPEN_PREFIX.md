@@ -1,6 +1,6 @@
 # Go to File 输入提示符与命令面板 `>` 模式回退
 
-状态：**已实现**（用户确认后的最终行为见第 7 节；2026-12-23 扩展到 `@`/`#`/`:`，见第 8 节）
+状态：**已实现**（用户确认后的最终行为见第 7 节；2026-12-23 扩展到 `@`/`#`/`:`，见第 8 节；同日所有命令面板入口的 `>` 退格回退见第 9 节，第 7 节第 2 条的直接入口限制已被更新）
 
 本文记录 Go to File（`Ctrl+P` / `Cmd+P`）输入框前缀提示符的调整，以及从 Go to File 输入 `>` 进入命令面板后，用退格删除 `>` 并退回 Go to File 的实现方案、边界、风险与回归验证方式。
 
@@ -18,7 +18,7 @@
 1. `Ctrl+P` 打开 Go to File 时，输入框左侧**不显示 `>` 提示符**（用户截图红框处；图中是 boxed 主题的 `> ` 前缀）。结果列表选中行的 `> ` 指示符不受影响。
 2. 在 Go to File 输入 `>` 时**切换到命令面板**（保持现有行为，包括 `>` 之后的文本带入命令面板查询）。
 3. 命令面板中的 `>` 是可删除的模式前缀：按退格键（Backspace）删除 `>` 后**切回 Go to File 面板**。
-4. `Ctrl+Shift+P` 直接打开命令面板的既有行为不受影响（空输入按退格无操作、Esc 关闭）。
+4. 该行为适用于所有打开命令面板的入口：`Ctrl+Shift+P`、设置齿轮菜单、编辑器右键菜单等（后续扩展见第 9 节；Esc 仍直接关闭）。
 
 ## 2. 改造前状态（调研结论）
 
@@ -45,16 +45,15 @@
 ### 3.2 命令面板退格删除 `>` 回到 Go to File
 
 - Go to File 中输入/粘贴 `>` 仍立即切到命令面板；命令面板仍绘制 `>` 前缀，`>` 之后的内容作为命令面板查询。
-- `CommandPalette` 新增状态字段 `return_to_file_finder: bool`，**仅在** `follow_quick_open_prefix` 的 `>` 分支打开命令面板时置 `true`；其它打开路径（`Ctrl+Shift+P`、菜单、欢迎页、tour）保持 `false`。
-- 当该状态为 `true`、光标位于查询文本开头（`palette.cursor == 0`）且按的是**无修饰键**的 `Backspace` 时：
+- 命令面板的 `>` 前缀在**所有**入口下都可删除：`CommandPalette` 不再保留入口标志（原 `return_to_file_finder` 字段已移除，见第 9 节）；无论从 Go to File 的 `>`、`Ctrl+Shift+P`、设置齿轮菜单、编辑器右键菜单、欢迎页还是其它调用 `open_command_palette()` 的路径打开，`Backspace` 行为一致。
+- 当光标位于查询文本开头（`palette.cursor == 0`）且按的是**无修饰键**的 `Backspace` 时：
   - 视为删除模式前缀 `>`：关闭命令面板并调用 `open_file_finder()` 回到 Go to File；
   - 当前命令面板 `query`（`>` 之后的文本）原样带入 Go to File 作为文件查询（空则保持空查询）；
   - 带入后立即走一次 `follow_quick_open_prefix()`，让带回文本遵守与 Go to File 键入相同的模式路由：若 `query` 以 `#`/`>`/`@`/`:` 开头，会按正常 Quick Open 规则继续切换（例如带回 `>foo` 会重新进入命令面板且查询为 `foo`），不会在 Go to File 里留下无法路由的模式前缀；
   - 状态栏由 `open_file_finder()` 恢复为 `Go to File: N files indexed — Esc to close`。
-- 状态为 `true` 且光标不在开头（`cursor > 0`）：`Backspace` 仍按原逻辑删除 `query` 中光标前一个字符；删到 `cursor == 0` 后再按一次 `Backspace` 才触发回退。
+- 光标不在开头（`cursor > 0`）：`Backspace` 仍按原逻辑删除 `query` 中光标前一个字符；删到 `cursor == 0` 后再按一次 `Backspace` 才触发回退。
 - 带修饰键的 `Backspace`（`Ctrl`/`Cmd`/`Alt`+Backspace 等）不删除模式前缀，继续走原有 `palette.pop_char()` 文本删除行为（光标在 0 时无操作）。
-- 状态为 `false`（`Ctrl+Shift+P` 等直接打开）：空查询/开头按 `Backspace` 保持无操作，不回退、不关闭。
-- `Esc` 仍关闭命令面板，不回退到 Go to File。
+- 所有入口（包括 `Ctrl+Shift+P`、设置菜单、编辑器右键菜单）统一按上述规则回退；`Esc` 仍直接关闭当前命令面板，不回退到 Go to File。
 - `Delete` 键语义不变（仅删光标后方文本）。
 
 ## 4. 实现要点
@@ -64,12 +63,12 @@
    - `render_finder_card`（surfaces）：`Input { glyph: "\u{203a}", ... }` 改为 `glyph: ""`。
 2. `src/widgets/quick_input.rs`：更新 `Input.glyph` 字段注释，说明 glyph 由调用方提供、可为空（Go to File 为空）。
 3. `src/widgets/command_palette.rs`
-   - `CommandPalette` 增加 `pub return_to_file_finder: bool`，在 `CommandPalette::new()` 初始化为 `false`（`Default` derive 自动为 `false`）。
+   - 最终实现（第 9 节）不需要入口标志字段：`>` 在所有入口都由同一个 `CommandPalette` 绘制。
    - 其余过滤、渲染、光标逻辑不变。
 4. `src/app/search.rs::follow_quick_open_prefix`
-   - `'>'` 分支在 `open_command_palette()` 后设置 `palette.return_to_file_finder = true`，并继续 `palette.set_query(rest)`。
+   - `'>'` 分支在 `open_command_palette()` 后只调用 `palette.set_query(rest)`。
 5. `src/app/commands.rs::handle_command_palette_key`
-   - `Backspace` 分支：当 `key.modifiers.is_empty() && palette.return_to_file_finder && palette.cursor == 0` 时记录回退标记；否则调用 `palette.pop_char()`（保持带修饰键 Backspace 的既有文本删除行为）。
+   - `Backspace` 分支：当 `key.modifiers.is_empty() && palette.cursor == 0` 时记录回退标记；否则调用 `palette.pop_char()`（保持带修饰键 Backspace 的既有文本删除行为）。
    - 为避免在 match 内同时持有 `palette` 可变借用又调用 `&mut self` 方法，用局部 `bool` 标记，在 match 结束后执行回退：
      - 取出当前 `query`（`self.command_palette.as_ref().map(|p| p.query.clone())`）；
      - `self.close_command_palette()`；
@@ -86,7 +85,7 @@
 - **带回的查询自身以模式前缀开头**（如命令面板中查询 `>foo` 后在开头按退格）：回退到 Go to File 后立即再走 `follow_quick_open_prefix()`，于是按普通 Quick Open 规则重新进入命令面板且查询为 `foo`（`#foo` → workspace symbols 的 `foo`、`@foo` → Go to Symbol 的 `foo`、`:12` → 跳行）；不会停留在 Go to File 显示 `>foo` 的中间状态，也不会在下一次按键时意外切换。
 - **修饰键 Backspace**：只有无修饰键 Backspace 才删除模式前缀；`Ctrl+Backspace` 等继续按原有 `pop_char()` 行为处理。
 - **影响范围**：最初仅 Go to File 与命令面板；后续需求已将 `@`（Go to Symbol）、`#`（workspace symbols）、`:`（跳行）也纳入退格回退（见第 8 节），列表选择器仍不变。
-- **直接打开命令面板**：`Ctrl+Shift+P` 不会触发退格回退；命令面板 `>` 前缀仍显示。
+- **直接打开命令面板**：`Ctrl+Shift+P`、设置菜单、编辑器右键菜单等直接入口同样把 `>` 当作可删除模式前缀（第 9 节），空查询/开头按 `Backspace` 回 Go to File；`Esc` 仍直接关闭。
 - **重建 Finder**：回退通过 `open_file_finder()` 新建 `FileFinder`（空查询时列表在顶部、选中第一项），与重新按 `Ctrl+P` 打开的语义一致。
 - **主题与 golden**：
   - boxed 主题（`black`、`dark-blue`、`light` 等）与 surfaces 主题（`loch`、`present`）的 Go to File 输入行都变化。
@@ -99,14 +98,14 @@
    - `app::tests::palette::quick_open_prefixes_route_to_pickers_and_go_to_line`（`>` 切入命令面板且 query 为空）。
    - `app::tests::files::quick_open_opens_pinned_by_default_and_honors_quick_open_preview_setting`（后续 `@`/`>` 不切模式）。
 2. **新增 app 测试**（`src/app/tests/palette.rs::command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file`）：
-   - `Ctrl+P` → 输入 `>`：断言 `file_finder.is_none()`、`command_palette.is_some()`、`palette.query == ""`、`palette.return_to_file_finder == true`。
+   - `Ctrl+P` → 输入 `>`：断言 `file_finder.is_none()`、`command_palette.is_some()`、`palette.query == ""`（初版还断言 `palette.return_to_file_finder == true`；第 9 节已移除该入口字段，所有入口统一支持回退）。
    - 按 `Backspace`：断言 `command_palette.is_none()`、`file_finder.is_some()`、`finder.query == ""`。
    - 再 `Ctrl+P` → 输入 `>` → 在命令面板输入 `abc` → 删空 → 再按 `Backspace`：回到 Go to File 空查询。
    - 非空查询（`alpha`）→ `Home` → `Backspace`：回到 Go to File，`finder.query == "alpha"`、`cursor` 在末尾、`results` 仅含按 `alpha` 过滤的结果。
    - 带修饰键的 `Ctrl+Backspace` 在查询开头不回退，仍在命令面板且查询不变。
-   - 命令面板查询 `>foo` → `Home` → `Backspace`：回退后按前缀路由重新进入命令面板，`palette.query == "foo"`、`return_to_file_finder == true`、`file_finder.is_none()`。
+   - 命令面板查询 `>foo` → `Home` → `Backspace`：回退后按前缀路由重新进入命令面板，`palette.query == "foo"`、`file_finder.is_none()`。
    - `handle_paste(">toggle")` → `palette.query == "toggle"`；退格 6 次后 `palette.query == ""` 且仍在命令面板；第 7 次退格回到 Go to File 且 `finder.query == ""`。
-   - `Ctrl+Shift+P` 直接打开命令面板 → 空查询按 `Backspace`：仍在命令面板（`return_to_file_finder == false`）。
+   - `Ctrl+Shift+P` 直接打开命令面板 → 空查询按 `Backspace`：返回 Go to File（第 9 节改为所有入口统一支持回退；原实现为保持不动）。
 3. **widget 渲染测试**：
    - 在 `src/widgets/file_finder.rs` 测试中补充 boxed 主题（`Theme::BLACK`）渲染：空查询与带查询时输入行都不含 `>`，查询文本可见；结果选中行仍以 `> ` 开头。
    - 更新 `croft_loch_finder_rows_read_like_the_explorer`：输入行断言不再包含 `›`，并确认 `main` 仍从原列开始、`last_caret` 不变。
@@ -139,7 +138,7 @@
 ## 7. 用户确认结果（已按此实现）
 
 1. **两个主题都去掉 Go to File 提示符**：boxed 主题去 `>`（留两格空白），surfaces 主题（Croft Loch / Present）去 `›`（`glyph` 置空，保留占位）。
-2. **退格回退仅限从 Go to File 输入 `>` 进入的命令面板**（`return_to_file_finder == true`）；`Ctrl+Shift+P`、菜单、欢迎页、tour 直接打开的命令面板保持原有行为（空查询/开头按退格无操作）。（后续已按同一规则扩展到 `@`/`#`/`:`，见第 8 节。）
+2. **退格回退仅限从 Go to File 输入 `>` 进入的命令面板**（`return_to_file_finder == true`）；`Ctrl+Shift+P`、菜单、欢迎页、tour 直接打开的命令面板保持原有行为（空查询/开头按退格无操作）。（后续已按同一规则扩展到 `@`/`#`/`:`，见第 8 节；第 7 节第 2 条描述初版限制，已被第 9 节取代。）
 3. **光标在命令面板开头（`cursor == 0`）按退格时，剩余查询文本带入 Go to File**（等价于删除前缀 `>`）：例如 `>abc` 切到命令面板后，光标移到开头按退格回到 Go to File 且查询为 `abc`；查询为空时回到空查询 Go to File。该退格仅限无修饰键的 Backspace；带回文本随后走 `follow_quick_open_prefix()` 的统一前缀路由（见第 3.2、5 节）。
 
 ## 8. 后续扩展：`@` / `#` / `:` 前缀退格也回到 Go to File（2026-12-23）
@@ -184,3 +183,28 @@
   - `cargo test --bin croft app::tests::palette`：**41 passed, 0 failed**（含 `quick_open_symbol_prefixes_backspace_return_to_go_to_file` 及后续翻页/Command Palette 导航测试；`:` 模式下修饰键 Backspace 删掉前导 `:` 后清除 `line_prefix` 的回归场景也已覆盖）。
   - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**（本次前缀改动仅刷新 `quick-open.txt` footer 行及样式；后续翻页改动刷新 `command-palette.txt` 与 `key-ledger.txt`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
 - 验证顺序：本次严格遵守 `AGENTS.md`：先在真实 PTY 验证最新二进制通过，再运行定向测试与 golden；首轮 golden 仅 `quick-open` 场景因 footer 文案变化失败，仅 bless `app::tests::golden::quick_open_with_a_typed_query` 后复跑整个 golden 通过。
+
+## 9. 后续需求：所有命令面板入口都支持退格删除 `>` 回 Go to File（2026-12-23）
+
+### 9.1 需求
+
+通过设置齿轮菜单、编辑器右键菜单、`Ctrl+Shift+P` 或欢迎页等直接打开 Command Palette 时，输入框显示的 `>` 与从 Go to File 输入 `>` 进入时视觉相同，也应一样可删除：在查询文本开头按无修饰键 `Backspace` 删除 `>`，关闭命令面板并回到 Go to File（携带剩余查询并走 `follow_quick_open_prefix` 路由）。
+
+### 9.2 实现
+
+- 移除 `CommandPalette.return_to_file_finder` 入口标志：所有命令面板共享同一套行为，不再区分来自 Go to File 的 `>` 还是直接打开。
+- `src/app/commands.rs::handle_command_palette_key` 的 `Backspace` 分支改为 `m.is_empty() && palette.cursor == 0` 时回退；带修饰键 `Backspace` 仍走 `pop_char()`；`Delete` 与 `Esc` 不变。
+- `src/app/search.rs::follow_quick_open_prefix` 的 `'>'` 分支只调用 `palette.set_query(rest)`。
+- 回退沿用 `App::back_to_file_finder(&carried)`：打开 Go to File → 带入剩余查询 → `follow_quick_open_prefix()` 统一路由（例如在查询 `>foo` 开头退格后会重新进入命令面板且查询为 `foo`，与之前一致）。
+
+### 9.3 测试与文档
+
+- `src/app/tests/palette.rs::command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file`：原先“`Ctrl+Shift+P` 直接打开空 Backspace 保持不动”的断言改为回退到 Go to File；新增设置齿轮菜单（`open_settings_menu` → Down ×2 → Enter → Command Palette）打开后 `Backspace` 回退的断言；原有 `>`、携带查询、修饰键与带回前缀路由的断言保留。
+- `docs/quick_open_prefix_pty_test.py`：更新说明并新增：
+  - boxed 与 surfaces 主题：关闭 Go to File 后发送 CSI-u `Ctrl+Shift+P`（`\x1b[112;6u`）直接打开命令面板，验证 `>` 提示存在，按 `Backspace` 回到 Go to File；
+  - `exercise_menu_palettes`：非 vim 编辑器真实 SGR 右键打开上下文菜单并点击 `Command Palette`，确认命令面板打开且 `Backspace` 回到 Go to File（`Ctrl+Q` 退出）；在 40 行终端点击设置齿轮菜单的 `Command Palette` 行，确认同样行为。
+- 文档同步：`docs/KEYBINDINGS.md` 的 Command Palette 行、`docs/LAYOUT.md` 的 Quick Open modes 行、`src/release_notes/unreleased/command-palette-prefix.md`。
+- 验证记录（最新构建二进制）：
+  - 先 `cargo build --bin croft`，再 `python3 docs/quick_open_prefix_pty_test.py`：通过（boxed Croft Black、surfaces Croft Loch、Right-click Command Palette、Settings menu Command Palette 全部 ok）。
+  - 真实 PTY 通过后（清除 SSH 环境变量）：`cargo test --bin croft command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file` → **1 passed**；`cargo test --bin croft app::tests::palette` → **48 passed**；`cargo test --bin croft widgets::command_palette` → **8 passed**；`cargo test --bin croft app::tests::golden` → **28 passed**；`cargo test --bin croft app::tests::menus` → **7 passed**。本需求不改变任何渲染，渲染 golden 无需刷新；但键位 ledger 记录按键效果，因此 `src/app/tests/golden/key-ledger.txt` 的 `palette | backspace | -` 已更新为新效果 `status="Go to File: 3 files indexed — Esc to close" -palette +quick_open("" @0 > ".vscode/launch.json")`（精确手工替换，避免 bless 顺带重排其它基线），并重跑全部 `cargo test --bin croft app::tests::key_ledger` → **21 passed, 0 failed**。
+  - `git diff --check`、本次改动 Rust 文件的 `rustfmt --edition 2024 --check`、`python3 scripts/release.py check 340971a88 HEAD` 与 `python3 scripts/check_doc_ownership.py 340971a88 HEAD` 检查通过。

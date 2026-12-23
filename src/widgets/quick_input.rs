@@ -128,13 +128,14 @@ pub struct Input<'a> {
     /// count does not fit, this part alone stays, cut with `…` if need be.
     pub keep: Option<&'a str>,
     /// Advertise `Ctrl+J` / `Ctrl+K` beside `↑↓` in the footer when the
-    /// caller binds them (Go to File and the Command Palette do; the other
-    /// cards keep the arrows alone). A card too narrow for the longer footer
-    /// falls back to `↑↓`.
+    /// caller binds them (Go to File, the Command Palette and the list
+    /// pickers do; the other cards keep the arrows alone). A card too narrow
+    /// for the longer footer falls back to `↑↓`.
     pub ctrl_jk_nav: bool,
     /// Advertise `Ctrl+F` / `Ctrl+B` page movement after the navigation keys
-    /// when the caller binds them (the Command Palette does; Go to File's
-    /// footer already spends its row on the navigation keys and mode hints).
+    /// when the caller binds them (the Command Palette and list pickers do;
+    /// Go to File's footer already spends its row on the navigation keys and
+    /// mode hints).
     pub page_nav: bool,
     /// Advertise Go to File's mode prefixes (`@` symbol, `>` command, `#`
     /// workspace, `:` line) after the footer hints when the card has room.

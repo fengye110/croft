@@ -245,6 +245,35 @@ impl App {
         if self.path_picker.is_none() {
             return;
         }
+        if key.modifiers == KeyModifiers::CONTROL {
+            match key.code {
+                KeyCode::Char('j') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.select_next();
+                    }
+                    return;
+                }
+                KeyCode::Char('k') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.select_prev();
+                    }
+                    return;
+                }
+                KeyCode::Char('f') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.page_down();
+                    }
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    if let Some(picker) = self.path_picker.as_mut() {
+                        picker.page_up();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Esc => self.close_path_picker(),
             KeyCode::Enter

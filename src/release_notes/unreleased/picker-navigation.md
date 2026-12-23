@@ -1,0 +1,1 @@
+feature: Go to Symbol, Go to Symbol in Workspace, Checkout / Create Branch, zoxide jump, path, process and list pickers (plus the Go to References/Implementations location list) now support `Ctrl+J`/`Ctrl+K` row navigation and `Ctrl+F`/`Ctrl+B` paging, selecting the new page's first row at the top like Quick Open.

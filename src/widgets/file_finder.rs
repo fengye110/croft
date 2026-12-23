@@ -459,14 +459,12 @@ impl FileFinder {
     /// the viewport already ends at the last result this leaves the selection
     /// alone. PageDown keeps its own fixed 10-row step in the key handler.
     pub fn page_down(&mut self) {
-        if self.results.is_empty() {
+        let page = crate::widgets::picker_rows::page_rows(self.last_inner_height);
+        let Some(target) =
+            crate::widgets::picker_rows::page_down_row(self.scroll, page, self.results.len())
+        else {
             return;
-        }
-        let step = self.page_rows();
-        let target = self.scroll.saturating_add(step);
-        if target >= self.results.len() {
-            return;
-        }
+        };
         self.selected = target;
         self.scroll = target;
     }
@@ -475,21 +473,14 @@ impl FileFinder {
     /// row; at the top of the list this leaves the selection alone. PageUp
     /// keeps its own fixed 10-row step in the key handler.
     pub fn page_up(&mut self) {
-        if self.results.is_empty() || self.scroll == 0 {
+        let page = crate::widgets::picker_rows::page_rows(self.last_inner_height);
+        let Some(target) =
+            crate::widgets::picker_rows::page_up_row(self.scroll, page, self.results.len())
+        else {
             return;
-        }
-        let step = self.page_rows();
-        let target = self.scroll.saturating_sub(step);
+        };
         self.selected = target;
         self.scroll = target;
-    }
-
-    fn page_rows(&self) -> usize {
-        if self.last_inner_height == 0 {
-            10
-        } else {
-            usize::from(self.last_inner_height)
-        }
     }
 
     /// The line suffix typed after the file part of the query, if any.

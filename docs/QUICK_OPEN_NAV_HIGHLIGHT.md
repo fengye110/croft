@@ -41,7 +41,7 @@
 - 导航提示与模式提示：`quick_input::Input` 新增 `ctrl_jk_nav` 与 `mode_hints`，只有 Go to File 同时传 `true`（Command Palette 也启用 `ctrl_jk_nav` 与 `page_nav`，见 `docs/QUICK_INPUT_NAVIGATION.md`）。
   - 84 列宽的卡片（120 列终端）的 footer 显示 `↑↓ Ctrl+J/Ctrl+K navigate  ↵ open  esc close  @ symbol > cmd # workspace : line`（`Ctrl+J`/`Ctrl+K`/`@`/`>`/`#`/`:` 使用按键前景色，说明文字 muted）。
   - 更宽（100 列卡片）显示完整标签 `@ symbol  > command  # workspace  : line`；更窄时按 `Ctrl+J/Ctrl+K` → `↑↓/Ctrl+J/K`、模式标签 → 裸模式按键 `@ # > :` 的顺序降级，最后在放不下时才舍弃模式说明，始终不挤掉 `↵ open` 与 `esc close`。
-  - 这些模式提示只出现在 Go to File；命令面板在本次改动时传 `mode_hints: false` 保持原有 3 空格间距与文案（后续 Command Palette 导航/翻页改动为其增加 `Ctrl+J/Ctrl+K` 与 `Ctrl+F/Ctrl+B` 提示，见 `docs/QUICK_INPUT_NAVIGATION.md`）；列表选择器（`mode_hints: false`、`page_nav: false`）保持原有文案不变。boxed 主题的 Go to File 标题同步改为 `↑/↓ or Ctrl+J/K to navigate`。
+  - 这些模式提示只出现在 Go to File；命令面板在本次改动时传 `mode_hints: false` 保持原有 3 空格间距与文案（后续 Command Palette 导航/翻页改动为其增加 `Ctrl+J/Ctrl+K` 与 `Ctrl+F/Ctrl+B` 提示，见 `docs/QUICK_INPUT_NAVIGATION.md`）；列表选择器随后也启用 `ctrl_jk_nav: true, page_nav: true`（`mode_hints: false`），其 footer 改为滚动/翻页提示（见 `docs/QUICK_INPUT_NAVIGATION.md` 第 5 节）。boxed 主题的 Go to File 标题同步改为 `↑/↓ or Ctrl+J/K to navigate`。
 
 ### 3.2 色深感知的整行色带
 

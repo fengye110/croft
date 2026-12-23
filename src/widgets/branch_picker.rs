@@ -14,6 +14,7 @@
 use crate::git::BranchInfo;
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
+use crate::widgets::picker_rows;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -204,6 +205,30 @@ impl BranchPicker {
         }
     }
 
+    /// Move the viewport down one visible page (Ctrl+F) and select its first
+    /// row; at the end of the list this leaves the selection alone. PageDown
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_down_row(self.scroll, page, self.row_count()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_up_row(self.scroll, page, self.row_count()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
     /// The row index at screen row `y`, if `y` lands on a visible row
     /// (an existing branch or the synthetic "create" row). The list body
     /// starts three rows below `last_rect.y` (top border, the query prompt,
@@ -232,7 +257,7 @@ pub fn render_branch_picker(
 
     Widget::render(Clear, rect, buf);
     let title = Span::styled(
-        " Checkout / Create Branch — Esc to close, ↑/↓ navigate, Enter select ",
+        " Checkout / Create Branch — ↑/↓ Ctrl+J/K, Ctrl+F/B page, Enter, Esc ",
         Style::default()
             .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
             .add_modifier(Modifier::BOLD),
@@ -251,7 +276,8 @@ pub fn render_branch_picker(
     Widget::render(block, rect, buf);
     if theme.framed_overlays() {
         crate::widgets::surface::paint_overlay_frame(buf, rect, theme);
-        buf.set_span(rect.x + 1, rect.y, &title, title.width() as u16);
+        let max_w = (title.width() as u16).min(rect.width.saturating_sub(2));
+        buf.set_span(rect.x + 1, rect.y, &title, max_w);
     }
     let sel_bg = if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
@@ -532,6 +558,63 @@ mod tests {
             p.selected, 0,
             "a query edit collapses the highlight to row 0"
         );
+    }
+
+    #[test]
+    fn a_long_title_is_clipped_to_the_popup_width() {
+        let mut p = sample();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        let rect = Rect::new(10, 4, 40, 12);
+        render_branch_picker(&mut p, rect, &mut buf, crate::theme::Theme::BLACK);
+        for x in rect.right()..area.right() {
+            assert_eq!(
+                buf[(x, rect.y)].symbol(),
+                " ",
+                "the title wrote past the popup at x={x}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_movement_uses_the_rendered_viewport_top() {
+        let mut p = BranchPicker::new(
+            (0..30)
+                .map(|i| branch(&format!("feature/{i:02}"), i == 0, false))
+                .collect(),
+        );
+        p.last_inner_height = 6;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (6, 6),
+            "one page down selects the next page's first row at the top"
+        );
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0));
+
+        p.selected = 8;
+        p.scroll = 2;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (8, 8),
+            "paging follows the scrolled viewport top"
+        );
+        p.selected = 0;
+        p.scroll = 0;
+        for _ in 0..20 {
+            p.page_down();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (24, 24),
+            "clamps at the first row of the last page"
+        );
+        for _ in 0..20 {
+            p.page_up();
+        }
+        assert_eq!((p.selected, p.scroll), (0, 0));
     }
 
     #[test]

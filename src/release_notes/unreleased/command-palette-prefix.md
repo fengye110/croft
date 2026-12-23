@@ -1,0 +1,1 @@
+feature: The Command Palette opened directly with Ctrl+Shift+P, the settings menu or the editor right-click menu now deletes its `>` prefix with Backspace at the start of the query and returns to Go to File, like the palette reached from Go to File's `>` mode.

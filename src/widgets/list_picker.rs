@@ -284,13 +284,14 @@ impl ListPicker {
         if sel_vis < self.scroll {
             self.scroll = sel_vis;
         }
+        let max_scroll = display.len().saturating_sub(visible);
         if self.scroll > 0
+            && self.scroll < max_scroll
             && sel_vis == self.scroll
             && matches!(display.get(self.scroll - 1), Some(DisplayRow::Header(_)))
         {
             self.scroll -= 1;
         }
-        let max_scroll = display.len().saturating_sub(visible);
         if self.scroll > max_scroll {
             self.scroll = max_scroll;
         }
@@ -336,6 +337,77 @@ impl ListPicker {
 
     pub fn select_prev(&mut self) {
         self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// The matched items as paging rows: group headers are kept distinct so a
+    /// page turn can carry one along with its first item.
+    fn page_rows(&self, display: &[DisplayRow]) -> Vec<crate::widgets::picker_rows::PageRow> {
+        display
+            .iter()
+            .map(|d| match *d {
+                DisplayRow::Header(_) => crate::widgets::picker_rows::PageRow::Header,
+                DisplayRow::Item { match_idx, .. } => {
+                    crate::widgets::picker_rows::PageRow::Selectable(match_idx)
+                }
+            })
+            .collect()
+    }
+
+    /// Move the viewport down one visible page (Ctrl+F), selecting the new
+    /// page's first selectable row (with its group header when there is one)
+    /// and leaving the selection alone when the end is already visible.
+    /// PageDown keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let matches = self.matches();
+        if matches.is_empty() {
+            return;
+        }
+        let display = self.display_rows(&matches);
+        let visible = crate::widgets::picker_rows::page_rows(self.last_list.height);
+        let max_scroll = display.len().saturating_sub(visible);
+        if self.scroll >= max_scroll {
+            return;
+        }
+        let target = (self.scroll + visible).min(max_scroll);
+        if let Some((top, row)) =
+            crate::widgets::picker_rows::page_start_row(&self.page_rows(&display), target)
+        {
+            // At the final window, keeping a group header above the first
+            // item would start the page at `max_scroll - 1` and the next
+            // Ctrl+F would land there again. A one-row viewport can also
+            // pull the header back to the current top. Start at `target`
+            // in both cases so Ctrl+F always advances.
+            let top = if top <= self.scroll || (target == max_scroll && top < target) {
+                target
+            } else {
+                top
+            };
+            self.scroll = top;
+            self.selected = row;
+        }
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B), selecting the new
+    /// page's first selectable row (with its group header when there is one)
+    /// and leaving the selection alone at the top of the list. PageUp keeps
+    /// its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        if self.scroll == 0 {
+            return;
+        }
+        let matches = self.matches();
+        if matches.is_empty() {
+            return;
+        }
+        let display = self.display_rows(&matches);
+        let visible = crate::widgets::picker_rows::page_rows(self.last_list.height);
+        let target = self.scroll.saturating_sub(visible);
+        if let Some((top, row)) =
+            crate::widgets::picker_rows::page_start_row(&self.page_rows(&display), target)
+        {
+            self.scroll = top;
+            self.selected = row;
+        }
     }
 
     /// Home: the first matched row.
@@ -432,7 +504,7 @@ pub fn render_list_picker(
     Widget::render(Clear, rect, buf);
     let title = Span::styled(
         format!(
-            " {} — Esc to close, ↑/↓ navigate, Enter select ",
+            " {} — ↑↓ Ctrl+J/K, Ctrl+F/B page, Enter select, Esc ",
             picker.title
         ),
         Style::default()
@@ -453,7 +525,8 @@ pub fn render_list_picker(
     Widget::render(block, rect, buf);
     if theme.framed_overlays() {
         crate::widgets::surface::paint_overlay_frame(buf, rect, theme);
-        buf.set_span(rect.x + 1, rect.y, &title, title.width() as u16);
+        let max_w = (title.width() as u16).min(rect.width.saturating_sub(2));
+        buf.set_span(rect.x + 1, rect.y, &title, max_w);
     }
     let sel_bg = if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
@@ -600,8 +673,8 @@ fn render_picker_card(
             count: &count,
             verb: "select",
             keep: titled.then_some(picker.title.as_str()),
-            ctrl_jk_nav: false,
-            page_nav: false,
+            ctrl_jk_nav: true,
+            page_nav: true,
             mode_hints: false,
         },
     );
@@ -848,5 +921,161 @@ mod tests {
             p.select_prev();
         }
         assert_eq!(p.selected, 0);
+    }
+
+    /// Ctrl+F / Ctrl+B page through grouped rows: each page starts at its
+    /// first selectable row, carrying the group header directly above it,
+    /// and the ends stay put.
+    #[test]
+    fn page_movement_follows_group_headers_and_selects_the_first_item() {
+        let groups = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"];
+        let mut items = Vec::new();
+        let mut row_groups = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            for j in 0..5 {
+                let i = g * 5 + j;
+                items.push(ListRow {
+                    id: i.to_string(),
+                    label: format!("{group}-{j}"),
+                });
+                row_groups.push(*group);
+            }
+        }
+        let mut p =
+            ListPicker::new(ListPurpose::CodeAction, "Quick Fix", items).with_groups(row_groups);
+        // A 120x16 boxed screen gives the card's list six rows (height 9 - 3).
+        let screen = Rect::new(0, 0, 120, 16);
+        let mut buf = Buffer::empty(screen);
+        render_list_picker(&mut p, screen, &mut buf, crate::theme::Theme::BLACK, false);
+        assert_eq!(p.last_list.height, 6);
+
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0), "at the top stays put");
+
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (5, 6),
+            "the next page shows Beta's header above its first selected item"
+        );
+        render_list_picker(&mut p, screen, &mut buf, crate::theme::Theme::BLACK, false);
+        let first = p.last_list.y;
+        let row_text = |y: u16| -> String {
+            (p.last_list.x..p.last_list.right())
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        };
+        assert!(row_text(first).contains("Beta"), "{}", row_text(first));
+        assert!(
+            row_text(first + 1).contains("> Beta-0"),
+            "{}",
+            row_text(first + 1)
+        );
+
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (10, 12));
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (5, 6));
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0));
+
+        for _ in 0..20 {
+            p.page_down();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (25, 30),
+            "clamps at the first row of the last page"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (25, 30));
+        for _ in 0..20 {
+            p.page_up();
+        }
+        assert_eq!((p.selected, p.scroll), (0, 0));
+    }
+
+    /// When the last window starts at a group header's first item, Ctrl+F
+    /// reaches the whole final window instead of sticking on the header one
+    /// row above it.
+    #[test]
+    fn page_down_at_the_last_window_does_not_stick_on_a_group_header() {
+        let mut items = Vec::new();
+        let mut row_groups = Vec::new();
+        for (group, count) in [("Alpha", 7), ("Beta", 6)] {
+            for j in 0..count {
+                items.push(ListRow {
+                    id: format!("{group}-{j}"),
+                    label: format!("{group}-{j}"),
+                });
+                row_groups.push(group);
+            }
+        }
+        let mut p =
+            ListPicker::new(ListPurpose::CodeAction, "Quick Fix", items).with_groups(row_groups);
+        // display = Alpha header + 7 items + Beta header + 6 items = 15;
+        // visible 6 → max_scroll 9, and display[8] is Beta's header while
+        // display[9] is Beta-0.
+        p.last_list = Rect::new(0, 0, 60, 6);
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (5, 6));
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (7, 9),
+            "the final window starts at max_scroll despite the header above"
+        );
+        let matches = p.matches();
+        let display = p.display_rows(&matches);
+        p.sync_scroll_for_display(&display, 6);
+        assert_eq!(
+            (p.selected, p.scroll),
+            (7, 9),
+            "rendering keeps the final window so the last row stays visible"
+        );
+        p.page_down();
+        assert_eq!((p.selected, p.scroll), (7, 9), "at the bottom stays put");
+    }
+
+    /// Both card anatomies advertise row and page navigation: the boxed
+    /// title on the top edge, the `surfaces` footer inside the card.
+    #[test]
+    fn list_picker_advertises_row_and_page_navigation() {
+        let mut p = ListPicker::new(ListPurpose::CodeAction, "Quick Fix", rows());
+        let screen = Rect::new(0, 0, 120, 16);
+        let mut buf = Buffer::empty(screen);
+        render_list_picker(&mut p, screen, &mut buf, crate::theme::Theme::BLACK, false);
+        let title: String = (p.last_rect.x..p.last_rect.right())
+            .map(|x| buf[(x, p.last_rect.y)].symbol().to_string())
+            .collect();
+        assert!(title.contains("Ctrl+J/K"), "{title:?}");
+        assert!(title.contains("Ctrl+F/B page"), "{title:?}");
+        assert!(title.contains("Enter select"), "{title:?}");
+
+        let loch = crate::theme::Theme::from_id("loch");
+        let mut buf = Buffer::empty(screen);
+        render_list_picker(&mut p, screen, &mut buf, loch, false);
+        let footer_y = p.last_rect.bottom() - 2;
+        let footer: String = (p.last_rect.x..p.last_rect.right())
+            .map(|x| buf[(x, footer_y)].symbol().to_string())
+            .collect();
+        for hint in ["Ctrl+J", "Ctrl+K", "Ctrl+F", "Ctrl+B", "page"] {
+            assert!(footer.contains(hint), "footer lacks {hint:?}: {footer:?}");
+        }
+
+        // A narrow framed boxed card clips its longer title to its own edge
+        // instead of painting over the background beside the popup.
+        let screen = Rect::new(0, 0, 64, 16);
+        let mut buf = Buffer::empty(screen);
+        render_list_picker(&mut p, screen, &mut buf, crate::theme::Theme::BLACK, false);
+        let rect = p.last_rect;
+        assert!(rect.right() < screen.right());
+        for x in rect.right()..screen.right() {
+            assert_eq!(
+                buf[(x, rect.y)].symbol(),
+                " ",
+                "the title wrote past the card at x={x}"
+            );
+        }
     }
 }

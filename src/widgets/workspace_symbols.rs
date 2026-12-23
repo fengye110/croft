@@ -22,6 +22,7 @@ use crate::lsp::manager::WorkspaceSymbolItem;
 use crate::widgets::file_finder::fuzzy_score;
 use crate::widgets::picker_colours;
 use crate::widgets::picker_query;
+use crate::widgets::picker_rows;
 
 pub struct WorkspaceSymbolPicker {
     pub query: String,
@@ -116,6 +117,30 @@ impl WorkspaceSymbolPicker {
 
     pub fn select_prev(&mut self) {
         self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move the viewport down one visible page (Ctrl+F) and select its first
+    /// row; at the end of the list this leaves the selection alone. PageDown
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_down(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_down_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
+    }
+
+    /// Move the viewport up one visible page (Ctrl+B) and select its first
+    /// row; at the top of the list this leaves the selection alone. PageUp
+    /// keeps its own fixed 10-row step in the key handler.
+    pub fn page_up(&mut self) {
+        let page = picker_rows::page_rows(self.last_inner_height);
+        let Some(target) = picker_rows::page_up_row(self.scroll, page, self.results.len()) else {
+            return;
+        };
+        self.selected = target;
+        self.scroll = target;
     }
 
     /// The result index at screen row `y`, if `y` lands on a visible row.
@@ -340,7 +365,7 @@ pub fn render_workspace_symbols(
     picker.last_rect = rect;
     Widget::render(Clear, rect, buf);
     let title = Span::styled(
-        " Go to Symbol in Workspace — Esc to close, ↑/↓ to navigate, Enter to go, Alt+Enter to open as its own tab ",
+        " Go to Symbol in Workspace — ↑↓ Ctrl+J/K nav, Ctrl+F/B page, Enter go, Alt+Enter tab, Esc ",
         Style::default()
             .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
             .add_modifier(Modifier::BOLD),
@@ -359,7 +384,8 @@ pub fn render_workspace_symbols(
     Widget::render(block, rect, buf);
     if theme.framed_overlays() {
         crate::widgets::surface::paint_overlay_frame(buf, rect, theme);
-        buf.set_span(rect.x + 1, rect.y, &title, title.width() as u16);
+        let max_w = (title.width() as u16).min(rect.width.saturating_sub(2));
+        buf.set_span(rect.x + 1, rect.y, &title, max_w);
     }
     let sel_bg = if theme.gradient() {
         let (r, g, b) = crate::gradient::POPUP_SEL_BG;
@@ -558,6 +584,65 @@ mod tests {
         p.set_results(vec![item("a", "/w/a.rs")]);
         assert_eq!(p.selected, 0, "selection clamps to the shrunk result set");
         assert_eq!(p.selected_item().unwrap().name, "a");
+    }
+
+    #[test]
+    fn page_movement_uses_the_rendered_viewport_top() {
+        let mut p = WorkspaceSymbolPicker::new(PathBuf::from("/w"), "");
+        p.set_results(
+            (0..30)
+                .map(|i| item(&format!("s{i:02}"), &format!("f{i}.rs")))
+                .collect(),
+        );
+        p.last_inner_height = 6;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (6, 6),
+            "one page down selects the next page's first row at the top"
+        );
+        p.page_up();
+        assert_eq!((p.selected, p.scroll), (0, 0));
+
+        p.selected = 8;
+        p.scroll = 2;
+        p.page_down();
+        assert_eq!(
+            (p.selected, p.scroll),
+            (8, 8),
+            "paging follows the scrolled viewport top"
+        );
+        p.selected = 0;
+        p.scroll = 0;
+        for _ in 0..20 {
+            p.page_down();
+        }
+        assert_eq!(
+            (p.selected, p.scroll),
+            (24, 24),
+            "clamps at the first row of the last page"
+        );
+        for _ in 0..20 {
+            p.page_up();
+        }
+        assert_eq!((p.selected, p.scroll), (0, 0));
+    }
+
+    #[test]
+    fn a_long_title_is_clipped_to_the_popup_width() {
+        let mut p = WorkspaceSymbolPicker::new(PathBuf::from("/w"), "");
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        render_workspace_symbols(&mut p, area, &mut buf, crate::theme::Theme::BLACK, true);
+        let r = p.last_rect;
+        assert!(r.right() < area.right(), "the popup leaves a margin");
+        for x in r.right()..area.right() {
+            assert_eq!(
+                buf[(x, r.y)].symbol(),
+                " ",
+                "the title wrote past the popup at x={x}"
+            );
+        }
     }
 
     #[test]
