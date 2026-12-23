@@ -975,6 +975,7 @@ fn quick_open_symbol_prefixes_backspace_return_to_go_to_file() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("alpha.txt"), "a\n").unwrap();
     std::fs::write(tmp.path().join("beta.txt"), "b\n").unwrap();
+    std::fs::write(tmp.path().join("main.txt"), "m\n").unwrap();
     let mut app = app_with_open_file(tmp.path(), "a.py", "def alpha():\n    pass\n");
 
     // `@` opens Go to Symbol; Backspace on the empty query deletes the
@@ -1074,7 +1075,32 @@ fn quick_open_symbol_prefixes_backspace_return_to_go_to_file() {
     assert!(app.file_finder.is_some());
     assert_eq!(app.file_finder.as_ref().unwrap().query, "");
 
+    // At the start of a non-empty `#` query, Backspace deletes the prefix
+    // and carries the remaining text into Go to File, where it filters.
     app.handle_paste("#main");
+    assert_eq!(app.workspace_symbols.as_ref().unwrap().query, "main");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.workspace_symbols.is_none());
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(finder.query, "main");
+    assert_eq!(finder.cursor, "main".chars().count());
+    assert_eq!(
+        finder
+            .results
+            .iter()
+            .map(|r| r.entry.rel.as_str())
+            .collect::<Vec<_>>(),
+        ["main.txt"],
+        "the carried `#` query filters Go to File"
+    );
+
+    // Text deletes first; once empty, one more Backspace deletes `#`.
+    app.close_file_finder();
+    quick_open_typing(&mut app, "#");
+    app.handle_paste("main");
     assert_eq!(app.workspace_symbols.as_ref().unwrap().query, "main");
     for _ in 0..4 {
         app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))

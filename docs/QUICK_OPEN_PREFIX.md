@@ -166,7 +166,7 @@
 - `src/widgets/workspace_symbols.rs`：新增 `return_to_file_finder` 字段。
 - `src/app/search.rs`：`follow_quick_open_prefix` 为各 picker 设置返回标记，新增 `back_to_file_finder`；`src/app/commands.rs` 的命令面板回退改用它。
 - `src/app/language_servers/go_to_symbol.rs`、`src/app/language_servers/workspace_symbols.rs`：处理退格/删除模式前缀并回退。
-- `src/app/tests/palette.rs`：新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`，覆盖 `@`/`#`/`:`、先删文本、修饰键、直接打开不触发、Go to Symbol 内键入 `:` 不回退、`:12` 删除 `:` 携带 `12`、Delete 删除 `:` 等。
+- `src/app/tests/palette.rs`：新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`，覆盖 `@`/`#`/`:`、先删文本、非空查询在开头退格携带整个 query 回退（`@alpha`、`#main`）、修饰键、直接打开不触发、Go to Symbol 内键入 `:` 不回退、`:12` 删除 `:` 携带 `12`、Delete 删除 `:` 等。
 - `docs/quick_open_prefix_pty_test.py`：真实 PTY 覆盖 boxed/surfaces 两主题的 `@`/`#`/`:` 回退；`docs/quick_open_nav_highlight_pty_test.py` 断言 footer 模式说明。
 - `src/app/tests/golden/quick-open.txt`：仅刷新第 10 行 footer 及其样式区间，`command-palette.txt` 未变。
 - `docs/KEYBINDINGS.md`、`src/release_notes/unreleased/quick-open-nav-highlight.md`：同步说明。
