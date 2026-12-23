@@ -62,7 +62,7 @@
 
 ## 5. 回归验证
 
-1. **真实 PTY（最新构建二进制，先于定向/全量回归验证）**：
+1. **真实 PTY（最新构建二进制）**：
    - `cargo build --bin croft`
    - `python3 docs/quick_open_nav_highlight_pty_test.py`
    - 结果：通过，覆盖 truecolor 与 `TERM=xterm`（无 `COLORTERM`，16 色）两轮：
@@ -85,3 +85,6 @@
    - 已用 `rustfmt --edition 2024` 格式化 `src/widgets/file_finder.rs`、`src/widgets/quick_input.rs`；`cargo fmt --check` 对本次改动文件无差异（仓库其他文件存在既有格式差异，未改动）。
 5. **真实 PTY 说明**：
    - 脚本使用 `docs/vim_pty_test.py` 的 `RealCroftPty`，`TERM=xterm` 分支通过 `env_overrides={"TERM": "xterm", "COLORTERM": None}` 触发 `ColorDepth::Ansi16`，按键直接发送原始字节 `Ctrl+P`（0x10）、`Ctrl+J`（0x0A）、`Ctrl+K`（0x0B）。
+6. **验证顺序说明（如实记录）**：
+   - 本次首次实现时，先运行了一轮定向单元测试（`widgets::file_finder`、`widgets::surface`、`app::tests::palette::quick_open`），之后才首次构建并运行 `docs/quick_open_nav_highlight_pty_test.py`；这不符合 `AGENTS.md` 要求的“真实 PTY 验证通过前不运行相关定向测试”。
+   - 此后在补充 boxed 主题回归测试并完成最终提交前，已改为先重新 `cargo build --bin croft` 并运行真实 PTY 测试通过，再执行定向测试与 golden 检查。后续改动将严格保持“先最新二进制真实 PTY 验证通过，再运行定向/全量回归测试”的顺序。
