@@ -127,6 +127,15 @@ pub struct Input<'a> {
     /// on the row and the query scrolls in what is left; where the whole
     /// count does not fit, this part alone stays, cut with `…` if need be.
     pub keep: Option<&'a str>,
+    /// Advertise `Ctrl+J` / `Ctrl+K` beside `↑↓` in the footer when the
+    /// caller binds them (Go to File does; the other cards keep the arrows
+    /// alone). A card too narrow for the longer footer falls back to `↑↓`.
+    pub ctrl_jk_nav: bool,
+    /// Advertise Go to File's mode prefixes (`@` symbol, `>` command, `#`
+    /// workspace, `:` line) after the footer hints when the card has room.
+    /// Full labels give way to compact ones (`> cmd`) and then to the bare
+    /// keys as the card narrows, so the navigation keys stay visible.
+    pub mode_hints: bool,
 }
 
 /// Paint the card: the raised body, the edge (accent lip, rim, shadow), the
@@ -174,16 +183,85 @@ pub fn paint_card(
     if let Some(fy) = card.footer {
         let key = Style::default().fg(t.text());
         let word = Style::default().fg(t.muted());
-        let hints = Line::from(vec![
-            Span::styled("\u{2191}\u{2193}", key),
-            Span::styled(" navigate   ", word),
-            Span::styled("\u{21b5}", key),
-            Span::styled(format!(" {}   ", input.verb), word),
-            Span::styled("esc", key),
-            Span::styled(" close", word),
-        ]);
         let x = rect.x + GLYPH_COL;
-        buf.set_line(x, fy, &hints, end.saturating_sub(x));
+        let room = end.saturating_sub(x);
+        // nav: 0 arrows only, 1 compact Ctrl+J/K, 2 full Ctrl+J/Ctrl+K.
+        // modes: 0 none, 1 key letters only, 2 compact labels, 3 full labels.
+        // Pick the richest footer that fits without pushing Enter/Esc off.
+        // Go to File's mode-hint footer uses two-cell group gaps (79 cells
+        // for the compact form) so the whole set fits an 84-cell card; cards
+        // without mode hints keep their three-cell gaps unchanged.
+        let gap = if input.mode_hints { "  " } else { "   " };
+        let footer = |nav: u8, modes: u8| {
+            let mut spans = vec![Span::styled("\u{2191}\u{2193}", key)];
+            match nav {
+                1 => spans.extend([
+                    Span::styled("/", word),
+                    Span::styled("Ctrl+J", key),
+                    Span::styled("/", word),
+                    Span::styled("K", key),
+                ]),
+                2 => spans.extend([
+                    Span::styled(" ", word),
+                    Span::styled("Ctrl+J", key),
+                    Span::styled("/", word),
+                    Span::styled("Ctrl+K", key),
+                ]),
+                _ => {}
+            }
+            spans.extend([
+                Span::styled(" navigate", word),
+                Span::styled(gap, word),
+                Span::styled("\u{21b5}", key),
+                Span::styled(format!(" {}", input.verb), word),
+                Span::styled(gap, word),
+                Span::styled("esc", key),
+                Span::styled(" close", word),
+            ]);
+            if modes > 0 {
+                spans.push(Span::styled("  ", word));
+                if modes == 1 {
+                    spans.extend([
+                        Span::styled("@", key),
+                        Span::styled(" ", word),
+                        Span::styled("#", key),
+                        Span::styled(" ", word),
+                        Span::styled(">", key),
+                        Span::styled(" ", word),
+                        Span::styled(":", key),
+                    ]);
+                } else {
+                    let compact = modes == 2;
+                    let sep = if compact { " " } else { "  " };
+                    spans.extend([
+                        Span::styled("@", key),
+                        Span::styled(" symbol", word),
+                        Span::styled(sep, word),
+                        Span::styled(">", key),
+                        Span::styled(if compact { " cmd" } else { " command" }, word),
+                        Span::styled(sep, word),
+                        Span::styled("#", key),
+                        Span::styled(" workspace", word),
+                        Span::styled(sep, word),
+                        Span::styled(":", key),
+                        Span::styled(" line", word),
+                    ]);
+                }
+            }
+            Line::from(spans)
+        };
+        let order: &[(u8, u8)] = match (input.ctrl_jk_nav, input.mode_hints) {
+            (true, true) => &[(2, 3), (2, 2), (1, 2), (2, 1), (1, 1), (0, 1), (0, 0)],
+            (true, false) => &[(2, 0), (1, 0), (0, 0)],
+            (false, true) => &[(0, 3), (0, 2), (0, 1), (0, 0)],
+            (false, false) => &[(0, 0)],
+        };
+        let hints = order
+            .iter()
+            .map(|&(nav, modes)| footer(nav, modes))
+            .find(|line| line.width() <= usize::from(room))
+            .unwrap_or_else(|| footer(0, 0));
+        buf.set_line(x, fy, &hints, room);
     }
     caret
 }
@@ -600,6 +678,8 @@ mod tests {
             count: "3 matches",
             verb: "run",
             keep: None,
+            ctrl_jk_nav: false,
+            mode_hints: false,
         }
     }
 
@@ -732,6 +812,109 @@ mod tests {
             "the keys in text ink"
         );
         assert_eq!(buf[(card.rect.x + 6, fy)].fg, t.muted(), "the words muted");
+    }
+
+    /// Go to File advertises Ctrl+J / Ctrl+K beside the arrows in a card wide
+    /// enough for the full footer, and drops them back to the arrows alone
+    /// when the card is narrow so Enter/Esc stay visible.
+    #[test]
+    fn go_to_file_footer_advertises_ctrl_j_and_ctrl_k_when_they_fit() {
+        let t = crate::theme::tones(loch()).unwrap();
+        let mut go = input("");
+        go.glyph = "";
+        go.verb = "open";
+        go.ctrl_jk_nav = true;
+        go.mode_hints = true;
+
+        let area = Rect::new(0, 0, 100, 20);
+        let wide = Card::layout(area, 84, 12, 2, false);
+        let mut buf = Buffer::empty(area);
+        paint_card(&mut buf, &wide, loch(), t, &go);
+        let fy = wide.footer.unwrap();
+        let line = row(&buf, fy, wide.rect);
+        assert!(
+            line.contains("\u{2191}\u{2193} Ctrl+J/Ctrl+K navigate"),
+            "{line:?}"
+        );
+        assert!(line.contains("\u{21b5} open"), "{line:?}");
+        assert!(line.contains("esc close"), "{line:?}");
+        assert!(
+            line.contains("@ symbol > cmd # workspace : line"),
+            "{line:?}"
+        );
+        let key_x = wide.rect.x + 2 + 3;
+        assert_eq!(buf[(key_x, fy)].fg, t.text(), "Ctrl+J is a key");
+        assert_eq!(
+            buf[(key_x + 6, fy)].fg,
+            t.muted(),
+            "the slash between keys is muted"
+        );
+
+        let narrow_area = Rect::new(0, 0, 40, 12);
+        let narrow = Card::layout(narrow_area, 40, 10, 1, false);
+        let mut buf = Buffer::empty(narrow_area);
+        paint_card(&mut buf, &narrow, loch(), t, &go);
+        let line = row(&buf, narrow.footer.unwrap(), narrow.rect);
+        assert!(
+            !line.contains("Ctrl+J"),
+            "the narrow footer keeps Enter/Esc whole: {line:?}"
+        );
+        assert!(line.contains("\u{2191}\u{2193} navigate"), "{line:?}");
+        assert!(line.contains("\u{21b5} open"), "{line:?}");
+        assert!(line.contains("esc close"), "{line:?}");
+        assert!(
+            !line.contains("@ symbol"),
+            "the narrow footer drops mode labels before Enter/Esc: {line:?}"
+        );
+    }
+
+    /// The mode hints use full labels on a wide card, compact labels on an
+    /// 84-cell card, bare keys when only the navigation keys share the row,
+    /// and drop out before Enter/Esc are pushed off.
+    #[test]
+    fn go_to_file_footer_extends_with_mode_hints_by_width() {
+        let t = crate::theme::tones(loch()).unwrap();
+        let mut go = input("");
+        go.glyph = "";
+        go.verb = "open";
+        go.ctrl_jk_nav = true;
+        go.mode_hints = true;
+
+        let full_area = Rect::new(0, 0, 120, 20);
+        let full = Card::layout(full_area, 100, 12, 2, false);
+        let mut buf = Buffer::empty(full_area);
+        paint_card(&mut buf, &full, loch(), t, &go);
+        let line = row(&buf, full.footer.unwrap(), full.rect);
+        assert!(
+            line.contains("@ symbol  > command  # workspace  : line"),
+            "full labels on a 100-cell card: {line:?}"
+        );
+
+        let compact_area = Rect::new(0, 0, 100, 20);
+        let compact = Card::layout(compact_area, 84, 12, 2, false);
+        let mut buf = Buffer::empty(compact_area);
+        paint_card(&mut buf, &compact, loch(), t, &go);
+        let line = row(&buf, compact.footer.unwrap(), compact.rect);
+        assert!(
+            line.contains("\u{2191}\u{2193} Ctrl+J/Ctrl+K navigate"),
+            "the full navigation keys still fit: {line:?}"
+        );
+        assert!(
+            line.contains("@ symbol > cmd # workspace : line"),
+            "compact labels on an 84-cell card: {line:?}"
+        );
+
+        let keys_area = Rect::new(0, 0, 80, 20);
+        let keys = Card::layout(keys_area, 56, 12, 2, false);
+        let mut buf = Buffer::empty(keys_area);
+        paint_card(&mut buf, &keys, loch(), t, &go);
+        let line = row(&buf, keys.footer.unwrap(), keys.rect);
+        assert!(
+            line.contains("\u{2191}\u{2193}/Ctrl+J/K navigate"),
+            "the compact navigation keys keep the mode keys: {line:?}"
+        );
+        assert!(line.contains("@ # > :"), "bare mode keys: {line:?}");
+        assert!(!line.contains("symbol"), "labels dropped: {line:?}");
     }
 
     #[test]

@@ -44,6 +44,7 @@ impl App {
         let Some(picker) = self.go_to_symbol.as_mut() else {
             return;
         };
+        let mut back_to_finder: Option<String> = None;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => self.close_go_to_symbol(),
             (KeyCode::Enter, _) => {
@@ -75,12 +76,50 @@ impl App {
             (KeyCode::Right, _) => picker.move_cursor_right(),
             (KeyCode::Home, _) => picker.move_cursor_home(),
             (KeyCode::End, _) => picker.move_cursor_end(),
-            (KeyCode::Backspace, _) => picker.pop_char(),
-            (KeyCode::Delete, _) => picker.delete_char(),
+            (KeyCode::Backspace, m) => {
+                // The `@` / `:` prompt is Go to File's mode prefix, not
+                // query text: Backspace at the start (or on the leading `:`
+                // of line mode) deletes it and hands Go to File whatever
+                // query remains. A `:` the user typed inside Go to Symbol
+                // is ordinary text and just switches back out of line mode.
+                let delete_prefix = m.is_empty()
+                    && picker.return_to_file_finder
+                    && if picker.line_prefix {
+                        picker.cursor == 1 && picker.query.starts_with(':')
+                    } else {
+                        picker.cursor == 0
+                    };
+                if delete_prefix {
+                    back_to_finder = Some(if picker.line_prefix {
+                        picker.query.strip_prefix(':').unwrap_or("").to_string()
+                    } else {
+                        picker.query.clone()
+                    });
+                } else {
+                    picker.pop_char();
+                }
+            }
+            (KeyCode::Delete, m) => {
+                // Delete at the start removes the same leading `:` prefix.
+                if m.is_empty()
+                    && picker.return_to_file_finder
+                    && picker.line_prefix
+                    && picker.cursor == 0
+                    && picker.query.starts_with(':')
+                {
+                    back_to_finder = Some(picker.query.strip_prefix(':').unwrap_or("").to_string());
+                } else {
+                    picker.delete_char();
+                }
+            }
             (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) => {
                 picker.push_char(c);
             }
             _ => {}
+        }
+        if let Some(carried) = back_to_finder {
+            self.close_go_to_symbol();
+            self.back_to_file_finder(&carried);
         }
     }
 

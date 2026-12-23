@@ -600,6 +600,8 @@ fn render_picker_card(
             count: &count,
             verb: "select",
             keep: titled.then_some(picker.title.as_str()),
+            ctrl_jk_nav: false,
+            mode_hints: false,
         },
     );
     let visible = card.list.height as usize;

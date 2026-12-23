@@ -623,15 +623,7 @@ impl App {
                 .map(|palette| palette.query.clone())
                 .unwrap_or_default();
             self.close_command_palette();
-            self.open_file_finder();
-            if !carried.is_empty()
-                && let Some(finder) = self.file_finder.as_mut()
-            {
-                finder.set_query(&carried);
-            }
-            // A carried query that itself starts with a Quick Open mode prefix
-            // is routed exactly as if it had been typed in Go to File.
-            self.follow_quick_open_prefix();
+            self.back_to_file_finder(&carried);
         }
     }
 

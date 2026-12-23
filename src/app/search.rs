@@ -913,6 +913,21 @@ impl App {
         }
     }
 
+    /// Close the picker a Go to File mode prefix handed off to and reopen Go
+    /// to File with `carried` as its query (the text after the deleted
+    /// prefix). The carried text follows the same routing as typing it in Go
+    /// to File, so a carried query that starts with a mode prefix switches
+    /// again instead of leaving an unrouted prefix in the file query.
+    pub(super) fn back_to_file_finder(&mut self, carried: &str) {
+        self.open_file_finder();
+        if !carried.is_empty()
+            && let Some(finder) = self.file_finder.as_mut()
+        {
+            finder.set_query(carried);
+        }
+        self.follow_quick_open_prefix();
+    }
+
     pub(super) fn handle_file_finder_key(&mut self, key: KeyEvent) {
         // Cmd+V / Ctrl+V: paste the system clipboard into the query as if
         // each character had been typed. Hosts that route Cmd+V through
@@ -993,7 +1008,12 @@ impl App {
         }
         self.close_file_finder();
         match prefix {
-            '#' => self.open_workspace_symbols(rest),
+            '#' => {
+                self.open_workspace_symbols(rest);
+                if let Some(picker) = self.workspace_symbols.as_mut() {
+                    picker.return_to_file_finder = true;
+                }
+            }
             '>' => {
                 self.open_command_palette();
                 if let Some(palette) = self.command_palette.as_mut() {
@@ -1001,15 +1021,26 @@ impl App {
                     palette.set_query(rest);
                 }
             }
-            _ => {
+            '@' => {
                 self.open_go_to_symbol();
                 if let Some(picker) = self.go_to_symbol.as_mut() {
-                    let carried = if prefix == ':' { &query } else { rest };
-                    for c in carried.chars() {
+                    picker.return_to_file_finder = true;
+                    for c in rest.chars() {
                         picker.push_char(c);
                     }
                 }
             }
+            ':' => {
+                self.open_go_to_symbol();
+                if let Some(picker) = self.go_to_symbol.as_mut() {
+                    picker.return_to_file_finder = true;
+                    picker.line_prefix = true;
+                    for c in query.chars() {
+                        picker.push_char(c);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 

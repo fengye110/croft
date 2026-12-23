@@ -523,6 +523,8 @@ fn render_palette_card(
             count: &count,
             verb: "run",
             keep: None,
+            ctrl_jk_nav: false,
+            mode_hints: false,
         },
     );
     let visible = card.list.height as usize;

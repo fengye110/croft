@@ -1449,7 +1449,7 @@ pub fn render_file_finder(
 
     Widget::render(Clear, rect, buf);
     let title = Span::styled(
-        " Go to File — Esc to close, ↑/↓ to navigate, Enter to open ",
+        " Go to File — Esc to close, ↑/↓ or Ctrl+J/K to navigate, Enter to open ",
         Style::default()
             .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
             .add_modifier(Modifier::BOLD),
@@ -1693,6 +1693,8 @@ fn render_finder_card(
             count: &count,
             verb: "open",
             keep: None,
+            ctrl_jk_nav: true,
+            mode_hints: true,
         },
     );
     let visible = card.list.height as usize;

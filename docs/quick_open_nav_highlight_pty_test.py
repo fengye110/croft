@@ -197,6 +197,17 @@ def exercise(croft_bin: str, ansi16: bool) -> None:
             # Ctrl+P opens Go to File; all four files match the typed `a`.
             tui.send(CTRL_P, settle=0.35)
             tui.wait_contains("Search files by name", timeout=4.0)
+            wait_for(
+                tui,
+                lambda s: (
+                    "Ctrl+J/Ctrl+K navigate" in s
+                    and "@ symbol" in s
+                    and ("# workspace" in s)
+                    and ": line" in s
+                    and ("> cmd" in s or "> command" in s)
+                ),
+                f"{label}: Go to File footer advertises Ctrl+J/Ctrl+K and modes",
+            )
             tui.send("a", settle=0.30)
             tui.wait_contains("4 matches", timeout=4.0)
             tui.pump(0.15)

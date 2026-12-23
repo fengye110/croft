@@ -34,6 +34,14 @@ pub struct SymbolPicker {
     pub last_inner_height: u16,
     /// The popup's screen rect from the last render, for click-outside-to-close.
     pub last_rect: Rect,
+    /// Opened through Go to File's `@`/`:` prefix: a plain Backspace with
+    /// the caret at the start returns to Go to File carrying the query.
+    /// Picker opened directly (Cmd/Ctrl+Shift+O, palette) keeps it false.
+    pub return_to_file_finder: bool,
+    /// The leading `:` came from Go to File's `:` mode prefix, so deleting
+    /// that `:` returns to Go to File. A `:` typed inside Go to Symbol only
+    /// switches to line mode and deletes as ordinary query text.
+    pub line_prefix: bool,
 }
 
 impl SymbolPicker {
@@ -48,6 +56,8 @@ impl SymbolPicker {
             scroll: 0,
             last_inner_height: 0,
             last_rect: Rect::default(),
+            return_to_file_finder: false,
+            line_prefix: false,
         };
         me.refresh_results();
         me

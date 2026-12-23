@@ -16,7 +16,7 @@ caret: row 5 col 24
 07|  Y ▏             ▎ · README.md                                                                      ▕            ⢲⣦⣤⡤⠤⠤|
 08|    ▏             ▏ · greeting.rs  src                                                               ▕            ⠊⠉⠁   |
 09|  D ▏             ▏                                                                                  ▕                  |
-10|    ▏             ▏ ↑↓ navigate   ↵ open   esc close                                                 ▕                  |
+10|    ▏             ▏ ↑↓ Ctrl+J/Ctrl+K navigate  ↵ open  esc close  @ symbol > cmd # workspace : line  ▕                  |
 11|  R ▏             ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                  |
 12|    ▏                              ▕   10                                                                               |
 13|  X ▏                              ▕   11  impl fmt::Display for Greeting<'_> {                                         |
@@ -249,12 +249,24 @@ r10 c004-004 fg=#1c1d1e bg=#121213
 r10 c005-017 fg=#676768 bg=#121213
 r10 c018-018 fg=#191a1b bg=#191a1b
 r10 c019-021 fg=#dddddd bg=#191a1b
-r10 c022-033 fg=#8c8c8c bg=#191a1b
-r10 c034-034 fg=#dddddd bg=#191a1b
-r10 c035-042 fg=#8c8c8c bg=#191a1b
-r10 c043-045 fg=#dddddd bg=#191a1b
-r10 c046-051 fg=#8c8c8c bg=#191a1b
-r10 c052-100 fg=#dddddd bg=#191a1b
+r10 c022-022 fg=#8c8c8c bg=#191a1b
+r10 c023-028 fg=#dddddd bg=#191a1b
+r10 c029-029 fg=#8c8c8c bg=#191a1b
+r10 c030-035 fg=#dddddd bg=#191a1b
+r10 c036-046 fg=#8c8c8c bg=#191a1b
+r10 c047-047 fg=#dddddd bg=#191a1b
+r10 c048-054 fg=#8c8c8c bg=#191a1b
+r10 c055-057 fg=#dddddd bg=#191a1b
+r10 c058-065 fg=#8c8c8c bg=#191a1b
+r10 c066-066 fg=#dddddd bg=#191a1b
+r10 c067-074 fg=#8c8c8c bg=#191a1b
+r10 c075-075 fg=#dddddd bg=#191a1b
+r10 c076-080 fg=#8c8c8c bg=#191a1b
+r10 c081-081 fg=#dddddd bg=#191a1b
+r10 c082-092 fg=#8c8c8c bg=#191a1b
+r10 c093-093 fg=#dddddd bg=#191a1b
+r10 c094-098 fg=#8c8c8c bg=#191a1b
+r10 c099-100 fg=#dddddd bg=#191a1b
 r10 c101-101 fg=#191a1b bg=#191a1b
 r10 c102-102 fg=#2d2d2d bg=#060606
 r10 c103-111 fg=#646465 bg=#0d0d0e

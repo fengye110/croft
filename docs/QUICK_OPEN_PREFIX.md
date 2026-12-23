@@ -1,6 +1,6 @@
 # Go to File 输入提示符与命令面板 `>` 模式回退
 
-状态：**已实现**（用户确认后的最终行为见第 7 节）
+状态：**已实现**（用户确认后的最终行为见第 7 节；2026-12-23 扩展到 `@`/`#`/`:`，见第 8 节）
 
 本文记录 Go to File（`Ctrl+P` / `Cmd+P`）输入框前缀提示符的调整，以及从 Go to File 输入 `>` 进入命令面板后，用退格删除 `>` 并退回 Go to File 的实现方案、边界、风险与回归验证方式。
 
@@ -85,7 +85,7 @@
 - **粘贴 `>toggle`**：`toggle` 带入命令面板；连续退格删完 `toggle` 后仍在命令面板，再按一次退格才回 Go to File（空查询）。若光标移到开头直接退格，则 `toggle` 作为文件查询带回 Go to File（与"删除前缀、保留文本"的语义一致）。
 - **带回的查询自身以模式前缀开头**（如命令面板中查询 `>foo` 后在开头按退格）：回退到 Go to File 后立即再走 `follow_quick_open_prefix()`，于是按普通 Quick Open 规则重新进入命令面板且查询为 `foo`（`#foo` → workspace symbols 的 `foo`、`@foo` → Go to Symbol 的 `foo`、`:12` → 跳行）；不会停留在 Go to File 显示 `>foo` 的中间状态，也不会在下一次按键时意外切换。
 - **修饰键 Backspace**：只有无修饰键 Backspace 才删除模式前缀；`Ctrl+Backspace` 等继续按原有 `pop_char()` 行为处理。
-- **影响范围**：仅 Go to File 与命令面板；`@`（Go to Symbol）、`#`（workspace symbols）、`:`（跳行）和列表选择器均不变。
+- **影响范围**：最初仅 Go to File 与命令面板；后续需求已将 `@`（Go to Symbol）、`#`（workspace symbols）、`:`（跳行）也纳入退格回退（见第 8 节），列表选择器仍不变。
 - **直接打开命令面板**：`Ctrl+Shift+P` 不会触发退格回退；命令面板 `>` 前缀仍显示。
 - **重建 Finder**：回退通过 `open_file_finder()` 新建 `FileFinder`（空查询时列表在顶部、选中第一项），与重新按 `Ctrl+P` 打开的语义一致。
 - **主题与 golden**：
@@ -139,5 +139,48 @@
 ## 7. 用户确认结果（已按此实现）
 
 1. **两个主题都去掉 Go to File 提示符**：boxed 主题去 `>`（留两格空白），surfaces 主题（Croft Loch / Present）去 `›`（`glyph` 置空，保留占位）。
-2. **退格回退仅限从 Go to File 输入 `>` 进入的命令面板**（`return_to_file_finder == true`）；`Ctrl+Shift+P`、菜单、欢迎页、tour 直接打开的命令面板保持原有行为（空查询/开头按退格无操作）。
+2. **退格回退仅限从 Go to File 输入 `>` 进入的命令面板**（`return_to_file_finder == true`）；`Ctrl+Shift+P`、菜单、欢迎页、tour 直接打开的命令面板保持原有行为（空查询/开头按退格无操作）。（后续已按同一规则扩展到 `@`/`#`/`:`，见第 8 节。）
 3. **光标在命令面板开头（`cursor == 0`）按退格时，剩余查询文本带入 Go to File**（等价于删除前缀 `>`）：例如 `>abc` 切到命令面板后，光标移到开头按退格回到 Go to File 且查询为 `abc`；查询为空时回到空查询 Go to File。该退格仅限无修饰键的 Backspace；带回文本随后走 `follow_quick_open_prefix()` 的统一前缀路由（见第 3.2、5 节）。
+
+## 8. 后续扩展：`@` / `#` / `:` 前缀退格也回到 Go to File（2026-12-23）
+
+### 8.1 需求
+
+1. Go to File 的 surfaces footer 末尾在宽度允许时追加模式切换说明（`@ symbol`、`> command`、`# workspace`、`: line`）；实现见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`。
+2. 从 Go to File 输入 `@` 跳到 Go to Symbol 后，删除 `@` 前缀应回到 Go to File；其他模式切换（`#` Workspace Symbols、`:` Go to Line，以及原有的 `>` Command Palette）也同样支持。
+
+### 8.2 行为定义
+
+- **共用回退**：抽取 `App::back_to_file_finder(&carried)`（`src/app/search.rs`）：`open_file_finder()` → 若 `carried` 非空则 `finder.set_query(carried)` → `follow_quick_open_prefix()`。命令面板、Go to Symbol、Workspace Symbols 三条回退路径共用这一路由；携带文本若本身以 `@`/`#`/`>`/`:` 开头，会按 Quick Open 前缀规则继续切换。
+- **`@`（Go to Symbol）**：`SymbolPicker` 新增 `return_to_file_finder`，仅在 `follow_quick_open_prefix` 的 `@` 分支置 `true`。无修饰 Backspace 且光标在查询开头（`cursor == 0`，空查询或非空查询开头）时视为删除 `@` 前缀，关闭 picker 并把其余查询带回 Go to File（与命令面板 `>` 语义一致）。查询中先删除文字，删到开头后再按一次才回退。
+- **`#`（Workspace Symbols）**：`WorkspaceSymbolPicker` 新增 `return_to_file_finder`，仅在 `#` 分支置 `true`。无修饰 Backspace 且 `cursor == 0` 时回退；其余情况先删文字并照常 requery。
+- **`:`（Go to Line）**：仍由 Go to Symbol 的 line mode 承载；`SymbolPicker` 新增 `line_prefix` 标记，仅在 `:` 分支置 `true`。无修饰 Backspace 在 `cursor == 1` 且查询以 `:` 开头时（光标紧跟 `:`，或已删光数字只剩 `:`）删除 `:` 并回退；无修饰 Delete 在 `cursor == 0` 且查询以 `:` 开头时同样删除 `:` 并回退。携带删除 `:` 后的剩余文本回 Go to File（例如 `:12` 在 `:` 后按退格 → Go to File 查询 `12`；删到只剩 `:` 再删 → 空查询）。在 Go to Symbol 中用户自己输入的 `:`（`line_prefix == false`）仍只是切换 Go to Line，删掉它留在 Go to Symbol，不回退。
+- **直接打开不触发**：`Ctrl+Shift+O` 打开的 Go to Symbol、命令面板打开的 Workspace Symbols 等直接路径 `return_to_file_finder == false`；空查询/开头按退格保持原行为（不关闭、不回退）。
+- **修饰键**：`Ctrl`/`Alt`/`Cmd`+Backspace 不删除模式前缀，继续走 `pop_char()`；`Esc` 仍是关闭当前 picker。
+- **两个主题**：行为一致；boxed 的 Go to File 标题保留 `↑/↓ or Ctrl+J/K to navigate, Enter to open`，surfaces 的 footer 模式说明见 `docs/QUICK_OPEN_NAV_HIGHLIGHT.md`。
+
+### 8.3 涉及改动
+
+- `src/widgets/quick_input.rs`：`Input` 新增 `mode_hints`；Go to File footer 末尾追加 `@ symbol > cmd # workspace : line`（更宽卡片显示完整标签，窄卡片按 `↑↓/Ctrl+J/K` → `@ # > :` 降级，始终不挤掉 Enter/Esc），补充对应单测。
+- `src/widgets/symbol_picker.rs`：新增 `return_to_file_finder`、`line_prefix` 字段。
+- `src/widgets/workspace_symbols.rs`：新增 `return_to_file_finder` 字段。
+- `src/app/search.rs`：`follow_quick_open_prefix` 为各 picker 设置返回标记，新增 `back_to_file_finder`；`src/app/commands.rs` 的命令面板回退改用它。
+- `src/app/language_servers/go_to_symbol.rs`、`src/app/language_servers/workspace_symbols.rs`：处理退格/删除模式前缀并回退。
+- `src/app/tests/palette.rs`：新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`，覆盖 `@`/`#`/`:`、先删文本、修饰键、直接打开不触发、Go to Symbol 内键入 `:` 不回退、`:12` 删除 `:` 携带 `12`、Delete 删除 `:` 等。
+- `docs/quick_open_prefix_pty_test.py`：真实 PTY 覆盖 boxed/surfaces 两主题的 `@`/`#`/`:` 回退；`docs/quick_open_nav_highlight_pty_test.py` 断言 footer 模式说明。
+- `src/app/tests/golden/quick-open.txt`：仅刷新第 10 行 footer 及其样式区间，`command-palette.txt` 未变。
+- `docs/KEYBINDINGS.md`、`src/release_notes/unreleased/quick-open-nav-highlight.md`：同步说明。
+
+### 8.4 验证记录（2026-12-23）
+
+- 先 `cargo build --bin croft` 构建最新二进制，再真实 PTY：
+  - `python3 docs/quick_open_prefix_pty_test.py`：通过（boxed Croft Black 与 surfaces Croft Loch 两轮；`>`、`@`、`#`、`:` 的前缀退格回退与先删文本均通过，退出码 0）。
+  - `python3 docs/quick_open_nav_highlight_pty_test.py`：通过（truecolor 与 16 色两轮；footer 断言包含 `Ctrl+J/Ctrl+K navigate` 与 `@ symbol`、`> cmd`、`# workspace`、`: line`）。
+- 真实 PTY 通过后才运行定向测试（清除 SSH 环境变量）：
+  - `cargo test --bin croft widgets::quick_input`：**17 passed, 0 failed**。
+  - `cargo test --bin croft widgets::file_finder`：**20 passed, 1 ignored**。
+  - `cargo test --bin croft widgets::command_palette`：**7 passed, 0 failed**。
+  - `cargo test --bin croft widgets::list_picker`：**7 passed, 0 failed**。
+  - `cargo test --bin croft app::tests::palette`：**39 passed, 0 failed**（含新增 `quick_open_symbol_prefixes_backspace_return_to_go_to_file`）。
+  - `cargo test --bin croft app::tests::golden`：**28 passed, 0 failed**（仅刷新 `quick-open.txt` footer 行及样式）。
+- 验证顺序：本次严格遵守 `AGENTS.md`：先在真实 PTY 验证最新二进制通过，再运行定向测试与 golden；首轮 golden 仅 `quick-open` 场景因 footer 文案变化失败，仅 bless `app::tests::golden::quick_open_with_a_typed_query` 后复跑整个 golden 通过。

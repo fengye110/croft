@@ -38,6 +38,10 @@ pub struct WorkspaceSymbolPicker {
     pub last_inner_height: u16,
     /// The popup's screen rect from the last render, for click-outside-to-close.
     pub last_rect: Rect,
+    /// Opened through Go to File's `#` prefix: a plain Backspace with the
+    /// caret at the start returns to Go to File carrying the query. A picker
+    /// opened directly (palette command) keeps it false.
+    pub return_to_file_finder: bool,
 }
 
 impl WorkspaceSymbolPicker {
@@ -53,6 +57,7 @@ impl WorkspaceSymbolPicker {
             unsupported: false,
             last_inner_height: 0,
             last_rect: Rect::default(),
+            return_to_file_finder: false,
         }
     }
 

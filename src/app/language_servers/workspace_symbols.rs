@@ -134,6 +134,7 @@ impl App {
         let Some(picker) = self.workspace_symbols.as_mut() else {
             return;
         };
+        let mut back_to_finder = false;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => self.close_workspace_symbols(),
             // Alt+Enter: go, then view that symbol in a tab of its own (#369).
@@ -171,9 +172,16 @@ impl App {
             (KeyCode::Right, _) => picker.move_cursor_right(),
             (KeyCode::Home, _) => picker.move_cursor_home(),
             (KeyCode::End, _) => picker.move_cursor_end(),
-            (KeyCode::Backspace, _) => {
-                picker.pop_char();
-                self.workspace_symbols_requery();
+            (KeyCode::Backspace, m) => {
+                // The `#` prompt is Go to File's mode prefix: a plain
+                // Backspace at the start deletes it and carries the rest of
+                // the query back to Go to File. Text deletes first.
+                if m.is_empty() && picker.return_to_file_finder && picker.cursor == 0 {
+                    back_to_finder = true;
+                } else {
+                    picker.pop_char();
+                    self.workspace_symbols_requery();
+                }
             }
             (KeyCode::Delete, _) => {
                 picker.delete_char();
@@ -184,6 +192,15 @@ impl App {
                 self.workspace_symbols_requery();
             }
             _ => {}
+        }
+        if back_to_finder {
+            let carried = self
+                .workspace_symbols
+                .as_ref()
+                .map(|picker| picker.query.clone())
+                .unwrap_or_default();
+            self.close_workspace_symbols();
+            self.back_to_file_finder(&carried);
         }
     }
 

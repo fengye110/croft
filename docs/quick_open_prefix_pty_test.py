@@ -12,7 +12,10 @@ bytes:
   * typing `>` switches to the Command Palette, which shows its `>` prompt;
   * Backspace deletes the `>` prefix and returns to Go to File;
   * typed palette text deletes first, then one more Backspace returns to
-    Go to File.
+    Go to File;
+  * `@` (Go to Symbol), `#` (Workspace Symbols) and `:` (Go to Line) also
+    delete their text first, then one more Backspace deletes the mode prefix
+    and returns to Go to File.
 
 Usage (from anywhere, after building the binary):
     cargo build --bin croft
@@ -33,7 +36,9 @@ import vim_pty_test as vt  # noqa: E402
 
 CTRL_P = b"\x10"
 BACKSPACE = b"\x7f"
-BOXED_GO_TO_FILE = "Go to File \u2014 Esc to close, \u2191/\u2193 to navigate, Enter to open"
+BOXED_GO_TO_FILE = (
+    "Go to File \u2014 Esc to close, \u2191/\u2193 or Ctrl+J/K to navigate, Enter to open"
+)
 BOXED_PALETTE = "Command Palette \u2014 Esc to close, \u2191/\u2193 to navigate, Enter to run"
 
 
@@ -52,6 +57,73 @@ def make_workspace(ws: Path) -> None:
     (ws / "alpha.txt").write_text("alpha\n")
     (ws / "beta.txt").write_text("beta\n")
     (ws / "gamma.txt").write_text("gamma\n")
+
+
+def exercise_symbol_prefix_returns(tui: vt.RealCroftPty, boxed: bool, label: str) -> None:
+    """From an open, empty Go to File, `@`, `#` and `:` return on Backspace."""
+
+    def at_file_finder(screen: str) -> bool:
+        if boxed:
+            return BOXED_GO_TO_FILE in screen
+        return "Search files by name" in screen
+
+    wait_for(
+        tui,
+        at_file_finder,
+        f"{label}: Go to File is open before the mode checks",
+    )
+
+    # `@`: typed symbol text deletes first; one more Backspace deletes the
+    # `@` mode prefix and returns to Go to File.
+    tui.send("@", settle=0.25)
+    wait_for(
+        tui,
+        lambda s: "Go to Symbol \u2014" in s and not at_file_finder(s),
+        f"{label}: `@` opens Go to Symbol",
+    )
+    tui.send("a", settle=0.20)
+    tui.send(BACKSPACE, settle=0.20)
+    wait_for(
+        tui,
+        lambda s: "Go to Symbol \u2014" in s and not at_file_finder(s),
+        f"{label}: deleting symbol text keeps Go to Symbol open",
+    )
+    tui.send(BACKSPACE, settle=0.25)
+    wait_for(
+        tui,
+        lambda s: at_file_finder(s) and "Go to Symbol \u2014" not in s,
+        f"{label}: deleting `@` returns to Go to File",
+    )
+
+    # `#`: Backspace on the empty workspace-symbols query deletes the `#`
+    # prefix and returns to Go to File.
+    tui.send("#", settle=0.25)
+    wait_for(
+        tui,
+        lambda s: "Go to Symbol in Workspace" in s and not at_file_finder(s),
+        f"{label}: `#` opens Workspace Symbols",
+    )
+    tui.send(BACKSPACE, settle=0.25)
+    wait_for(
+        tui,
+        lambda s: at_file_finder(s) and "Go to Symbol in Workspace" not in s,
+        f"{label}: deleting `#` returns to Go to File",
+    )
+
+    # `:`: typed line digits delete first, then deleting the `:` prefix
+    # returns to Go to File.
+    tui.send(":", settle=0.25)
+    tui.wait_contains("Type a line number", timeout=3.0)
+    tui.send("1", settle=0.20)
+    tui.wait_contains("Go to line 1", timeout=2.0)
+    tui.send(BACKSPACE, settle=0.20)
+    tui.wait_contains("Type a line number", timeout=2.0)
+    tui.send(BACKSPACE, settle=0.25)
+    wait_for(
+        tui,
+        lambda s: at_file_finder(s) and "Type a line number" not in s,
+        f"{label}: deleting `:` returns to Go to File",
+    )
 
 
 def finish(tui: vt.RealCroftPty) -> None:
@@ -126,6 +198,7 @@ def run_boxed(croft_bin: str) -> None:
             assert "\u2502>" not in lines[title_y + 1], (
                 "after deleting the prefix, Go to File has no `>` prompt:\n" + screen
             )
+            exercise_symbol_prefix_returns(tui, True, "boxed")
             finish(tui)
         finally:
             tui.close()
@@ -172,6 +245,7 @@ def run_surfaces(croft_bin: str) -> None:
             assert "\u203a" not in input_row, (
                 f"back in Go to File the `\u203a` glyph is gone: {input_row!r}\n{screen}"
             )
+            exercise_symbol_prefix_returns(tui, False, "surfaces")
             finish(tui)
         finally:
             tui.close()

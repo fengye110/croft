@@ -965,6 +965,186 @@ fn command_palette_backspace_deletes_the_prefix_and_returns_to_go_to_file() {
     assert!(app.file_finder.is_none());
 }
 
+/// Go to File's other mode prefixes (`@` Go to Symbol, `#` Workspace
+/// Symbols, `:` Go to Line) also let Backspace delete the mode prefix and
+/// return to Go to File carrying the remaining query. Pickers opened
+/// directly keep their empty-Backspace no-op, and a `:` typed inside Go to
+/// Symbol is ordinary text rather than Go to File's mode prefix.
+#[test]
+fn quick_open_symbol_prefixes_backspace_return_to_go_to_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("alpha.txt"), "a\n").unwrap();
+    std::fs::write(tmp.path().join("beta.txt"), "b\n").unwrap();
+    let mut app = app_with_open_file(tmp.path(), "a.py", "def alpha():\n    pass\n");
+
+    // `@` opens Go to Symbol; Backspace on the empty query deletes the
+    // painted `@` prompt and returns to Go to File.
+    quick_open_typing(&mut app, "@");
+    assert!(app.file_finder.is_none());
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, "");
+    assert!(app.go_to_symbol.as_ref().unwrap().return_to_file_finder);
+    assert!(!app.go_to_symbol.as_ref().unwrap().line_prefix);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.go_to_symbol.is_none(),
+        "Backspace deletes the `@` prefix"
+    );
+    assert!(app.file_finder.is_some(), "and returns to Go to File");
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // At the start of a non-empty `@` query, Backspace deletes the prefix
+    // and carries the remaining text into Go to File.
+    app.close_file_finder();
+    quick_open_typing(&mut app, "@");
+    type_keys(&mut app, "alpha");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_none());
+    let finder = app.file_finder.as_ref().unwrap();
+    assert_eq!(finder.query, "alpha");
+    assert_eq!(finder.cursor, "alpha".chars().count());
+    assert_eq!(
+        finder
+            .results
+            .iter()
+            .map(|r| r.entry.rel.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha.txt"],
+        "the carried query filters Go to File"
+    );
+
+    // Typed text deletes first; once empty, one more Backspace deletes `@`.
+    app.close_file_finder();
+    quick_open_typing(&mut app, "@");
+    type_keys(&mut app, "ab");
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.go_to_symbol.is_some(), "query text deletes first");
+    }
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, "");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.file_finder.is_some());
+
+    // A modified Backspace does not delete the `@` prefix.
+    app.close_file_finder();
+    quick_open_typing(&mut app, "@");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.go_to_symbol.is_some(),
+        "Ctrl+Backspace keeps the picker"
+    );
+    app.close_go_to_symbol();
+
+    // Cmd+Shift+O opens Go to Symbol directly: an empty Backspace stays put,
+    // and a `:` typed inside it is ordinary text (deleting it stays in Go to
+    // Symbol instead of returning to Go to File).
+    app.open_go_to_symbol();
+    assert!(!app.go_to_symbol.as_ref().unwrap().return_to_file_finder);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_some(), "a direct picker stays open");
+    type_keys(&mut app, ":");
+    assert!(app.go_to_symbol.as_ref().unwrap().is_line_mode());
+    assert!(!app.go_to_symbol.as_ref().unwrap().line_prefix);
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_some());
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, "");
+    app.close_go_to_symbol();
+
+    // `#` opens Workspace Symbols; Backspace on the empty query returns to
+    // Go to File, and typed or pasted text deletes before the prefix.
+    quick_open_typing(&mut app, "#");
+    assert!(app.file_finder.is_none());
+    assert!(
+        app.workspace_symbols
+            .as_ref()
+            .unwrap()
+            .return_to_file_finder
+    );
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.workspace_symbols.is_none());
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    app.handle_paste("#main");
+    assert_eq!(app.workspace_symbols.as_ref().unwrap().query, "main");
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.workspace_symbols.is_some(), "query text deletes first");
+    }
+    assert_eq!(app.workspace_symbols.as_ref().unwrap().query, "");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.workspace_symbols.is_none());
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // Opening workspace symbols directly keeps an empty Backspace idle.
+    app.close_file_finder();
+    app.open_workspace_symbols("");
+    assert!(
+        !app.workspace_symbols
+            .as_ref()
+            .unwrap()
+            .return_to_file_finder
+    );
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.workspace_symbols.is_some());
+    app.close_workspace_symbols();
+
+    // `:` opens Go to Line; deleting down to `:` and then deleting it
+    // returns to an empty Go to File.
+    quick_open_typing(&mut app, ":12");
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, ":12");
+    assert!(app.go_to_symbol.as_ref().unwrap().is_line_mode());
+    assert!(app.go_to_symbol.as_ref().unwrap().return_to_file_finder);
+    assert!(app.go_to_symbol.as_ref().unwrap().line_prefix);
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.go_to_symbol.is_some(), "digits delete first");
+    }
+    assert_eq!(app.go_to_symbol.as_ref().unwrap().query, ":");
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_none(), "deleting `:` returns");
+    assert!(app.file_finder.is_some());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "");
+
+    // Deleting the `:` with the caret just after it carries the digits to
+    // Go to File; Delete with the caret before it does the same.
+    app.close_file_finder();
+    quick_open_typing(&mut app, ":12");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_none());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "12");
+
+    app.close_file_finder();
+    quick_open_typing(&mut app, ":7");
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.go_to_symbol.is_none());
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "7");
+    app.close_file_finder();
+}
+
 /// #472: `alpha:236-239` in Cmd+P finds `alpha.rs`, lands on line 236 with
 /// 236-239 selected and cursor at head, respects user-extended selections,
 /// clamps saturated/out-of-range lines, clears secondary carets, handles
