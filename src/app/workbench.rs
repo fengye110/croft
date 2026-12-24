@@ -581,6 +581,15 @@ pub(super) enum SplitterDrag {
     /// snapshot taken at mouse-down (stable for the drag's duration), so the
     /// drag adjusts exactly that boundary in a grid of any depth.
     EditorSeam(editor_layout::Seam),
+    /// Dragging the centre seam of a side-by-side diff to resize its left and
+    /// right columns. The grab zone is two cells wide (seam + left padding).
+    /// `press_col` and `moved` keep a terminal's echo Drag at the press cell
+    /// from moving the seam; once the pointer has left that cell, every later
+    /// column applies, including dragging back over it.
+    DiffSeam {
+        press_col: u16,
+        moved: bool,
+    },
 }
 
 /// State for an in-progress drag inside the explorer pane. The drag is only
@@ -2318,6 +2327,29 @@ impl App {
                 };
                 self.editor_layout
                     .drag_seam(seam, pointer, EDITOR_SPLIT_MIN);
+            }
+            SplitterDrag::DiffSeam { .. } => {
+                let inner = self.editor.last_inner;
+                if inner.width < 16 {
+                    return;
+                }
+                let Some(diff) = self.editor.diff.as_mut() else {
+                    return;
+                };
+                if diff.unified {
+                    return;
+                }
+                // The diff body's x starts at `inner.x`; the left column
+                // spans [inner.x, inner.x + half), with the seam cell itself
+                // at inner.x + half, so dragging to `column` means making
+                // the left column `column - inner.x` cells wide. Skip a
+                // pointer that would leave the displayed split unchanged so
+                // the setter does not pin the default half split; it clamps
+                // to both columns' minimum widths.
+                let target = column.saturating_sub(inner.x);
+                if target != diff.split_half(inner.width) {
+                    diff.set_split_left(inner.width, target);
+                }
             }
         }
     }

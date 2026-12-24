@@ -1133,17 +1133,24 @@ impl EditorTabs {
         left_unsaved: Option<String>,
         right_unsaved: Option<String>,
     ) -> Result<()> {
+        // `text_to_diff` consumes the optional unsaved text; record whether
+        // the right side came from a dirty tab before that happens, so hunk
+        // actions and the writable-left `←` seam button refuse it (#1572).
+        let right_is_unsaved = right_unsaved.is_some();
         let left_text = Self::text_to_diff(left_unsaved, left)?;
         let right_text = Self::text_to_diff(right_unsaved, right)?;
         let left_lines: Vec<String> = left_text.lines().map(str::to_string).collect();
         let right_lines: Vec<String> = right_text.lines().map(str::to_string).collect();
-        let mut data = crate::widgets::diff::DiffData::build(
+        let mut data = crate::widgets::diff::DiffData::build_with_byte_check(
             left.to_path_buf(),
             right.to_path_buf(),
             left_lines,
             right_lines,
+            Some(&left_text),
+            Some(&right_text),
         );
         data.left_is_real_file = true;
+        data.right_is_unsaved = right_is_unsaved;
         data.source = crate::widgets::diff::DiffSource::TwoFiles;
         data.stamp_sides();
         data.set_whitespace_mode(self.diff_ws_default);
@@ -1244,9 +1251,10 @@ impl EditorTabs {
         data.set_whitespace_mode(self.diff_ws_default);
         // Park the viewport on the first change hunk so the user lands on
         // the first edit instead of reading through unchanged leading
-        // lines. Identical files stay at scroll 0.
+        // lines, centring it once the body has been laid out. Identical
+        // files stay at scroll 0.
         if let Some(row) = data.first_change_row() {
-            data.scroll_to_row(row);
+            data.center_on_row_at_render(row);
         }
         data.left_is_git_head = left_is_git_head;
         data.right_is_unsaved = right_is_unsaved;
@@ -1305,7 +1313,7 @@ impl EditorTabs {
         );
         data.set_whitespace_mode(self.diff_ws_default);
         if let Some(row) = data.first_change_row() {
-            data.scroll_to_row(row);
+            data.center_on_row_at_render(row);
         }
         data.left_is_git_head = false;
         data.right_is_unsaved = right_is_unsaved;

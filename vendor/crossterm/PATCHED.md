@@ -1,7 +1,7 @@
 # crossterm 0.29.0, patched for croft
 
 This is the crates.io release of [crossterm](https://github.com/crossterm-rs/crossterm)
-0.29.0, MIT, with three changes. croft builds it from here through
+0.29.0, MIT, with four changes. croft builds it from here through
 [patch.crates-io] in its own `Cargo.toml`.
 
 Its `Cargo.toml`, `src/`, `examples/`, `README.md` and `LICENSE` are copied from
@@ -48,7 +48,17 @@ timeout, after which it falls back to one Esc. Both event sources include the
 pending deadline in their poll timeout, so a normal split read does not lose
 the prefix and an idle double-Esc still resolves promptly.
 
-## The third change: XTWINOPS cell-size reports reach the app
+## The third change: `CSI 31~` reaches the app as Shift+F7
+
+Some terminals/SSH clients encode Shift+F7 as the unmodified `CSI 31~`
+(user-reported `cat -v` output `^[[31~`). Published crossterm's special-key
+table decodes `CSI 26~`, `CSI 29~` and `CSI 31~` all as bare F14, so Shift+F7
+was indistinguishable from F14. `parse_csi_special_key_code` now maps the exact
+unparameterized `CSI 31~` to `KeyCode::F(7)` + `KeyModifiers::SHIFT`; `CSI 26~`
+and `CSI 29~` (and any parameterized `CSI 31;...~`) still decode as F14, so
+Shift+F2/Shift+F5 encodings and modified F14 are not misread as Shift+F7.
+
+## The fourth change: XTWINOPS cell-size reports reach the app
 
 A sixel terminal that reports no TIOCGWINSZ pixel geometry is asked for its
 cell pixel size with `CSI 16 t` (with `CSI 14 t` + `CSI 18 t` as the fallback
@@ -77,5 +87,5 @@ spinning on a closed descriptor.
 patch's tests among the crate's own.
 
 Drop this copy and the `[patch.crates-io]` entry once upstream crossterm parses
-modified F3, the kitty F1–F12 functional codes, Meta-prefixed SS3/CSI
+modified F3, `CSI 31~` as Shift+F7, the kitty F1–F12 functional codes, Meta-prefixed SS3/CSI
 Alt keys, and exposes XTWINOPS cell-size reports.

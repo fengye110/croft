@@ -1077,7 +1077,7 @@ impl Editor {
 
     /// Go to Next / Previous Change in an editor tab (#1352): the first
     /// line of the next (or previous) run of change-bar lines, wrapping at
-    /// either end as the diff view's F7 does. `None` when the file has no
+    /// either end like the diff view's hunk jump does. `None` when the file has no
     /// change bars.
     pub fn git_change_from(&mut self, row: usize, forward: bool) -> Option<usize> {
         self.refresh_git_marks();

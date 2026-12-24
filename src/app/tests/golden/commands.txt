@@ -83,7 +83,7 @@
 80 | MouseOpenLinkAtClick | mouse_open_link_at_click | Mouse: Open Link at Click |  |  |  |
 81 | ClearBuildDiagnostics | clear_build_diagnostics | Problems: Clear Build Diagnostics |  |  |  |
 82 | StageHunk | stage_hunk | Git: Stage Hunk |  | S in diff | S in diff |
-83 | UnstageHunk | unstage_hunk | Git: Unstage Hunk |  | U in diff | U in diff |
+83 | UnstageHunk | unstage_hunk | Git: Unstage Hunk |  |  |  |
 84 | RevertHunk | revert_hunk | Git: Revert Hunk |  | R in diff | R in diff |
 85 | GitUndoLastCommit | git_undo_last_commit | Git: Undo Last Commit |  |  |  |
 86 | RustExpandMacro | rust_expand_macro | Rust: Expand Macro Recursively at Caret |  |  |  |

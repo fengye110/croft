@@ -1327,8 +1327,8 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
-                keys: "Cmd+F (also Ctrl+F off macOS)",
-                description: "Find in terminal scrollback (Enter next, Shift+Enter prev, Esc close); on macOS Ctrl+F reaches the program, as in VS Code / iTerm2",
+                keys: "Cmd+F / Ctrl+Alt+F",
+                description: "Find in terminal scrollback (Enter next, Shift+Enter prev, Esc close); Ctrl+F reaches the program as 0x06, and macOS also takes Cmd+Opt+F",
                 handler: "is_terminal_find_key",
             },
             ShortcutEntry {
@@ -1487,9 +1487,14 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
-                keys: "S / U / R in a diff",
-                description: "Stage / unstage / revert the change hunk under the cursor (revert confirms first)",
+                keys: "S / R in a diff",
+                description: "Stage / revert the change hunk under the cursor; in a Source Control diff the seam's → button reverts its hunk too (unstage stays on the palette's Git: Unstage Hunk command)",
                 handler: "",
+            },
+            ShortcutEntry {
+                keys: "u / Ctrl+U in a diff",
+                description: "Undo / redo the last diff hunk overwrite or revert (also the header's ↶ / ↷ buttons); works with Vim on or off, while Vim's command line, search line and pending prefixes keep u for typing",
+                handler: "is_diff_undo_key is_diff_redo_key",
             },
             ShortcutEntry {
                 keys: "Vim in a diff",
@@ -1498,8 +1503,18 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "F7 / Shift+F7",
-                description: "Next / previous change hunk in a diff, or merge conflict in a conflicted file",
+                description: "Next / previous merge conflict in a conflicted file / merge editor (from inside a multi-line conflict, previous skips it and lands on the prior one; terminals sending Shift+F7 as CSI 31~ are decoded by crossterm as Shift+F7; not used in diff views)",
                 handler: "",
+            },
+            ShortcutEntry {
+                keys: "Alt+Down / Alt+Up in a diff",
+                description: "Next / previous change hunk in a diff (works with Vim on or off; shown on the footer and header ↓/↑ arrows)",
+                handler: "is_diff_change_jump_key",
+            },
+            ShortcutEntry {
+                keys: "Alt+Right / Alt+Left in a diff",
+                description: "Overwrite the hunk under the cursor from the other side in a diff (works with Vim on or off): Right copies left → right (two-file and Source Control working-tree diffs), Left copies right → left (two-file diffs only)",
+                handler: "is_diff_overwrite_hunk_key",
             },
         ],
     },

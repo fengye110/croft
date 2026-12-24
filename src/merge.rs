@@ -320,15 +320,20 @@ pub fn next_conflict(blocks: &[ConflictBlock], from_row: usize) -> Option<(usize
 }
 
 /// The previous conflict strictly before `from_row`, wrapping to the last.
+/// A row inside a block skips that block: from its header or body, Shift+F7
+/// lands on the conflict before it instead of staying on the current one.
 pub fn prev_conflict(blocks: &[ConflictBlock], from_row: usize) -> Option<(usize, usize)> {
     if blocks.is_empty() {
         return None;
     }
+    let limit = conflict_containing(blocks, from_row)
+        .map(|b| b.ours_start)
+        .unwrap_or(from_row);
     blocks
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, b)| b.ours_start < from_row)
+        .find(|(_, b)| b.ours_start < limit)
         .or(blocks.iter().enumerate().next_back())
         .map(|(i, b)| (i, b.ours_start))
 }
@@ -651,6 +656,14 @@ mod nav_tests {
             Some((1, 8)),
             "before the first block it wraps to the last"
         );
+        // Inside a block, previous skips that block: from its header or body
+        // Shift+F7 must reach the previous conflict, not collapse to its
+        // first row.
+        assert_eq!(prev_conflict(&blocks, 2), Some((1, 8)));
+        assert_eq!(prev_conflict(&blocks, 4), Some((1, 8)));
+        assert_eq!(prev_conflict(&blocks, 5), Some((1, 8)));
+        assert_eq!(prev_conflict(&blocks, 10), Some((0, 1)));
+        assert_eq!(prev_conflict(&blocks, 12), Some((0, 1)));
         assert_eq!(next_conflict(&[], 0), None);
     }
 }

@@ -403,7 +403,6 @@ pub const TRANSLATABLE: &[&str] = &[
     "Settings, writing to user",
     "Settings, writing to workspace",
     "This URL will open in YOUR LOCAL MAC's browser via the croft relay.",
-    "This will undo the change hunk under the cursor on disk.",
     "Y, yes once. A, always for this session",
     "at",
     "in",

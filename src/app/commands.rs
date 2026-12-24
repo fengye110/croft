@@ -1463,7 +1463,7 @@ impl App {
             }
             Cmd::StageHunk => self.stage_hunk_at_caret(),
             Cmd::UnstageHunk => self.unstage_hunk_at_caret(),
-            Cmd::RevertHunk => self.request_revert_hunk_at_caret(),
+            Cmd::RevertHunk => self.revert_hunk_at_caret(),
             Cmd::GitViewStash => {
                 self.open_stash_picker(crate::widgets::list_picker::ListPurpose::StashView)
             }

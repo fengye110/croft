@@ -1346,6 +1346,25 @@ impl App {
             self.run_command(cmd);
             return Ok(());
         }
+        // Diff-view hunk-edit undo/redo (`u` / `Ctrl+U`, also the header's
+        // ↶ / ↷ buttons) work with Vim on or off and sit above Vim's own
+        // Ctrl+U half-page scroll. Vim's command/search line and any pending
+        // count/prefix/operator keep the key (`u` must type into `:` / `/`,
+        // `f` and counts own it), and the inline find bar or a prompt keeps
+        // its own input.
+        if self.focus == Pane::Editor
+            && self.editor.diff.is_some()
+            && self.editor_find.is_none()
+            && self.completion.popup.is_none()
+            && !self.modal_holds_keys()
+            && !self.vim_pane_window
+            && !self.vim.has_half_typed_command()
+            && (super::diff_vim::is_diff_undo_key(key)
+                || super::diff_vim::is_diff_redo_key(key))
+        {
+            self.route_diff_key(key);
+            return Ok(());
+        }
         // Vim's own Ctrl keys (`vim.handle_keys`, defaulting to the standard
         // Vim set: Ctrl+D/U/F/B/W/V/O/I/T/A/X/R/E/Y/]/6/^/[ ...) claim the
         // chord ahead of croft's built-in shortcuts while a modal Vim mode is
@@ -1583,7 +1602,15 @@ impl App {
             });
             return Ok(());
         }
-        if is_file_finder_key(key) {
+        // Ctrl+P in a focused terminal is the shell's previous-history key
+        // (readline/zsh), so it belongs to the program running in the shell
+        // rather than Quick Open. Cmd+P still opens Quick Open, as Cmd+B
+        // still toggles the sidebar; only the live Terminal tab owns the
+        // Ctrl form (Problems/Output/Ports/Captures have no shell to send to).
+        let terminal_owns_ctrl_p = self.focus == Pane::Terminal
+            && matches!(self.bottom_panel_tab, BottomPanelTab::Terminal)
+            && key.modifiers == KeyModifiers::CONTROL;
+        if is_file_finder_key(key) && !terminal_owns_ctrl_p {
             self.open_file_finder();
             return Ok(());
         }
@@ -1615,20 +1642,6 @@ impl App {
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     self.cancel_pending_discard();
-                }
-                _ => {}
-            }
-            return Ok(());
-        }
-        // Modal layer: revert-hunk confirmation, same contract as the
-        // discard modal above.
-        if self.pending_revert_hunk.is_some() {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                    self.confirm_pending_revert_hunk();
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.cancel_pending_revert_hunk();
                 }
                 _ => {}
             }
@@ -2184,15 +2197,47 @@ pub(super) fn is_editor_find_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::SUPER)
 }
 
-/// The terminal pane's find chord: Cmd+F everywhere, plus Ctrl+F off macOS
-/// only (VS Code's terminal find defaults). On macOS Ctrl+F must reach the
-/// child as 0x06 — it is a control byte programs bind — so the editor's
-/// looser Ctrl-or-Cmd predicate must not gate the terminal pane there.
-pub(super) fn is_terminal_find_key(key: KeyEvent) -> bool {
-    if !is_editor_find_key(key) {
+/// The hunk/conflict jump arrow chord: `Ctrl+Alt+Up/Down`, or `Cmd+Opt` on
+/// macOS. Shared by the diff view, plain conflicted buffers and the merge
+/// editor so all three accept the same keys.
+///
+/// A plain `Ctrl+Up/Down` is also accepted because some terminals/SSH
+/// clients drop the `Alt` modifier from `Ctrl+Alt+arrows` and send
+/// `CSI 1;5A/B` instead of `CSI 1;7A/B`; without this the chord silently
+/// falls through to one-line scrolling instead of hopping hunks/conflicts.
+/// A lone `Alt` (source-pane scrolling in the merge editor), `Shift`-modified
+/// combos (column selection) and plain arrows are not claimed.
+pub(super) fn is_change_jump_arrow(key: KeyEvent) -> bool {
+    let mods = key.modifiers;
+    if mods.contains(KeyModifiers::SHIFT) {
         return false;
     }
-    cfg!(not(target_os = "macos")) || key.modifiers.contains(KeyModifiers::SUPER)
+    let alt_combo = mods.contains(KeyModifiers::ALT)
+        && mods.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+    matches!(key.code, KeyCode::Up | KeyCode::Down)
+        && (alt_combo || is_ctrl_only_change_jump_arrow(key))
+}
+
+/// The Ctrl-only fallback of [`is_change_jump_arrow`]: some terminals/SSH
+/// clients drop `Alt` from `Ctrl+Alt+Up/Down` and send `Ctrl+Up/Down`.
+/// Callers that edit a real buffer yield this fallback to the completion popup
+/// and inline suggestions, which own `Ctrl+Down/Up` while they are open.
+pub(super) fn is_ctrl_only_change_jump_arrow(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Up | KeyCode::Down)
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::SHIFT)
+}
+
+/// The terminal pane's find chord: `Cmd+F` everywhere, plus `Ctrl+Alt+F`
+/// (`Cmd+Opt+F` on macOS). Plain `Ctrl+F` is never claimed: it is a control
+/// byte programs bind (vim's page-forward, the shell's emacs forward-char),
+/// so it must reach the child as 0x06 on every platform, as VS Code and
+/// iTerm2 do on macOS.
+pub(super) fn is_terminal_find_key(key: KeyEvent) -> bool {
+    let cmd_f = is_editor_find_key(key) && key.modifiers.contains(KeyModifiers::SUPER);
+    cmd_f || is_editor_find_in_files_key(key)
 }
 
 /// `Ctrl+Alt+F` / `Cmd+Opt+F` inside the editor: Find in Files on the word
@@ -3326,7 +3371,6 @@ impl App {
             && self.prompt.is_none()
             && self.pending_local_open.is_none()
             && self.pending_discard.is_none()
-            && self.pending_revert_hunk.is_none()
             && self.context_menu.is_none()
             && self.scrub.view.is_none()
             && self.completion.popup.is_none()
@@ -3394,7 +3438,6 @@ impl App {
         self.prompt.is_some()
             || self.pending_local_open.is_some()
             || self.pending_discard.is_some()
-            || self.pending_revert_hunk.is_some()
             || self.context_menu.is_some()
     }
 

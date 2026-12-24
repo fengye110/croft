@@ -64,7 +64,9 @@ use crate::text_edit::{
 use crate::text_edit::{normalize_newlines, utf16_to_char_col};
 use brackets::*;
 use comments::*;
+#[cfg(test)]
 pub(crate) use diff_view::diff_geometry;
+pub(crate) use diff_view::diff_viewport;
 pub use diff_view::diff_hit_test;
 use diff_view::*;
 pub use disk::ExternalReloadReport;
@@ -584,6 +586,11 @@ pub struct Editor {
     /// theme's editor while the overlay has it, so one thing at a time wears
     /// the accent. Set by the app each frame.
     pub overlay_has_keyboard: bool,
+    /// Which Vim-only overwrite-hunk shortcuts the diff footer advertises,
+    /// set by the app each frame: `(left_to_right, right_to_left)`. Both are
+    /// false outside a Vim-owned diff; a Source Control working-tree diff
+    /// supports only left-to-right (the revert), a two-file diff both.
+    pub diff_hunk_hints: (bool, bool),
     /// When focused, draw the orange→green gradient border (Black theme)
     /// instead of the solid blue one. Set by the app's focus/theme sync.
     pub focus_gradient: bool,
@@ -1187,13 +1194,53 @@ pub struct Editor {
     /// Coverage marks for this file from the last coverage run (#263),
     /// painted in the git bar's lane while shown.
     pub coverage: Option<crate::testing::coverage::CoverageLens>,
-    /// Hit-test rect for the "previous change" arrow painted in the diff
-    /// header. Empty when the tab isn't a diff or the header was clipped.
-    /// `App` consults this on left-click to jump to the previous hunk.
+    /// Hit-test rect for the "previous change" (`↑`) arrow painted in the
+    /// diff header. Empty when the tab isn't a diff or the header was
+    /// clipped. `App` consults this on left-click to jump to the previous
+    /// hunk and for its hover tooltip.
     pub diff_prev_arrow: Rect,
-    /// Hit-test rect for the "next change" arrow painted in the diff
+    /// Hit-test rect for the "next change" (`↓`) arrow painted in the diff
     /// header. Mirror of `diff_prev_arrow`.
     pub diff_next_arrow: Rect,
+    /// Hit-test rect for the `↶` undo-hunk-edit button painted in the diff
+    /// header, left of the `↑ ↓` arrows. Empty when the tab isn't a diff or
+    /// the header was too narrow for the four-button strip. `App` consults
+    /// this on left-click (`u`) and for its hover tooltip.
+    pub diff_undo_button: Rect,
+    /// Hit-test rect for the `↷` redo-hunk-edit button painted in the diff
+    /// header. Mirror of `diff_undo_button` (`Ctrl+U`).
+    pub diff_redo_button: Rect,
+    /// Whether the active diff's undo / redo stacks hold an entry, set each
+    /// frame from `App`'s diff edit history. The header paints the `↶`/`↷`
+    /// glyphs dim while empty.
+    pub diff_history_ready: (bool, bool),
+    /// Hit-test rects of the `→` revert-block buttons painted in the diff
+    /// seam for each visible working-tree hunk, paired with the hunk's row
+    /// index in `DiffData::rows`. Empty for non-diff tabs and for diffs
+    /// whose right side cannot be reverted (not a Source Control HEAD diff,
+    /// unsaved right side, non-UTF-8). `App` consults this on left-click and
+    /// for the hover tooltip.
+    pub diff_revert_buttons: Vec<(Rect, usize)>,
+    /// Hit-test rects of the `←` hunk buttons painted in the diff seam for a
+    /// diff whose left side is a writable real file (a two-file diff),
+    /// paired with the hunk's row index in `DiffData::rows`. Clicking copies
+    /// that hunk from the right side onto the left file. Empty for non-diff
+    /// tabs and when the left side is not writable, the right side is
+    /// unsaved, or the diff is not UTF-8. `App` consults this on left-click
+    /// and for the hover tooltip.
+    pub diff_overwrite_left_buttons: Vec<(Rect, usize)>,
+    /// Hit-test rects of the hunk markers painted in the diff's right-hand
+    /// overview ruler, paired with the hunk's row index in `DiffData::rows`.
+    /// Clicking one jumps to that hunk (centred like the Alt+Down/Alt+Up
+    /// jump chords). Empty for
+    /// non-diff tabs, unified/unchanged diffs, toggled-off overview rulers,
+    /// and panes too narrow for two columns plus the ruler.
+    pub diff_ruler_marks: Vec<(Rect, usize)>,
+    /// The full body-height hit rect of the diff's right-hand hunk overview
+    /// ruler (one column) when it is shown. Clicks inside it that miss a
+    /// marker are swallowed instead of clearing the diff caret. Empty when
+    /// the ruler is hidden.
+    pub diff_ruler_area: Rect,
     /// Disk identity (mtime, len) captured the last time this tab was in
     /// sync with disk — i.e. at open and after a successful save. The FS
     /// sync sweep compares the file's current stamp against this to decide
@@ -1309,6 +1356,7 @@ impl Editor {
             cursor_col: 0,
             focused: false,
             overlay_has_keyboard: false,
+            diff_hunk_hints: (false, false),
             focus_gradient: false,
             theme: crate::theme::Theme::default(),
             pdf_viewer_enabled: true,
@@ -1458,6 +1506,13 @@ impl Editor {
             coverage: None,
             diff_prev_arrow: Rect::default(),
             diff_next_arrow: Rect::default(),
+            diff_undo_button: Rect::default(),
+            diff_redo_button: Rect::default(),
+            diff_history_ready: (false, false),
+            diff_revert_buttons: Vec::new(),
+            diff_overwrite_left_buttons: Vec::new(),
+            diff_ruler_marks: Vec::new(),
+            diff_ruler_area: Rect::default(),
             disk_stamp: None,
             disk_expect_absent: false,
             disk_conflict: false,

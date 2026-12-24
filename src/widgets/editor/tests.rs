@@ -4399,11 +4399,17 @@ fn preview_openers_supersede_a_diff_view_and_its_arrow_rects() {
         height: 1,
     };
     e.diff_next_arrow = e.diff_prev_arrow;
+    e.diff_overwrite_left_buttons = vec![(Rect::new(5, 5, 1, 1), 0)];
+    e.diff_ruler_marks = vec![(Rect::new(7, 2, 1, 1), 0)];
+    e.diff_ruler_area = Rect::new(7, 1, 1, 3);
     e.open(&bin).unwrap();
     assert!(e.hex.is_some());
     assert!(e.diff.is_none(), "the diff view is superseded");
     assert_eq!(e.diff_prev_arrow, Rect::default(), "stale hit rect cleared");
     assert_eq!(e.diff_next_arrow, Rect::default());
+    assert!(e.diff_overwrite_left_buttons.is_empty());
+    assert!(e.diff_ruler_marks.is_empty());
+    assert_eq!(e.diff_ruler_area, Rect::default());
 
     let png = tmp.path().join("pic.png");
     image::RgbaImage::new(2, 2).save(&png).unwrap();
@@ -12406,8 +12412,8 @@ fn diff_tabs_open_replace_or_insert_labels_and_full_path_tooltips() {
     );
 }
 
-/// Diff header paints clickable `‹`/`›` navigation arrows at the right edge
-/// and non-diff renders clear stale arrow hit rects.
+/// Diff header paints clickable `↑`/`↓` navigation arrows at the right edge
+/// and non-diff renders clear stale arrow and revert-button hit rects.
 #[test]
 fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
     let f1 = NamedTempFile::new().unwrap();
@@ -12421,28 +12427,857 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
     let buf = guide_buf(&mut t.editors[i], 80, 20);
     let ed = &t.editors[i];
     assert!(ed.diff_prev_arrow.width > 0 && ed.diff_next_arrow.width > 0);
+    assert!(
+        ed.diff_undo_button.width > 0 && ed.diff_redo_button.width > 0,
+        "a wide header paints the ↶ ↷ history buttons left of ↑ ↓"
+    );
     assert_eq!(
         buf[(ed.diff_prev_arrow.x, ed.diff_prev_arrow.y)].symbol(),
-        "\u{2039}"
+        "\u{2191}"
     );
     assert_eq!(
         buf[(ed.diff_next_arrow.x, ed.diff_next_arrow.y)].symbol(),
-        "\u{203a}"
+        "\u{2193}"
+    );
+    assert_eq!(
+        buf[(ed.diff_undo_button.x, ed.diff_undo_button.y)].symbol(),
+        "\u{21b6}"
+    );
+    assert_eq!(
+        buf[(ed.diff_redo_button.x, ed.diff_redo_button.y)].symbol(),
+        "\u{21b7}"
     );
     assert_eq!(ed.diff_prev_arrow.y, ed.diff_next_arrow.y);
+    assert!(ed.diff_undo_button.x < ed.diff_redo_button.x);
+    assert!(ed.diff_redo_button.x < ed.diff_prev_arrow.x);
     assert!(ed.diff_prev_arrow.x < ed.diff_next_arrow.x);
     assert!(ed.diff_next_arrow.x < ed.last_inner.x + ed.last_inner.width);
+    assert!(
+        ed.diff_revert_buttons.is_empty(),
+        "a TwoFiles diff has no working-tree hunk to revert"
+    );
+    assert_eq!(
+        ed.diff_overwrite_left_buttons.len(),
+        1,
+        "a writable left side paints a ← button on its visible hunk"
+    );
+    let (left_rect, _) = ed.diff_overwrite_left_buttons[0];
+    assert_eq!(
+        buf[(left_rect.x, left_rect.y)].symbol(),
+        "\u{2190}",
+        "the left-write button points at the left file"
+    );
 
-    // Non-diff render clears stale arrow hit rects.
+    // Non-diff render clears stale arrow and seam-button hit rects.
     let mut plain = Editor::new();
     plain.open(f1.path()).unwrap();
     plain.diff_prev_arrow = Rect::new(30, 0, 1, 1);
     plain.diff_next_arrow = Rect::new(32, 0, 1, 1);
+    plain.diff_undo_button = Rect::new(26, 0, 1, 1);
+    plain.diff_redo_button = Rect::new(28, 0, 1, 1);
+    plain.diff_revert_buttons = vec![(Rect::new(34, 2, 1, 1), 1)];
+    plain.diff_overwrite_left_buttons = vec![(Rect::new(36, 2, 1, 1), 1)];
+    plain.diff_ruler_marks = vec![(Rect::new(37, 2, 1, 1), 0)];
+    plain.diff_ruler_area = Rect::new(37, 1, 1, 4);
     render_at(&mut plain, 40, 10);
     assert_eq!(
-        (plain.diff_prev_arrow, plain.diff_next_arrow),
-        (Rect::default(), Rect::default())
+        (
+            plain.diff_prev_arrow,
+            plain.diff_next_arrow,
+            plain.diff_undo_button,
+            plain.diff_redo_button
+        ),
+        (
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default()
+        )
     );
+    assert!(plain.diff_revert_buttons.is_empty());
+    assert!(plain.diff_overwrite_left_buttons.is_empty());
+    assert!(plain.diff_ruler_marks.is_empty());
+    assert_eq!(plain.diff_ruler_area, Rect::default());
+}
+
+/// Header history buttons: `↶`/`↷` dim (`faint`) with empty stacks, lift to
+/// the normal muted ink when their stack has an entry, highlight on hover,
+/// and drop back to the two-arrow strip on narrow panes (11–14 cells) or
+/// disappear below 11 cells.
+#[test]
+fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
+    let f1 = NamedTempFile::new().unwrap();
+    let f2 = NamedTempFile::new().unwrap();
+    std::fs::write(f1.path(), "alpha\nbravo\ncharlie\n").unwrap();
+    std::fs::write(f2.path(), "alpha\nBRAVO\ncharlie\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    t.editors[i].theme = crate::theme::Theme::LOCH;
+    let tones = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
+    let chrome = tones.chrome();
+
+    // Empty stacks: both glyphs are painted in the faint ink.
+    t.editors[i].diff_history_ready = (false, false);
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let (undo, redo) = (
+        t.editors[i].diff_undo_button,
+        t.editors[i].diff_redo_button,
+    );
+    assert!(undo.width > 0 && redo.width > 0);
+    assert_eq!(buf[(undo.x, undo.y)].symbol(), "\u{21b6}");
+    assert_eq!(buf[(redo.x, redo.y)].symbol(), "\u{21b7}");
+    assert_eq!(buf[(undo.x, undo.y)].fg, tones.faint());
+    assert_eq!(buf[(redo.x, redo.y)].fg, tones.faint());
+    assert_eq!(buf[(undo.x, undo.y)].bg, chrome);
+    assert_eq!(buf[(redo.x, redo.y)].bg, chrome);
+
+    // Only undo has an entry: undo lifts to the muted ink, redo stays dim.
+    t.editors[i].diff_history_ready = (true, false);
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(buf[(undo.x, undo.y)].fg, tones.muted());
+    assert_eq!(buf[(redo.x, redo.y)].fg, tones.faint());
+
+    // Hovering a ready button highlights it; its neighbour stays muted.
+    t.editors[i].diff_history_ready = (true, true);
+    t.editors[i].pointer = Some((undo.x, undo.y));
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(buf[(undo.x, undo.y)].fg, tones.strong());
+    assert_eq!(buf[(undo.x, undo.y)].bg, tones.hover_on(tones.chrome));
+    assert_eq!(buf[(redo.x, redo.y)].fg, tones.muted());
+    assert_eq!(buf[(redo.x, redo.y)].bg, chrome);
+    t.editors[i].pointer = None;
+
+    // Direct strip painting at the width thresholds.
+    let paint = |w: u16| {
+        let area = Rect::new(0, 0, w, 1);
+        let mut b = Buffer::empty(area);
+        let rects = super::diff_view::paint_diff_header_buttons(
+            area,
+            Color::Black,
+            &mut b,
+            (true, true),
+        );
+        let text: String = (0..w).map(|x| b[(x, 0)].symbol()).collect();
+        (rects, text)
+    };
+    let ((prev, next, undo, redo), text) = paint(15);
+    assert!(prev.width > 0 && next.width > 0);
+    assert!(undo.width > 0 && redo.width > 0);
+    assert_eq!(text.matches('\u{21b6}').count(), 1);
+    assert_eq!(text.matches('\u{21b7}').count(), 1);
+    assert_eq!(text.matches('\u{2191}').count(), 1);
+    assert_eq!(text.matches('\u{2193}').count(), 1);
+    for w in [14, 11] {
+        let ((prev, next, undo, redo), text) = paint(w);
+        assert!(prev.width > 0 && next.width > 0, "w={w}");
+        assert!(
+            undo.width == 0 && redo.width == 0,
+            "w={w}: the history pair hides before the arrows"
+        );
+        assert!(!text.contains('\u{21b6}') && !text.contains('\u{21b7}'), "w={w}");
+        assert!(text.contains('\u{2191}') && text.contains('\u{2193}'), "w={w}");
+    }
+    for w in [10, 8] {
+        let ((prev, next, undo, redo), text) = paint(w);
+        assert!(
+            prev.width == 0 && next.width == 0 && undo.width == 0 && redo.width == 0,
+            "w={w}: too narrow for any header button"
+        );
+        assert!(!text.contains('\u{2191}') && !text.contains('\u{2193}'), "w={w}");
+    }
+}
+
+/// Seam revert-block buttons: one `→` on the first visible row of each
+/// working-tree hunk (Source Control HEAD diff), with the hovered button
+/// lifted; scrolling keeps only visible hunks' buttons and a diff whose
+/// right side cannot be reverted paints none.
+#[test]
+fn diff_seam_revert_buttons_paint_visible_working_tree_hunks() {
+    let f1 = NamedTempFile::new().unwrap();
+    let f2 = NamedTempFile::new().unwrap();
+    let left: Vec<String> = (0..30).map(|i| format!("l{i}")).collect();
+    let mut right = left.clone();
+    right[1] = "HUNK_ONE".into();
+    right[20] = "HUNK_TWO".into();
+    std::fs::write(f1.path(), left.join("\n") + "\n").unwrap();
+    std::fs::write(f2.path(), right.join("\n") + "\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+
+    // TwoFiles diff: no seam buttons even though it has two hunks.
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_revert_buttons.is_empty());
+
+    // As a Source Control HEAD diff, the visible hunk gets a seam button.
+    {
+        let diff = t.editors[i].diff.as_mut().unwrap();
+        diff.left_is_git_head = true;
+        assert_eq!(diff.hunk_starts(), vec![1, 20]);
+    }
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    let geo = super::diff_geometry(diff, ed.last_inner);
+    assert_eq!(
+        ed.diff_revert_buttons.len(),
+        1,
+        "only the first hunk is in the 10-row body"
+    );
+    let (rect, row) = ed.diff_revert_buttons[0];
+    assert_eq!(row, 1);
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (geo.seam_x, geo.body_top + 1, 1, 1)
+    );
+    assert_eq!(buf[(rect.x, rect.y)].symbol(), "\u{2192}");
+
+    // Hovering the button lifts its background; the glyph stays `→`.
+    t.editors[i].pointer = Some((rect.x, rect.y));
+    let hovered = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(hovered[(rect.x, rect.y)].symbol(), "\u{2192}");
+    assert_ne!(
+        hovered[(rect.x, rect.y)].bg,
+        buf[(rect.x, rect.y)].bg,
+        "hover highlights the revert button"
+    );
+    t.editors[i].pointer = None;
+
+    // Scrolled to the second hunk, only its button remains, on the first
+    // body row.
+    {
+        let diff = t.editors[i].diff.as_mut().unwrap();
+        diff.scroll = 20;
+    }
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    assert_eq!(ed.diff_revert_buttons.len(), 1);
+    let (rect2, row2) = ed.diff_revert_buttons[0];
+    assert_eq!(row2, 20);
+    assert_eq!(
+        (rect2.x, rect2.y),
+        (geo.seam_x, ed.last_inner.y + 1),
+        "the scrolled hunk's button sits on the first body row"
+    );
+
+    // An unsaved right side or non-UTF-8 diff paints none.
+    t.editors[i].diff.as_mut().unwrap().right_is_unsaved = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_revert_buttons.is_empty());
+    t.editors[i].diff.as_mut().unwrap().right_is_unsaved = false;
+    t.editors[i].diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_16LE;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_revert_buttons.is_empty());
+}
+
+/// A side-by-side diff's centre seam can be dragged: setting a left-column
+/// width moves the seam, the header `↔` and the seam hunk buttons, updates
+/// `diff_hit_test`/`diff_caret_screen_pos`, clamps to leave both columns at
+/// least their minimum width (including a long-file gutter), and refuses a
+/// pane too narrow to hold both. The draggable hit-test is the two-cell grab
+/// zone (seam plus its left padding cell) on body rows only, not the
+/// header/footer, and a unified diff has none.
+#[test]
+fn diff_split_resize_moves_seam_geometry_and_clamps_both_columns() {
+    let f1 = NamedTempFile::new().unwrap();
+    let f2 = NamedTempFile::new().unwrap();
+    let left: Vec<String> = (0..1000).map(|i| format!("L{i:04}")).collect();
+    let mut right = left.clone();
+    right[1] = "RIGHT_ONE".into();
+    right[20] = "RIGHT_TWO".into();
+    std::fs::write(f1.path(), left.join("\n") + "\n").unwrap();
+    std::fs::write(f2.path(), right.join("\n") + "\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    let mut buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let inner = ed.last_inner;
+    let diff = ed.diff.as_ref().unwrap();
+    let geo0 = super::diff_geometry(diff, inner);
+    assert_eq!(diff.split_half(inner.width), inner.width / 2);
+    let seam_ink = super::diff_inks(ed.theme).seam.0;
+    assert_eq!(
+        buf[(geo0.seam_x, geo0.body_top)].symbol(),
+        seam_ink,
+        "the untouched diff draws the seam in the middle"
+    );
+    let (btn0, _) = ed.diff_overwrite_left_buttons[0];
+    assert_eq!(btn0.x, geo0.seam_x, "the seam button rides the seam");
+
+    // The two-cell grab zone (seam plus the left-column padding cell) is on
+    // body rows only; the header, footer and right neighbour are not.
+    assert!(ed.diff_seam_at(geo0.seam_x, geo0.body_top));
+    assert!(ed.diff_seam_at(geo0.seam_x, geo0.body_top + geo0.body_height - 1));
+    assert!(ed.diff_seam_at(geo0.seam_x - 1, geo0.body_top));
+    assert!(!ed.diff_seam_at(geo0.seam_x + 1, geo0.body_top));
+    assert!(!ed.diff_seam_at(geo0.seam_x, inner.y));
+    assert!(!ed.diff_seam_at(geo0.seam_x, inner.y + inner.height - 1));
+    assert!(!ed.diff_seam_at(geo0.seam_x - 1, inner.y));
+    assert!(!ed.diff_seam_at(geo0.seam_x - 1, inner.y + inner.height - 1));
+
+    // Drag the seam left of centre: geometry, hit-test, caret target and
+    // the seam buttons all agree on the new column.
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, 24);
+    buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    let geo1 = super::diff_geometry(diff, inner);
+    assert_eq!(geo1.half, 24);
+    assert_eq!(geo1.seam_x, inner.x + 24);
+    assert!(geo1.left_text_w >= 1 && geo1.right_text_w >= 1);
+    assert_eq!(buf[(geo1.seam_x, geo1.body_top)].symbol(), seam_ink);
+    assert_ne!(
+        buf[(geo0.seam_x, geo1.body_top)].symbol(),
+        seam_ink,
+        "the old seam column is no longer the divider"
+    );
+    assert_eq!(ed.diff_overwrite_left_buttons[0].0.x, geo1.seam_x);
+    assert!(ed.diff_seam_at(geo1.seam_x, geo1.body_top));
+    assert!(ed.diff_seam_at(geo1.seam_x - 1, geo1.body_top));
+    assert!(!ed.diff_seam_at(geo0.seam_x, geo1.body_top));
+    assert_eq!(
+        super::diff_hit_test(diff, inner, geo1.left_text_x, geo1.body_top),
+        Some((crate::widgets::diff::DiffSide::Left, 0, 0))
+    );
+    assert_eq!(
+        super::diff_hit_test(diff, inner, geo1.right_text_x, geo1.body_top),
+        Some((crate::widgets::diff::DiffSide::Right, 0, 0))
+    );
+    assert_eq!(
+        super::diff_hit_test(diff, inner, geo1.seam_x, geo1.body_top),
+        None
+    );
+
+    // Dragging past either edge clamps so both columns keep at least one
+    // text cell (the 1000-line gutter needs 5, so the minimum is 9).
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, 0);
+    let diff = t.editors[i].diff.as_ref().unwrap();
+    let min_left = diff.split_left.unwrap();
+    assert_eq!(min_left, 9, "gutter 5 + sign 2 + text 1 + seam margin");
+    assert_eq!(diff.split_half(inner.width), min_left);
+    let geo_min = super::diff_geometry(diff, inner);
+    assert!(geo_min.left_text_w >= 1 && geo_min.right_text_w >= 1);
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(
+        t.editors[i].diff_overwrite_left_buttons[0].0.x,
+        geo_min.seam_x
+    );
+
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, inner.width);
+    let diff = t.editors[i].diff.as_ref().unwrap();
+    let max_left = diff.split_left.unwrap();
+    assert!(max_left < inner.width - 1);
+    assert_eq!(diff.split_half(inner.width), max_left);
+    let geo_max = super::diff_geometry(diff, inner);
+    assert!(
+        geo_max.left_text_w >= 1 && geo_max.right_text_w >= 1,
+        "right column keeps a text cell: {:?}",
+        geo_max
+    );
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(
+        t.editors[i].diff_overwrite_left_buttons[0].0.x,
+        geo_max.seam_x
+    );
+
+    // A pane too narrow for both minimum columns refuses the drag and keeps
+    // the historical half split.
+    let mut narrow = crate::widgets::diff::DiffData::build(
+        std::path::PathBuf::from("l"),
+        std::path::PathBuf::from("r"),
+        (0..1000).map(|i| format!("l{i}")).collect(),
+        (0..1000).map(|i| format!("r{i}")).collect(),
+    );
+    assert!(!narrow.can_drag_split(16));
+    narrow.set_split_left(16, 3);
+    assert_eq!(narrow.split_left, None);
+    assert_eq!(narrow.split_half(16), 8);
+
+    // A narrow window either fails the width guard or the both-columns
+    // minimum guard, and a non-diff editor has no seam.
+    let saved_inner = t.editors[i].last_inner;
+    t.editors[i].last_inner = Rect::new(0, 0, 16, 8);
+    let narrow_inner = t.editors[i].last_inner;
+    let narrow_geo = super::diff_geometry(t.editors[i].diff.as_ref().unwrap(), narrow_inner);
+    assert!(
+        !t.editors[i].diff_seam_at(narrow_geo.seam_x, narrow_geo.body_top),
+        "too narrow for both minimum columns"
+    );
+    t.editors[i].last_inner = Rect::new(0, 0, 15, 8);
+    assert!(
+        !t.editors[i].diff_seam_at(7, 1),
+        "panel widths below 16 are not draggable"
+    );
+    t.editors[i].last_inner = saved_inner;
+    let plain = Editor::new();
+    assert!(!plain.diff_seam_at(7, 1), "no diff, no seam");
+
+    // A unified view has no seam to drag.
+    t.editors[i].diff.as_mut().unwrap().unified = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(!t.editors[i].diff_seam_at(geo_max.seam_x, geo_max.body_top));
+}
+
+/// Dragging a side-by-side column narrow clips the surface header's labels
+/// at the seam's `↔` and the arrow strip: the left name cannot spill into
+/// the gap before the right name, and at the rightmost clamp the header
+/// arrows stay intact with their clearance cells unpainted.
+#[test]
+fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("a_very_long_left_file_name.txt");
+    let right = tmp.path().join("a_very_long_right_file_name.txt");
+    std::fs::write(&left, "alpha\nbravo\n").unwrap();
+    std::fs::write(&right, "alpha\nBRAVO\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(&left, &right).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    let inner = t.editors[i].last_inner;
+
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, 16);
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    let geo = super::diff_geometry(diff, inner);
+    assert_eq!(geo.half, 16);
+    assert_eq!(buf[(geo.seam_x, inner.y)].symbol(), "\u{2194}");
+    let left_label: String = (geo.left_text_x..geo.seam_x)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert!(
+        left_label.starts_with("a_very_long"),
+        "left label clipped to the narrow column: {left_label:?}"
+    );
+    assert!(geo.right_text_x > geo.seam_x + 1);
+    let gap: String = (geo.seam_x + 1..geo.right_text_x)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert!(
+        gap.chars().all(|c| c == ' '),
+        "left label must not spill past ↔ into the right column: {gap:?}"
+    );
+    let header: String = (inner.x..inner.x + inner.width)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert!(header.contains("a_very_long_right_file_name.txt"));
+
+    // At the right clamp the right label is clipped before the arrows and
+    // the header arrows keep their glyphs.
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, inner.width);
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let prev = ed.diff_prev_arrow;
+    let next = ed.diff_next_arrow;
+    assert_eq!(buf[(prev.x, prev.y)].symbol(), "\u{2191}");
+    assert_eq!(buf[(next.x, next.y)].symbol(), "\u{2193}");
+    let diff = ed.diff.as_ref().unwrap();
+    let geo_max = super::diff_geometry(diff, inner);
+    // At the right clamp the seam sits under the 11-cell ↶ ↷ ↑ ↓ strip, so
+    // the buttons cover the header's ↔ and stay intact.
+    let undo = ed.diff_undo_button;
+    let redo = ed.diff_redo_button;
+    assert!(undo.width > 0 && redo.width > 0, "wide pane paints ↶ ↷");
+    assert_eq!(buf[(undo.x, undo.y)].symbol(), "\u{21b6}");
+    assert_eq!(buf[(redo.x, redo.y)].symbol(), "\u{21b7}");
+    assert_eq!(buf[(geo_max.seam_x, inner.y)].symbol(), "\u{21b6}");
+    let max_header: String = (inner.x..inner.x + inner.width)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert!(
+        !max_header.contains("a_very_long_right_file_name.txt"),
+        "the narrow right column's label is truncated or omitted, not run into the arrows: {max_header:?}"
+    );
+    for x in undo.x.saturating_sub(2)..undo.x {
+        assert_eq!(
+            buf[(x, inner.y)].symbol(),
+            " ",
+            "the header label keeps its clearance before the button strip"
+        );
+    }
+
+    // At the leftmost clamp the narrow left column's label stops at ↔ and
+    // no filename residue lands in the right column's gutter.
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_split_left(inner.width, 0);
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    let geo_min = super::diff_geometry(diff, inner);
+    assert_eq!(geo_min.half, 8);
+    assert_eq!(buf[(geo_min.seam_x, inner.y)].symbol(), "\u{2194}");
+    let left_label: String = (geo_min.left_text_x..geo_min.seam_x)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert_eq!(
+        left_label, "a_ve",
+        "left label stops before ↔ in the minimum-width column"
+    );
+    assert!(geo_min.right_text_x > geo_min.seam_x + 1);
+    let gap: String = (geo_min.seam_x + 1..geo_min.right_text_x)
+        .map(|x| buf[(x, inner.y)].symbol())
+        .collect();
+    assert!(
+        gap.chars().all(|c| c == ' '),
+        "no filename residue in the right column's gutter/header gap: {gap:?}"
+    );
+}
+
+/// A side-by-side diff's rightmost column is a hunk overview ruler: one `━`
+/// tick per change hunk, aligned to the body row when the whole diff fits
+/// and scaled across the body when it scrolls; hunks that remove or replace
+/// a line are git-deleted red and insertion-only hunks git-added green.
+/// Each tick publishes a 1x1 hit rect and lifts under the pointer, while the
+/// body hit-test/geometry use the narrowed content rect. Turning the overview
+/// ruler off, unified or unchanged diffs, and panes too narrow for both
+/// columns plus the ruler all omit the lane.
+#[test]
+fn diff_overview_ruler_marks_hunks_and_tracks_geometry() {
+    let f1 = NamedTempFile::new().unwrap();
+    let f2 = NamedTempFile::new().unwrap();
+    let left = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
+    let right = [
+        "a0", "B1", "a2", "a3", "a4", "a5", "EXTRA", "a6", "a8", "a9",
+    ];
+    std::fs::write(f1.path(), left.join("\n") + "\n").unwrap();
+    std::fs::write(f2.path(), right.join("\n") + "\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    let theme = crate::theme::Theme::LOCH;
+    t.editors[i].theme = theme;
+
+    let buf = guide_buf(&mut t.editors[i], 60, 20);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    assert_eq!(
+        diff.hunk_starts(),
+        vec![1, 6, 8],
+        "replaced, insertion-only, removal-only hunks"
+    );
+    let inner = ed.last_inner;
+    let body_top = inner.y + 1;
+    let ruler_x = inner.right();
+    let body_height = inner.height - 2;
+    assert_eq!(
+        ed.diff_ruler_area,
+        Rect::new(ruler_x, body_top, 1, body_height),
+        "the ruler lane is one column right of the content rect"
+    );
+    let marks = &ed.diff_ruler_marks;
+    assert_eq!(marks.len(), 3, "one tick per hunk: {marks:?}");
+    assert_eq!(
+        marks.iter().map(|&(_, row)| row).collect::<Vec<_>>(),
+        vec![1, 6, 8]
+    );
+    for &(rect, row) in marks {
+        assert_eq!(
+            rect,
+            Rect::new(ruler_x, body_top + row as u16, 1, 1),
+            "a fitting diff aligns each tick with its hunk's body row"
+        );
+        assert_eq!(buf[(rect.x, rect.y)].symbol(), "\u{2501}");
+    }
+    let fg = |row: usize| buf[(ruler_x, body_top + row as u16)].fg;
+    assert_eq!(fg(1), theme.git_deleted(), "a replaced hunk is red");
+    assert_eq!(fg(6), theme.git_added(), "an insertion-only hunk is green");
+    assert_eq!(fg(8), theme.git_deleted(), "a removal-only hunk is red");
+    assert!(
+        marks
+            .iter()
+            .all(|&(rect, _)| rect.y < body_top + body_height),
+        "ticks stay inside the body lane"
+    );
+    assert_eq!(
+        buf[(ruler_x, body_top + 2)].symbol(),
+        " ",
+        "non-hunk body rows of the lane hold no tick"
+    );
+
+    // The ruler column is outside the text hit-test; both text columns still
+    // map to their rows through the narrowed content rect.
+    assert_eq!(super::diff_hit_test(diff, inner, ruler_x, body_top), None);
+    let geo = super::diff_geometry(diff, inner);
+    assert_eq!(
+        super::diff_hit_test(diff, inner, geo.left_text_x, body_top),
+        Some((crate::widgets::diff::DiffSide::Left, 0, 0))
+    );
+    assert_eq!(
+        super::diff_hit_test(diff, inner, geo.right_text_x, body_top),
+        Some((crate::widgets::diff::DiffSide::Right, 0, 0))
+    );
+
+    // Hovering a tick lifts it with the accent chip.
+    let (hover_rect, _) = marks[0];
+    t.editors[i].pointer = Some((hover_rect.x, hover_rect.y));
+    let buf = guide_buf(&mut t.editors[i], 60, 20);
+    assert_eq!(buf[(hover_rect.x, hover_rect.y)].bg, theme.accent());
+    assert_eq!(
+        buf[(hover_rect.x, hover_rect.y)].fg,
+        theme.accent_contrast_fg()
+    );
+    t.editors[i].pointer = None;
+
+    // Scrollable diff (body shorter than the 11 rows): the ticks scale over
+    // the whole diff and dedupe any two mapped to the same track row.
+    let buf = guide_buf(&mut t.editors[i], 60, 8);
+    let ed = &t.editors[i];
+    let inner = ed.last_inner;
+    let track = usize::from(inner.height - 2);
+    assert!(track > 0 && 11 > track, "fixture must overflow: {track}");
+    let mut expected_rows: Vec<u16> = Vec::new();
+    for start in [1usize, 6, 8] {
+        let row = (start * track / 11) as u16;
+        if expected_rows.last() == Some(&row) {
+            continue;
+        }
+        expected_rows.push(row);
+    }
+    let actual_rows: Vec<u16> = ed
+        .diff_ruler_marks
+        .iter()
+        .map(|&(rect, _)| rect.y - (inner.y + 1))
+        .collect();
+    assert_eq!(actual_rows, expected_rows, "scaled hunk ticks");
+    for &(rect, _) in &ed.diff_ruler_marks {
+        assert!(rect.y >= inner.y + 1 && rect.y < inner.y + 1 + inner.height - 2);
+        assert_eq!(buf[(rect.x, rect.y)].symbol(), "\u{2501}");
+    }
+
+    // View: Toggle Overview Ruler releases the lane column.
+    let _ = guide_buf(&mut t.editors[i], 60, 20);
+    let width_with_ruler = t.editors[i].last_inner.width;
+    t.editors[i].overview_ruler = false;
+    let _ = guide_buf(&mut t.editors[i], 60, 20);
+    let ed = &t.editors[i];
+    assert!(ed.diff_ruler_marks.is_empty());
+    assert_eq!(ed.diff_ruler_area, Rect::default());
+    assert_eq!(
+        ed.last_inner.width,
+        width_with_ruler + 1,
+        "toggling the ruler off hands its column back to the body"
+    );
+    t.editors[i].overview_ruler = true;
+
+    // Both columns + the one-column ruler need 17 inner cells (18/19 outer
+    // cells with surface borders): 18 omits the ruler, 19 keeps 16 content
+    // cells beside it.
+    let _ = guide_buf(&mut t.editors[i], 18, 12);
+    assert!(
+        t.editors[i].diff_ruler_marks.is_empty(),
+        "too narrow for both columns plus the ruler"
+    );
+    assert_eq!(t.editors[i].diff_ruler_area, Rect::default());
+    let _ = guide_buf(&mut t.editors[i], 19, 12);
+    assert!(
+        !t.editors[i].diff_ruler_marks.is_empty(),
+        "19 cells keep 16 content cells and the ruler"
+    );
+    assert_eq!(t.editors[i].last_inner.width, 16);
+
+    // A unified diff has no side-by-side ruler and keeps the full width.
+    let _ = guide_buf(&mut t.editors[i], 60, 20);
+    let content_width = t.editors[i].last_inner.width;
+    t.editors[i].diff.as_mut().unwrap().unified = true;
+    let _ = guide_buf(&mut t.editors[i], 60, 20);
+    assert!(t.editors[i].diff_ruler_marks.is_empty());
+    assert_eq!(t.editors[i].diff_ruler_area, Rect::default());
+    assert_eq!(
+        t.editors[i].last_inner.width,
+        content_width + 1,
+        "a unified diff keeps the whole inner width"
+    );
+
+    // An unchanged diff has no hunk ticks and gives the column back too.
+    let mut same = EditorTabs::new();
+    same.open_diff(f1.path(), f1.path()).unwrap();
+    let si = same.active_index();
+    same.editors[si].focused = true;
+    same.editors[si].theme = theme;
+    let _ = guide_buf(&mut same.editors[si], 60, 20);
+    assert!(same.editors[si].diff_ruler_marks.is_empty());
+    assert_eq!(same.editors[si].diff_ruler_area, Rect::default());
+    assert_eq!(
+        same.editors[si].last_inner.width,
+        content_width + 1,
+        "an unchanged diff keeps the whole inner width"
+    );
+}
+
+/// Opening a two-file diff whose right side comes from a dirty tab records
+/// `right_is_unsaved`, both through `open_diff`'s own resolution and through
+/// `open_diff_resolved`: the seam `←` button is not painted (and hunk
+/// actions refuse the saved-file write) from the start, not only after a
+/// click.
+#[test]
+fn open_diff_records_an_unsaved_right_side_and_paints_no_left_button() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    std::fs::write(&left, "left on disk\n").unwrap();
+    std::fs::write(&right, "right on disk\n").unwrap();
+
+    // open_diff_resolved with explicit unsaved text.
+    let mut t = EditorTabs::new();
+    t.open_diff_resolved(&left, &right, None, Some(String::from("right unsaved\n")))
+        .unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    {
+        let diff = t.editors[i].diff.as_ref().unwrap();
+        assert!(diff.left_is_real_file);
+        assert_eq!(diff.right_lines, vec![String::from("right unsaved")]);
+        assert!(diff.right_is_unsaved, "explicit unsaved text is recorded");
+    }
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(
+        t.editors[i].diff_overwrite_left_buttons.is_empty(),
+        "an unsaved right side must not paint the writable-left seam button"
+    );
+
+    // open_diff resolves the dirty right tab itself.
+    let mut tabs = EditorTabs::new();
+    tabs.open_pinned(&right).unwrap();
+    let ri = tabs.active_index();
+    tabs.editors[ri].lines = vec![String::from("right unsaved")];
+    tabs.editors[ri].dirty = true;
+    tabs.open_diff(&left, &right).unwrap();
+    let di = tabs.active_index();
+    tabs.editors[di].focused = true;
+    let diff = tabs.editors[di].diff.as_ref().unwrap();
+    assert_eq!(diff.right_lines, vec![String::from("right unsaved")]);
+    assert!(
+        diff.right_is_unsaved,
+        "open_diff must record the dirty right tab as unsaved"
+    );
+    let _ = guide_buf(&mut tabs.editors[di], 80, 12);
+    assert!(tabs.editors[di].diff_overwrite_left_buttons.is_empty());
+}
+
+/// Seam `←` buttons: one on the first visible row of each hunk when the
+/// diff's left side is a writable real file (a two-file diff), hovered the
+/// same way as the revert button, hidden while the right side is unsaved or
+/// non-UTF-8, and never shown for a diff whose left side is a HEAD snapshot.
+#[test]
+fn diff_seam_overwrite_left_button_paints_writable_left_two_file_hunks() {
+    let f1 = NamedTempFile::new().unwrap();
+    let f2 = NamedTempFile::new().unwrap();
+    let left: Vec<String> = (0..30).map(|i| format!("l{i}")).collect();
+    let mut right = left.clone();
+    right[1] = "RIGHT_ONE".into();
+    right[20] = "RIGHT_TWO".into();
+    std::fs::write(f1.path(), left.join("\n") + "\n").unwrap();
+    std::fs::write(f2.path(), right.join("\n") + "\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].focused = true;
+    assert!(t.editors[i].diff.as_ref().unwrap().left_is_real_file);
+
+    let buf = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    let diff = ed.diff.as_ref().unwrap();
+    let geo = super::diff_geometry(diff, ed.last_inner);
+    assert_eq!(diff.hunk_starts(), vec![1, 20]);
+    assert!(
+        ed.diff_revert_buttons.is_empty(),
+        "a two-file diff has no SCM revert buttons"
+    );
+    assert_eq!(
+        ed.diff_overwrite_left_buttons.len(),
+        1,
+        "only the first hunk is in the 10-row body"
+    );
+    let (rect, row) = ed.diff_overwrite_left_buttons[0];
+    assert_eq!(row, 1);
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (geo.seam_x, geo.body_top + 1, 1, 1)
+    );
+    assert_eq!(buf[(rect.x, rect.y)].symbol(), "\u{2190}");
+
+    // Hovering the button lifts its background; the glyph stays `←`.
+    t.editors[i].pointer = Some((rect.x, rect.y));
+    let hovered = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(hovered[(rect.x, rect.y)].symbol(), "\u{2190}");
+    assert_ne!(
+        hovered[(rect.x, rect.y)].bg,
+        buf[(rect.x, rect.y)].bg,
+        "hover highlights the overwrite-left button"
+    );
+    t.editors[i].pointer = None;
+
+    // Scrolled to the second hunk, only its button remains, on the first
+    // body row.
+    t.editors[i].diff.as_mut().unwrap().scroll = 20;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    let ed = &t.editors[i];
+    assert_eq!(ed.diff_overwrite_left_buttons.len(), 1);
+    let (rect2, row2) = ed.diff_overwrite_left_buttons[0];
+    assert_eq!(row2, 20);
+    assert_eq!(
+        (rect2.x, rect2.y),
+        (geo.seam_x, ed.last_inner.y + 1),
+        "the scrolled hunk's button sits on the first body row"
+    );
+
+    // An unsaved right side, a non-UTF-8 diff or a non-writable left side
+    // paints none.
+    t.editors[i].diff.as_mut().unwrap().right_is_unsaved = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_overwrite_left_buttons.is_empty());
+    t.editors[i].diff.as_mut().unwrap().right_is_unsaved = false;
+    t.editors[i].diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_16LE;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_overwrite_left_buttons.is_empty());
+    t.editors[i].diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_8;
+    t.editors[i].diff.as_mut().unwrap().left_is_real_file = false;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert!(t.editors[i].diff_overwrite_left_buttons.is_empty());
+
+    // With a HEAD snapshot on the left (the real Source Control shape), the
+    // seam keeps the `→` revert button and paints no `←`.
+    t.editors[i].diff.as_mut().unwrap().left_is_git_head = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(t.editors[i].diff_revert_buttons.len(), 1);
+    assert_eq!(t.editors[i].diff_revert_buttons[0].1, 20);
+    assert!(t.editors[i].diff_overwrite_left_buttons.is_empty());
+    // (Both flags true would be synthetic; `→` wins there too and never
+    // paints both glyphs over each other.)
+    t.editors[i].diff.as_mut().unwrap().left_is_real_file = true;
+    let _ = guide_buf(&mut t.editors[i], 80, 12);
+    assert_eq!(t.editors[i].diff_revert_buttons.len(), 1);
+    assert!(t.editors[i].diff_overwrite_left_buttons.is_empty());
 }
 
 /// Diff hit-testing maps left/right clicks (including across tab stops),
@@ -12644,9 +13479,12 @@ fn diff_intraline_marks_rewritten_skip_offscreen_edge_and_wide_alignment() {
     let right = "# 项目\n这是一个高性能的终端编辑器，支持多种编程语言和版本控制功能。\nend\n";
     let (buf, inner, rx) = render_wide_diff(left, right);
     let seam_x = inner.x + inner.width / 2;
-    for y in inner.y + 1..inner.y + 4 {
-        assert_eq!(buf[(seam_x, y)].symbol(), inks.seam.0);
-    }
+    // The changed row starts a hunk on a writable-left two-file diff, so its
+    // seam cell carries the `←` overwrite button; the unchanged rows around
+    // it keep the seam glyph.
+    assert_eq!(buf[(seam_x, inner.y + 1)].symbol(), inks.seam.0);
+    assert_eq!(buf[(seam_x, inner.y + 2)].symbol(), "\u{2190}");
+    assert_eq!(buf[(seam_x, inner.y + 3)].symbol(), inks.seam.0);
     let changed = (inner.y..inner.bottom())
         .find(|&y| row_text(&buf, y, rx, inner.right()).contains('高'))
         .expect("changed right line");
@@ -12861,7 +13699,7 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
             buf[(prev.x, prev.y)].fg,
             buf[(next.x, next.y)].fg
         ),
-        ("\u{2039}", t.muted(), t.muted())
+        ("\u{2191}", t.muted(), t.muted())
     );
     let (hovered, _, _) = render_diff_in(theme, Some((next.x, next.y)));
     assert_eq!(
@@ -12895,11 +13733,15 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
         (buf[(inner.x, y)].fg, buf[(inner.x, y - 1)].fg),
         (t.muted(), t.faint())
     );
+    // The first row of a hunk in a two-file diff carries the seam's `←`
+    // overwrite-left button; the hunk's continuation row keeps the normal
+    // `▏` divider.
     assert_eq!(
         (buf[(seam_x - 1, y)].bg, buf[(seam_x, y)].symbol()),
-        (inks.removed_bg, "\u{258f}")
+        (inks.removed_bg, "\u{2190}")
     );
     let ins = y + 1;
+    assert_eq!(buf[(seam_x, ins)].symbol(), "\u{258f}");
     assert_eq!(row_text(&buf, ins, rx, rx + 8), "new line");
     for x in inner.x..seam_x {
         assert_eq!(
@@ -12909,7 +13751,10 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
     }
     let foot = inner.bottom() - 1;
     let ftext = row_text(&buf, foot, inner.x, inner.right());
-    assert!(ftext.contains(" F7 "), "{ftext:?}");
+    assert!(ftext.contains("Alt + \u{2193}"), "{ftext:?}");
+    assert!(ftext.contains("Alt + \u{2191}"), "{ftext:?}");
+    assert!(!ftext.contains("F7"), "{ftext:?}");
+    assert!(!ftext.contains("Ctrl"), "{ftext:?}");
     assert_eq!(
         (
             buf[(inner.x + 1, foot)].fg,
@@ -12920,8 +13765,8 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
     let fcells: Vec<&str> = (inner.x..inner.right())
         .map(|x| buf[(x, foot)].symbol())
         .collect();
-    let f7 = fcells.windows(2).position(|w| w == ["F", "7"]).unwrap() as u16;
-    assert_eq!(buf[(inner.x + f7, foot)].bg, t.keycap_on(t.chrome()));
+    let alt = fcells.windows(4).position(|w| w == [" ", "A", "l", "t"]).unwrap() as u16 + 1;
+    assert_eq!(buf[(inner.x + alt, foot)].bg, t.keycap_on(t.chrome()));
 
     // Deleted-file view on Loch.
     let mut del = crate::widgets::diff::DiffData::build_unified_deletion(
@@ -12930,7 +13775,17 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
     );
     let darea = Rect::new(0, 0, 60, 8);
     let mut dbuf = Buffer::empty(darea);
-    render_diff(&mut del, darea, &mut dbuf, theme.editor_bg(), theme, None);
+    render_diff(
+        &mut del,
+        darea,
+        &mut dbuf,
+        theme.editor_bg(),
+        theme,
+        None,
+        (false, false),
+        (false, false),
+        true,
+    );
     assert_eq!(dbuf[(0, 0)].bg, t.chrome());
     assert!(row_text(&dbuf, 0, 0, 60).starts_with(" gone.txt  \u{b7}  deleted"));
     assert_eq!(
@@ -12963,7 +13818,13 @@ fn croft_loch_diff_header_rows_contrast_and_deleted_view() {
         ),
         (black.ui(Color::Rgb(0x1f, 0x42, 0x2a)), " ")
     );
-    assert_eq!(bbuf[(binner.x + binner.width / 2, by)].symbol(), "\u{2502}");
+    // The boxed theme paints the same `←` button on the hunk's first row and
+    // keeps its `│` seam on the continuation row.
+    assert_eq!(bbuf[(binner.x + binner.width / 2, by)].symbol(), "\u{2190}");
+    assert_eq!(
+        bbuf[(binner.x + binner.width / 2, by + 1)].symbol(),
+        "\u{2502}"
+    );
     assert_eq!(
         bbuf[(binner.x, binner.bottom() - 1)].bg,
         black.ui(Color::Rgb(0x14, 0x18, 0x22))
@@ -20937,4 +21798,195 @@ fn wave2_inlay_range_merge_shared_ast_outline_and_theme_restyle() {
         tree_ptr,
         "theme restyle must reuse cached AST without reparsing"
     );
+}
+
+/// The diff footer advertises the Alt overwrite-hunk chords only for the
+/// directions `diff_hunk_hints` allows (independent of Vim mode), and keeps
+/// `: current/total` at the far right in both surface and boxed themes.
+#[test]
+fn diff_footer_shows_hunk_position_and_alt_overwrite_hints() {
+    let f1 = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+    let f2 = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+    let left: Vec<String> = (0..30).map(|i| format!("l{i:02}")).collect();
+    let mut right = left.clone();
+    for i in [1usize, 7, 13, 19, 25] {
+        right[i] = format!("R{i:02}");
+    }
+    std::fs::write(f1.path(), left.join("\n") + "\n").unwrap();
+    std::fs::write(f2.path(), right.join("\n") + "\n").unwrap();
+    let mut t = EditorTabs::new();
+    t.open_diff(f1.path(), f2.path()).unwrap();
+    let i = t.active_index();
+    t.editors[i].theme = crate::theme::Theme::LOCH;
+    t.editors[i].diff_hunk_hints = (true, true);
+    let starts = t.editors[i].diff.as_ref().unwrap().hunk_starts();
+    assert_eq!(starts.len(), 5);
+    t.editors[i]
+        .diff
+        .as_mut()
+        .unwrap()
+        .set_normal_cursor(crate::widgets::diff::DiffCursor::new(
+            crate::widgets::diff::DiffSide::Right,
+            starts[1],
+            0,
+        ));
+    let area = Rect::new(0, 0, 220, 20);
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[i], area, &mut buf);
+    let inner = t.editors[i].last_inner;
+    let foot = inner.bottom() - 1;
+    let text = row_text(&buf, foot, inner.x, inner.right());
+    assert!(text.contains("Alt + \u{2192}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2190}"), "{text:?}");
+    assert!(text.contains("left over right"), "{text:?}");
+    assert!(text.contains("right over left"), "{text:?}");
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(!text.contains("Ctrl"), "{text:?}");
+    assert!(text.contains("Alt + \u{2193}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2191}"), "{text:?}");
+    assert!(text.contains("next"), "{text:?}");
+    assert!(text.contains("prev"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // With neither overwrite direction advertised the overwrite hints vanish;
+    // the Alt+Down/Up hunk-jump hints stay, and the hunk position stays at
+    // the far right.
+    t.editors[i].diff_hunk_hints = (false, false);
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[i], area, &mut buf);
+    let text = row_text(&buf, foot, inner.x, inner.right());
+    assert!(!text.contains("Alt + \u{2192}"), "{text:?}");
+    assert!(!text.contains("Alt + \u{2190}"), "{text:?}");
+    assert!(!text.contains("left over right"), "{text:?}");
+    assert!(!text.contains("right over left"), "{text:?}");
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(!text.contains("Ctrl"), "{text:?}");
+    assert!(text.contains("Alt + \u{2193}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2191}"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // A Source Control working-tree diff advertises only the revert
+    // direction (Right); the other direction is not shown.
+    t.editors[i].diff_hunk_hints = (true, false);
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[i], area, &mut buf);
+    let text = row_text(&buf, foot, inner.x, inner.right());
+    assert!(text.contains("Alt + \u{2192}"), "{text:?}");
+    assert!(!text.contains("Alt + \u{2190}"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // The opposite direction alone (a two-file diff with only right→left
+    // enabled) shows only the Left hint.
+    t.editors[i].diff_hunk_hints = (false, true);
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[i], area, &mut buf);
+    let text = row_text(&buf, foot, inner.x, inner.right());
+    assert!(!text.contains("Alt + \u{2192}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2190}"), "{text:?}");
+    assert!(text.contains("right over left"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // A boxed theme prints the same hints and right-aligned counter in plain
+    // text.
+    t.editors[i].diff_hunk_hints = (true, true);
+    t.editors[i].theme = crate::theme::Theme::BLACK;
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[i], area, &mut buf);
+    let text = row_text(&buf, foot, inner.x, inner.right());
+    assert!(text.contains("Alt+\u{2192}"), "{text:?}");
+    assert!(text.contains("Alt+\u{2190}"), "{text:?}");
+    assert!(text.contains("left over right"), "{text:?}");
+    assert!(text.contains("Alt+\u{2193} next"), "{text:?}");
+    assert!(text.contains("Alt+\u{2191} prev"), "{text:?}");
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(!text.contains("Ctrl"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // Narrow: hints are dropped before the right-aligned counter, on both
+    // the surface and the plain footer paths.
+    let narrow = Rect::new(0, 0, 60, 20);
+    for theme in [crate::theme::Theme::LOCH, crate::theme::Theme::BLACK] {
+        t.editors[i].theme = theme;
+        let mut buf = Buffer::empty(narrow);
+        ratatui::widgets::Widget::render(&mut t.editors[i], narrow, &mut buf);
+        let inner = t.editors[i].last_inner;
+        let text = row_text(&buf, inner.bottom() - 1, inner.x, inner.right());
+        assert!(text.trim_end().ends_with(": 2/5"), "{theme:?}: {text:?}");
+        assert!(!text.contains("left over right"), "{theme:?}: {text:?}");
+        assert!(!text.contains("right over left"), "{theme:?}: {text:?}");
+        assert!(!text.contains("PgUp PgDn"), "{theme:?}: {text:?}");
+    }
+    // At 60 columns on the surface footer both Alt jump hints stay visible
+    // and every overwrite hint is dropped.
+    t.editors[i].theme = crate::theme::Theme::LOCH;
+    let mut buf = Buffer::empty(narrow);
+    ratatui::widgets::Widget::render(&mut t.editors[i], narrow, &mut buf);
+    let inner = t.editors[i].last_inner;
+    let text = row_text(&buf, inner.bottom() - 1, inner.x, inner.right());
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(!text.contains("Ctrl"), "{text:?}");
+    assert!(text.contains("Alt + \u{2193}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2191}"), "{text:?}");
+    assert!(text.contains("next"), "{text:?}");
+    assert!(text.contains("prev"), "{text:?}");
+    assert!(!text.contains("left\u{2192}right"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // 80 columns: both hunk-jump directions stay visible in full; the first
+    // overwrite chord fits only in its compact words form, and the second is
+    // dropped before the jump pair.
+    let compact_area = Rect::new(0, 0, 80, 20);
+    for hints_on in [false, true] {
+        t.editors[i].theme = crate::theme::Theme::LOCH;
+        t.editors[i].diff_hunk_hints = (hints_on, hints_on);
+        let mut buf = Buffer::empty(compact_area);
+        ratatui::widgets::Widget::render(&mut t.editors[i], compact_area, &mut buf);
+        let inner = t.editors[i].last_inner;
+        let text = row_text(&buf, inner.bottom() - 1, inner.x, inner.right());
+        assert!(text.contains("Alt + \u{2193}"), "{hints_on}: {text:?}");
+        assert!(text.contains("Alt + \u{2191}"), "{hints_on}: {text:?}");
+        assert!(text.contains("next"), "{hints_on}: {text:?}");
+        assert!(text.contains("prev"), "{hints_on}: {text:?}");
+        assert!(!text.contains("F7"), "{hints_on}: {text:?}");
+        assert!(!text.contains("Ctrl"), "{hints_on}: {text:?}");
+        assert_eq!(text.contains("left\u{2192}right"), hints_on, "{hints_on}: {text:?}");
+        assert!(text.trim_end().ends_with(": 2/5"), "{hints_on}: {text:?}");
+    }
+
+    // 50 columns: the two jump hints switch to their compact forms and every
+    // overwrite hint is dropped; both Alt+Down/Up directions and next/prev
+    // stay visible.
+    let compact_only = Rect::new(0, 0, 50, 20);
+    t.editors[i].theme = crate::theme::Theme::LOCH;
+    t.editors[i].diff_hunk_hints = (true, true);
+    let mut buf = Buffer::empty(compact_only);
+    ratatui::widgets::Widget::render(&mut t.editors[i], compact_only, &mut buf);
+    let inner = t.editors[i].last_inner;
+    let text = row_text(&buf, inner.bottom() - 1, inner.x, inner.right());
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(text.contains("Alt + \u{2193}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2191}"), "{text:?}");
+    assert!(text.contains("next"), "{text:?}");
+    assert!(text.contains("prev"), "{text:?}");
+    assert!(!text.contains("left\u{2192}right"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+
+    // 108 columns: both jump keycaps and the first overwrite chord fit in
+    // full; the second overwrite chord uses its compact words (right→left)
+    // rather than dropping.
+    let medium = Rect::new(0, 0, 108, 20);
+    t.editors[i].theme = crate::theme::Theme::LOCH;
+    t.editors[i].diff_hunk_hints = (true, true);
+    let mut buf = Buffer::empty(medium);
+    ratatui::widgets::Widget::render(&mut t.editors[i], medium, &mut buf);
+    let inner = t.editors[i].last_inner;
+    let text = row_text(&buf, inner.bottom() - 1, inner.x, inner.right());
+    assert!(text.contains("Alt + \u{2193}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2191}"), "{text:?}");
+    assert!(text.contains("Alt + \u{2192}"), "{text:?}");
+    assert!(text.contains("left over right"), "{text:?}");
+    assert!(text.contains("Alt + \u{2190}"), "{text:?}");
+    assert!(text.contains("right\u{2192}left"), "{text:?}");
+    assert!(!text.contains("F7"), "{text:?}");
+    assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
 }

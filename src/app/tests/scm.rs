@@ -420,7 +420,9 @@ fn scm_diff_hunk_stage_unstage_and_commit_staged_hunk() {
         .as_mut()
         .unwrap()
         .start_selection(crate::widgets::diff::DiffSide::Right, 1, 0);
-    press(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+    // `u` is the diff undo-hunk-edit chord now; unstaging the hunk under
+    // the caret stays on the palette command's handler.
+    app.unstage_hunk_at_caret();
     let staged = git_stdout_untrimmed(tmp.path(), &["diff", "--cached"]);
     assert!(
         !staged.contains("LINE2") && staged.contains("+LINE18"),
@@ -428,16 +430,11 @@ fn scm_diff_hunk_stage_unstage_and_commit_staged_hunk() {
     );
 }
 
-/// In an SCM diff, `r` requires confirmation before reverting a hunk, `n`
-/// cancels without modifying disk, and `y` reverts only that hunk.
+/// In an SCM diff, `r` reverts only the hunk under the selection immediately,
+/// with no confirmation popup.
 #[test]
-fn scm_diff_hunk_revert_confirms_or_cancels_on_n() {
+fn scm_diff_hunk_revert_applies_immediately() {
     let (tmp, mut app) = scm_two_hunk_app();
-    press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
-    let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
-    assert!(content.contains("LINE2") && content.contains("LINE18"));
-
     app.editor
         .diff
         .as_mut()
@@ -445,12 +442,10 @@ fn scm_diff_hunk_revert_confirms_or_cancels_on_n() {
         .start_selection(crate::widgets::diff::DiffSide::Right, 1, 0);
     press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
     assert!(
-        std::fs::read_to_string(tmp.path().join("f.txt"))
-            .unwrap()
-            .contains("LINE2"),
-        "revert must wait for the confirm popup"
+        app.status.contains("Reverted hunk"),
+        "r must revert without a confirm: {}",
+        app.status
     );
-    press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
     let after = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
     assert!(after.contains("line2") && !after.contains("LINE2"));
     assert!(after.contains("LINE18"), "hunk 2 must survive the revert");
@@ -1152,7 +1147,6 @@ fn editor_hunk_actions_stage_revert_and_refuse_invalid_targets() {
     // Dirty buffer refuses hunk actions and asks to save first.
     app.editor.insert_str("x");
     app.run_command(Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_none());
     assert!(app.status.contains("Save"), "{}", app.status);
     assert!(
         std::fs::read_to_string(t.path().join("v.txt"))
@@ -1160,12 +1154,16 @@ fn editor_hunk_actions_stage_revert_and_refuse_invalid_targets() {
             .contains("value_FIVE")
     );
 
-    // Clean buffer reverts only line 5's hunk in both disk and tab.
+    // Clean buffer reverts only line 5's hunk in both disk and tab, with no
+    // confirm dialog in between.
     revert_file(&mut app);
     app.editor.cursor_row = 4;
     app.run_command(Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_some(), "{}", app.status);
-    app.confirm_pending_revert_hunk();
+    assert!(
+        app.status.contains("Reverted hunk"),
+        "RevertHunk must apply immediately: {}",
+        app.status
+    );
     let disk = std::fs::read_to_string(t.path().join("v.txt")).unwrap();
     assert!(
         disk.contains("value_5\n") && !disk.contains("value_FIVE"),
@@ -1222,7 +1220,6 @@ fn hunk_actions_in_the_editor_refuse_a_bar_that_head_and_disk_agree_on() {
     );
     app.editor.cursor_row = 1;
     app.run_command(crate::widgets::command_palette::Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_none(), "{}", app.status);
     assert!(app.status.contains("against HEAD"), "{}", app.status);
     let disk = std::fs::read_to_string(&f).unwrap();
     assert!(disk.contains("F\n"), "F must survive: {disk}");
@@ -1357,8 +1354,11 @@ fn revert_hunk_anchors_on_a_trailing_deletion_not_the_edit_above_it() {
     );
     app.editor.cursor_row = 1;
     app.run_command(crate::widgets::command_palette::Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_some(), "{}", app.status);
-    app.confirm_pending_revert_hunk();
+    assert!(
+        app.status.contains("Reverted hunk"),
+        "RevertHunk must apply immediately: {}",
+        app.status
+    );
     let disk = std::fs::read_to_string(&f).unwrap();
     assert!(
         disk.starts_with("X\n"),
@@ -1538,7 +1538,6 @@ fn hunk_actions_refuse_a_deletion_bar_whose_tail_is_a_replacement() {
     );
     app.editor.cursor_row = 1;
     app.run_command(crate::widgets::command_palette::Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_none(), "{}", app.status);
     assert!(app.status.contains("against HEAD"), "{}", app.status);
     let disk = std::fs::read_to_string(&f).unwrap();
     assert!(
@@ -1580,7 +1579,6 @@ fn hunk_actions_refuse_a_deletion_bar_beside_a_replaced_run() {
     );
     app.editor.cursor_row = 2;
     app.run_command(crate::widgets::command_palette::Command::RevertHunk);
-    assert!(app.pending_revert_hunk.is_none(), "{}", app.status);
     assert!(app.status.contains("against HEAD"), "{}", app.status);
     let disk = std::fs::read_to_string(&f).unwrap();
     assert!(disk.contains("X\n"), "the staged edit must survive: {disk}");
@@ -8256,5 +8254,80 @@ fn unstage_hunk_refuses_a_view_older_than_head() {
         git_stdout_untrimmed(root, &["show", ":0:seed.txt"]),
         "alpha\nY\ngamma\n",
         "the staged Y stays"
+    );
+}
+
+/// The seam's `→` revert-block button in a Source Control working-tree diff
+/// reverts only the hunk its cell belongs to: the left side's content
+/// replaces that hunk's right side immediately, with no confirm dialog,
+/// leaving every other hunk untouched. Hovering the button names
+/// `Revert hunk (Alt+Right)`.
+#[test]
+fn seam_revert_button_reverts_only_the_clicked_hunk() {
+    use crossterm::event::MouseButton;
+
+    let original: String = (0..12).map(|i| format!("line {i}\n")).collect();
+    let (tmp, f) = repo_with_seed(&original);
+    let root = tmp.path();
+    std::fs::write(
+        &f,
+        original
+            .replacen("line 1\n", "EDITED ONE\n", 1)
+            .replacen("line 10\n", "EDITED TEN\n", 1),
+    )
+    .unwrap();
+    let mut app = open_seed_diff(root);
+    app.focus_pane(Pane::Editor);
+    {
+        let diff = app.editor.diff.as_ref().expect("a diff tab");
+        assert!(
+            diff.left_is_git_head,
+            "the Source Control diff is HEAD-vs-worktree"
+        );
+        assert_eq!(diff.hunk_starts().len(), 2);
+    }
+
+    draw(&mut app, 140, 40);
+    let mut buttons = app.editor.diff_revert_buttons.clone();
+    assert_eq!(buttons.len(), 2, "one → button per visible hunk");
+    assert!(
+        app.editor.diff_overwrite_left_buttons.is_empty(),
+        "a HEAD-vs-working diff's left side is not writable"
+    );
+    buttons.sort_by_key(|&(rect, _)| rect.y);
+    for &(rect, _) in &buttons {
+        assert_eq!(
+            app.ui_tooltip_at(rect.x, rect.y),
+            Some("Revert hunk (Alt+Right)")
+        );
+    }
+
+    // Click the lower hunk's button: only its change reverts, immediately
+    // with no confirm dialog.
+    let (rect, row) = buttons[1];
+    assert!(row > buttons[0].1);
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(MouseButton::Left),
+        rect.x,
+        rect.y,
+    ));
+    assert!(
+        app.status.contains("Reverted hunk"),
+        "the seam button must apply immediately: {}",
+        app.status
+    );
+    let disk = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(
+        disk,
+        original.replacen("line 1\n", "EDITED ONE\n", 1),
+        "only the clicked hunk is overwritten from the left side"
+    );
+    // The refreshed diff keeps the untouched hunk's button only.
+    draw(&mut app, 140, 40);
+    assert_eq!(app.editor.diff_revert_buttons.len(), 1);
+    let (rest, _) = app.editor.diff_revert_buttons[0];
+    assert_eq!(
+        app.ui_tooltip_at(rest.x, rest.y),
+        Some("Revert hunk (Alt+Right)")
     );
 }

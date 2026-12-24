@@ -46,12 +46,6 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
                 staged: false,
             });
         }
-        Popup::RevertHunkConfirm => {
-            app.pending_revert_hunk = Some(PendingRevertHunk {
-                rel_path: String::from("a.rs"),
-                patch: String::new(),
-            });
-        }
         Popup::DiscardAllConfirm => app.pending_discard_all = true,
         Popup::StashDropConfirm => {
             app.pending_stash_drop = Some(PendingStashDrop {
@@ -202,7 +196,6 @@ pub(super) fn close(app: &mut App, p: Popup) {
         Popup::Prompt => app.prompt = None,
         Popup::LocalOpenConfirm => app.pending_local_open = None,
         Popup::DiscardConfirm => app.pending_discard = None,
-        Popup::RevertHunkConfirm => app.pending_revert_hunk = None,
         Popup::DiscardAllConfirm => app.pending_discard_all = false,
         Popup::StashDropConfirm => app.pending_stash_drop = None,
         Popup::UnsavedScmConfirm => app.pending_unsaved_scm = None,
@@ -399,7 +392,6 @@ fn painter(p: Popup) -> &'static str {
         Popup::Prompt => "render_prompt",
         Popup::LocalOpenConfirm => "render_local_open_confirm",
         Popup::DiscardConfirm => "render_discard_confirm",
-        Popup::RevertHunkConfirm => "render_revert_hunk_confirm",
         Popup::DiscardAllConfirm => "render_discard_all_confirm",
         Popup::StashDropConfirm => "render_stash_drop_confirm",
         Popup::UnsavedScmConfirm => "render_unsaved_scm_confirm",

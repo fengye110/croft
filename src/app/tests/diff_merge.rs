@@ -339,10 +339,10 @@ fn compare_anchor_chords_and_unsaved_buffer_diff() {
 }
 
 /// Opening a modified file from Source Control parks on the first change hunk,
-/// F7 / Shift+F7 step between hunks, and forward F7 wraps from a bottom-clamped
-/// last hunk back to the first.
+/// Alt+Down / Alt+Up step between hunks (retired F7 / Shift+F7 do not), and
+/// forward Alt+Down wraps from a bottom-clamped last hunk back to the first.
 #[test]
-fn source_control_diff_auto_scrolls_and_f7_cycles_hunks_with_wrap() {
+fn source_control_diff_auto_scrolls_and_alt_arrows_cycle_hunks_with_wrap() {
     let tmp = make_committed_repo();
     let original: String = (0..80).map(|i| format!("line {i}\n")).collect();
     std::fs::write(tmp.path().join("seed.txt"), &original).unwrap();
@@ -387,35 +387,70 @@ fn source_control_diff_auto_scrolls_and_f7_cycles_hunks_with_wrap() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     term.draw(|f| app.render(f)).unwrap();
     let first_scroll = app.editor.diff.as_ref().unwrap().scroll;
+    let body_rows = app.editor.last_inner.height.saturating_sub(2) as usize;
+    let centre = (body_rows - 1) / 2;
+    assert_eq!(
+        first_scroll + centre,
+        28,
+        "the first laid-out frame centres the first hunk: scroll={first_scroll} centre={centre}"
+    );
 
-    // F7 advances to the bottom hunk; render triggers clamp writeback.
-    app.handle_editor_key(key(KeyCode::F(7), KeyModifiers::NONE));
+    // Alt+Down advances to the bottom hunk; render triggers clamp writeback.
+    app.handle_editor_key(key(KeyCode::Down, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
     let bottom_scroll = app.editor.diff.as_ref().unwrap().scroll;
     assert!(
         bottom_scroll > first_scroll,
-        "F7 must advance to the bottom hunk (first={first_scroll}, bottom={bottom_scroll})"
+        "Alt+Down must advance to the bottom hunk (first={first_scroll}, bottom={bottom_scroll})"
     );
 
-    // Shift+F7 walks back to the prior hunk.
-    app.handle_editor_key(key(KeyCode::F(7), KeyModifiers::SHIFT));
+    // Alt+Up walks back to the prior hunk.
+    app.handle_editor_key(key(KeyCode::Up, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
     let prev_scroll = app.editor.diff.as_ref().unwrap().scroll;
     assert!(
         prev_scroll < bottom_scroll,
-        "Shift+F7 must walk back (bottom={bottom_scroll}, prev={prev_scroll})"
+        "Alt+Up must walk back (bottom={bottom_scroll}, prev={prev_scroll})"
     );
 
     // Forward to the bottom hunk again, then forward once more MUST wrap.
-    app.handle_editor_key(key(KeyCode::F(7), KeyModifiers::NONE));
+    app.handle_editor_key(key(KeyCode::Down, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
-    app.handle_editor_key(key(KeyCode::F(7), KeyModifiers::NONE));
+    app.handle_editor_key(key(KeyCode::Down, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
     let wrapped_scroll = app.editor.diff.as_ref().unwrap().scroll;
     assert_eq!(
         wrapped_scroll, first_scroll,
         "forward from the last hunk must wrap to the first (saw {wrapped_scroll}, expected {first_scroll})"
     );
+
+    // The retired F7 / Shift+F7 no longer jump a diff view.
+    for retired in [
+        key(KeyCode::F(7), KeyModifiers::NONE),
+        key(KeyCode::F(7), KeyModifiers::SHIFT),
+    ] {
+        app.handle_editor_key(retired);
+        term.draw(|f| app.render(f)).unwrap();
+        assert_eq!(
+            app.editor.diff.as_ref().unwrap().scroll,
+            first_scroll,
+            "{retired:?} must not advance a diff hunk"
+        );
+    }
+    // The old Ctrl+Alt+arrows no longer jump a diff hunk either: they may
+    // still move the hidden Vim caret one row, but never set the hunk nav
+    // anchor or change the diff view's hunk position.
+    for retired in [
+        key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT),
+        key(KeyCode::Up, KeyModifiers::CONTROL | KeyModifiers::ALT),
+    ] {
+        app.editor.diff.as_mut().unwrap().nav_anchor = None;
+        app.handle_editor_key(retired);
+        assert!(
+            app.editor.diff.as_ref().unwrap().nav_anchor.is_none(),
+            "{retired:?} must not jump a diff hunk"
+        );
+    }
 }
 
 /// Inline conflict markers render with distinct tints, refuse outside a block
@@ -577,6 +612,584 @@ fn taking_either_sides_deletion_removes_the_file() {
             );
         }
     }
+}
+
+/// Merge editor: F7 / Shift+F7 and Ctrl+Alt+Down / Ctrl+Alt+Up all hop
+/// conflicts with wrap. The chords must not fall through to the source-pane
+/// scroll (`Alt+Up/Down`), and Shift+F7 from the first conflict wraps to
+/// the last instead of collapsing onto the conflict it already sits on.
+#[test]
+fn merge_editor_ctrl_alt_arrows_and_f7_share_conflict_navigation() {
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let idx = wait_for_conflicted_entry(&mut app);
+    app.open_source_control_entry(idx);
+    assert!(app.editor.merge.is_some());
+    app.vim.enabled = true;
+    let starts: Vec<usize> = app
+        .editor
+        .merge
+        .as_ref()
+        .unwrap()
+        .conflicts
+        .iter()
+        .map(|c| c.result_start)
+        .collect();
+    assert_eq!(starts.len(), 2, "fixture has two conflicts");
+    let down = key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let up = key(KeyCode::Up, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let ctrl_down = key(KeyCode::Down, KeyModifiers::CONTROL);
+    let ctrl_up = key(KeyCode::Up, KeyModifiers::CONTROL);
+
+    app.editor.cursor_row = 0;
+    app.handle_key(key(KeyCode::F(7), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, starts[0]);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(
+        app.editor.cursor_row, starts[1],
+        "Ctrl+Down (Alt dropped) hops to the next conflict"
+    );
+    app.handle_key(ctrl_up).unwrap();
+    assert_eq!(
+        app.editor.cursor_row, starts[0],
+        "Ctrl+Up (Alt dropped) hops to the previous conflict"
+    );
+    // The user-reported Shift+F7 encoding `CSI 31~` is decoded by crossterm
+    // itself as Shift+F7 now (see the vendor parser test); Croft no longer
+    // aliases a bare F14, so F(14) must not hop.
+    app.editor.cursor_row = starts[1] + 1;
+    app.handle_key(key(KeyCode::F(14), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.cursor_row,
+        starts[1] + 1,
+        "bare F14 must not hop a merge conflict"
+    );
+    app.editor.cursor_row = starts[0];
+
+    app.handle_key(down).unwrap();
+    assert_eq!(app.editor.cursor_row, starts[1]);
+    assert!(app.status.contains("Conflict 2 of 2"), "{}", app.status);
+    app.handle_key(up).unwrap();
+    assert_eq!(app.editor.cursor_row, starts[0]);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+
+    app.handle_key(key(KeyCode::F(7), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, starts[1]);
+    app.handle_key(key(KeyCode::F(7), KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(app.editor.cursor_row, starts[0]);
+    app.handle_key(key(KeyCode::F(7), KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(
+        app.editor.cursor_row, starts[1],
+        "Shift+F7 at the first conflict wraps to the last"
+    );
+    app.handle_key(up).unwrap();
+    assert_eq!(app.editor.cursor_row, starts[0]);
+
+    // Ctrl+Alt+Shift+Down is not a conflict hop or a source-pane scroll:
+    // it falls through to the editor's column selection.
+    app.editor.cursor_row = starts[0];
+    app.editor.cursor_col = 0;
+    app.handle_key(key(
+        KeyCode::Down,
+        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert_eq!(
+        app.editor.cursor_row,
+        starts[0] + 1,
+        "column selection moves the head, not to the next conflict"
+    );
+    assert!(
+        app.editor.has_multi_cursor(),
+        "Ctrl+Alt+Shift+Down must start column selection"
+    );
+    assert!(
+        app.status.contains("Conflict 1 of 2"),
+        "column selection must not rewrite the conflict status: {}",
+        app.status
+    );
+}
+
+/// In a plain editor buffer with conflict markers, Ctrl+Alt+Down / Up (and
+/// macOS Cmd+Opt) hop conflicts exactly like F7 / Shift+F7, skip the block
+/// under the caret, leave Ctrl+Alt+Shift+* to column selection and yield to
+/// Vim's half-typed command/search/pending input.
+#[test]
+fn inline_conflict_ctrl_alt_arrows_match_f7_and_yield_to_vim_input() {
+    use crate::vim::VimMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor
+        .open_pinned(&tmp.path().join("shared.txt"))
+        .unwrap();
+    app.focus_pane(Pane::Editor);
+    assert!(app.editor.diff.is_none() && app.editor.merge.is_none());
+    let headers: Vec<usize> = app
+        .editor
+        .conflicts()
+        .iter()
+        .map(|b| b.ours_start)
+        .collect();
+    assert_eq!(headers.len(), 2, "precondition: two conflict blocks");
+    let (first, second) = (headers[0], headers[1]);
+    let down = key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let up = key(KeyCode::Up, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let ctrl_down = key(KeyCode::Down, KeyModifiers::CONTROL);
+    let ctrl_up = key(KeyCode::Up, KeyModifiers::CONTROL);
+    let cmd_opt_down = key(KeyCode::Down, KeyModifiers::SUPER | KeyModifiers::ALT);
+    let cmd_opt_up = key(KeyCode::Up, KeyModifiers::SUPER | KeyModifiers::ALT);
+    let f7 = key(KeyCode::F(7), KeyModifiers::NONE);
+    let shift_f7 = key(KeyCode::F(7), KeyModifiers::SHIFT);
+
+    // Non-Vim first: Ctrl+Alt+Down used to fall through to Add Cursor here.
+    app.editor.cursor_row = 0;
+    app.handle_key(down).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+    app.handle_key(cmd_opt_down).unwrap();
+    assert_eq!(app.editor.cursor_row, second);
+    assert!(app.status.contains("Conflict 2 of 2"), "{}", app.status);
+    app.editor.cursor_row = second + 1;
+    app.handle_key(up).unwrap();
+    assert_eq!(
+        app.editor.cursor_row, first,
+        "Ctrl+Alt+Up from inside block 2 skips it"
+    );
+    app.editor.cursor_row = second + 1;
+    app.handle_key(cmd_opt_up).unwrap();
+    assert_eq!(
+        app.editor.cursor_row, first,
+        "Cmd+Opt+Up from inside block 2 skips it"
+    );
+    app.editor.cursor_row = first + 1;
+    app.handle_key(shift_f7).unwrap();
+    assert_eq!(
+        app.editor.cursor_row, second,
+        "Shift+F7 from inside block 1 wraps to block 2"
+    );
+
+    // Plain Ctrl+Down/Up (the Alt-dropped encoding) hop the same conflicts.
+    app.editor.cursor_row = 0;
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+    app.editor.cursor_row = first + 1;
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(app.editor.cursor_row, second);
+    app.editor.cursor_row = second + 1;
+    app.handle_key(ctrl_up).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+
+    // The user-reported Shift+F7 encoding `CSI 31~` is decoded by crossterm
+    // itself as Shift+F7 now (vendor parser test); a bare F14 no longer
+    // aliases to it in Croft and must not hop a conflict.
+    app.editor.cursor_row = second + 1;
+    app.handle_key(key(KeyCode::F(14), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.editor.cursor_row,
+        second + 1,
+        "bare F14 must not hop an inline conflict"
+    );
+
+    // Vim on: the same keys work in Normal mode; Ctrl+Alt+Shift+Down is
+    // still column selection and does not hop.
+    app.vim.enabled = true;
+    app.editor.cursor_row = second;
+    app.handle_key(f7).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+    app.handle_key(ctrl_alt_shift_down()).unwrap();
+    assert_eq!(
+        app.editor.cursor_row,
+        first + 1,
+        "column selection moves the head, not to the next conflict"
+    );
+    assert!(app.editor.has_multi_cursor());
+    assert!(
+        app.status.contains("Conflict 1 of 2"),
+        "column selection must not rewrite the conflict status: {}",
+        app.status
+    );
+    app.editor.collapse_carets();
+    app.editor.clear_selection();
+
+    // Vim half-typed input owns F7 / Shift+F7 / Ctrl+Alt+Up/Down too.
+    app.editor.cursor_row = second;
+    app.handle_key(f7).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+    type_char(&mut app, ':');
+    assert_eq!(app.vim.mode(), VimMode::Command);
+    for k in [
+        f7,
+        shift_f7,
+        down,
+        up,
+        ctrl_down,
+        ctrl_up,
+        cmd_opt_down,
+        cmd_opt_up,
+    ] {
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Command);
+        assert_eq!(
+            app.editor.cursor_row, first,
+            "no conflict hop while the `:` line is open"
+        );
+    }
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    type_char(&mut app, '/');
+    assert_eq!(app.vim.mode(), VimMode::Search);
+    for k in [
+        f7,
+        shift_f7,
+        down,
+        up,
+        ctrl_down,
+        ctrl_up,
+        cmd_opt_down,
+        cmd_opt_up,
+    ] {
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Search);
+        assert_eq!(
+            app.editor.cursor_row, first,
+            "no conflict hop while the `/` line is open"
+        );
+    }
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    for k in [
+        f7,
+        shift_f7,
+        down,
+        up,
+        ctrl_down,
+        ctrl_up,
+        cmd_opt_down,
+        cmd_opt_up,
+    ] {
+        type_char(&mut app, 'f');
+        assert!(app.vim.has_pending(), "f arms the find-char prefix");
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Normal);
+        assert!(
+            !app.vim.has_pending(),
+            "the chord must be left to Vim, not hop"
+        );
+        assert_eq!(app.editor.cursor_row, first);
+    }
+}
+
+fn ctrl_alt_shift_down() -> KeyEvent {
+    key(
+        KeyCode::Down,
+        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+    )
+}
+
+/// While Vim is halfway through a command (`:`, `/` or a pending prefix),
+/// the merge editor's conflict-navigation keys belong to Vim's input and
+/// must not hop the Result.
+#[test]
+fn merge_editor_navigation_yields_to_vim_input() {
+    use crate::vim::VimMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let idx = wait_for_conflicted_entry(&mut app);
+    app.open_source_control_entry(idx);
+    assert!(app.editor.merge.is_some());
+    app.vim.enabled = true;
+    let starts: Vec<usize> = app
+        .editor
+        .merge
+        .as_ref()
+        .unwrap()
+        .conflicts
+        .iter()
+        .map(|c| c.result_start)
+        .collect();
+    let f7 = key(KeyCode::F(7), KeyModifiers::NONE);
+    let shift_f7 = key(KeyCode::F(7), KeyModifiers::SHIFT);
+    let ctrl_alt_down = key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let ctrl_alt_up = key(KeyCode::Up, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let ctrl_down = key(KeyCode::Down, KeyModifiers::CONTROL);
+    let ctrl_up = key(KeyCode::Up, KeyModifiers::CONTROL);
+
+    // Start on conflict 1 with its status in the bar.
+    app.editor.cursor_row = 0;
+    app.handle_key(f7).unwrap();
+    assert_eq!(app.editor.cursor_row, starts[0]);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+
+    // `:` command line: none of the chords jumps or leaves Command mode.
+    type_char(&mut app, ':');
+    assert_eq!(app.vim.mode(), VimMode::Command);
+    for k in [
+        f7,
+        shift_f7,
+        ctrl_alt_down,
+        ctrl_alt_up,
+        ctrl_down,
+        ctrl_up,
+    ] {
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Command);
+        assert_eq!(
+            app.editor.cursor_row, starts[0],
+            "no conflict hop while the `:` line is open"
+        );
+    }
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // `/` search line: same guarantee.
+    type_char(&mut app, '/');
+    assert_eq!(app.vim.mode(), VimMode::Search);
+    for k in [
+        f7,
+        shift_f7,
+        ctrl_alt_down,
+        ctrl_alt_up,
+        ctrl_down,
+        ctrl_up,
+    ] {
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Search);
+        assert_eq!(
+            app.editor.cursor_row, starts[0],
+            "no conflict hop while the `/` line is open"
+        );
+    }
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // Pending `f` prefix: the chords cancel the prefix in Vim instead of
+    // hopping the Result.
+    for k in [
+        f7,
+        shift_f7,
+        ctrl_alt_down,
+        ctrl_alt_up,
+        ctrl_down,
+        ctrl_up,
+    ] {
+        type_char(&mut app, 'f');
+        assert!(app.vim.has_pending(), "f arms the find-char prefix");
+        app.handle_key(k).unwrap();
+        assert_eq!(app.vim.mode(), VimMode::Normal);
+        assert!(
+            !app.vim.has_pending(),
+            "the chord must be left to Vim, not hop"
+        );
+        assert_eq!(app.editor.cursor_row, starts[0]);
+    }
+}
+
+/// Plain Ctrl+Down/Up (the Alt-dropped encoding) hops conflicts like
+/// Ctrl+Alt+arrows, but yields to an open completion popup and a live inline
+/// ghost. Ctrl+Alt+Down keeps its existing priority over both.
+#[test]
+fn ctrl_only_conflict_jump_yields_to_completion_and_inline_ghost() {
+    let popup = |items: &[&str], path: &std::path::Path| {
+        crate::widgets::completion_popup::CompletionPopup::new(
+            items
+                .iter()
+                .map(|label| crate::lsp::CompletionItem {
+                    label: (*label).to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            String::new(),
+            (0, 0),
+            path.to_path_buf(),
+            1,
+        )
+    };
+    let ctrl_down = key(KeyCode::Down, KeyModifiers::CONTROL);
+    let ctrl_up = key(KeyCode::Up, KeyModifiers::CONTROL);
+    let ctrl_alt_down = key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT);
+
+    // --- Marker-only conflict buffer --------------------------------
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor
+        .open_pinned(&tmp.path().join("shared.txt"))
+        .unwrap();
+    app.focus_pane(Pane::Editor);
+    app.vim.enabled = false;
+    let headers: Vec<usize> = app
+        .editor
+        .conflicts()
+        .iter()
+        .map(|b| b.ours_start)
+        .collect();
+    let (first, second) = (headers[0], headers[1]);
+
+    // Without a popup/ghost the Ctrl-only fallback hops conflicts.
+    app.editor.cursor_row = 0;
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+    app.editor.cursor_row = first + 1;
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(app.editor.cursor_row, second);
+    app.editor.cursor_row = second + 1;
+    app.handle_key(ctrl_up).unwrap();
+    assert_eq!(app.editor.cursor_row, first);
+
+    // Completion popup open: Ctrl+Down moves the completion selection.
+    app.editor.cursor_row = first + 1;
+    app.completion.popup = Some(popup(&["one", "two"], &tmp.path().join("shared.txt")));
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(
+        app.completion.popup.as_ref().unwrap().selected,
+        1,
+        "Ctrl+Down must move the completion selection while the popup is open"
+    );
+    assert_eq!(
+        app.editor.cursor_row,
+        first + 1,
+        "the conflict caret must not move"
+    );
+    assert!(app.status.contains("Conflict 1 of 2"), "{}", app.status);
+
+    // Ctrl+Alt+Down still hops while the popup is open.
+    app.handle_key(ctrl_alt_down).unwrap();
+    assert_eq!(app.editor.cursor_row, second);
+    assert!(app.status.contains("Conflict 2 of 2"), "{}", app.status);
+    app.completion.popup = None;
+
+    // Live inline ghost: Ctrl+Down takes the next suggested line.
+    app.status.clear();
+    app.editor.cursor_row = first + 1;
+    app.editor.cursor_col = app.editor.lines[first + 1].chars().count();
+    let seq = app.editor.edit_seq;
+    app.editor.ghost = Some(crate::inline_complete::Ghost::insert(
+        app.editor.cursor_row,
+        app.editor.cursor_col,
+        seq,
+        String::from("\nGHOST_ONE\nGHOST_TWO"),
+    ));
+    let rows_before = app.editor.lines.len();
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(
+        app.editor.lines.len(),
+        rows_before + 1,
+        "Ctrl+Down must accept the ghost's next line"
+    );
+    assert!(
+        app.editor.lines.iter().any(|l| l.contains("GHOST_ONE")),
+        "the accepted ghost line should be inserted"
+    );
+    assert_ne!(
+        app.editor.cursor_row, second,
+        "inline ghost Ctrl+Down must not hop to the next conflict"
+    );
+    assert!(!app.status.contains("Conflict 2 of 2"), "{}", app.status);
+
+    // Ctrl+Alt+Down still hops with live ghost text.
+    let headers: Vec<usize> = app
+        .editor
+        .conflicts()
+        .iter()
+        .map(|b| b.ours_start)
+        .collect();
+    let second_after = headers[1];
+    app.handle_key(ctrl_alt_down).unwrap();
+    assert_eq!(app.editor.cursor_row, second_after);
+    assert!(app.status.contains("Conflict 2 of 2"), "{}", app.status);
+
+    // --- Merge editor Result ----------------------------------------
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let idx = wait_for_conflicted_entry(&mut app);
+    app.open_source_control_entry(idx);
+    assert!(app.editor.merge.is_some());
+    app.vim.enabled = false;
+    let starts: Vec<usize> = app
+        .editor
+        .merge
+        .as_ref()
+        .unwrap()
+        .conflicts
+        .iter()
+        .map(|c| c.result_start)
+        .collect();
+
+    app.editor.cursor_row = starts[0];
+    app.editor.cursor_col = app.editor.lines[starts[0]].chars().count();
+    app.completion.popup = Some(popup(&["one", "two"], &tmp.path().join("shared.txt")));
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(
+        app.completion.popup.as_ref().unwrap().selected,
+        1,
+        "Ctrl+Down must move the merge Result completion selection"
+    );
+    assert_eq!(
+        app.editor.cursor_row, starts[0],
+        "the merge Result conflict caret must not move"
+    );
+    app.completion.popup = None;
+
+    let seq = app.editor.edit_seq;
+    app.editor.ghost = Some(crate::inline_complete::Ghost::insert(
+        app.editor.cursor_row,
+        app.editor.cursor_col,
+        seq,
+        String::from("\nMERGE_GHOST_ONE\nMERGE_GHOST_TWO"),
+    ));
+    let rows_before = app.editor.lines.len();
+    app.handle_key(ctrl_down).unwrap();
+    assert_eq!(
+        app.editor.lines.len(),
+        rows_before + 1,
+        "Ctrl+Down must accept the merge Result ghost's next line"
+    );
+    assert!(
+        app.editor
+            .lines
+            .iter()
+            .any(|l| l.contains("MERGE_GHOST_ONE"))
+    );
+    assert_ne!(
+        app.editor.cursor_row, starts[1],
+        "inline ghost Ctrl+Down must not hop the merge Result conflicts"
+    );
+
+    let row_before = app.editor.cursor_row;
+    app.handle_key(ctrl_alt_down).unwrap();
+    assert!(
+        app.status.contains("Conflict 2 of 2"),
+        "Ctrl+Alt+Down must still hop with live ghost text: {}",
+        app.status
+    );
+    assert_ne!(
+        app.editor.cursor_row, row_before,
+        "Ctrl+Alt+Down must move the merge Result caret to the next conflict"
+    );
 }
 
 #[test]

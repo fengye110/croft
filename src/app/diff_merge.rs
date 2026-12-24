@@ -1923,6 +1923,14 @@ impl App {
         }
     }
 
+    /// Jump to one hunk start row picked from the diff's right-hand overview
+    /// ruler (mouse click), centring it like F7/the header arrows.
+    pub(super) fn jump_diff_hunk(&mut self, row: usize) {
+        if let Some(diff) = self.editor.diff.as_mut() {
+            diff.jump_to_change_row(row);
+        }
+    }
+
     /// Open the working-tree file the diff caret sits on at its line, the
     /// Enter action in the diff view. Resolves the row to a (file, line)
     /// via `DiffData::jump_target`, then reuses the explorer's pinned-tab
@@ -1989,12 +1997,8 @@ impl App {
                     self.stage_hunk_at_caret();
                     return;
                 }
-                'u' => {
-                    self.unstage_hunk_at_caret();
-                    return;
-                }
                 'r' => {
-                    self.request_revert_hunk_at_caret();
+                    self.revert_hunk_at_caret();
                     return;
                 }
                 _ => {}
@@ -2009,22 +2013,9 @@ impl App {
         let Some(diff) = self.editor.diff.as_mut() else {
             return;
         };
-        // F7 / Shift+F7: jump to next / previous change hunk. Matches the
-        // VS Code keybinding for "Next/Previous Change in Diff Editor" so
-        // users can scan a long diff without scrolling line-by-line.
-        if matches!(key.code, KeyCode::F(7)) {
-            // Shared backend with the click arrows: the jump anchors on the
-            // hunk the previous jump landed on (tracked in `nav_anchor`),
-            // not on `scroll` — `render_diff` clamps `scroll` at the bottom,
-            // which used to pin the forward arrow on the last hunk. Both
-            // directions wrap so F7 at the last hunk loops to the first.
-            if key.modifiers.contains(KeyModifiers::SHIFT) {
-                diff.jump_prev_change();
-            } else {
-                diff.jump_next_change();
-            }
-            return;
-        }
+        // Remaining keys scroll the diff body or are ignored; the diff's
+        // Alt+Up/Down hunk jumps and Alt+Left/Right overwrite chords are
+        // handled by route_diff_key (F7 / Shift+F7 are retired there).
         match key.code {
             KeyCode::Up => diff.scroll_up_by(1),
             KeyCode::Down => diff.scroll_down_by(1),
@@ -2111,12 +2102,7 @@ pub(super) fn rebuild_diff_view(
             }
             let left = std::fs::read_to_string(&old.left_path).ok()?;
             let right = std::fs::read_to_string(&old.right_path).ok()?;
-            DiffData::build(
-                old.left_path.clone(),
-                old.right_path.clone(),
-                lines(&left),
-                lines(&right),
-            )
+            two_sided(&left, &right)
         }
         DiffSource::GitCommand { root, kind } => {
             if !git_too {

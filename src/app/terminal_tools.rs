@@ -884,11 +884,9 @@ impl App {
             self.open_command_history();
             return;
         }
-        // Open find-in-terminal (scrollback search). Cmd+F everywhere;
-        // Ctrl+F only off macOS, matching VS Code's terminal find defaults:
-        // on macOS Ctrl+F is a control byte the child owns (vim page-forward,
-        // emacs forward-char) and iTerm2/VS Code pass it through, while on
-        // Linux/Windows Ctrl+F opening find IS the VS Code default.
+        // Open find-in-terminal (scrollback search). Cmd+F everywhere and
+        // Ctrl+Alt+F (Cmd+Opt+F on macOS); plain Ctrl+F always reaches the
+        // child as 0x06 (vim page-forward, emacs forward-char).
         if is_terminal_find_key(key) {
             self.open_terminal_find();
             return;
@@ -919,9 +917,13 @@ impl App {
         // impossible here: bare Cmd+arrows are reserved by the user, see
         // src/iterm2.rs. The chord is already forwarded globally for the
         // editor's Add Cursor Above/Below and is unused in the terminal.)
-        if key
-            .modifiers
-            .intersects(KeyModifiers::SUPER | KeyModifiers::CONTROL)
+        // In the alternate screen there are no prompt marks to walk, and a
+        // full-screen app (vim, vimdiff, less) owns the arrow chords, so
+        // they reach the program instead of being swallowed.
+        if !self.terminal().alt_screen()
+            && key
+                .modifiers
+                .intersects(KeyModifiers::SUPER | KeyModifiers::CONTROL)
             && key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Up | KeyCode::Down)
         {
@@ -1562,9 +1564,9 @@ impl App {
         crate::widgets::history_popup::render_history_popup(pop, rect, frame.buffer_mut(), theme);
     }
 
-    /// Cmd+F in the terminal: open a find bar that searches the active pane's
-    /// grid + scrollback (iTerm2 / Ghostty scrollback search). Seeds from a
-    /// single-line selection and lands on the most recent match.
+    /// Cmd+F / Ctrl+Alt+F in the terminal: open a find bar that searches the
+    /// active pane's grid + scrollback (iTerm2 / Ghostty scrollback search).
+    /// Seeds from a single-line selection and lands on the most recent match.
     pub(super) fn open_terminal_find(&mut self) {
         if self.terminal_find.is_some() {
             return;

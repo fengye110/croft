@@ -643,9 +643,11 @@ pub(super) fn diff_header_notes(diff: &crate::widgets::diff::DiffData) -> Vec<St
 /// strong ink, the other in body text), a qualifier like `(HEAD)` muted,
 /// `↔` faint on the seam between them, and the notes muted after; on a pane
 /// too narrow for two columns, or a diff with one side, they run on from
-/// the left. The text stops short of the `‹ ›` arrows, which are muted at
-/// rest and strong, on a faint chip, under the pointer. Returns the arrows'
-/// hit rects, the same cells the boxed header gives them.
+/// the left. The text stops short of the `↶ ↷` history and `↑ ↓` nav
+/// buttons, which are muted at rest (history glyphs faint with nothing to
+/// undo/redo), and strong on a faint chip under the pointer. Returns the
+/// buttons' hit rects in `(prev, next, undo, redo)` order, the same cells
+/// the boxed header gives them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_surface_diff_header(
     buf: &mut Buffer,
@@ -656,7 +658,8 @@ pub(super) fn paint_surface_diff_header(
     notes: &[String],
     columns: Option<(u16, u16, u16)>,
     pointer: Option<(u16, u16)>,
-) -> (Rect, Rect) {
+    history_ready: (bool, bool),
+) -> (Rect, Rect, Rect, Rect) {
     let y = inner.y;
     let chrome = t.chrome();
     buf.set_style(
@@ -666,9 +669,11 @@ pub(super) fn paint_surface_diff_header(
     for x in inner.x..inner.right() {
         buf[(x, y)].set_symbol(" ");
     }
-    let (prev, next) = paint_diff_nav_arrows(inner, chrome, buf);
-    // The header's text stops a cell before the arrows' strip.
-    let text_end = if prev.width > 0 {
+    let (prev, next, undo, redo) = paint_diff_header_buttons(inner, chrome, buf, history_ready);
+    // The header's text stops a cell before the leftmost button strip.
+    let text_end = if undo.width > 0 {
+        undo.x.saturating_sub(2)
+    } else if prev.width > 0 {
         prev.x.saturating_sub(2)
     } else {
         inner.right()
@@ -689,59 +694,130 @@ pub(super) fn paint_surface_diff_header(
         tail.push(Span::styled("  \u{b7}  ", ink(t.faint())));
         tail.push(Span::styled(note.clone(), ink(t.muted())));
     }
-    let put = |buf: &mut Buffer, x: u16, spans: Vec<Span>| {
-        if x < text_end {
-            buf.set_line(x, y, &Line::from(spans), text_end - x);
+    // `end` clips a span run before the next column's content (the seam's
+    // `↔` for the left label, the arrow strip for the right one), so a long
+    // filename or a dragged-in narrow column can never spill into its
+    // neighbour's half of the header.
+    let put = |buf: &mut Buffer, x: u16, end: u16, spans: Vec<Span>| {
+        let end = end.min(text_end);
+        if x < end {
+            buf.set_line(x, y, &Line::from(spans), end - x);
         }
     };
     match (right, columns) {
         (Some(right), Some((l_text_x, seam_x, r_text_x))) => {
-            put(buf, l_text_x, label(left, false));
-            put(buf, seam_x, vec![Span::styled("\u{2194}", ink(t.faint()))]);
+            put(buf, l_text_x, seam_x, label(left, false));
+            put(
+                buf,
+                seam_x,
+                seam_x.saturating_add(1),
+                vec![Span::styled("\u{2194}", ink(t.faint()))],
+            );
             let mut spans = label(right, true);
             spans.extend(tail);
-            put(buf, r_text_x, spans);
+            // When the right column starts past the arrow strip, `put`
+            // omits its label rather than painting over the arrows.
+            put(buf, r_text_x, text_end, spans);
         }
         (Some(right), None) => {
             let mut spans = label(left, false);
             spans.push(Span::styled("  \u{2194}  ", ink(t.faint())));
             spans.extend(label(right, true));
             spans.extend(tail);
-            put(buf, inner.x + 1, spans);
+            put(buf, inner.x + 1, text_end, spans);
         }
         (None, _) => {
             let mut spans = label(left, true);
             spans.extend(tail);
-            put(buf, inner.x + 1, spans);
+            put(buf, inner.x + 1, text_end, spans);
         }
     }
-    for arrow in [prev, next] {
-        if arrow.width == 0 {
+    for (button, ready) in [
+        (prev, true),
+        (next, true),
+        (undo, history_ready.0),
+        (redo, history_ready.1),
+    ] {
+        if button.width == 0 {
             continue;
         }
-        let hovered = pointer == Some((arrow.x, arrow.y));
+        let hovered = pointer == Some((button.x, button.y));
         let style = if hovered {
             Style::default().fg(t.strong()).bg(t.hover_on(t.chrome))
-        } else {
+        } else if ready {
             Style::default().fg(t.muted()).bg(chrome)
+        } else {
+            Style::default().fg(t.faint()).bg(chrome)
         };
-        let cell = &mut buf[(arrow.x, arrow.y)];
+        let cell = &mut buf[(button.x, button.y)];
         cell.set_style(style);
         cell.modifier.remove(Modifier::BOLD);
     }
-    (prev, next)
+    (prev, next, undo, redo)
+}
+
+/// One hint in the surface diff footer: its full `(keys, words)` form,
+/// an optional compact form used when a narrow row cannot fit the full one,
+/// and (on the leading jump hint) a merged form used when the leading pair
+/// cannot both fit even compact.
+#[derive(Clone, Copy)]
+pub(super) struct DiffFooterHint {
+    keys: &'static str,
+    words: &'static str,
+    compact: Option<(&'static str, &'static str)>,
+    merged: Option<(&'static str, &'static str)>,
+}
+
+impl DiffFooterHint {
+    pub(super) const fn full(keys: &'static str, words: &'static str) -> Self {
+        Self {
+            keys,
+            words,
+            compact: None,
+            merged: None,
+        }
+    }
+
+    pub(super) const fn with_compact(
+        keys: &'static str,
+        words: &'static str,
+        compact_keys: &'static str,
+        compact_words: &'static str,
+    ) -> Self {
+        Self {
+            keys,
+            words,
+            compact: Some((compact_keys, compact_words)),
+            merged: None,
+        }
+    }
+
+    /// The combined form of this hint with the following compact-capable
+    /// hint, used by the footer when the two cannot fit side by side.
+    pub(super) const fn with_merged(mut self, keys: &'static str, words: &'static str) -> Self {
+        self.merged = Some((keys, words));
+        self
+    }
 }
 
 /// The diff footer on a `surfaces` theme: muted text on the chrome tone,
 /// not a raised grey band, with key names as keycaps. `position` leads;
-/// each `(keys, words)` hint follows while the row has room for all of it,
-/// so a narrow pane drops whole hints from the end instead of cutting one.
+/// each hint follows whole while the row has room for it, falling back to
+/// its compact form when the full form does not fit. The leading pair of
+/// compact-capable hints are the two hunk-jump directions: when their full
+/// forms do not both fit, both switch to compact together; when even the
+/// compact pair does not fit, they merge into the leading hint's `merged`
+/// form supplied by the caller, so a narrow footer keeps both directions
+/// instead of showing one and dropping the other. If even that merged form
+/// does not fit, no secondary hint is drawn without the jump pair. Hints
+/// are never cut mid-word.
 pub(super) fn paint_surface_diff_footer(
     buf: &mut Buffer,
     row: Rect,
     t: crate::theme::Tones,
     position: &str,
-    hints: &[(&str, &str)],
+    hints: &[DiffFooterHint],
+    right: &str,
 ) {
     let chrome = t.chrome();
     buf.set_style(row, Style::default().bg(chrome));
@@ -749,10 +825,25 @@ pub(super) fn paint_surface_diff_footer(
         buf[(x, row.y)].set_symbol(" ");
     }
     let muted = Style::default().fg(t.muted()).bg(chrome);
-    let mut spans = vec![Span::styled(format!(" {position}"), muted)];
-    let mut used: usize = spans.iter().map(|s| s.width()).sum();
-    for (keys, words) in hints {
-        let mut hint = vec![Span::styled("   ", muted)];
+    // The hunk counter stays at the row's right edge, with a one-cell
+    // margin like the leading position. Hints that would run into it are
+    // dropped rather than painted over it.
+    let tail = if right.is_empty() {
+        String::new()
+    } else {
+        format!("{right} ")
+    };
+    let tail_w = unicode_width::UnicodeWidthStr::width(tail.as_str());
+    let row_w = usize::from(row.width);
+    let (limit, tail_x) = if tail_w + 1 < row_w {
+        (row_w - tail_w - 1, Some(row.x + (row_w - tail_w) as u16))
+    } else {
+        (row_w, None)
+    };
+    let full_gap = "   ";
+    let compact_gap = " ";
+    let build = |keys: &str, words: &str, gap: &str| {
+        let mut hint = vec![Span::styled(gap.to_string(), muted)];
         if !keys.is_empty() {
             hint.extend(crate::widgets::surface::keycap_spans(
                 keys, t, chrome, false,
@@ -761,14 +852,103 @@ pub(super) fn paint_surface_diff_footer(
         if !words.is_empty() {
             hint.push(Span::styled(format!(" {words}"), muted));
         }
-        let w: usize = hint.iter().map(|s| s.width()).sum();
-        if used + w > usize::from(row.width) {
+        hint
+    };
+    let width_of = |keys: &str, words: &str, gap: &str| -> usize {
+        build(keys, words, gap).iter().map(|s| s.width()).sum()
+    };
+    let mut spans = vec![Span::styled(format!(" {position}"), muted)];
+    let mut used: usize = spans.iter().map(|s| s.width()).sum();
+    let jump_pair = hints.len() >= 2
+        && hints[0].compact.is_some()
+        && hints[1].compact.is_some()
+        && hints[0].merged.is_some();
+    let jump_compact = jump_pair
+        && used
+            + width_of(hints[0].keys, hints[0].words, full_gap)
+            + width_of(hints[1].keys, hints[1].words, full_gap)
+            > limit;
+    let jump_merged = jump_compact && {
+        let (k0, w0) = hints[0].compact.unwrap();
+        let (k1, w1) = hints[1].compact.unwrap();
+        used + width_of(k0, w0, compact_gap) + width_of(k1, w1, compact_gap) > limit
+    };
+    let start = if jump_merged {
+        // Even the two compact forms do not fit together: draw the single
+        // merged form supplied by the leading jump hint.
+        let (keys, words) = hints[0].merged.unwrap();
+        let merged = build(keys, words, compact_gap);
+        let w: usize = merged.iter().map(|s| s.width()).sum();
+        if used + w <= limit {
+            used += w;
+            spans.extend(merged);
+            2
+        } else {
+            // The primary jump pair does not fit even merged: stop here so
+            // lower-priority hints never appear without it.
+            hints.len()
+        }
+    } else {
+        0
+    };
+    for (i, hint) in hints.iter().enumerate().skip(start) {
+        let mut forms: Vec<(&str, &str, &str)> = Vec::with_capacity(2);
+        if jump_compact && i < 2 {
+            if let Some((keys, words)) = hint.compact {
+                forms.push((keys, words, compact_gap));
+            }
+        } else {
+            forms.push((hint.keys, hint.words, full_gap));
+            if let Some((keys, words)) = hint.compact {
+                forms.push((keys, words, compact_gap));
+            }
+        }
+        let mut placed = false;
+        for (keys, words, gap) in forms {
+            let hint = build(keys, words, gap);
+            let w: usize = hint.iter().map(|s| s.width()).sum();
+            if used + w <= limit {
+                used += w;
+                spans.extend(hint);
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
             break;
         }
-        used += w;
-        spans.extend(hint);
     }
     buf.set_line(row.x, row.y, &Line::from(spans), row.width);
+    if let Some(x) = tail_x {
+        buf.set_string(x, row.y, &tail, muted);
+    }
+}
+
+/// Paint a plain (non-surface) diff footer: `left` from the row's start,
+/// clipped before the right-aligned `right` label when one fits.
+fn paint_diff_footer_plain(
+    buf: &mut Buffer,
+    row: Rect,
+    left: &str,
+    right: &str,
+    style: Style,
+) {
+    let width = usize::from(row.width);
+    let tail = if right.is_empty() {
+        String::new()
+    } else {
+        format!("{right} ")
+    };
+    let tail_w = unicode_width::UnicodeWidthStr::width(tail.as_str());
+    let (limit, tail_x) = if tail_w + 1 < width {
+        (width - tail_w - 1, Some(row.x + (width - tail_w) as u16))
+    } else {
+        (width, None)
+    };
+    buf.set_stringn(row.x, row.y, left, limit, style);
+    if let Some(x) = tail_x {
+        buf.set_string(x, row.y, &tail, style);
+    }
 }
 
 /// Row/column geometry shared by the diff renderer, mouse hit-test, caret
@@ -799,7 +979,7 @@ pub(crate) fn diff_geometry(
 ) -> DiffGeometry {
     let left_gutter = (diff.left_lines.len() + 1).to_string().len() as u16 + 1;
     let right_gutter = (diff.right_lines.len() + 1).to_string().len() as u16 + 1;
-    let half = inner.width / 2;
+    let half = diff.split_half(inner.width);
     let seam_x = inner.x + half;
     let left_sign_x = inner.x + left_gutter;
     let left_text_x = left_sign_x + 2;
@@ -829,11 +1009,135 @@ pub(crate) fn diff_geometry(
     }
 }
 
-/// Returns the hit-test rects of the prev / next change arrows painted
-/// in the diff header (in that order). Both are `Rect::default()` when
-/// the header was too narrow to allocate them. `pointer` is the screen
-/// cell under the mouse, which lifts an arrow under it on a `surfaces`
-/// theme.
+/// The diff body's viewport: visible rows plus the left and right text
+/// column widths (a unified deletion view has only its left width, right is
+/// 0). The row count is the raw body height; callers that need at least one
+/// row clamp it themselves.
+pub(crate) fn diff_viewport(
+    diff: &crate::widgets::diff::DiffData,
+    inner: Rect,
+) -> (usize, usize, usize) {
+    let geo = diff_geometry(diff, inner);
+    let rows = geo.body_height as usize;
+    if diff.unified {
+        (rows, geo.unified_text_w as usize, 0)
+    } else {
+        (rows, geo.left_text_w as usize, geo.right_text_w as usize)
+    }
+}
+
+/// Width of the diff's right-hand hunk overview ruler when it is shown.
+pub(super) const DIFF_RULER_WIDTH: u16 = 1;
+
+/// Whether a side-by-side diff shows the right-hand overview ruler: the
+/// overview-ruler toggle is on, both columns fit beside its one column at
+/// the renderer's minimum width, and the visible diff has at least one
+/// change hunk to mark.
+fn diff_has_ruler(
+    diff: &crate::widgets::diff::DiffData,
+    inner: Rect,
+    overview_ruler: bool,
+) -> bool {
+    overview_ruler
+        && !diff.unified
+        && inner.height >= 3
+        && inner.width >= 16 + DIFF_RULER_WIDTH
+        && diff
+            .display_rows()
+            .iter()
+            .any(|row| !matches!(row, crate::diff::DiffRow::Equal { .. }))
+}
+
+/// The part of the diff's inner rect used for the side-by-side columns:
+/// `inner` minus the right-hand overview ruler when it is shown. Header and
+/// footer painting still uses the full rect so their arrows/counter hug the
+/// pane's edge.
+pub(crate) fn diff_content_rect(
+    diff: &crate::widgets::diff::DiffData,
+    inner: Rect,
+    overview_ruler: bool,
+) -> Rect {
+    if diff_has_ruler(diff, inner, overview_ruler) {
+        Rect {
+            width: inner.width - DIFF_RULER_WIDTH,
+            ..inner
+        }
+    } else {
+        inner
+    }
+}
+
+/// One column of overview-ruler markers for the diff's hunks: `(track row,
+/// hunk start row)` pairs, top to bottom. A diff that fits maps each hunk to
+/// its actual visible row; a scrollable diff scales the whole file onto the
+/// track, matching the editor's overview ruler. Two hunks compressed into
+/// one track row share that row's single tick (the first wins).
+fn diff_ruler_rows(
+    diff: &crate::widgets::diff::DiffData,
+    track_rows: u16,
+    hunk_starts: &[usize],
+) -> Vec<(u16, usize)> {
+    let track_rows = usize::from(track_rows);
+    if track_rows == 0 || hunk_starts.is_empty() {
+        return Vec::new();
+    }
+    let total = diff.rows.len().max(1);
+    let mut rows: Vec<(u16, usize)> = Vec::new();
+    for &start in hunk_starts {
+        let row = if total <= track_rows {
+            start.min(track_rows - 1)
+        } else {
+            (start.saturating_mul(track_rows) / total).min(track_rows - 1)
+        };
+        if rows
+            .last()
+            .is_some_and(|&(last, _)| usize::from(last) == row)
+        {
+            continue;
+        }
+        rows.push((row as u16, start));
+    }
+    rows
+}
+
+/// Colour of a hunk's overview-ruler tick: hunks that remove or replace a
+/// line take the git-deletion red (`Replaced` has a removed left line),
+/// while insertion-only hunks take the git-addition green.
+fn diff_ruler_color(
+    diff: &crate::widgets::diff::DiffData,
+    start: usize,
+    theme: crate::theme::Theme,
+) -> Color {
+    use crate::diff::DiffRow;
+    // A hunk start is never Equal, so it has at least one Removed/Replaced
+    // or Added row; any removed line makes the tick red, an insertion-only
+    // hunk is green.
+    let removed = diff
+        .display_rows()
+        .iter()
+        .skip(start)
+        .take_while(|row| !matches!(row, DiffRow::Equal { .. }))
+        .any(|row| matches!(row, DiffRow::Removed { .. } | DiffRow::Replaced { .. }));
+    if removed {
+        theme.git_deleted()
+    } else {
+        theme.git_added()
+    }
+}
+
+/// Returns the hit-test rects of the header buttons in `(prev, next, undo,
+/// redo)` order, plus the seam's `→` revert-block buttons and `←`
+/// overwrite-left buttons as `(rect, hunk row)` pairs for the visible
+/// hunks, plus the right-hand overview ruler's hunk markers as `(rect, hunk
+/// row)` pairs. A rect is `Rect::default()` when the header was too narrow
+/// to allocate it. `pointer` is the screen cell under the mouse, which
+/// lifts a button (and the hint, seam button or ruler marker) under it.
+/// `hunk_hints` is `(left_to_right, right_to_left)`: each true advertises
+/// that Alt overwrite-hunk chord in the footer for a direction the diff
+/// supports, independent of Vim mode. `history_ready` is `(can_undo,
+/// can_redo)` for the header's `↶ ↷` buttons. `overview_ruler` gates the
+/// right-hand hunk marker lane (the editor's View: Toggle Overview Ruler).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_diff(
     diff: &mut crate::widgets::diff::DiffData,
     inner: Rect,
@@ -841,7 +1145,18 @@ pub(super) fn render_diff(
     bg: Color,
     theme: crate::theme::Theme,
     pointer: Option<(u16, u16)>,
-) -> (Rect, Rect) {
+    hunk_hints: (bool, bool),
+    history_ready: (bool, bool),
+    overview_ruler: bool,
+) -> (
+    Rect,
+    Rect,
+    Rect,
+    Rect,
+    Vec<(Rect, usize)>,
+    Vec<(Rect, usize)>,
+    Vec<(Rect, usize)>,
+) {
     use crate::diff::DiffRow;
     // Background fill so the diff sits on a clean canvas (see [`canvas_bg`]).
     let bg_style = Style::default().bg(bg);
@@ -852,14 +1167,37 @@ pub(super) fn render_diff(
         }
     }
     if inner.height < 3 || inner.width < 16 {
-        return (Rect::default(), Rect::default());
+        return (
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
     // A small diff colours in this frame; a large one paints plain now and
     // takes its colours when `poll_highlights` lands them.
     diff.colour_syntax(Some(HIGHLIGHT_INLINE_BUDGET));
     if diff.unified {
-        return render_unified_deletion(diff, inner, buf, bg, theme, pointer);
+        let (prev, next, undo, redo) =
+            render_unified_deletion(diff, inner, buf, bg, theme, pointer, history_ready);
+        return (
+            prev,
+            next,
+            undo,
+            redo,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
+    // The side-by-side columns give up the rightmost column to the hunk
+    // overview ruler; the header and footer keep the full width.
+    let content = diff_content_rect(diff, inner, overview_ruler);
+    let ruler_x = (content.width < inner.width).then(|| inner.x + content.width);
+    let content_right = content.right();
     let left_name = diff
         .left_path
         .file_name()
@@ -877,10 +1215,10 @@ pub(super) fn render_diff(
     } else {
         None
     };
-    // Two columns split exactly down the middle. Each column has a small
-    // line-number gutter on its left and a 1-cell sign column showing
-    // -, +, or space.
-    let geo = diff_geometry(diff, inner);
+    // Two columns split exactly down the middle of the content rect. Each
+    // column has a small line-number gutter on its left and a 1-cell sign
+    // column showing -, +, or space.
+    let geo = diff_geometry(diff, content);
     let half = geo.half;
     let l_gutter = geo.left_gutter;
     let r_gutter = geo.right_gutter;
@@ -897,7 +1235,7 @@ pub(super) fn render_diff(
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
 
-    let (prev_arrow, next_arrow) = if let Some(t) = tones {
+    let (prev_arrow, next_arrow, undo_button, redo_button) = if let Some(t) = tones {
         let columns = (half >= 8).then_some((l_text_x, seam_x, r_text_x));
         paint_surface_diff_header(
             buf,
@@ -908,6 +1246,7 @@ pub(super) fn render_diff(
             &diff_header_notes(diff),
             columns,
             pointer,
+            history_ready,
         )
     } else {
         let header = match (&right_name, diff.bytes_differ_but_lines_equal) {
@@ -951,17 +1290,33 @@ pub(super) fn render_diff(
             buf[(x, inner.y)].set_symbol(" ");
         }
         buf.set_string(inner.x, inner.y, &header, head_style);
-        paint_diff_nav_arrows(inner, head_bg, buf)
+        paint_diff_header_buttons(inner, head_bg, buf, history_ready)
     };
 
     let body_top = inner.y + 1;
     let body_height = inner.height.saturating_sub(2);
     let status_y = inner.y + inner.height - 1;
     if body_height == 0 {
-        return (prev_arrow, next_arrow);
+        return (
+            prev_arrow,
+            next_arrow,
+            undo_button,
+            redo_button,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
     if half < 8 {
-        return (prev_arrow, next_arrow);
+        return (
+            prev_arrow,
+            next_arrow,
+            undo_button,
+            redo_button,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
 
     // Vertical seam between the two columns.
@@ -972,6 +1327,8 @@ pub(super) fn render_diff(
 
     let total = diff.rows.len();
     let viewport = body_height as usize;
+    diff.viewport_rows = viewport;
+    diff.apply_pending_center();
     let max_scroll = total.saturating_sub(viewport);
     if diff.scroll > max_scroll {
         diff.scroll = max_scroll;
@@ -1231,7 +1588,7 @@ pub(super) fn render_diff(
             );
         }
         if r_right_idx.is_none() {
-            paint_diff_filler(buf, r_x, inner.right(), y, &inks);
+            paint_diff_filler(buf, r_x, content_right, y, &inks);
         }
 
         // Inline-find highlight: overpaint every occurrence of the needle
@@ -1325,10 +1682,123 @@ pub(super) fn render_diff(
         theme,
     );
 
+    // Seam hunk buttons: a Source Control working-tree diff gets `→` to
+    // revert the right side of a hunk (left over right); a diff whose left
+    // side is a writable real file (a two-file diff) gets `←` to overwrite
+    // the left file from the right (right over left). One button per visible
+    // hunk; hovering lifts the cell and names it in the tooltip, clicking
+    // acts on that hunk's recorded row immediately (no confirm dialog).
+    let mut revert_buttons = Vec::new();
+    let mut overwrite_left_buttons = Vec::new();
+    let can_revert = diff.left_is_git_head
+        && !diff.right_is_unsaved
+        && diff.text_encoding == encoding_rs::UTF_8;
+    let can_overwrite_left = diff.left_is_real_file
+        && !diff.right_is_unsaved
+        && diff.text_encoding == encoding_rs::UTF_8;
+    let hunk_starts = diff.hunk_starts();
+    if can_revert || can_overwrite_left {
+        for &start in &hunk_starts {
+            if start < diff.scroll || start >= end {
+                continue;
+            }
+            let y = body_top + (start - diff.scroll) as u16;
+            let hovered = pointer == Some((seam_x, y));
+            let style = if hovered {
+                Style::default()
+                    .fg(theme.accent_contrast_fg())
+                    .bg(theme.accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(inks.gutter_fg).bg(bg)
+            };
+            let cell = &mut buf[(seam_x, y)];
+            let buttons = if can_revert {
+                cell.set_symbol("\u{2192}");
+                &mut revert_buttons
+            } else {
+                cell.set_symbol("\u{2190}");
+                &mut overwrite_left_buttons
+            };
+            cell.set_style(style);
+            buttons.push((
+                Rect {
+                    x: seam_x,
+                    y,
+                    width: 1,
+                    height: 1,
+                },
+                start,
+            ));
+        }
+    }
+
+    // Right-hand overview ruler: one heavy tick per change hunk over the
+    // body height, so off-screen hunks are visible; clicking a tick jumps
+    // to that hunk (the hit rects are returned for App's mouse routing).
+    let mut ruler_marks = Vec::new();
+    if let Some(rx) = ruler_x {
+        for (row, start) in diff_ruler_rows(diff, body_height, &hunk_starts) {
+            let y = body_top + row;
+            let hovered = pointer == Some((rx, y));
+            let style = if hovered {
+                Style::default()
+                    .fg(theme.accent_contrast_fg())
+                    .bg(theme.accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(diff_ruler_color(diff, start, theme))
+                    .bg(bg)
+            };
+            let cell = &mut buf[(rx, y)];
+            cell.set_symbol("\u{2501}");
+            cell.set_style(style);
+            ruler_marks.push((
+                Rect {
+                    x: rx,
+                    y,
+                    width: 1,
+                    height: 1,
+                },
+                start,
+            ));
+        }
+    }
+
     // Status footer.
     let visible_first = diff.scroll + 1;
     let visible_last = end;
+    let (hunk_cur, hunk_total) = diff.hunk_position_at(diff.action_row());
+    let hunk_count = format!(": {hunk_cur}/{hunk_total}");
     if let Some(t) = tones {
+        // The two hunk-jump directions lead the footer and switch to their
+        // compact forms together when needed, so a narrow terminal still
+        // shows both Alt+Up and Alt+Down. The Alt overwrite hints (for the
+        // directions the diff supports) and scroll hint follow only when
+        // they fit; they do not depend on Vim mode.
+        let mut hints: Vec<DiffFooterHint> = vec![
+            DiffFooterHint::with_compact("Alt+\u{2193}", "next", "Alt+\u{2193}", "next")
+                .with_merged("Alt+\u{2193} Alt+\u{2191}", "next/prev"),
+            DiffFooterHint::with_compact("Alt+\u{2191}", "prev", "Alt+\u{2191}", "prev"),
+        ];
+        if hunk_hints.0 {
+            hints.push(DiffFooterHint::with_compact(
+                "Alt+\u{2192}",
+                "left over right",
+                "Alt+\u{2192}",
+                "left\u{2192}right",
+            ));
+        }
+        if hunk_hints.1 {
+            hints.push(DiffFooterHint::with_compact(
+                "Alt+\u{2190}",
+                "right over left",
+                "Alt+\u{2190}",
+                "right\u{2192}left",
+            ));
+        }
+        hints.push(DiffFooterHint::full("PgUp PgDn", "scroll"));
         paint_surface_diff_footer(
             buf,
             Rect {
@@ -1338,26 +1808,58 @@ pub(super) fn render_diff(
             },
             t,
             &format!("{visible_first}\u{2013}{visible_last} of {total}"),
-            &[
-                ("F7", "next change"),
-                ("Shift+F7", "previous"),
-                ("PgUp PgDn", "scroll"),
-            ],
+            &hints,
+            &hunk_count,
         );
-        return (prev_arrow, next_arrow);
+        return (
+            prev_arrow,
+            next_arrow,
+            undo_button,
+            redo_button,
+            revert_buttons,
+            overwrite_left_buttons,
+            ruler_marks,
+        );
     }
+    let mut overwrite_parts: Vec<&str> = Vec::new();
+    if hunk_hints.0 {
+        overwrite_parts.push("Alt+→ left over right");
+    }
+    if hunk_hints.1 {
+        overwrite_parts.push("Alt+← right over left");
+    }
+    let overwrite_hints_text = if overwrite_parts.is_empty() {
+        String::new()
+    } else {
+        format!("  ·  {}", overwrite_parts.join("  ·  "))
+    };
+    // Hunk-jump hints lead so a narrow footer keeps the primary navigation
+    // before the Alt overwrite hints and scroll reminder.
     let status = format!(
-        " {visible_first}–{visible_last} of {total}  ·  ↑/↓ PgUp/PgDn  ·  ‹/› click arrows or F7 for next/prev change "
+        " {visible_first}–{visible_last} of {total}  ·  Alt+\u{2193} next  ·  Alt+\u{2191} prev{overwrite_hints_text}  ·  ↑/↓ PgUp/PgDn scroll  ·  ↑/↓ click arrows"
     );
-    buf.set_string(
-        inner.x,
-        status_y,
+    paint_diff_footer_plain(
+        buf,
+        Rect {
+            y: status_y,
+            height: 1,
+            ..inner
+        },
         &status,
+        &hunk_count,
         Style::default()
             .fg(theme.ui(Color::Gray))
             .bg(theme.ui(Color::Rgb(0x14, 0x18, 0x22))),
     );
-    (prev_arrow, next_arrow)
+    (
+        prev_arrow,
+        next_arrow,
+        undo_button,
+        redo_button,
+        revert_buttons,
+        overwrite_left_buttons,
+        ruler_marks,
+    )
 }
 
 /// Overlay the diff's drag-select highlight on top of whatever the row
@@ -1540,42 +2042,68 @@ pub(super) fn char_at_cell_from(text: &str, skip: usize, cell: usize) -> usize {
     i.max(skip) + cell.saturating_sub(at)
 }
 
-/// Paint `‹` and `›` glyphs at the right edge of a diff header so the
-/// user can click between change hunks without scrolling. Returns the
-/// hit-test rects (prev, next) so the click handler can route mouse
-/// events back to `prev_change_row` / `next_change_row`. Returns two
-/// empty rects when the header doesn't have room for the glyphs (very
-/// narrow editor pane).
-pub(super) fn paint_diff_nav_arrows(inner: Rect, head_bg: Color, buf: &mut Buffer) -> (Rect, Rect) {
-    // Reserve a 7-cell strip on the right: " ‹  ›  ".
-    let strip_w: u16 = 7;
-    if inner.width < strip_w + 4 {
-        return (Rect::default(), Rect::default());
-    }
-    let strip_right = inner.x + inner.width;
-    let prev_x = strip_right - strip_w + 1;
-    let next_x = strip_right - 3;
+/// Paint the diff header's right-hand button strip: `↶ ↷` undo/redo hunk
+/// edits, then `↑ ↓` previous/next change. Returns `(prev, next, undo,
+/// redo)` hit-test rects (empty when the pane is too narrow). The arrow
+/// positions are unchanged from the earlier two-glyph strip; a pane at
+/// least 15 cells wide also gets the undo/redo pair on their left. When the
+/// pane is 11–14 cells wide only the arrows are painted; narrower panes get
+/// none. `history_ready` dims `↶` / `↷` when their stack is empty.
+pub(super) fn paint_diff_header_buttons(
+    inner: Rect,
+    head_bg: Color,
+    buf: &mut Buffer,
+    history_ready: (bool, bool),
+) -> (Rect, Rect, Rect, Rect) {
     let y = inner.y;
+    let strip_right = inner.x + inner.width;
+    let rect = |x: u16| Rect {
+        x,
+        y,
+        width: 1,
+        height: 1,
+    };
     let arrow_style = Style::default()
         .fg(Color::White)
         .bg(head_bg)
         .add_modifier(Modifier::BOLD);
-    buf.set_string(prev_x, y, "\u{2039}", arrow_style);
-    buf.set_string(next_x, y, "\u{203a}", arrow_style);
-    (
-        Rect {
-            x: prev_x,
-            y,
-            width: 1,
-            height: 1,
-        },
-        Rect {
-            x: next_x,
-            y,
-            width: 1,
-            height: 1,
-        },
-    )
+    // Reserve the full strip " ↶ ↷ ↑  ↓  " (11 cells) when there is room
+    // plus a usable title margin; otherwise fall back to the original
+    // 7-cell arrow strip.
+    if inner.width >= 15 {
+        let prev_x = strip_right - 6;
+        let next_x = strip_right - 3;
+        let redo_x = prev_x - 2;
+        let undo_x = redo_x - 2;
+        let history_style = |ready: bool| {
+            Style::default()
+                .fg(if ready { Color::White } else { Color::Gray })
+                .bg(head_bg)
+                .add_modifier(if ready {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                })
+        };
+        buf.set_string(undo_x, y, "\u{21b6}", history_style(history_ready.0));
+        buf.set_string(redo_x, y, "\u{21b7}", history_style(history_ready.1));
+        buf.set_string(prev_x, y, "\u{2191}", arrow_style);
+        buf.set_string(next_x, y, "\u{2193}", arrow_style);
+        return (rect(prev_x), rect(next_x), rect(undo_x), rect(redo_x));
+    }
+    if inner.width < 11 {
+        return (
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+        );
+    }
+    let prev_x = strip_right - 6;
+    let next_x = strip_right - 3;
+    buf.set_string(prev_x, y, "\u{2191}", arrow_style);
+    buf.set_string(next_x, y, "\u{2193}", arrow_style);
+    (rect(prev_x), rect(next_x), Rect::default(), Rect::default())
 }
 
 /// One-column unified diff for a deleted file. Every visible row is a
@@ -1591,7 +2119,8 @@ pub(super) fn render_unified_deletion(
     bg: Color,
     theme: crate::theme::Theme,
     pointer: Option<(u16, u16)>,
-) -> (Rect, Rect) {
+    history_ready: (bool, bool),
+) -> (Rect, Rect, Rect, Rect) {
     use crate::diff::DiffRow;
     let name = diff
         .left_path
@@ -1600,9 +2129,19 @@ pub(super) fn render_unified_deletion(
         .unwrap_or_else(|| diff.left_path.display().to_string());
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
-    let (prev_arrow, next_arrow) = if let Some(t) = tones {
+    let (prev_arrow, next_arrow, undo_button, redo_button) = if let Some(t) = tones {
         let note = [String::from("deleted (HEAD \u{2192} /dev/null)")];
-        paint_surface_diff_header(buf, inner, t, &name, None, &note, None, pointer)
+        paint_surface_diff_header(
+            buf,
+            inner,
+            t,
+            &name,
+            None,
+            &note,
+            None,
+            pointer,
+            history_ready,
+        )
     } else {
         let header = format!(" diff: {name}  \u{2022} deleted (HEAD \u{2192} /dev/null) ");
         let head_style = Style::default()
@@ -1614,7 +2153,12 @@ pub(super) fn render_unified_deletion(
             buf[(x, inner.y)].set_symbol(" ");
         }
         buf.set_string(inner.x, inner.y, &header, head_style);
-        paint_diff_nav_arrows(inner, theme.ui(Color::Rgb(0x6b, 0x1f, 0x1f)), buf)
+        paint_diff_header_buttons(
+            inner,
+            theme.ui(Color::Rgb(0x6b, 0x1f, 0x1f)),
+            buf,
+            history_ready,
+        )
     };
 
     let geo = diff_geometry(diff, inner);
@@ -1622,7 +2166,7 @@ pub(super) fn render_unified_deletion(
     let body_height = geo.body_height;
     let status_y = inner.y + inner.height - 1;
     if body_height == 0 {
-        return (prev_arrow, next_arrow);
+        return (prev_arrow, next_arrow, undo_button, redo_button);
     }
     let gutter = geo.left_gutter;
     let sign_x = geo.unified_sign_x;
@@ -1631,6 +2175,8 @@ pub(super) fn render_unified_deletion(
 
     let total = diff.rows.len();
     let viewport = body_height as usize;
+    diff.viewport_rows = viewport;
+    diff.apply_pending_center();
     let max_scroll = total.saturating_sub(viewport);
     if diff.scroll > max_scroll {
         diff.scroll = max_scroll;
@@ -1756,6 +2302,8 @@ pub(super) fn render_unified_deletion(
 
     let visible_first = diff.scroll + 1;
     let visible_last = end;
+    let (hunk_cur, hunk_total) = diff.hunk_position_at(diff.action_row());
+    let hunk_count = format!(": {hunk_cur}/{hunk_total}");
     if let Some(t) = tones {
         paint_surface_diff_footer(
             buf,
@@ -1766,22 +2314,31 @@ pub(super) fn render_unified_deletion(
             },
             t,
             &format!("{visible_first}\u{2013}{visible_last} of {total}"),
-            &[("", "every line removed at HEAD"), ("PgUp PgDn", "scroll")],
+            &[
+                DiffFooterHint::full("", "every line removed at HEAD"),
+                DiffFooterHint::full("PgUp PgDn", "scroll"),
+            ],
+            &hunk_count,
         );
-        return (prev_arrow, next_arrow);
+        return (prev_arrow, next_arrow, undo_button, redo_button);
     }
     let status = format!(
         " {visible_first}\u{2013}{visible_last} of {total}  \u{00b7}  every line removed at HEAD  \u{00b7}  \u{2191}/\u{2193} PgUp/PgDn to scroll "
     );
-    buf.set_string(
-        inner.x,
-        status_y,
+    paint_diff_footer_plain(
+        buf,
+        Rect {
+            y: status_y,
+            height: 1,
+            ..inner
+        },
         &status,
+        &hunk_count,
         Style::default()
             .fg(theme.ui(Color::Gray))
             .bg(theme.ui(Color::Rgb(0x14, 0x18, 0x22))),
     );
-    (prev_arrow, next_arrow)
+    (prev_arrow, next_arrow, undo_button, redo_button)
 }
 
 impl Editor {
@@ -1877,6 +2434,29 @@ impl Editor {
 }
 
 impl Editor {
+    /// Whether `(col, row)` is on the draggable divider between the two
+    /// columns of a side-by-side diff. The grab zone is two cells wide — the
+    /// seam column and the left-column padding cell beside it (the cell just
+    /// past `left_text_w`, which never carries text) — on body rows only,
+    /// not the header, footer or hunk buttons. Only a diff whose pane can
+    /// hold both columns at their minimum widths is draggable.
+    pub fn diff_seam_at(&self, col: u16, row: u16) -> bool {
+        let Some(diff) = self.diff.as_ref() else {
+            return false;
+        };
+        if diff.unified {
+            return false;
+        }
+        let inner = self.last_inner;
+        if inner.width < 16 || inner.height < 3 || !diff.can_drag_split(inner.width) {
+            return false;
+        }
+        let geo = diff_geometry(diff, inner);
+        (col == geo.seam_x || col == geo.seam_x.saturating_sub(1))
+            && row >= geo.body_top
+            && row < geo.body_top + geo.body_height
+    }
+
     /// Screen cell of the diff view's read-only caret (its selection head),
     /// clamped to the viewport. The exact inverse of `diff_hit_test`: feed
     /// it the same layout (`last_inner`, gutters, seam, scroll) so the

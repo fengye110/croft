@@ -975,37 +975,6 @@ impl App {
         });
     }
 
-    /// Confirmation modal for Revert Hunk: destroys the uncommitted edit
-    /// under the diff caret, so it gets the same red Y/N gate as discard.
-    pub(super) fn render_revert_hunk_confirm(&self, frame: &mut ratatui::Frame) {
-        let Some(pr) = self.pending_revert_hunk.as_ref() else {
-            return;
-        };
-        let frame_spec = ConfirmFrame {
-            title: " REVERT HUNK? ",
-            accent: self.theme.ui(Color::Rgb(0xe7, 0x70, 0x70)),
-            title_fg: Color::White,
-            height: 8,
-            inset: Inset::Wide,
-        };
-        draw_confirm(frame, self.theme, frame_spec, |frame, inner| {
-            let body = ratatui::text::Text::from(vec![
-                ratatui::text::Line::from(ratatui::text::Span::styled(
-                    "This will undo the change hunk under the cursor on disk.",
-                    Style::default().fg(self.theme.ui(Color::White)),
-                )),
-                ratatui::text::Line::from(""),
-                ratatui::text::Line::from(ratatui::text::Span::styled(
-                    truncate_for_display(&pr.rel_path, inner.width as usize),
-                    Style::default().fg(self.theme.ui(Color::Rgb(0xeb, 0xcb, 0x8b))),
-                )),
-                ratatui::text::Line::from(""),
-                yes_no_keys("es, revert"),
-            ]);
-            frame.render_widget(ratatui::widgets::Paragraph::new(body), inner);
-        });
-    }
-
     /// The unsaved-changes prompt in front of a commit or stash (#1438):
     /// names the unsaved files and offers Save All & Commit, Commit Anyway
     /// or Cancel, as VS Code does.
@@ -3672,10 +3641,11 @@ impl App {
         }
     }
 
-    /// The workspace-relative path + single-hunk patch for the hunk under
-    /// the diff caret. Sets a status message and returns `None` when the
-    /// active tab isn't a working-tree diff or no hunk is at the cursor.
-    pub(super) fn diff_hunk_patch_at_caret(&mut self) -> Option<(String, String)> {
+    /// The workspace-relative path + single-hunk patch for the hunk at `row`
+    /// in the active diff (or the hunk under the caret in an editor tab,
+    /// where `row` is ignored). Sets a status message and returns `None` when
+    /// the active tab isn't a working-tree diff or no hunk sits there.
+    pub(super) fn diff_hunk_patch_at_row(&mut self, row: usize) -> Option<(String, String)> {
         let built = match self.editor.diff.as_ref() {
             None => self.editor_hunk_patch_at_caret().map_err(str::to_string),
             Some(diff) if !diff.left_is_git_head => {
@@ -3692,7 +3662,7 @@ impl App {
             )),
             Some(diff) => match self.repo_relative_path(&diff.right_path) {
                 None => Err("File is outside the repository".to_string()),
-                Some(rel) => match diff.hunk_range_at(diff.action_row()) {
+                Some(rel) => match diff.hunk_range_at(row) {
                     None => Err("No change hunk at the cursor".to_string()),
                     Some(range) => {
                         let patch = diff.hunk_patch(&rel, range);
@@ -3708,6 +3678,13 @@ impl App {
                 None
             }
         }
+    }
+
+    /// The workspace-relative path + single-hunk patch for the hunk under
+    /// the diff caret (or the editor tab's change bar).
+    pub(super) fn diff_hunk_patch_at_caret(&mut self) -> Option<(String, String)> {
+        let row = self.editor.diff.as_ref().map_or(0, |d| d.action_row());
+        self.diff_hunk_patch_at_row(row)
     }
 
     /// Stage / Unstage / Revert Hunk from an editor tab (#1352): the hunk
@@ -4055,20 +4032,183 @@ impl App {
         })
     }
 
-    /// Arm the revert-hunk confirm popup for the hunk under the caret.
-    pub fn request_revert_hunk_at_caret(&mut self) {
-        if let Some((rel_path, patch)) = self.diff_hunk_patch_at_caret() {
-            self.pending_revert_hunk = Some(PendingRevertHunk { rel_path, patch });
+    /// Revert the hunk at `row` in the active diff immediately: the left
+    /// side's content replaces the right side's hunk on disk. The seam's `→`
+    /// revert-block button uses the hunk its cell was painted on, even when
+    /// the caret is elsewhere.
+    pub fn revert_hunk_at_row(&mut self, row: usize) {
+        if let Some((rel_path, patch)) = self.diff_hunk_patch_at_row(row) {
+            self.apply_revert_hunk(rel_path, patch);
         }
     }
 
-    pub fn confirm_pending_revert_hunk(&mut self) {
-        let Some(pr) = self.pending_revert_hunk.take() else {
+    /// Revert the hunk under the caret immediately (the diff caret, or the
+    /// change bar in an editor tab).
+    pub fn revert_hunk_at_caret(&mut self) {
+        if let Some((rel_path, patch)) = self.diff_hunk_patch_at_caret() {
+            self.apply_revert_hunk(rel_path, patch);
+        }
+    }
+
+    /// Diff view `Alt+Right`: copy the hunk under the caret from the left
+    /// side onto the right side. A Source Control working-tree diff runs the
+    /// ordinary revert (`R`); a two-file diff rewrites the right file's hunk
+    /// with the left side's text.
+    pub fn overwrite_hunk_left_to_right(&mut self) {
+        let row = self.editor.diff.as_ref().map_or(0, |d| d.action_row());
+        match self.editor.diff.as_ref() {
+            None => {}
+            Some(d) if d.left_is_real_file => self.overwrite_two_file_hunk_at(true, row),
+            Some(_) => self.revert_hunk_at_caret(),
+        }
+    }
+
+    /// Diff view `Alt+Left`: copy the hunk under the caret from the right
+    /// side onto the left side. Only a two-file diff has a real left file to
+    /// rewrite.
+    pub fn overwrite_hunk_right_to_left(&mut self) {
+        let row = self.editor.diff.as_ref().map_or(0, |d| d.action_row());
+        self.overwrite_hunk_right_to_left_at_row(row);
+    }
+
+    /// Click on the seam's `←` button in a two-file diff: copy the hunk at
+    /// `row` from the right side onto the left file (right over left). Only
+    /// a two-file diff has a real writable left file to rewrite.
+    pub fn overwrite_hunk_right_to_left_at_row(&mut self, row: usize) {
+        match self.editor.diff.as_ref() {
+            None => {}
+            Some(d) if d.left_is_real_file => self.overwrite_two_file_hunk_at(false, row),
+            Some(_) => {
+                self.status = String::from(
+                    "Right-to-left overwrite needs a two-file diff: the left side is not a file on disk",
+                );
+            }
+        }
+    }
+
+    /// Rewrite one file of a two-file diff with the `row` hunk's text from
+    /// the other side: `left_to_right` writes the right file, otherwise the
+    /// left file. Reads both files fresh, refuses while either has unsaved
+    /// edits or the view no longer matches disk, then applies a byte-exact
+    /// single-hunk patch to the target file in place.
+    fn overwrite_two_file_hunk_at(&mut self, left_to_right: bool, row: usize) {
+        use crate::widgets::diff::DiffData;
+        let Some(diff) = self.editor.diff.as_ref() else {
             return;
         };
-        match crate::git::apply_patch(&self.scm_root(), &pr.patch, false, true) {
+        if diff.text_encoding != encoding_rs::UTF_8 {
+            self.status = format!(
+                "Hunk actions work on UTF-8 files only; this diff is {}",
+                diff.text_encoding.name()
+            );
+            return;
+        }
+        let left_path = diff.left_path.clone();
+        let right_path = diff.right_path.clone();
+        let old_left = diff.left_lines.clone();
+        let old_right = diff.right_lines.clone();
+        let old_rows = diff.rows.clone();
+        let regular = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+        };
+        if !regular(&left_path) || !regular(&right_path) {
+            self.status = String::from("Overwriting a hunk needs two files on disk");
+            return;
+        }
+        if self.unsaved_text_in_any_group(&left_path).is_some()
+            || self.unsaved_text_in_any_group(&right_path).is_some()
+        {
+            self.status = String::from(
+                "Save the files first: overwriting a hunk applies to the files on disk",
+            );
+            return;
+        }
+        let (Ok(left_raw), Ok(right_raw)) = (
+            std::fs::read_to_string(&left_path),
+            std::fs::read_to_string(&right_path),
+        ) else {
+            self.status = String::from("Could not read both files for the overwrite");
+            return;
+        };
+        let lines = |t: &str| -> Vec<String> { t.lines().map(str::to_string).collect() };
+        let fresh = DiffData::build_with_byte_check(
+            left_path.clone(),
+            right_path.clone(),
+            lines(&left_raw),
+            lines(&right_raw),
+            Some(&left_raw),
+            Some(&right_raw),
+        );
+        if fresh.left_lines != old_left || fresh.right_lines != old_right || fresh.rows != old_rows {
+            self.status = String::from(
+                "The file changed on disk; reopen the diff before overwriting a hunk",
+            );
+            return;
+        }
+        let Some(range) = fresh.hunk_range_at(row) else {
+            self.status = String::from("No change hunk at the cursor");
+            return;
+        };
+        let target = if left_to_right {
+            &right_path
+        } else {
+            &left_path
+        };
+        let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
+            self.status = String::from("The target file name is not UTF-8");
+            return;
+        };
+        let root = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        // The patch is left -> right. Writing the left file applies it
+        // forward; writing the right file reverses it.
+        let patch = fresh.hunk_patch(name, range);
+        let before = std::fs::read(target).ok();
+        match crate::git::apply_patch(root, &patch, false, left_to_right) {
             Ok(_) => {
-                self.status = format!("Reverted hunk in {}", pr.rel_path);
+                let label = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.display().to_string());
+                let source = if left_to_right { "left" } else { "right" };
+                if let (Some(before), Ok(after)) = (before, std::fs::read(target)) {
+                    self.push_diff_edit(
+                        target.clone(),
+                        before,
+                        after,
+                        format!("overwrite hunk in {label} from the {source} side"),
+                    );
+                }
+                self.status = format!("Overwrote {label} with the {source} hunk");
+                self.refresh_open_diff_views(
+                    false,
+                    &[],
+                    &std::collections::BTreeSet::from([target.clone()]),
+                );
+            }
+            Err(err) => self.status = format!("Overwrite hunk failed: {err}"),
+        }
+    }
+
+    /// Reverse-apply one built single-hunk patch to the working tree and
+    /// refresh every view that shows the reverted file.
+    fn apply_revert_hunk(&mut self, rel_path: String, patch: String) {
+        let root = self.scm_root();
+        let target = root.join(&rel_path);
+        let before = std::fs::read(&target).ok();
+        match crate::git::apply_patch(&root, &patch, false, true) {
+            Ok(_) => {
+                if let (Some(before), Ok(after)) = (before, std::fs::read(&target)) {
+                    self.push_diff_edit(
+                        target,
+                        before,
+                        after,
+                        format!("revert hunk in {rel_path}"),
+                    );
+                }
+                self.status = format!("Reverted hunk in {rel_path}");
                 self.refresh_after_hunk_op();
                 // Reverted from an editor tab (#1352): show the restored text
                 // now rather than on the next file-system sweep.
@@ -4099,10 +4239,6 @@ impl App {
             }
             Err(err) => self.status = format!("Revert hunk failed: {err}"),
         }
-    }
-
-    pub fn cancel_pending_revert_hunk(&mut self) {
-        self.pending_revert_hunk = None;
     }
 
     pub(super) fn refresh_after_hunk_op(&mut self) {

@@ -605,6 +605,8 @@ impl Widget for &mut Editor {
         self.last_inner = inner;
         self.last_scrollbar = Rect::default();
         self.last_hscrollbar = Rect::default();
+        self.diff_ruler_marks.clear();
+        self.diff_ruler_area = Rect::default();
         self.merge_action_spans.clear();
         self.code_lens_spans.clear();
         self.blame_span = None;
@@ -731,16 +733,57 @@ impl Widget for &mut Editor {
             return;
         }
         if let Some(diff) = self.diff.as_mut() {
-            let (prev_arrow, next_arrow) =
-                render_diff(diff, inner, buf, cbg, self.theme, self.pointer);
+            let content = diff_content_rect(diff, inner, self.overview_ruler);
+            let ruler_w = inner.width.saturating_sub(content.width);
+            self.last_inner = content;
+            self.diff_ruler_area = if ruler_w > 0 {
+                Rect {
+                    x: content.x + content.width,
+                    y: content.y + 1,
+                    width: ruler_w,
+                    height: content.height.saturating_sub(2),
+                }
+            } else {
+                Rect::default()
+            };
+            let (
+                prev_arrow,
+                next_arrow,
+                undo_button,
+                redo_button,
+                revert_buttons,
+                overwrite_left_buttons,
+                ruler_marks,
+            ) = render_diff(
+                diff,
+                inner,
+                buf,
+                cbg,
+                self.theme,
+                self.pointer,
+                self.diff_hunk_hints,
+                self.diff_history_ready,
+                self.overview_ruler,
+            );
             self.diff_prev_arrow = prev_arrow;
             self.diff_next_arrow = next_arrow;
+            self.diff_undo_button = undo_button;
+            self.diff_redo_button = redo_button;
+            self.diff_revert_buttons = revert_buttons;
+            self.diff_overwrite_left_buttons = overwrite_left_buttons;
+            self.diff_ruler_marks = ruler_marks;
             return;
         }
-        // Non-diff tabs: clear the hit rects so a stale arrow click on a
-        // tab the user just switched away from can't fire.
+        // Non-diff tabs: clear the hit rects so a stale arrow or revert
+        // click on a tab the user just switched away from can't fire.
         self.diff_prev_arrow = Rect::default();
         self.diff_next_arrow = Rect::default();
+        self.diff_undo_button = Rect::default();
+        self.diff_redo_button = Rect::default();
+        self.diff_revert_buttons.clear();
+        self.diff_overwrite_left_buttons.clear();
+        self.diff_ruler_marks.clear();
+        self.diff_ruler_area = Rect::default();
 
         // Gutter = a left glyph margin (the breakpoint / stop column, VS Code
         // style) + the right-aligned line number + its trailing space. Folding

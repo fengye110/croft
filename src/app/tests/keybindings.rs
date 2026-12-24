@@ -1974,6 +1974,13 @@ fn every_cmd_chord_is_ctrl_off_macos_unless_linux_md_lists_it() {
             how: NoCtrl::Refused,
         },
         Row {
+            doc: "`Cmd`+`F` find in terminal",
+            pred: "is_terminal_find_key",
+            code: &[KeyCode::Char('f')],
+            mods: &[KeyModifiers::NONE],
+            how: NoCtrl::Refused,
+        },
+        Row {
             doc: "`Cmd`+`A` select all, in the editor",
             pred: "is_editor_select_all_key",
             code: &[KeyCode::Char('a')],

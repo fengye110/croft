@@ -190,14 +190,23 @@ impl MergeView {
 
     /// The next conflict strictly after / before `row` in the Result,
     /// wrapping — F7's jump order, matching the in-buffer flow.
+    ///
+    /// `backwards` skips the region containing `row` instead of stopping
+    /// on that region's own first row: from inside a multi-line conflict
+    /// (or on its header) Shift+F7 must reach the previous conflict, not
+    /// collapse the caret to the top of the one it is already in.
     pub fn next_conflict(&self, row: usize, backwards: bool) -> Option<usize> {
         if self.conflicts.is_empty() {
             return None;
         }
         if backwards {
+            let limit = self
+                .conflict_at_result_row(row)
+                .map(|idx| self.conflicts[idx].result_start)
+                .unwrap_or(row);
             self.conflicts
                 .iter()
-                .rposition(|c| c.result_start < row)
+                .rposition(|c| c.result_start < limit)
                 .or_else(|| Some(self.conflicts.len() - 1))
         } else {
             self.conflicts
@@ -829,6 +838,36 @@ mod tests {
         assert_eq!(view.conflicts[1].result_start, starts[1] + 1);
         assert_eq!(view.resolved_count(), 1);
         assert_eq!(view.unresolved_count(), 1);
+    }
+
+    /// Navigating from inside a multi-line conflict skips the conflict under
+    /// the caret: Shift+F7 must land on the previous one on the first press,
+    /// not collapse the caret to the current conflict's first row.
+    #[test]
+    fn navigation_from_inside_a_multi_line_conflict_skips_it() {
+        let base = lines(&["a", "x1", "x2", "b", "y1", "y2", "c"]);
+        let ours = lines(&["a", "O1", "O2", "b", "OY1", "OY2", "c"]);
+        let theirs = lines(&["a", "T1", "T2", "b", "TY1", "TY2", "c"]);
+        let (view, _result) = MergeView::new(base, ours, theirs, false);
+        assert_eq!(view.conflicts.len(), 2);
+        let starts: Vec<usize> = view.conflicts.iter().map(|c| c.result_start).collect();
+        assert_eq!(view.conflicts[0].result_len, 2);
+        assert_eq!(view.conflicts[1].result_len, 2);
+
+        assert_eq!(view.next_conflict(starts[0], false), Some(1));
+        assert_eq!(view.next_conflict(starts[0] + 1, false), Some(1));
+        assert_eq!(view.next_conflict(starts[1], true), Some(0));
+        assert_eq!(
+            view.next_conflict(starts[1] + 1, true),
+            Some(0),
+            "inside conflict 2, previous reaches conflict 1"
+        );
+        assert_eq!(view.next_conflict(starts[0], true), Some(1));
+        assert_eq!(
+            view.next_conflict(starts[0] + 1, true),
+            Some(1),
+            "inside conflict 1, previous wraps to conflict 2"
+        );
     }
 
     /// `sync_with_buffer` marks edited regions manual, shifts later regions,

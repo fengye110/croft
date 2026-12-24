@@ -268,7 +268,6 @@ impl App {
         // takes every key while it is open and has no field (Codex).
         self.pending_local_open.is_some()
             || self.pending_discard.is_some()
-            || self.pending_revert_hunk.is_some()
             || self.context_menu.is_some()
     }
 
@@ -445,12 +444,47 @@ impl App {
             self.switch_editor_tab(is_next_tab_key(key));
             return;
         }
-        // F7 / Shift+F7 in a buffer with merge conflicts: jump between the
-        // blocks, the same chord the diff view uses for its hunks (VS Code's
-        // "Go to Next/Previous Conflict"). Only claimed while conflicts
-        // exist, so F7 keeps its normal meaning everywhere else.
-        if matches!(key.code, KeyCode::F(7)) && !self.editor.conflicts().is_empty() {
-            self.jump_conflict(key.modifiers.contains(KeyModifiers::SHIFT));
+        // The diff view routes every key through its own handler, including
+        // the retired F7 / Shift+F7 (swallowed there) and its Alt+arrow
+        // hunk/overwrite chords, before the text-editor gutter-change jump
+        // below can claim F7.
+        if self.editor.diff.is_some() && matches!(key.code, KeyCode::F(7)) {
+            self.route_diff_key(key);
+            return;
+        }
+        // F7 / Shift+F7 and Ctrl+Alt+Up/Down (Cmd+Opt on macOS), plus the
+        // Ctrl-only fallback when a terminal/SSH client drops Alt from
+        // Ctrl+Alt+arrows, in a buffer with merge conflicts: jump between the
+        // blocks, the same chords the diff view uses for its hunks and the
+        // merge editor for its Result regions (VS Code's "Go to Next/Previous
+        // Conflict"). Only claimed while conflicts exist, so the keys keep
+        // their normal meaning everywhere else; Ctrl+Alt+Shift+* stays with
+        // column selection and Vim's half-typed input owns the keys instead
+        // of hopping. While the completion popup or an inline suggestion owns
+        // Ctrl+Down/Up (moving through completions / accepting the next
+        // suggested line), let the ordinary editor path have the Ctrl-only
+        // fallback instead of hopping conflicts. Ctrl+Alt and F7 keep their
+        // existing priority.
+        let ctrl_jump_yields = is_ctrl_only_change_jump_arrow(key)
+            && (self.completion.popup.is_some()
+                || self.editor.snippet_active()
+                || self.editor.live_ghost_full().is_some());
+        let jump_arrow = is_change_jump_arrow(key) && !ctrl_jump_yields;
+        if (matches!(key.code, KeyCode::F(7)) || jump_arrow)
+            && self.editor.diff.is_none()
+            && self.editor.merge.is_none()
+            && !self.editor.conflicts().is_empty()
+        {
+            if self.vim.enabled && self.vim.has_half_typed_command() {
+                let _ = self.vim_feed_editor_key(key);
+                return;
+            }
+            let backwards = if matches!(key.code, KeyCode::F(7)) {
+                key.modifiers.contains(KeyModifiers::SHIFT)
+            } else {
+                key.code == KeyCode::Up
+            };
+            self.jump_conflict(backwards);
             return;
         }
         // F7 / Shift+F7 elsewhere: Go to Next / Previous Change over the
@@ -465,12 +499,33 @@ impl App {
         // falls through to the ordinary text path — the Result is a real
         // buffer.
         if self.editor.merge.is_some() {
+            // Vim's half-typed input (`:`/`/` lines, counts, operators and
+            // other pending prefixes) owns these keys: the Alt-modified
+            // chords bypass the early cmdline guard above, and a pending
+            // prefix never reaches it, so without this they would hop
+            // conflicts and clear the selection mid-command.
+            let nav_key = matches!(key.code, KeyCode::F(7))
+                || jump_arrow
+                || (matches!(key.code, KeyCode::Up | KeyCode::Down)
+                    && key.modifiers.contains(KeyModifiers::ALT));
+            if nav_key && self.vim.enabled && self.vim.has_half_typed_command() {
+                let _ = self.vim_feed_editor_key(key);
+                return;
+            }
             if matches!(key.code, KeyCode::F(7)) {
                 self.merge_jump(key.modifiers.contains(KeyModifiers::SHIFT));
                 return;
             }
-            if key.modifiers.contains(KeyModifiers::ALT)
-                && matches!(key.code, KeyCode::Up | KeyCode::Down)
+            // Ctrl+Alt+Up/Down (Cmd+Opt on macOS) and the Ctrl-only fallback
+            // hop conflicts like F7 / Shift+F7, unless a completion popup or
+            // inline suggestion owns the plain Ctrl form. Only a bare
+            // Alt+Up/Down scrolls the source panes together; Shift-modified
+            // combos fall through to the editor's column-selection chords.
+            if jump_arrow {
+                self.merge_jump(key.code == KeyCode::Up);
+                return;
+            }
+            if key.modifiers == KeyModifiers::ALT && matches!(key.code, KeyCode::Up | KeyCode::Down)
             {
                 let delta = if key.code == KeyCode::Up { -3 } else { 3 };
                 if let Some(mv) = self.editor.merge.as_mut() {
@@ -4433,6 +4488,7 @@ impl App {
         let Some(sel) = self.editor.selection else {
             self.vim_visual_line = false;
             self.vim_visual_block = false;
+            self.editor.collapse_carets();
             return;
         };
         if self.vim_visual_line {
@@ -4440,6 +4496,11 @@ impl App {
             self.vim_operate_lines(op, sr, er + 1 - sr);
             self.vim_visual_line = false;
             self.vim_visual_block = false;
+            // The Vim state machine already left Visual; the app must drop
+            // the highlight and any extra carets too, or the next Normal `p`
+            // replaces the stale selection instead of putting the register.
+            self.editor.clear_selection();
+            self.editor.collapse_carets();
             return;
         }
         // Charwise visual selection is already maintained inclusively by
@@ -4452,6 +4513,8 @@ impl App {
         self.vim_apply_operator_to_selection(op, (sr, sc));
         self.vim_visual_line = false;
         self.vim_visual_block = false;
+        self.editor.clear_selection();
+        self.editor.collapse_carets();
         if !matches!(op, Op::Change) {
             self.status.clear();
         }

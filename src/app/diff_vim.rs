@@ -16,6 +16,113 @@ use crate::vim::{
 };
 use crate::widgets::diff::{DiffCursor, DiffFindState, DiffMatch, DiffSide};
 
+/// The largest number of diff hunk overwrite/revert edits kept for `u` /
+/// `Ctrl+U`; older entries fall off the bottom of the undo stack.
+const DIFF_EDIT_HISTORY_LIMIT: usize = 32;
+
+/// One diff-view hunk edit that rewrote a file on disk, with the exact bytes
+/// before and after so undo/redo restores the file without re-deriving a
+/// patch (works for Source Control reverts and two-file overwrites alike).
+pub(super) struct DiffEdit {
+    path: std::path::PathBuf,
+    before: Vec<u8>,
+    after: Vec<u8>,
+    label: String,
+}
+
+/// What identifies the diff view an undo/redo stack belongs to. Only the
+/// two views whose hunk actions rewrite a file on disk (`TwoFiles` and
+/// Source Control's `HeadVsWorking`) have a key. Keeping this small matters:
+/// `diff_history_status` runs every frame, while other sources — notably
+/// `FixedLeft`, which embeds the whole left snapshot — may hold large text
+/// and must never be cloned into a key or stack comparison.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum DiffHistoryKey {
+    TwoFiles {
+        left_path: std::path::PathBuf,
+        right_path: std::path::PathBuf,
+    },
+    HeadVsWorking {
+        root: std::path::PathBuf,
+        rel: String,
+        left_path: std::path::PathBuf,
+        right_path: std::path::PathBuf,
+    },
+}
+
+/// Build the lightweight history key for a diff view that can record hunk
+/// edits, or `None` for views whose hunks never rewrite disk (`Static`,
+/// `FixedLeft`, `GitCommand`).
+fn diff_history_key(diff: &crate::widgets::diff::DiffData) -> Option<DiffHistoryKey> {
+    use crate::widgets::diff::DiffSource;
+    match &diff.source {
+        DiffSource::TwoFiles => Some(DiffHistoryKey::TwoFiles {
+            left_path: diff.left_path.clone(),
+            right_path: diff.right_path.clone(),
+        }),
+        DiffSource::HeadVsWorking { root, rel } => Some(DiffHistoryKey::HeadVsWorking {
+            root: root.clone(),
+            rel: rel.clone(),
+            left_path: diff.left_path.clone(),
+            right_path: diff.right_path.clone(),
+        }),
+        DiffSource::Static | DiffSource::FixedLeft { .. } | DiffSource::GitCommand { .. } => None,
+    }
+}
+
+/// Whether `diff` is the view `key` was recorded for, compared by reference
+/// so the per-frame status check allocates nothing and never clones a
+/// `FixedLeft` snapshot.
+fn diff_history_key_matches(diff: &crate::widgets::diff::DiffData, key: &DiffHistoryKey) -> bool {
+    use crate::widgets::diff::DiffSource;
+    match (key, &diff.source) {
+        (
+            DiffHistoryKey::TwoFiles {
+                left_path,
+                right_path,
+            },
+            DiffSource::TwoFiles,
+        ) => *left_path == diff.left_path && *right_path == diff.right_path,
+        (
+            DiffHistoryKey::HeadVsWorking {
+                root: key_root,
+                rel,
+                left_path,
+                right_path,
+            },
+            DiffSource::HeadVsWorking {
+                root,
+                rel: diff_rel,
+            },
+        ) => {
+            key_root == root
+                && rel == diff_rel
+                && *left_path == diff.left_path
+                && *right_path == diff.right_path
+        }
+        _ => false,
+    }
+}
+
+/// Put a refused edit back at the head of the stack it came from.
+fn keep_diff_edit(history: &mut DiffEditHistory, edit: DiffEdit, undo: bool) {
+    if undo {
+        history.undo.push(edit);
+    } else {
+        history.redo.push(edit);
+    }
+}
+
+/// Undo/redo stacks for diff-view hunk overwrites/reverts (`u` / `Ctrl+U`
+/// and the header buttons). Kept on `App` so a view rebuild after the file
+/// write does not lose it.
+#[derive(Default)]
+pub(super) struct DiffEditHistory {
+    key: Option<DiffHistoryKey>,
+    undo: Vec<DiffEdit>,
+    redo: Vec<DiffEdit>,
+}
+
 /// Where an in-progress `/` / `?` or `:` command in a diff started, so
 /// incsearch can preview from there and Esc can restore the cursor,
 /// selection and Visual endpoint.
@@ -24,6 +131,34 @@ pub(super) struct DiffIncSearchOrigin {
     selection: Option<crate::widgets::diff::DiffSelection>,
     visual_anchor: Option<(usize, usize)>,
     visual_cursor: Option<(usize, usize)>,
+}
+
+/// Whether `key` is the diff view's jump-between-changes chord: Alt+Up
+/// (previous hunk) or Alt+Down (next hunk). Diff views own these chords
+/// regardless of Vim mode: there is no Vim on/off distinction.
+pub(super) fn is_diff_change_jump_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Up | KeyCode::Down) && key.modifiers == KeyModifiers::ALT
+}
+
+/// Whether `key` is the diff view's overwrite-hunk chord: Alt+Right (left
+/// overwrites right) or Alt+Left (right overwrites left). Diff views own
+/// these chords regardless of Vim mode.
+pub(super) fn is_diff_overwrite_hunk_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Left | KeyCode::Right) && key.modifiers == KeyModifiers::ALT
+}
+
+/// Whether `key` is the diff view's undo-hunk-edit chord: bare `u` (or
+/// `Shift+U`), matching the lowercase hunk shortcuts. It does not fire while
+/// Vim is taking text input or a pending prefix, where `u` must type.
+pub(super) fn is_diff_undo_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'u'))
+        && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+}
+
+/// Whether `key` is the diff view's redo-hunk-edit chord: `Ctrl+U`.
+pub(super) fn is_diff_redo_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'u'))
+        && key.modifiers == KeyModifiers::CONTROL
 }
 
 fn diff_action_is_search(action: &VimAction) -> bool {
@@ -109,6 +244,7 @@ impl App {
                 self.vim_visual_block = false;
                 self.vim_block_anchor = None;
                 self.vim_block_head = None;
+                self.editor.collapse_carets();
                 self.status.clear();
             }
         }
@@ -133,10 +269,261 @@ impl App {
     /// Route a key in a diff view: Vim owns it when enabled, else the
     /// view's original scroll/copy/hunk handler keeps working unchanged.
     pub(super) fn route_diff_key(&mut self, key: KeyEvent) {
+        // F7 / Shift+F7 were retired from diff views: swallow them so they
+        // never fall through to the hidden text buffer or the editor's
+        // gutter-change jump. Conflict buffers and the merge editor keep
+        // F7 / Shift+F7.
+        if matches!(key.code, KeyCode::F(7)) {
+            return;
+        }
+        // u / Ctrl+U undo and redo the last diff hunk overwrite/revert; the
+        // header's ↶ / ↷ buttons share these actions. They work with Vim on
+        // or off, except while Vim's command/search line or a pending
+        // count/prefix/operator owns the keyboard (`:noh`, `/update`, `fu`).
+        if is_diff_undo_key(key) || is_diff_redo_key(key) {
+            if self.vim_diff_active() && self.vim.has_half_typed_command() {
+                self.handle_diff_vim_key(key);
+                return;
+            }
+            self.reset_vim_for_diff_chord();
+            if is_diff_undo_key(key) {
+                self.undo_diff_hunk_edit();
+            } else {
+                self.redo_diff_hunk_edit();
+            }
+            return;
+        }
+        // Alt+Down / Alt+Up and Alt+Right / Alt+Left are the diff view's own
+        // chords: they work with Vim on or off, in every Vim mode/prefix
+        // state ("all modes, independent of Vim"). Any Vim command/search
+        // line, pending prefix or Visual selection is dropped first so the
+        // chord always does exactly the diff action.
+        if is_diff_change_jump_key(key) {
+            self.reset_vim_for_diff_chord();
+            self.jump_diff_change(key.code == KeyCode::Down);
+            self.diff_vim_after_change_jump();
+            return;
+        }
+        if is_diff_overwrite_hunk_key(key) {
+            self.reset_vim_for_diff_chord();
+            if key.code == KeyCode::Right {
+                self.overwrite_hunk_left_to_right();
+            } else {
+                self.overwrite_hunk_right_to_left();
+            }
+            return;
+        }
         if self.vim_diff_active() {
             self.handle_diff_vim_key(key);
         } else {
             self.handle_diff_key(key);
+        }
+    }
+
+    /// `(can_undo, can_redo)` for the active diff view's hunk-edit history.
+    /// A stack recorded for another diff view never advertises itself here.
+    pub(super) fn diff_history_status(&self) -> (bool, bool) {
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return (false, false);
+        };
+        let Some(key) = self.diff_edit_history.key.as_ref() else {
+            return (false, false);
+        };
+        if !diff_history_key_matches(diff, key) {
+            return (false, false);
+        }
+        (
+            !self.diff_edit_history.undo.is_empty(),
+            !self.diff_edit_history.redo.is_empty(),
+        )
+    }
+
+    /// Point the history at the active diff view, dropping any entries from
+    /// a different view when the active view records an edit of its own.
+    /// Returns false when no recordable diff view is open, leaving an
+    /// existing history intact so returning to that diff keeps its stack.
+    fn sync_diff_edit_history(&mut self) -> bool {
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return false;
+        };
+        let Some(key) = diff_history_key(diff) else {
+            return false;
+        };
+        if self.diff_edit_history.key.as_ref() != Some(&key) {
+            self.diff_edit_history = DiffEditHistory {
+                key: Some(key),
+                ..DiffEditHistory::default()
+            };
+        }
+        true
+    }
+
+    /// Remember one hunk overwrite/revert that rewrote `path` on disk.
+    /// Called after the write succeeded, while the diff view is still open;
+    /// edits made from a plain editor tab (no diff view) are not recorded.
+    pub(super) fn push_diff_edit(
+        &mut self,
+        path: std::path::PathBuf,
+        before: Vec<u8>,
+        after: Vec<u8>,
+        label: String,
+    ) {
+        if before == after || !self.sync_diff_edit_history() {
+            return;
+        }
+        self.diff_edit_history.undo.push(DiffEdit {
+            path,
+            before,
+            after,
+            label,
+        });
+        if self.diff_edit_history.undo.len() > DIFF_EDIT_HISTORY_LIMIT {
+            self.diff_edit_history.undo.remove(0);
+        }
+        self.diff_edit_history.redo.clear();
+    }
+
+    pub(super) fn undo_diff_hunk_edit(&mut self) {
+        self.diff_history_step(true);
+    }
+
+    pub(super) fn redo_diff_hunk_edit(&mut self) {
+        self.diff_history_step(false);
+    }
+
+    fn diff_history_step(&mut self, undo: bool) {
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return;
+        };
+        // A stack recorded for another diff view (or for a view that can
+        // never record hunk edits) never runs here, and asking this view to
+        // undo/redo must not discard that other view's history: only
+        // `push_diff_edit` swaps the stack when this view records an edit of
+        // its own.
+        let matches = self
+            .diff_edit_history
+            .key
+            .as_ref()
+            .is_some_and(|key| diff_history_key_matches(diff, key));
+        if !matches {
+            self.status = String::from(if undo {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            });
+            return;
+        }
+        let popped = if undo {
+            self.diff_edit_history.undo.pop()
+        } else {
+            self.diff_edit_history.redo.pop()
+        };
+        let Some(edit) = popped else {
+            self.status = String::from(if undo {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            });
+            return;
+        };
+        let verb = if undo { "Undo" } else { "Redo" };
+        let name = edit
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| edit.path.display().to_string());
+        // A dirty text buffer for the target would diverge from the bytes
+        // this step writes, and saving it later would clobber the step.
+        if self.unsaved_text_in_any_group(&edit.path).is_some() {
+            self.status = format!("{verb} blocked: {name} has unsaved changes");
+            keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+            return;
+        }
+        // Never follow a symlink (or other non-regular file) swapped in for
+        // the edited path: refuse instead of writing through it.
+        match std::fs::symlink_metadata(&edit.path) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                self.status = format!("{verb} blocked: {name} is no longer a regular file");
+                keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+                return;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.status = format!("{verb} failed: {err}");
+                keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+                return;
+            }
+        }
+        let (expected, target) = if undo {
+            (&edit.after, &edit.before)
+        } else {
+            (&edit.before, &edit.after)
+        };
+        match std::fs::read(&edit.path) {
+            Ok(current) if current == *expected => {
+                if let Err(err) = std::fs::write(&edit.path, target) {
+                    self.status = format!("{verb} failed: {err}");
+                    keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+                    return;
+                }
+            }
+            Ok(_) => {
+                self.status =
+                    format!("{verb} blocked: {name} changed on disk since that hunk edit");
+                keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+                return;
+            }
+            Err(err) => {
+                self.status = format!("{verb} failed: {err}");
+                keep_diff_edit(&mut self.diff_edit_history, edit, undo);
+                return;
+            }
+        }
+        let path = edit.path.clone();
+        let label = edit.label.clone();
+        if undo {
+            self.diff_edit_history.redo.push(edit);
+        } else {
+            self.diff_edit_history.undo.push(edit);
+        }
+        self.refresh_after_diff_hunk_edit(&path);
+        self.status = format!("{} {label}", if undo { "Undid:" } else { "Redid:" });
+    }
+
+    /// Refresh every view that shows a file restored/rewritten by undo/redo:
+    /// a Source Control working-tree diff needs its HEAD-side rebuild and
+    /// status refresh, a two-file diff is re-read from the touched path.
+    fn refresh_after_diff_hunk_edit(&mut self, path: &std::path::Path) {
+        let head_root = self.editor.diff.as_ref().and_then(|d| match &d.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { root, .. } => Some(root.clone()),
+            _ => None,
+        });
+        let touched = std::collections::BTreeSet::from([path.to_path_buf()]);
+        if let Some(root) = head_root {
+            self.refresh_after_hunk_op();
+            self.refresh_open_diff_views(true, std::slice::from_ref(&root), &touched);
+        } else {
+            self.refresh_open_diff_views(true, &[], &touched);
+        }
+        if self.editor.diff.is_none() && self.editor.reload_if_clean().is_some() {
+            self.sync_open_file_poll_mtime();
+        }
+    }
+
+    /// Drop Vim's pending/modal input and Visual selection before a diff
+    /// chord that is independent of Vim runs.
+    fn reset_vim_for_diff_chord(&mut self) {
+        if self.vim_diff_active() {
+            self.vim.force_normal();
+            self.diff_vim_clear_visual_state();
+            // A `/` or `?` preview in progress saved its origin for Esc; the
+            // chord drops that modal state completely, so forget the origin
+            // and any preview highlight (a committed search highlight stays
+            // when no search line was open).
+            if self.diff_vim_incsearch_origin.take().is_some() {
+                self.diff_incsearch_clear_highlight();
+            }
+            self.status.clear();
         }
     }
 
@@ -184,15 +571,15 @@ impl App {
         // semantics.
         if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
             && let KeyCode::Char(c) = key.code
-            && matches!(c.to_ascii_lowercase(), 's' | 'u' | 'r')
+            && matches!(c.to_ascii_lowercase(), 's' | 'r')
         {
             // The hunk action reads the active Vim selection (Visual mode
-            // stages/unstages/reverts only the selected rows), so run it
-            // first and then leave Visual mode cleanly.
+            // stages/reverts only the selected rows), so run it first and
+            // then leave Visual mode cleanly. `u` is the diff undo chord
+            // above (unstage stays on the palette command/context menu).
             match c.to_ascii_lowercase() {
                 's' => self.stage_hunk_at_caret(),
-                'u' => self.unstage_hunk_at_caret(),
-                'r' => self.request_revert_hunk_at_caret(),
+                'r' => self.revert_hunk_at_caret(),
                 _ => unreachable!(),
             }
             if matches!(
@@ -575,18 +962,10 @@ impl App {
     /// columns, right text columns.
     fn diff_vim_viewport(&self) -> (usize, usize, usize) {
         let inner = self.editor.last_inner;
-        let diff = match self.editor.diff.as_ref() {
-            Some(d) => d,
-            None => {
-                return ((inner.height as usize).saturating_sub(2).max(1), 0, 0);
-            }
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return ((inner.height as usize).saturating_sub(2), 0, 0);
         };
-        let geo = crate::widgets::editor::diff_geometry(diff, inner);
-        let rows = (geo.body_height as usize).max(1);
-        if diff.unified {
-            return (rows, geo.unified_text_w as usize, 0);
-        }
-        (rows, geo.left_text_w as usize, geo.right_text_w as usize)
+        crate::widgets::editor::diff_viewport(diff, inner)
     }
 
     /// Keep the diff cursor inside the viewport after a motion, both
@@ -896,42 +1275,7 @@ impl App {
             self.status = format!("Pattern not found: {pattern}");
             return;
         };
-        let side = origin_cursor.side;
-        let match_info = DiffMatch {
-            row: hit.0,
-            side,
-            col_chars: hit.1,
-            len_chars: hit.2,
-        };
-        let cursor = DiffCursor::new(side, hit.0, hit.1);
-        let visual = matches!(self.vim.mode(), VimMode::Visual | VimMode::VisualLine);
-        let (viewport_rows, left_cols, right_cols) = self.diff_vim_viewport();
-        let cols = if side == DiffSide::Left {
-            left_cols
-        } else {
-            right_cols
-        };
-        if let Some(diff) = self.editor.diff.as_mut() {
-            diff.find = DiffFindState {
-                needle: Some(compiled.regex_source),
-                opts,
-                active: Some(match_info),
-            };
-            if visual {
-                diff.set_cursor(cursor);
-            } else {
-                diff.set_normal_cursor(cursor);
-            }
-            diff.scroll_to_match(match_info, viewport_rows, cols);
-        }
-        if visual {
-            self.diff_vim_sync_visual_selection();
-        }
-        self.diff_vim_ensure_cursor_visible();
-        self.status = match dir {
-            SearchDir::Forward => format!("/{pattern}"),
-            SearchDir::Backward => format!("?{pattern}"),
-        };
+        self.diff_vim_apply_search_hit(hit, compiled.regex_source, opts, dir, &pattern);
     }
 
     /// All matches of `needle` on `side`, in row/column reading order.
@@ -960,7 +1304,7 @@ impl App {
         opts: SearchOpts,
         dir: SearchDir,
         count: usize,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<DiffMatch> {
         let matches = self.diff_vim_side_matches(from.side, needle, opts);
         if matches.is_empty() {
             return None;
@@ -982,7 +1326,57 @@ impl App {
             SearchDir::Forward => (first + count - 1) % len,
             SearchDir::Backward => (first + len - ((count - 1) % len)) % len,
         };
-        Some(matches[idx])
+        let (row, col_chars, len_chars) = matches[idx];
+        Some(DiffMatch {
+            row,
+            side: from.side,
+            col_chars,
+            len_chars,
+        })
+    }
+
+    /// Land a search `hit` on the diff: record the find state, place the
+    /// cursor (keeping it at the hit in Visual mode), scroll it into view,
+    /// sync a Visual selection, keep the caret visible and show the
+    /// `/pattern` or `?pattern` status. Shared by incsearch preview and a
+    /// committed `/` / `?` / `n` / `N`.
+    fn diff_vim_apply_search_hit(
+        &mut self,
+        hit: DiffMatch,
+        needle: String,
+        opts: SearchOpts,
+        dir: SearchDir,
+        pattern: &str,
+    ) {
+        let cursor = DiffCursor::new(hit.side, hit.row, hit.col_chars);
+        let visual = matches!(self.vim.mode(), VimMode::Visual | VimMode::VisualLine);
+        let (viewport_rows, left_cols, right_cols) = self.diff_vim_viewport();
+        let cols = if hit.side == DiffSide::Left {
+            left_cols
+        } else {
+            right_cols
+        };
+        if let Some(diff) = self.editor.diff.as_mut() {
+            diff.find = DiffFindState {
+                needle: Some(needle),
+                opts,
+                active: Some(hit),
+            };
+            if visual {
+                diff.set_cursor(cursor);
+            } else {
+                diff.set_normal_cursor(cursor);
+            }
+            diff.scroll_to_match(hit, viewport_rows, cols);
+        }
+        if visual {
+            self.diff_vim_sync_visual_selection();
+        }
+        self.diff_vim_ensure_cursor_visible();
+        self.status = match dir {
+            SearchDir::Forward => format!("/{pattern}"),
+            SearchDir::Backward => format!("?{pattern}"),
+        };
     }
 
     fn diff_vim_search(
@@ -1038,48 +1432,13 @@ impl App {
         } else {
             fallback
         };
-        let Some((row, col, len)) =
-            self.diff_vim_find_hit(start, &compiled.regex_source, opts, dir, count)
+        let Some(hit) = self.diff_vim_find_hit(start, &compiled.regex_source, opts, dir, count)
         else {
             self.diff_incsearch_clear_highlight();
             self.status = format!("Pattern not found: {pattern}");
             return;
         };
-        let active = DiffMatch {
-            row,
-            side,
-            col_chars: col,
-            len_chars: len,
-        };
-        let cursor = DiffCursor::new(side, row, col);
-        let visual = matches!(self.vim.mode(), VimMode::Visual | VimMode::VisualLine);
-        let (viewport_rows, left_cols, right_cols) = self.diff_vim_viewport();
-        let cols = if side == DiffSide::Left {
-            left_cols
-        } else {
-            right_cols
-        };
-        if let Some(diff) = self.editor.diff.as_mut() {
-            diff.find = DiffFindState {
-                needle: Some(compiled.regex_source),
-                opts,
-                active: Some(active),
-            };
-            if visual {
-                diff.set_cursor(cursor);
-            } else {
-                diff.set_normal_cursor(cursor);
-            }
-            diff.scroll_to_match(active, viewport_rows, cols);
-        }
-        if visual {
-            self.diff_vim_sync_visual_selection();
-        }
-        self.diff_vim_ensure_cursor_visible();
-        self.status = match dir {
-            SearchDir::Forward => format!("/{pattern}"),
-            SearchDir::Backward => format!("?{pattern}"),
-        };
+        self.diff_vim_apply_search_hit(hit, compiled.regex_source, opts, dir, pattern);
     }
 
     fn diff_vim_search_word(&mut self, dir: SearchDir, whole: bool, count: usize, op: Option<Op>) {

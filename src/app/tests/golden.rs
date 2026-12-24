@@ -1624,9 +1624,9 @@ struct ConfirmScene {
 
 /// Every dialog drawn in the centred frame 50 to 96 columns wide but the
 /// unsaved-changes prompt, which `unsaved_changes_prompt_on_closing_a_tab`
-/// draws: eleven confirms, the run-block one in both its colours, and the
+/// draws: ten confirms, the run-block one in both its colours, and the
 /// unsupported-terminal warning.
-const CONFIRM_SCENES: [ConfirmScene; 13] = [
+const CONFIRM_SCENES: [ConfirmScene; 12] = [
     ConfirmScene {
         name: "confirm-local-open",
         raise: |app, _| app.pending_local_open = Some(String::from("http://localhost:5173/")),
@@ -1639,15 +1639,6 @@ const CONFIRM_SCENES: [ConfirmScene; 13] = [
                 rel_path: String::from("src/main.rs"),
                 untracked: false,
                 staged: false,
-            });
-        },
-    },
-    ConfirmScene {
-        name: "confirm-revert-hunk",
-        raise: |app, _| {
-            app.pending_revert_hunk = Some(PendingRevertHunk {
-                rel_path: String::from("src/main.rs"),
-                patch: String::new(),
             });
         },
     },

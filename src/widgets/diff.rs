@@ -134,6 +134,20 @@ pub struct DiffData {
     /// user can pan horizontally past long lines. Same value applies to
     /// both columns so the side-by-side rows stay aligned.
     pub scroll_x: usize,
+    /// Left column width in cells when the user has dragged the centre seam
+    /// of a side-by-side diff. `None` keeps the historical half-and-half
+    /// split; `Some` is clamped to the pane (and both columns' minimum
+    /// widths) by [`Self::split_half`], so it survives a resize without
+    /// stranding either column.
+    pub split_left: Option<u16>,
+    /// Height of the diff body (rows between the header and the footer) from
+    /// the last frame that laid this view out. Hunk-to-hunk navigation
+    /// centres the landed change in this height; 0 means no frame has laid
+    /// the view out yet and keeps the historical two-row context.
+    pub viewport_rows: usize,
+    /// Row waiting for the first laid-out frame to centre it (see
+    /// [`Self::center_on_row_at_render`]).
+    center_target: Option<usize>,
     /// True when the raw byte contents differ but `build_diff_rows`
     /// produced zero non-Equal rows — meaning the difference is invisible
     /// at the line level (trailing newline, CRLF↔LF, BOM, or whitespace
@@ -169,14 +183,14 @@ pub struct DiffData {
     /// can light up every occurrence and paint the active one in a
     /// stronger colour, mirroring the plain-text editor's Cmd+F highlight.
     pub find: DiffFindState,
-    /// Row of the hunk the last `‹`/`›` (or Shift+F7 / F7) jump landed on.
-    /// Hunk-to-hunk navigation anchors on THIS, not on `scroll`, because
-    /// `render_diff` clamps `scroll` to `max_scroll` and writes it back:
-    /// once the last hunk sits in the bottom-clamped region, a
-    /// scroll-derived anchor lands below it and the forward arrow re-selects
-    /// the same hunk forever instead of wrapping. Cleared on any manual
-    /// vertical scroll so the next jump re-anchors on what the user is
-    /// actually looking at.
+    /// Row of the hunk the last `↑`/`↓` (or Alt+Up / Alt+Down) jump landed on, or
+    /// the first change hunk a diff opened on. Hunk-to-hunk navigation
+    /// anchors on THIS, not on `scroll`, because `render_diff` clamps
+    /// `scroll` to `max_scroll` and writes it back: once the last hunk sits
+    /// in the bottom-clamped region, a scroll-derived anchor lands below it
+    /// and the forward arrow re-selects the same hunk forever instead of
+    /// wrapping. Cleared on any manual vertical scroll so the next jump
+    /// re-anchors on what the user is actually looking at.
     pub nav_anchor: Option<usize>,
     /// True only for the Source Control HEAD-vs-working-tree view, the one
     /// diff whose left side is the git blob hunk patches are verified
@@ -387,6 +401,9 @@ impl DiffData {
             display_rows: None,
             scroll: 0,
             scroll_x: 0,
+            split_left: None,
+            viewport_rows: 0,
+            center_target: None,
             bytes_differ_but_lines_equal,
             coarse,
             unified: false,
@@ -431,6 +448,9 @@ impl DiffData {
             display_rows: None,
             scroll: 0,
             scroll_x: 0,
+            split_left: None,
+            viewport_rows: 0,
+            center_target: None,
             bytes_differ_but_lines_equal: false,
             coarse: false,
             unified: true,
@@ -494,6 +514,9 @@ impl DiffData {
                 display_rows: None,
                 scroll: 0,
                 scroll_x: 0,
+                split_left: None,
+                viewport_rows: 0,
+                center_target: None,
                 bytes_differ_but_lines_equal: false,
                 coarse: false,
                 unified: false,
@@ -627,6 +650,9 @@ impl DiffData {
             display_rows: None,
             scroll: 0,
             scroll_x: 0,
+            split_left: None,
+            viewport_rows: 0,
+            center_target: None,
             bytes_differ_but_lines_equal: false,
             coarse: false,
             unified: false,
@@ -755,7 +781,7 @@ impl DiffData {
     /// `text_cols`). Mirrors the plain-editor `jump_editor_to_match` logic.
     pub fn scroll_to_match(&mut self, m: DiffMatch, viewport_rows: usize, text_cols: usize) {
         // A find jump relocates the viewport independently of hunk
-        // navigation, so the next ‹/› should re-anchor on the match, not
+        // navigation, so the next ↑/↓ should re-anchor on the match, not
         // on the stale hunk we last stepped to.
         self.nav_anchor = None;
         if viewport_rows > 0 {
@@ -1375,7 +1401,7 @@ impl DiffData {
     pub fn hunk_starts(&self) -> Vec<usize> {
         let mut out = Vec::new();
         let mut in_hunk = false;
-        // Navigation follows the VIEW: with ignore-whitespace on, `›` should
+        // Navigation follows the VIEW: with ignore-whitespace on, `↓` should
         // skip the hunks the user cannot see. Staging is unaffected — it reads
         // `self.rows` directly.
         for (i, r) in self.display_rows().iter().enumerate() {
@@ -1409,8 +1435,8 @@ impl DiffData {
     }
 
     /// Like `next_change_row`, but wraps around to the first hunk when
-    /// `current` is at/past the last one. Used by the diff-pane ›
-    /// arrow and F7 so a user reading bottom-to-top can keep clicking
+    /// `current` is at/past the last one. Used by the diff-pane ↓
+    /// arrow and Alt+Down so a user reading bottom-to-top can keep clicking
     /// the same arrow to cycle through every hunk. Returns `None` only
     /// when the diff has no change rows at all.
     pub fn next_change_row_wrap(&self, current: usize) -> Option<usize> {
@@ -1428,33 +1454,96 @@ impl DiffData {
     /// Mirror of `next_change_row_wrap` going the other way: when
     /// `current` sits at/before the first hunk, the next call wraps to
     /// the last hunk instead of stalling.
+    ///
+    /// A row inside a hunk (a multi-line change under a Vim caret or a
+    /// click) skips that whole hunk: "previous" is the hunk before the
+    /// caret's own, not the caret's hunk start, which would make
+    /// Alt+Up look dead until pressed twice.
     pub fn prev_change_row_wrap(&self, current: usize) -> Option<usize> {
         let starts = self.hunk_starts();
         if starts.is_empty() {
             return None;
         }
+        let inside = |row: usize| {
+            self.display_rows()
+                .get(row)
+                .is_some_and(|r| !matches!(r, DiffRow::Equal { .. }))
+        };
+        let limit = if inside(current) {
+            starts
+                .iter()
+                .rev()
+                .copied()
+                .find(|&s| s <= current)
+                .unwrap_or(current)
+        } else {
+            current
+        };
         starts
             .iter()
             .rev()
-            .find(|&&s| s < current)
+            .find(|&&s| s < limit)
             .copied()
             .or_else(|| starts.last().copied())
     }
 
     /// Park `scroll` two rows above `target` so the change row lands with
-    /// a slice of context above it, the way users read diffs.
+    /// a slice of context above it. Used before the diff body has been laid
+    /// out (and as the pre-position before [`Self::center_on_row_at_render`]
+    /// moves the row to the middle).
     pub fn scroll_to_row(&mut self, target: usize) {
         self.scroll = target.saturating_sub(2);
     }
 
+    /// Offset from the top of the viewport that puts a row at its vertical
+    /// middle: half the laid-out body height, rounded down. Before the view
+    /// has been laid out (`viewport_rows == 0`) this keeps the historical
+    /// two-row context.
+    fn center_offset(&self) -> usize {
+        if self.viewport_rows == 0 {
+            2
+        } else {
+            (self.viewport_rows - 1) / 2
+        }
+    }
+
+    /// Park `scroll` so `target` sits in the vertical middle of the last
+    /// laid-out diff body, clamped to the scrollable range. Before the view
+    /// has been laid out this fills in the two-row context of
+    /// [`Self::scroll_to_row`].
+    pub fn scroll_to_row_centered(&mut self, target: usize) {
+        let scroll = target.saturating_sub(self.center_offset());
+        let max_scroll = self.rows.len().saturating_sub(self.viewport_rows);
+        self.scroll = scroll.min(max_scroll);
+    }
+
+    /// Park the viewport on `target` for a diff whose body height is not
+    /// known yet: keep the two-row pre-position, anchor the hunk there so
+    /// the first jump steps past it even when the body is too short to
+    /// centre it, then centre the row once the first laid-out frame calls
+    /// [`Self::apply_pending_center`].
+    pub fn center_on_row_at_render(&mut self, target: usize) {
+        self.scroll_to_row(target);
+        self.nav_anchor = Some(target);
+        self.center_target = Some(target);
+    }
+
+    /// Centre the row remembered by [`Self::center_on_row_at_render`] in the
+    /// freshly laid-out body. A no-op when nothing is pending.
+    pub fn apply_pending_center(&mut self) {
+        if let Some(target) = self.center_target.take() {
+            self.scroll_to_row_centered(target);
+        }
+    }
+
     /// Row to anchor the next hunk-to-hunk jump on. Prefers the active
     /// caret (a Vim move or click), then the last landed jump, then the row
-    /// two below the top of the viewport (the hunk `scroll_to_row` parks in
-    /// view) when nothing has been focused yet.
+    /// in the vertical middle of the viewport (where a centred hunk jump
+    /// leaves the active change) when nothing has been focused yet.
     fn jump_anchor(&self) -> usize {
         self.caret_row()
             .or(self.nav_anchor)
-            .unwrap_or_else(|| self.scroll.saturating_add(2))
+            .unwrap_or_else(|| self.scroll.saturating_add(self.center_offset()))
     }
 
     /// After a hunk jump, keep the keyboard cursor on the landed row so
@@ -1472,23 +1561,35 @@ impl DiffData {
     }
 
     /// Scroll to the next change hunk, wrapping from the last hunk back to
-    /// the first. Tracks the landed row in `nav_anchor` so repeated forward
-    /// jumps keep advancing even after the renderer clamps `scroll`. The
-    /// shared backend for the diff-pane › arrow and the F7 keybinding.
+    /// the first, and centre the landed hunk in the viewport. Tracks the
+    /// landed row in `nav_anchor` so repeated forward jumps keep advancing
+    /// even after the renderer clamps `scroll`. The shared backend for the
+    /// diff-pane ↓ arrow and Alt+Down.
     pub fn jump_next_change(&mut self) {
         if let Some(row) = self.next_change_row_wrap(self.jump_anchor()) {
-            self.scroll_to_row(row);
+            self.scroll_to_row_centered(row);
             self.focus_jump_row(row);
         }
     }
 
     /// Mirror of `jump_next_change`: previous hunk, wrapping from the first
-    /// back to the last. Backs the ‹ arrow and Shift+F7.
+    /// back to the last and centring it. Backs the ↑ arrow and Alt+Up.
     pub fn jump_prev_change(&mut self) {
         if let Some(row) = self.prev_change_row_wrap(self.jump_anchor()) {
-            self.scroll_to_row(row);
+            self.scroll_to_row_centered(row);
             self.focus_jump_row(row);
         }
+    }
+
+    /// Jump to one specific hunk start row (a click on the diff's right-hand
+    /// overview ruler), centring it and moving the diff caret there exactly
+    /// like Alt+Down/Up and the header arrows. Out-of-range rows are ignored.
+    pub fn jump_to_change_row(&mut self, row: usize) {
+        if row >= self.display_rows().len() {
+            return;
+        }
+        self.scroll_to_row_centered(row);
+        self.focus_jump_row(row);
     }
 
     /// The row hunk actions (stage / unstage / revert) anchor on: the active
@@ -1499,6 +1600,40 @@ impl DiffData {
     /// `R` never destroys a hunk the user has not seen.
     pub fn action_row(&self) -> usize {
         self.caret_row().or(self.nav_anchor).unwrap_or(self.scroll)
+    }
+
+    /// The 1-based index of the change hunk at or following `row` among the
+    /// hunks the VIEW navigates, and the total hunk count. `(0, 0)` when the
+    /// diff has no change. An equal row belongs to the next hunk (the hunk
+    /// an action there would run on), and a row after the last hunk keeps
+    /// the last hunk's index.
+    pub fn hunk_position_at(&self, row: usize) -> (usize, usize) {
+        let starts = self.hunk_starts();
+        let total = starts.len();
+        if total == 0 {
+            return (0, 0);
+        }
+        let rows = self.display_rows();
+        if rows.is_empty() {
+            return (0, total);
+        }
+        let row = row.min(rows.len().saturating_sub(1));
+        let start = if matches!(rows[row], DiffRow::Equal { .. }) {
+            starts
+                .iter()
+                .copied()
+                .find(|&s| s >= row)
+                .unwrap_or(starts[total - 1])
+        } else {
+            starts
+                .iter()
+                .copied()
+                .rev()
+                .find(|&s| s <= row)
+                .unwrap_or(starts[0])
+        };
+        let index = starts.iter().position(|&s| s == start).unwrap_or(0) + 1;
+        (index, total)
     }
 
     /// The rows the VIEW should paint and navigate: the whitespace-normalised
@@ -1538,16 +1673,80 @@ impl DiffData {
             .ensure(&self.left_lines, &self.right_lines, langs, wait);
     }
 
+    /// Narrowest column width that still leaves one text cell and keeps the
+    /// renderer's side-by-side floor (its left half is gated at `>= 8`; the
+    /// right column mirrors that floor).
+    ///
+    /// The two sides' text-width formulas differ: `left_text_w` subtracts
+    /// `left_gutter + 3` from the left column width (the extra cell pads the
+    /// seam), while `right_text_w` subtracts `right_gutter + 2` (the seam
+    /// already separates the right column). So the left column needs
+    /// `gutter + 4` cells for one text cell and the right column needs
+    /// `gutter + 3`.
+    fn split_min_width(&self, side_is_right: bool) -> u16 {
+        let lines = if side_is_right {
+            self.right_lines.len()
+        } else {
+            self.left_lines.len()
+        };
+        let gutter = (lines + 1).to_string().len() as u16 + 1;
+        let text_cell_floor = if side_is_right {
+            gutter + 3
+        } else {
+            gutter + 4
+        };
+        text_cell_floor.max(8)
+    }
+
+    /// Inclusive `(min, max)` range for the left column's width in a pane
+    /// `width` cells wide: `min` keeps the left column above its minimum
+    /// text cell, and `max` leaves the right column plus the one-cell seam
+    /// its minimum. `None` when both minima cannot fit.
+    fn split_bounds(&self, width: u16) -> Option<(u16, u16)> {
+        let left_min = self.split_min_width(false);
+        let right_min = self.split_min_width(true);
+        let max = width.checked_sub(1)?.saturating_sub(right_min);
+        (left_min <= max).then_some((left_min, max))
+    }
+
+    /// The number of body cells left of the centre seam for a pane `width`
+    /// cells wide: `split_left` clamped to the current pane, or the
+    /// historical floor-half split when the user has never dragged the seam
+    /// (or the pane is too narrow to move it).
+    pub fn split_half(&self, width: u16) -> u16 {
+        match (self.split_left, self.split_bounds(width)) {
+            (Some(left), Some((min, max))) => left.clamp(min, max),
+            _ => width / 2,
+        }
+    }
+
+    /// Whether the centre seam can be dragged at `width`: both columns can
+    /// keep their minimum widths so the drag has somewhere to go.
+    pub fn can_drag_split(&self, width: u16) -> bool {
+        self.split_bounds(width).is_some()
+    }
+
+    /// Move the centre seam so the left column is `left` cells wide in a
+    /// pane `width` cells wide, clamped to both columns' minimum widths.
+    /// Sets `split_left`, replacing the default half split.
+    pub fn set_split_left(&mut self, width: u16, left: u16) {
+        let Some((min, max)) = self.split_bounds(width) else {
+            return;
+        };
+        self.split_left = Some(left.clamp(min, max));
+    }
+
     /// Take over the reader's view state from the version of this diff being
     /// replaced (#471): the whitespace mode, the viewport (clamped to the new
-    /// row count), the horizontal pan, the cursor and hunk-navigation anchor
-    /// (both only while the rows are unchanged) and the find needle. A
-    /// rebuild must read as "the rows updated under me", never as "the tab
-    /// reopened at the first hunk".
+    /// row count), the horizontal pan, the centre-seam width, the cursor and
+    /// hunk-navigation anchor (both only while the rows are unchanged) and
+    /// the find needle. A rebuild must read as "the rows updated under me",
+    /// never as "the tab reopened at the first hunk".
     pub fn carry_view_from(&mut self, old: &DiffData) {
         self.set_whitespace_mode(old.ws_mode);
         self.scroll = old.scroll.min(self.rows.len().saturating_sub(1));
         self.scroll_x = old.scroll_x;
+        self.split_left = old.split_left;
         // The cursor and the hunk-navigation anchor both name a row of the
         // old diff, and `action_row` reads them before falling back to the
         // viewport. Across rebuilt rows the same index names whatever now
@@ -2283,6 +2482,84 @@ mod tests {
         assert_eq!(d.scroll, 5);
     }
 
+    /// Hunk-to-hunk jumps centre the landed change in the height of the last
+    /// laid-out body, clamping at the document ends; before a body has been
+    /// laid out the historical two-row context is kept, and the first-frame
+    /// centre waits for the body height.
+    #[test]
+    fn hunk_jumps_centre_in_the_laid_out_viewport() {
+        let left: Vec<String> = (0..60).map(|i| format!("line {i:02}")).collect();
+        let mut right = left.clone();
+        right[20] = "HUNK 20".into();
+        right[40] = "HUNK 40".into();
+        let mut d = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            left.clone(),
+            right.clone(),
+        );
+        assert_eq!(d.viewport_rows, 0);
+        // No body height yet: keep the two-row pre-position.
+        d.scroll_to_row_centered(40);
+        assert_eq!(d.scroll, 38);
+
+        d.viewport_rows = 20;
+        d.scroll_to_row_centered(40);
+        assert_eq!(
+            d.scroll,
+            40 - 9,
+            "a 20-row body puts the target on its middle row"
+        );
+        d.scroll_to_row_centered(3);
+        assert_eq!(d.scroll, 0, "the top end clamps at zero");
+        d.scroll_to_row_centered(59);
+        assert_eq!(d.scroll, 60 - 20, "the bottom end clamps to max_scroll");
+
+        // A jump with no caret anchors on the middle of the viewport and
+        // centres the next hunk; the next jumps anchor on the landed row.
+        let mut jump = DiffData::build(PathBuf::new(), PathBuf::new(), left, right);
+        jump.viewport_rows = 20;
+        jump.jump_next_change();
+        assert_eq!(jump.action_row(), 20);
+        assert_eq!(jump.scroll, 20 - 9, "first jump centres the first hunk");
+        jump.jump_next_change();
+        assert_eq!(jump.action_row(), 40);
+        assert_eq!(jump.scroll, 40 - 9, "second jump centres the second hunk");
+        jump.jump_prev_change();
+        assert_eq!(jump.action_row(), 20);
+        assert_eq!(jump.scroll, 20 - 9, "previous jump centres the first hunk");
+
+        // A specific hunk row (overview-ruler click) jumps straight there
+        // and centres it like the wrapped jumps; rows outside the diff are
+        // ignored.
+        jump.jump_to_change_row(40);
+        assert_eq!(jump.action_row(), 40);
+        assert_eq!(jump.scroll, 40 - 9, "direct hunk jump centres row 40");
+        jump.jump_to_change_row(usize::MAX);
+        assert_eq!(jump.action_row(), 40, "out-of-range hunk jumps are no-ops");
+        assert_eq!(jump.scroll, 40 - 9);
+
+        // The first-frame centre waits for the laid-out body height.
+        let mut first = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            jump.left_lines.clone(),
+            jump.right_lines.clone(),
+        );
+        first.center_on_row_at_render(40);
+        assert_eq!(first.scroll, 38, "pre-position before layout");
+        assert_eq!(
+            first.nav_anchor,
+            Some(40),
+            "the parked first hunk is the jump anchor"
+        );
+        first.viewport_rows = 20;
+        first.apply_pending_center();
+        assert_eq!(first.scroll, 40 - 9, "first layout centres the row");
+        first.apply_pending_center();
+        assert_eq!(first.scroll, 40 - 9, "applying again is a no-op");
+    }
+
     /// `jump_target` resolves single-file right lines, multi-file git-text
     /// headers/hunks, removed rows with a real left file, and removed rows with
     /// a synthetic HEAD label falling back to the working right file.
@@ -2371,6 +2648,30 @@ mod tests {
         assert_eq!(d.hunk_range_at(2), Some((4, 5)));
         assert_eq!(d.hunk_range_at(0), Some((1, 1)));
 
+        // The footer's hunk position follows the same row rules: a change
+        // row maps to its own hunk, an equal row to the next hunk, and a
+        // row past the last hunk keeps the last one. No changes is (0, 0).
+        assert_eq!(identical.hunk_position_at(0), (0, 0));
+        assert_eq!(d.hunk_position_at(0), (1, 2));
+        assert_eq!(d.hunk_position_at(1), (1, 2));
+        assert_eq!(d.hunk_position_at(2), (2, 2));
+        assert_eq!(d.hunk_position_at(4), (2, 2));
+        assert_eq!(d.hunk_position_at(5), (2, 2));
+        assert_eq!(d.hunk_position_at(99), (2, 2));
+
+        // Trailing equal rows after the last hunk keep its index instead of
+        // falling off to 0.
+        let trailing = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            lines(&["a", "b", "c", "d"]),
+            lines(&["a", "B", "c", "d"]),
+        );
+        assert_eq!(trailing.hunk_starts(), vec![1]);
+        assert_eq!(trailing.hunk_position_at(0), (1, 1));
+        assert_eq!(trailing.hunk_position_at(1), (1, 1));
+        assert_eq!(trailing.hunk_position_at(3), (1, 1));
+
         // Skipping multiple leading equals.
         let leading = DiffData::build(
             PathBuf::new(),
@@ -2422,6 +2723,33 @@ mod tests {
         assert_eq!(d.prev_change_row_wrap(4), Some(1));
         assert_eq!(d.prev_change_row_wrap(1), Some(4));
         assert_eq!(d.prev_change_row_wrap(0), Some(4));
+
+        // Multi-line hunks: previous from inside a hunk skips that hunk
+        // instead of landing on its own first row; next still advances past
+        // it from anywhere inside.
+        let multi = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            lines(&["a", "b", "c", "d", "e", "f"]),
+            lines(&["a", "B", "C", "d", "e", "F"]),
+        );
+        assert_eq!(multi.prev_change_row_wrap(1), Some(5));
+        assert_eq!(
+            multi.prev_change_row_wrap(2),
+            Some(5),
+            "inside hunk 0, previous wraps to the last hunk"
+        );
+        assert_eq!(
+            multi.prev_change_row_wrap(3),
+            Some(1),
+            "past hunk 0, previous lands on its start"
+        );
+        assert_eq!(multi.next_change_row_wrap(1), Some(5));
+        assert_eq!(
+            multi.next_change_row_wrap(2),
+            Some(5),
+            "inside hunk 0, next advances to the next hunk"
+        );
 
         let same = DiffData::build(
             PathBuf::new(),
@@ -3101,5 +3429,48 @@ mod tests {
         d.start_selection(DiffSide::Left, 0, 5);
         d.extend_selection_to(0, 8);
         assert_eq!(d.selection_occurrence_needle(), None);
+    }
+
+    /// The centre seam's stored width clamps to leave a text cell on both
+    /// sides (for 1001 lines the left column's floor is 9 and the right
+    /// column's is 8, because only `left_text_w` pads the seam), keeps the
+    /// historical half split on a pane too narrow to drag, and carries
+    /// across a rebuild; shrinking the pane clamps the displayed half
+    /// without discarding the stored width.
+    #[test]
+    fn split_left_clamps_and_carries_across_rebuild() {
+        let left: Vec<String> = (0..1000).map(|i| format!("l{i}")).collect();
+        let right = left.clone();
+        let build = || {
+            DiffData::build(
+                PathBuf::from("l"),
+                PathBuf::from("r"),
+                left.clone(),
+                right.clone(),
+            )
+        };
+        let mut d = build();
+        assert_eq!(d.split_left, None);
+        assert_eq!(d.split_half(80), 40, "default stays the floor-half split");
+        assert!(d.can_drag_split(80));
+        d.set_split_left(80, 0);
+        assert_eq!(d.split_left, Some(9));
+        assert_eq!(d.split_half(80), 9);
+        d.set_split_left(80, 200);
+        assert_eq!(d.split_left, Some(71), "80 - seam - right minimum 8");
+        assert_eq!(d.split_half(80), 71);
+        assert_eq!(d.split_half(30), 21, "clamped in a narrower pane");
+        assert_eq!(d.split_left, Some(71), "stored width survives the shrink");
+
+        let mut narrow = build();
+        assert!(!narrow.can_drag_split(17));
+        narrow.set_split_left(17, 3);
+        assert_eq!(narrow.split_left, None, "too narrow to drag");
+        assert_eq!(narrow.split_half(17), 8);
+
+        let mut fresh = build();
+        fresh.carry_view_from(&d);
+        assert_eq!(fresh.split_left, Some(71));
+        assert_eq!(fresh.split_half(80), 71);
     }
 }

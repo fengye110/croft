@@ -1160,6 +1160,13 @@ impl Editor {
         self.merge = None;
         self.diff_prev_arrow = Rect::default();
         self.diff_next_arrow = Rect::default();
+        self.diff_undo_button = Rect::default();
+        self.diff_redo_button = Rect::default();
+        self.diff_history_ready = (false, false);
+        self.diff_revert_buttons.clear();
+        self.diff_overwrite_left_buttons.clear();
+        self.diff_ruler_marks.clear();
+        self.diff_ruler_area = Rect::default();
         self.image = None;
         self.sheet = None;
         self.hex = None;

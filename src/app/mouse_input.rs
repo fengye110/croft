@@ -117,6 +117,50 @@ impl App {
         if self.editor.tab_list_button_at(col, row) {
             return Some("Show All Open Tabs");
         }
+        // Diff header navigation arrows (`↑` previous, `↓` next) and the
+        // seam's hunk buttons (`→` revert, `←` overwrite-left) name the Alt
+        // chord that does the same action.
+        if self.editor.diff.is_some() {
+            if rect_contains(self.editor.diff_undo_button, col, row) {
+                return Some("Undo hunk edit (u)");
+            }
+            if rect_contains(self.editor.diff_redo_button, col, row) {
+                return Some("Redo hunk edit (Ctrl+U)");
+            }
+            if rect_contains(self.editor.diff_prev_arrow, col, row) {
+                return Some("Previous change (Alt+Up)");
+            }
+            if rect_contains(self.editor.diff_next_arrow, col, row) {
+                return Some("Next change (Alt+Down)");
+            }
+            if self
+                .editor
+                .diff_revert_buttons
+                .iter()
+                .any(|(rect, _)| rect_contains(*rect, col, row))
+            {
+                return Some("Revert hunk (Alt+Right)");
+            }
+            if self
+                .editor
+                .diff_overwrite_left_buttons
+                .iter()
+                .any(|(rect, _)| rect_contains(*rect, col, row))
+            {
+                return Some("Right over left (Alt+Left)");
+            }
+            if self
+                .editor
+                .diff_ruler_marks
+                .iter()
+                .any(|(rect, _)| rect_contains(*rect, col, row))
+            {
+                return Some("Jump to hunk");
+            }
+            if self.editor.diff_seam_at(col, row) {
+                return Some("Drag to resize");
+            }
+        }
         // Activity bar: always visible, so it is checked regardless of which
         // sidebar view is open.
         if let Some(icon) = self.activity_icon_at(col, row) {
@@ -800,7 +844,19 @@ impl App {
     ) -> Option<Gesture> {
         let (column, row) = (m.column, m.row);
         match gesture {
-            Gesture::Splitter(kind) => {
+            Gesture::Splitter(mut kind) => {
+                if let SplitterDrag::DiffSeam { press_col, moved } = &mut kind
+                    && !*moved
+                    && column != *press_col
+                {
+                    *moved = true;
+                }
+                // A terminal's echo Drag at the press cell is not movement;
+                // once the pointer has left it, every column applies (even
+                // dragging back over the press cell).
+                if matches!(&kind, SplitterDrag::DiffSeam { moved: false, .. }) {
+                    return Some(Gesture::Splitter(kind));
+                }
                 self.handle_splitter_drag(&kind, column, row);
                 Some(Gesture::Splitter(kind))
             }
@@ -3515,12 +3571,79 @@ impl App {
                     // click on the ‹ / › glyph jumps to prev/next change
                     // instead of anchoring a selection at the header row.
                     if self.editor.diff.is_some() {
+                        if rect_contains(self.editor.diff_undo_button, m.column, m.row) {
+                            self.undo_diff_hunk_edit();
+                            return;
+                        }
+                        if rect_contains(self.editor.diff_redo_button, m.column, m.row) {
+                            self.redo_diff_hunk_edit();
+                            return;
+                        }
                         if rect_contains(self.editor.diff_prev_arrow, m.column, m.row) {
                             self.jump_diff_change(false);
                             return;
                         }
                         if rect_contains(self.editor.diff_next_arrow, m.column, m.row) {
                             self.jump_diff_change(true);
+                            return;
+                        }
+                        // A click on a seam `→` reverts that hunk only: the
+                        // left side's content replaces the right side there
+                        // immediately, with no confirm dialog.
+                        let revert_row =
+                            self.editor
+                                .diff_revert_buttons
+                                .iter()
+                                .find_map(|&(rect, row)| {
+                                    rect_contains(rect, m.column, m.row).then_some(row)
+                                });
+                        if let Some(row) = revert_row {
+                            self.revert_hunk_at_row(row);
+                            return;
+                        }
+                        // A click on a seam `←` (a two-file diff whose left
+                        // side is a writable file) copies that hunk's right
+                        // side onto the left file immediately.
+                        let overwrite_left_row =
+                            self.editor
+                                .diff_overwrite_left_buttons
+                                .iter()
+                                .find_map(|&(rect, row)| {
+                                    rect_contains(rect, m.column, m.row).then_some(row)
+                                });
+                        if let Some(row) = overwrite_left_row {
+                            self.overwrite_hunk_right_to_left_at_row(row);
+                            return;
+                        }
+                        // A click on a hunk marker in the right-hand overview
+                        // ruler jumps to that hunk and centres it, like
+                        // Alt+Down. A blank ruler cell is swallowed
+                        // rather than clearing the diff caret through the
+                        // body hit test (which excludes the ruler column).
+                        let ruler_row =
+                            self.editor
+                                .diff_ruler_marks
+                                .iter()
+                                .find_map(|&(rect, row)| {
+                                    rect_contains(rect, m.column, m.row).then_some(row)
+                                });
+                        if let Some(row) = ruler_row {
+                            self.jump_diff_hunk(row);
+                            return;
+                        }
+                        if rect_contains(self.editor.diff_ruler_area, m.column, m.row) {
+                            return;
+                        }
+                        // A press on the divider between the two columns (not
+                        // on a hunk button above, which already returned)
+                        // starts a drag that resizes the columns; the
+                        // Splitter gesture moves the seam with the pointer
+                        // until release.
+                        if self.editor.diff_seam_at(m.column, m.row) {
+                            self.gesture = Some(Gesture::Splitter(SplitterDrag::DiffSeam {
+                                press_col: m.column,
+                                moved: false,
+                            }));
                             return;
                         }
                         let now = std::time::Instant::now();

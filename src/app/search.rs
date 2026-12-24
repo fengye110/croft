@@ -1381,7 +1381,7 @@ impl App {
     }
 
     /// Viewport geometry (visible rows, left text columns, right text
-    /// columns) of the diff body, sharing [`crate::widgets::editor::diff_geometry`]
+    /// columns) of the diff body, sharing [`crate::widgets::editor::diff_viewport`]
     /// with the renderer, hit-test, caret and diff Vim viewport. A unified
     /// deletion view has only its left column. Used to keep a jumped-to
     /// match on screen.
@@ -1390,16 +1390,7 @@ impl App {
         let Some(diff) = self.editor.diff.as_ref() else {
             return ((inner.height as usize).saturating_sub(2), 0, 0);
         };
-        let geo = crate::widgets::editor::diff_geometry(diff, inner);
-        let viewport_rows = geo.body_height as usize;
-        if diff.unified {
-            return (viewport_rows, geo.unified_text_w as usize, 0);
-        }
-        (
-            viewport_rows,
-            geo.left_text_w as usize,
-            geo.right_text_w as usize,
-        )
+        crate::widgets::editor::diff_viewport(diff, inner)
     }
 
     /// Recompute the diff's matches for the current query, select the

@@ -28,7 +28,6 @@ pub(super) enum Popup {
     Prompt,
     LocalOpenConfirm,
     DiscardConfirm,
-    RevertHunkConfirm,
     DiscardAllConfirm,
     StashDropConfirm,
     UnsavedScmConfirm,
@@ -65,11 +64,10 @@ pub(super) enum Popup {
 impl Popup {
     /// Every pop-up, in the order the frame paints them. Nothing reads the
     /// order yet.
-    pub(super) const ALL: [Popup; 31] = [
+    pub(super) const ALL: [Popup; 30] = [
         Popup::Prompt,
         Popup::LocalOpenConfirm,
         Popup::DiscardConfirm,
-        Popup::RevertHunkConfirm,
         Popup::DiscardAllConfirm,
         Popup::StashDropConfirm,
         Popup::UnsavedScmConfirm,
@@ -105,7 +103,6 @@ impl Popup {
             Popup::Prompt => app.prompt.is_some(),
             Popup::LocalOpenConfirm => app.pending_local_open.is_some(),
             Popup::DiscardConfirm => app.pending_discard.is_some(),
-            Popup::RevertHunkConfirm => app.pending_revert_hunk.is_some(),
             Popup::DiscardAllConfirm => app.pending_discard_all,
             Popup::StashDropConfirm => app.pending_stash_drop.is_some(),
             Popup::UnsavedScmConfirm => app.pending_unsaved_scm.is_some(),
@@ -161,7 +158,6 @@ impl Popup {
             Popup::Prompt
             | Popup::LocalOpenConfirm
             | Popup::DiscardConfirm
-            | Popup::RevertHunkConfirm
             | Popup::DiscardAllConfirm
             | Popup::StashDropConfirm
             | Popup::UnsavedScmConfirm

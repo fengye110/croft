@@ -17,6 +17,7 @@ test plan, suite coverage, calibration notes and regression workflow.
 
 from __future__ import annotations
 
+import codecs
 import errno
 import fcntl
 import json
@@ -78,6 +79,10 @@ class RealCroftPty:
         da1_reply: bytes = b"\x1b[?62;22c",
     ):
         self.da1_reply = da1_reply
+        # Decode UTF-8 incrementally across PTY read chunks: a multibyte
+        # glyph (for example `←` in the diff footer) can straddle two reads,
+        # and decoding each chunk independently would turn it into U+FFFD.
+        self._utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         # Pixels the terminal reports through XTWINOPS (CSI 16 t, or 14 t +
         # 18 t), independent of TIOCGWINSZ's xpixel/ypixel above. None means
         # the simulated terminal ignores the XTWINOPS cell-size queries.
@@ -188,7 +193,7 @@ class RealCroftPty:
             chunk_acc.extend(data)
             self.raw_output.extend(data)
             self._answer_terminal_queries(data)
-            self._feed_vt(data.decode("utf-8", errors="replace"))
+            self._feed_vt(self._utf8_decoder.decode(data))
         return bytes(chunk_acc)
 
     def _answer_terminal_queries(self, data: bytes) -> None:

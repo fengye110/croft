@@ -3,6 +3,9 @@
 //! end of the file. Helpers shared by more than one file live here; a
 //! helper only one file uses lives in that file.
 
+use super::diff_vim::{
+    is_diff_change_jump_key, is_diff_overwrite_hunk_key, is_diff_redo_key, is_diff_undo_key,
+};
 use super::*;
 use crate::gradient::lerp_rgb;
 use crate::test_git::*;
@@ -336,6 +339,10 @@ fn key_predicates() -> Vec<(&'static str, KeyPredicate)> {
         is_next_tab_key,
         is_prev_tab_key,
         is_close_tab_key,
+        is_diff_change_jump_key,
+        is_diff_overwrite_hunk_key,
+        is_diff_undo_key,
+        is_diff_redo_key,
     ];
     predicates.push(("is_save_key", is_save_key_reporting_shift));
     predicates.push(("is_cmd_k_leader_key", leader_in_editor));

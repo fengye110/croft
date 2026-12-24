@@ -181,7 +181,7 @@ A new message too long for the room beside the status bar's Ln/Col and file fact
 
 An optional auxiliary column on the edge *opposite* the primary side bar, hosting the active file's **Outline**. Toggle it with `Opt`+`Cmd`/`Ctrl`+`B` or from the Customize Layout popup.
 
-All three panes resize by dragging the seams between them, including the seam between the two editor columns when the editor is split.
+All three panes resize by dragging the seams between them, including the seam between the two editor columns when the editor is split. The centre divider of a side-by-side diff also drags left/right to resize its two columns, clamping so both keep their line-number gutter and a text cell. A side-by-side diff with changes reserves one column at the right edge of its body for a hunk overview ruler (one `━` tick per change hunk, red for hunks with removals/replacements and green for insertion-only hunks, scaled over the whole diff when it scrolls); hovering a tick shows `Jump to hunk` and clicking it centres that hunk. Unified or unchanged diffs, panes too narrow for both columns plus the ruler, and View: Toggle Overview Ruler off hide the lane.
 
 ## Customize Layout
 
@@ -506,7 +506,7 @@ Inside that diff, single keys act on the change hunk under the cursor.
 
 * `S` stages just that hunk.
 * `U` unstages it.
-* `R` reverts it after a confirm.
+* `R` reverts it immediately.
 * Drag a selection across rows first and `S`/`U` narrow to exactly those lines, leaving the rest of the hunk untouched in the index.
 
 ### Operations in progress

@@ -933,6 +933,27 @@ impl App {
             // sync runs when one opens), so the editor learns each frame to
             // drop its accent marks while one is up (#2679).
             self.editor.overlay_has_keyboard = self.popup_open();
+            // The header's undo/redo glyphs are dim when the active diff
+            // has no recorded hunk edit in that direction.
+            let diff_history_ready = self.diff_history_status();
+            // The Alt+Left/Right overwrite-hunk shortcuts are advertised in
+            // a diff footer for the directions the diff can actually
+            // overwrite, independent of Vim mode: a Source Control
+            // working-tree diff only reverts left-to-right; a two-file diff
+            // rewrites either side.
+            self.editor.diff_history_ready = diff_history_ready;
+            self.editor.diff_hunk_hints = self.editor.diff.as_ref().map_or((false, false), |d| {
+                if d.left_is_real_file {
+                    (true, true)
+                } else if d.left_is_git_head
+                    && !d.right_is_unsaved
+                    && d.text_encoding == encoding_rs::UTF_8
+                {
+                    (true, false)
+                } else {
+                    (false, false)
+                }
+            });
             // Without an inline-image protocol an image tab draws itself in
             // half blocks (#1591).
             let cell_images = !self.inline_images_enabled();
@@ -942,6 +963,8 @@ impl App {
             for group in self.editor_layout.inactive_groups_mut() {
                 group.cell_images = cell_images;
                 group.hover_pointer = pointer;
+                group.diff_hunk_hints = (false, false);
+                group.diff_history_ready = (false, false);
             }
             // Breadcrumb bar: recompute the path + symbol trail for the active
             // file each frame so it tracks caret moves and outline updates.
@@ -2776,7 +2799,6 @@ impl App {
             || self.prompt.is_some()
             || self.pending_local_open.is_some()
             || self.pending_discard.is_some()
-            || self.pending_revert_hunk.is_some()
             || self.pending_discard_all
             || self.pending_stash_drop.is_some()
             || self.pending_unsaved_scm.is_some()
@@ -2827,7 +2849,6 @@ impl App {
         self.render_prompt(frame);
         self.render_local_open_confirm(frame);
         self.render_discard_confirm(frame);
-        self.render_revert_hunk_confirm(frame);
         self.render_discard_all_confirm(frame);
         self.render_stash_drop_confirm(frame);
         self.render_unsaved_scm_confirm(frame);
@@ -3426,16 +3447,6 @@ impl App {
                     "This reverts every tracked file to HEAD. Untracked files are kept.",
                 )],
                 &[yes_no("Y, yes, discard all")],
-            ));
-        }
-        if let Some(pr) = &self.pending_revert_hunk {
-            return Some(said(
-                "Revert hunk?",
-                &[
-                    tr("This will undo the change hunk under the cursor on disk."),
-                    pr.rel_path.clone(),
-                ],
-                &[yes_no("Y, yes, revert")],
             ));
         }
         if let Some(pd) = &self.pending_discard {

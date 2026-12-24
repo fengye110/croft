@@ -1418,15 +1418,6 @@ struct PendingDiscard {
     staged: bool,
 }
 
-/// A revert-hunk request waiting on its confirm popup. Holds the
-/// single-hunk patch built when the user pressed R, so the confirm
-/// reverse-applies exactly what they were looking at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PendingRevertHunk {
-    rel_path: String,
-    patch: String,
-}
-
 /// A save refused because the file's encoding cannot hold the buffer
 /// (#1053), waiting on the user's answer: what the write would destroy.
 /// Asked in a modal, not the status bar, which trims a long message from the
@@ -2512,9 +2503,6 @@ pub struct App {
     /// A write waiting on a format-on-save reply: Save All armed the
     /// active tab's deferred write, and the commit runs once it lands.
     scm_after_format_save: Option<(ScmWrite, PathBuf)>,
-    /// Armed by R in a Source-Control diff; reverting a hunk destroys
-    /// uncommitted work, so the confirm modal always runs first.
-    pending_revert_hunk: Option<PendingRevertHunk>,
     /// An unsaved-changes prompt (#862) waiting on S / D / Esc, holding what
     /// it goes on to do. While `Some`, the modal eats every key and click.
     pending_unsaved: Option<UnsavedExit>,
@@ -3166,6 +3154,9 @@ pub struct App {
     /// Where the active `/` / `?` search in a diff view started, for
     /// incsearch preview and restoring the cursor on Esc.
     diff_vim_incsearch_origin: Option<diff_vim::DiffIncSearchOrigin>,
+    /// Undo/redo stack of diff-view hunk overwrites/reverts, bound to the
+    /// diff view it was recorded on (`u` / `Ctrl+U` and the header buttons).
+    diff_edit_history: diff_vim::DiffEditHistory,
     /// Interactive `:s///c` confirmation; while set, keys answer its prompt.
     vim_substitute_confirm: Option<editor_input::VimSubstituteConfirm>,
     /// File path most recently left by an editor tab switch, used by Vim's
@@ -4526,7 +4517,6 @@ impl App {
             remote_tag_root: None,
             scm_unsaved_cleared: false,
             scm_after_format_save: None,
-            pending_revert_hunk: None,
             pending_unsaved: None,
             pending_lossy_save: None,
             remote_handoff_ok: None,
@@ -4670,6 +4660,7 @@ impl App {
             vim_last_change_pos: None,
             vim_incsearch_origin: None,
             diff_vim_incsearch_origin: None,
+            diff_edit_history: diff_vim::DiffEditHistory::default(),
             vim_substitute_confirm: None,
             vim_alternate_path: None,
             vim_remap: crate::vim_remap::VimRemapEngine::new(),

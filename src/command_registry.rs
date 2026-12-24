@@ -553,7 +553,7 @@ commands! {
     UnstageHunk {
         id: "unstage_hunk",
         title: "Git: Unstage Hunk",
-        hint: "U in diff",
+        hint: "",
     }
     RevertHunk {
         id: "revert_hunk",

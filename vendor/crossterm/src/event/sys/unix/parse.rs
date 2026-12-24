@@ -723,6 +723,17 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
 
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
+    // croft: some terminals/SSH clients encode Shift+F7 as the unmodified
+    // `CSI 31~`, which the table below would decode as bare F14 (an encoding
+    // shared with `CSI 26~` and `CSI 29~`). Map only the exact `CSI 31~`
+    // sequence to Shift+F7; F14 from 26~/29~ (and any parameterized 31~)
+    // keeps its meaning.
+    if s == "31" {
+        return Ok(Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+            KeyCode::F(7),
+            KeyModifiers::SHIFT,
+        )))));
+    }
     let mut split = s.split(';');
 
     // This CSI sequence can be a list of semicolon-separated numbers.
@@ -1223,6 +1234,26 @@ mod tests {
             parse_csi_special_key_code(b"\x1B[3~").unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyCode::Delete.into()))),
         );
+    }
+
+    #[test]
+    fn test_parse_csi_31_tilde_is_shift_f7_while_26_and_29_stay_f14() {
+        assert_eq!(
+            parse_csi_special_key_code(b"\x1B[31~").unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::F(7),
+                KeyModifiers::SHIFT
+            )))),
+        );
+        for seq in [b"\x1B[26~".as_slice(), b"\x1B[29~".as_slice()] {
+            assert_eq!(
+                parse_csi_special_key_code(seq).unwrap(),
+                Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                    KeyCode::F(14),
+                    KeyModifiers::NONE
+                )))),
+            );
+        }
     }
 
     #[test]

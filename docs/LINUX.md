@@ -8,7 +8,7 @@ Linux is a first-class target: a session on a Linux box over SSH behaves exactly
 
 croft follows VS Code's Linux convention: the command modifier is `Ctrl`.
 
-* A `Cmd` chord from the [keybindings reference](KEYBINDINGS.md) works as the same chord with `Ctrl` (`Ctrl`+`P` for Quick Open, `Ctrl`+`F` for Find). Some terminals — notably **Ghostty**, **kitty**, and **WezTerm** — bind several `Ctrl+Shift` chords by default (like `Ctrl+Shift+P` and `Ctrl+Shift+E`); in those, either press `Super+Shift+<key>` (zero setup) or forward them (see [below](#super-and-the-kitty-keyboard-protocol)).
+* A `Cmd` chord from the [keybindings reference](KEYBINDINGS.md) works as the same chord with `Ctrl` (`Ctrl`+`P` for Quick Open, `Ctrl`+`F` for editor Find). Some terminals — notably **Ghostty**, **kitty**, and **WezTerm** — bind several `Ctrl+Shift` chords by default (like `Ctrl+Shift+P` and `Ctrl+Shift+E`); in those, either press `Super+Shift+<key>` (zero setup) or forward them (see [below](#super-and-the-kitty-keyboard-protocol)).
 * The Command Palette, the Keyboard Shortcuts view, the right-click menus and the Customize Layout popup spell chords that way (`Ctrl+/`, not `Cmd+/` or `⌘/`), and use `Super` for the few chords below with no `Ctrl` form.
 
 The `Cmd+K` chords follow suit: `Ctrl`+`K` is the leader (`Ctrl`+`K` `B` opens Testing, `Ctrl`+`K` `Ctrl`+`S` the Keyboard Shortcuts editor). Two places keep `Ctrl`+`K` for themselves:
@@ -33,6 +33,7 @@ A few chords have no `Ctrl` form, or one a legacy terminal cannot send, because 
 | `Cmd`+`Enter` run the Markdown code block under the caret | `Ctrl`+`Enter` runs it too where the terminal reports it (the kitty keyboard protocol, tmux `extended-keys`), but a legacy terminal sends it as a bare `Enter` | Command Palette "Markdown: Run Code Block at Cursor" |
 | `Cmd`+`A` select all, in the editor | `Ctrl`+`A` is line start there, as in the shell | Command Palette "Select All" |
 | `Cmd`+`E` toggle vim mode | `Ctrl`+`E` is end of line, in the editor as in the shell | Command Palette "Toggle Vim Mode" |
+| `Cmd`+`F` find in terminal | `Ctrl`+`F` reaches the shell as `0x06` (vim page-forward, readline forward-char) | `Ctrl`+`Alt`+`F` |
 | `Cmd+K` chords typed in the terminal pane | `Ctrl`+`K` goes to the shell | the ones that act on the active terminal (`R`, `K`, `M`, `D`) work as `Ctrl`+`K` chords from any other pane |
 
 ### `Super` and the kitty keyboard protocol

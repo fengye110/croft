@@ -1040,7 +1040,6 @@ fn fields(app: &App, root: &Path, read: &[String; 5], hide_ids: bool) -> Fields 
             ("broadcast", on(app.pending_broadcast_enable)),
             ("local_open", on(app.pending_local_open.is_some())),
             ("discard", on(app.pending_discard.is_some())),
-            ("revert_hunk", on(app.pending_revert_hunk.is_some())),
         ],
     )
 }
@@ -2235,7 +2234,6 @@ const UNPROVEN: &[(&str, &str)] = &[
     ("go_to_type_definition", NEEDS_A_LANGUAGE_SERVER),
     ("go_to_implementations", NEEDS_A_LANGUAGE_SERVER),
     ("stage_hunk", A_KEY_IN_THE_DIFF_VIEW),
-    ("unstage_hunk", A_KEY_IN_THE_DIFF_VIEW),
     ("revert_hunk", A_KEY_IN_THE_DIFF_VIEW),
     ("pause_debugging", NEEDS_A_DEBUG_SESSION),
     ("continue", NEEDS_A_DEBUG_SESSION),

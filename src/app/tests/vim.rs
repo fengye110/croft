@@ -1693,6 +1693,114 @@ fn vim_cmdline_history_completion_and_search_case_settings() {
     );
 }
 
+/// V-LINE `y` returns to Normal with the yanked lines in the unnamed
+/// register and clears the visual highlight plus any secondary carets, so a
+/// following Normal `p` pastes the register instead of replacing a stale
+/// selection.
+#[test]
+fn vim_visual_line_yank_clears_selection_and_extra_carets() {
+    use crate::vim::VimMode;
+    use crate::vim_registers::RegisterKind;
+
+    let (mut app, _t) = vim_app("one\ntwo\nthree\nfour\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    type_keys(&mut app, "Vjy");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| (e.text, e.kind)),
+        Some(("one\ntwo\n".to_string(), RegisterKind::Linewise)),
+        "V-LINE y must yank the selected lines into \"\" and \"0"
+    );
+    assert!(
+        app.editor.selection.is_none(),
+        "V-LINE y must drop the visual highlight when it returns to Normal"
+    );
+    assert!(
+        !app.editor.has_multi_cursor(),
+        "V-LINE y must drop any secondary carets"
+    );
+    assert_eq!(app.status, "Yanked 2 line(s)");
+    // Normal-mode `p` puts the yanked lines: no stale selection is replaced.
+    type_keys(&mut app, "Gp");
+    assert_eq!(
+        app.editor.lines,
+        ["one", "two", "three", "four", "one", "two"]
+    );
+
+    // A pre-existing multi-cursor set is cleared by a Visual-Line yank too,
+    // and the yanked register still holds the selected line(s).
+    let (mut app, _t) = vim_app("alpha beta alpha\nbeta alpha\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    assert!(app.editor.select_all_occurrences_of_word_at_cursor() >= 2);
+    assert!(app.editor.has_multi_cursor());
+    type_keys(&mut app, "Vjy");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(
+        app.vim_registers.get(None).map(|e| e.text),
+        Some("alpha beta alpha\nbeta alpha\n".to_string())
+    );
+    assert!(app.editor.selection.is_none());
+    assert!(!app.editor.has_multi_cursor());
+
+    // Charwise visual yank clears secondary carets as well.
+    let (mut app, _t) = vim_app("alpha beta alpha\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    assert!(app.editor.select_all_occurrences_of_word_at_cursor() >= 2);
+    assert!(app.editor.has_multi_cursor());
+    type_keys(&mut app, "vly");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert!(app.editor.selection.is_none());
+    assert!(!app.editor.has_multi_cursor());
+
+    // Visual-Line delete and change clear the highlight and extra carets too.
+    let (mut app, _t) = vim_app("alpha beta alpha\ngamma\ndelta\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    assert!(app.editor.select_all_occurrences_of_word_at_cursor() >= 2);
+    type_keys(&mut app, "Vjd");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(app.editor.lines, ["delta"]);
+    assert!(app.editor.selection.is_none());
+    assert!(!app.editor.has_multi_cursor());
+
+    let (mut app, _t) = vim_app("alpha beta alpha\ngamma\ndelta\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.editor.cursor_row = 0;
+    app.editor.cursor_col = 0;
+    assert!(app.editor.select_all_occurrences_of_word_at_cursor() >= 2);
+    type_keys(&mut app, "Vjc");
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert!(app.editor.selection.is_none());
+    assert!(!app.editor.has_multi_cursor());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+
+    // The no-selection fallback (e.g. a highlight cleared under Visual)
+    // still drops extra carets and leaves the machine in Normal.
+    let (mut app, _t) = vim_app("alpha beta alpha\n");
+    app.applied_settings.vim.use_system_clipboard = false;
+    app.editor.select_all_occurrences_of_word_at_cursor();
+    type_char(&mut app, 'V');
+    assert_eq!(app.vim.mode(), VimMode::VisualLine);
+    app.editor.selection = None;
+    type_char(&mut app, 'y');
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert!(app.editor.selection.is_none());
+    assert!(
+        !app.editor.has_multi_cursor(),
+        "carets={:?} selection={:?} vim_visual_line={}",
+        app.editor.carets,
+        app.editor.selection,
+        app.vim_visual_line
+    );
+    assert_eq!(app.vim_registers.get(None), None);
+}
+
 /// Phase 3: `gv` reselects the last visual area, `gi` resumes Insert at the
 /// last insert position, and `g*`/`g#` search without word boundaries.
 #[test]

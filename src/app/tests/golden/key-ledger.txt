@@ -83,6 +83,7 @@ editor | cmd+] | -
 editor | cmd+a | caret=14:13 sel=0:0-14:13 status="Selected 221 chars"
 editor | cmd+c | -
 editor | cmd+e | status="vim mode on" +vim
+editor | cmd+f | status="Find: type to search, Enter next, Shift+Enter prev, Esc close" +find
 editor | cmd+f12 | -
 editor | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1
 editor | cmd+v | tabs=*● main.rs text=15L#ebaedc8c caret=4:12 status="Pasted 4 chars"
@@ -378,6 +379,7 @@ selection | cmd+] | -
 selection | cmd+a | caret=14:13 sel=0:0-14:13 status="Selected 221 chars"
 selection | cmd+c | status="Copied 5 chars to clipboard" clip="total"
 selection | cmd+e | sel=- status="vim mode on" +vim
+selection | cmd+f | status="Find: type to search, Enter next, Shift+Enter prev, Esc close" +find
 selection | cmd+f12 | -
 selection | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1
 selection | cmd+v | tabs=*● main.rs text=15L#968f684c caret=4:12 sel=- status="Pasted 4 chars"
@@ -673,6 +675,7 @@ explorer | cmd+] | -
 explorer | cmd+a | tree=./+,.vscode/,docs/,main.rs > main.rs marked=.,.vscode,docs,main.rs
 explorer | cmd+c | status="Copied 1 item"
 explorer | cmd+e | status="vim mode on" +vim
+explorer | cmd+f | +prompt("New File in ." "")
 explorer | cmd+f12 | -
 explorer | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1
 explorer | cmd+v | status="Explorer clipboard is empty"
@@ -929,7 +932,7 @@ terminal | alt+a | typed=0:"\u{1b}a"
 terminal | alt+backspace | typed=0:"\u{1b}\u{7f}"
 terminal | alt+c | typed=0:"\u{1b}c"
 terminal | alt+cmd+\ | typed=0:"\u{1b}\\"
-terminal | alt+cmd+f | typed=0:"\u{1b}f"
+terminal | alt+cmd+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" +terminal_find
 terminal | alt+cmd+left | -
 terminal | alt+cmd+right | -
 terminal | alt+d | typed=0:"\u{1b}d"
@@ -967,6 +970,7 @@ terminal | cmd+] | -
 terminal | cmd+a | typed=0:"a"
 terminal | cmd+c | status="Nothing selected: drag to select first"
 terminal | cmd+e | status="vim mode on" +vim
+terminal | cmd+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" +terminal_find
 terminal | cmd+f12 | typed=0:"\u{1b}[24~"
 terminal | cmd+t | status="Split terminal: 2 active" terms=2@1
 terminal | cmd+v | typed=0:"CLIP"
@@ -993,7 +997,7 @@ terminal | ctrl+alt+a | typed=0:"\u{1b}\u{1}"
 terminal | ctrl+alt+b | status="Secondary side bar shown" +aux
 terminal | ctrl+alt+c | typed=0:"\u{1b}\u{3}"
 terminal | ctrl+alt+down | status="No command marks yet (shell integration needs a zsh prompt)"
-terminal | ctrl+alt+f | typed=0:"\u{1b}\u{6}"
+terminal | ctrl+alt+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" +terminal_find
 terminal | ctrl+alt+l | typed=0:"\u{1b}\u{c}"
 terminal | ctrl+alt+m | status="Minimap off" -minimap
 terminal | ctrl+alt+r | typed=0:"\u{1b}\u{12}"
@@ -1030,7 +1034,7 @@ terminal | ctrl+delete | typed=0:"\u{1b}[3;5~"
 terminal | ctrl+e | typed=0:"\u{5}"
 terminal | ctrl+end | typed=0:"\u{1b}[1;5F"
 terminal | ctrl+enter | typed=0:"\r"
-terminal | ctrl+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" +terminal_find
+terminal | ctrl+f | typed=0:"\u{6}"
 terminal | ctrl+f10 | status="Run to Cursor: no debug session"
 terminal | ctrl+f12 | typed=0:"\u{1b}[24;5~"
 terminal | ctrl+f2 | typed=0:"\u{1b}[1;5Q"
@@ -1060,7 +1064,7 @@ terminal | ctrl+k ctrl+8 | typed=0:"\u{b}\u{7f}"
 terminal | ctrl+k ctrl+9 | typed=0:"\u{b}"
 terminal | ctrl+k ctrl+c | typed=0:"\u{b}\u{3}"
 terminal | ctrl+k ctrl+d | typed=0:"\u{b}\u{4}"
-terminal | ctrl+k ctrl+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" typed=0:"\u{b}" +terminal_find
+terminal | ctrl+k ctrl+f | typed=0:"\u{b}\u{6}"
 terminal | ctrl+k ctrl+j | focus=editor panel=hidden typed=0:"\u{b}"
 terminal | ctrl+k ctrl+l | typed=0:"\u{b}\u{c}"
 terminal | ctrl+k ctrl+m | typed=0:"\u{b}\r"
@@ -1123,8 +1127,8 @@ terminal | ctrl+l | typed=0:"\u{c}"
 terminal | ctrl+left | typed=0:"\u{1b}[1;5D"
 terminal | ctrl+n | typed=0:"\u{e}"
 terminal | ctrl+o | typed=0:"\u{f}"
-terminal | ctrl+p | status="Go to File: 3 files indexed — Esc to close" +quick_open("" @0 > ".vscode/launch.json")
-terminal | ctrl+p # | status="Go to Symbol in Workspace: type to search — Esc to close" +workspace_symbols("" @0 > "")
+terminal | ctrl+p | typed=0:"\u{10}"
+terminal | ctrl+p # | typed=0:"\u{10}#"
 terminal | ctrl+q | typed=0:"\u{11}"
 terminal | ctrl+r | typed=0:"\u{12}"
 terminal | ctrl+right | typed=0:"\u{1b}[1;5C"
@@ -1262,6 +1266,7 @@ search | cmd+] | status="Search: unhandled Cmd+]"
 search | cmd+a | search="total" @Query:5 sel=0-5 hits=4@0
 search | cmd+c | -
 search | cmd+e | status="vim mode on" +vim
+search | cmd+f | status="Search: unhandled Cmd+f"
 search | cmd+f12 | -
 search | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1 search="total" hits=4@0
 search | cmd+v | status="Cmd+V: pasted into search field" search="totalCLIP" @Query:9 hits=0@0
@@ -1557,6 +1562,7 @@ scm | cmd+] | -
 scm | cmd+a | status="Selected 2 change(s)" scm="Ship it"@7 +focus sel=0 multi=0-1 StagedModified:docs/notes.md Untracked:todo.txt
 scm | cmd+c | -
 scm | cmd+e | status="vim mode on" +vim
+scm | cmd+f | -
 scm | cmd+f12 | -
 scm | cmd+t | focus=panel status="Split terminal: 2 active" terms=2@1 scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | cmd+v | scm="Ship itCLIP"@11 +focus StagedModified:docs/notes.md Untracked:todo.txt
@@ -1852,6 +1858,7 @@ palette | cmd+] | -
 palette | cmd+a | -
 palette | cmd+c | -
 palette | cmd+e | -
+palette | cmd+f | -
 palette | cmd+f12 | -
 palette | cmd+t | -
 palette | cmd+v | -
@@ -2150,6 +2157,7 @@ confirm | cmd+] | -
 confirm | cmd+a | -
 confirm | cmd+c | -
 confirm | cmd+e | -
+confirm | cmd+f | -
 confirm | cmd+f12 | -
 confirm | cmd+t | -
 confirm | cmd+v | -

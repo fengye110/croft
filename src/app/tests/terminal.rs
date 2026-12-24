@@ -321,27 +321,144 @@ fn terminal_decoration_dot_click_is_not_hijacked_by_the_sidebar_splitter() {
     );
 }
 
-/// VS Code and iTerm2 on macOS reserve Cmd+F for terminal find and let
-/// Ctrl+F through to the child — it is a control byte programs bind
-/// (vim's page-forward, the shell's emacs forward-char). Stealing both
-/// chords left no way to send 0x06 to a pane at all. Linux keeps Ctrl+F
-/// opening find, the VS Code default there.
-#[cfg(target_os = "macos")]
+/// Ctrl+F in a focused terminal belongs to the running program on every
+/// platform — it is a control byte programs bind (vim's page-forward, the
+/// shell's emacs forward-char), so it reaches the PTY as 0x06 instead of
+/// opening terminal find. Cmd+F and Ctrl+Alt+F (Cmd+Opt+F on macOS) open
+/// the terminal find bar.
 #[test]
-fn ctrl_f_reaches_the_terminal_child_on_macos() {
+fn focused_terminal_forwards_ctrl_f_and_ctrl_alt_f_opens_terminal_find() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
-    app.focus_pane(Pane::Terminal);
-    app.handle_terminal_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    let mut app = focused_terminal_app(tmp.path());
+
+    // Ctrl+F -> 0x06 to the PTY, no terminal find bar.
+    let before = pty_bytes(&app).len();
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        pty_bytes(&app)[before..].contains(&0x06),
+        "Ctrl+F must reach the PTY as 0x06"
+    );
     assert!(
         app.terminal_find.is_none(),
-        "Ctrl+F must not open find on macOS"
+        "Ctrl+F must not open terminal find"
     );
-    let written = app.terminals[0].written_bytes_for_test();
+
+    // The uppercase form keeps the same passthrough.
+    let before = pty_bytes(&app).len();
+    app.handle_key(key(KeyCode::Char('F'), KeyModifiers::CONTROL))
+        .unwrap();
     assert!(
-        written.ends_with(&[0x06]),
-        "Ctrl+F must be encoded to the child, wrote {written:?}"
+        pty_bytes(&app)[before..].contains(&0x06),
+        "uppercase Ctrl+F must reach the PTY as 0x06"
     );
+    assert!(app.terminal_find.is_none());
+
+    // The find chords open the bar without writing anything to the shell,
+    // and Esc hands the keyboard back to it.
+    for (label, modifiers) in [
+        ("Ctrl+Alt+F", KeyModifiers::CONTROL | KeyModifiers::ALT),
+        ("Cmd+Opt+F", KeyModifiers::SUPER | KeyModifiers::ALT),
+        ("Cmd+F", KeyModifiers::SUPER),
+    ] {
+        let before = pty_bytes(&app).len();
+        app.handle_key(key(KeyCode::Char('f'), modifiers))
+            .unwrap();
+        assert!(
+            app.terminal_find.is_some(),
+            "{label} must open terminal find"
+        );
+        assert_eq!(
+            pty_bytes(&app).len(),
+            before,
+            "{label} must not reach the terminal child"
+        );
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(
+            app.terminal_find.is_none(),
+            "Esc must close terminal find after {label}"
+        );
+    }
+
+    // The passthrough needs the live Terminal tab: on the OUTPUT tab
+    // Ctrl+F is not sent to the hidden shell, and neither find chord opens
+    // the terminal bar there.
+    app.bottom_panel_tab = BottomPanelTab::Output;
+    app.focus_pane(Pane::Terminal);
+    for modifiers in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+        KeyModifiers::SUPER | KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+    ] {
+        let before = pty_bytes(&app).len();
+        app.handle_key(key(KeyCode::Char('f'), modifiers))
+            .unwrap();
+        assert!(
+            app.terminal_find.is_none(),
+            "the OUTPUT tab has no terminal find ({modifiers:?})"
+        );
+        assert_eq!(
+            pty_bytes(&app).len(),
+            before,
+            "the OUTPUT tab must not forward the key to the hidden shell ({modifiers:?})"
+        );
+    }
+
+    // In the editor Ctrl+F still opens the editor's own find bar, not the
+    // terminal's.
+    app.bottom_panel_tab = BottomPanelTab::Terminal;
+    app.focus_pane(Pane::Editor);
+    app.editor_find = None;
+    app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.editor_find.is_some(),
+        "Ctrl+F in the editor still opens the editor find bar"
+    );
+    assert!(app.terminal_find.is_none());
+    app.close_editor_find();
+}
+
+/// The terminal find predicate takes Cmd+F and Ctrl+Alt+F (Cmd+Opt+F) only:
+/// plain Ctrl+F and any Shift or bare Alt stays unclaimed.
+#[test]
+fn terminal_find_key_predicate_chord_matrix() {
+    const NONE: KeyModifiers = KeyModifiers::NONE;
+    const SUPER: KeyModifiers = KeyModifiers::SUPER;
+    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+    let ch = |c, m| key(KeyCode::Char(c), m);
+    for chord in [
+        ch('f', CTRL | ALT),
+        ch('F', CTRL | ALT),
+        ch('f', SUPER | ALT),
+        ch('F', SUPER | ALT),
+        ch('f', SUPER),
+        ch('F', SUPER),
+    ] {
+        assert!(is_terminal_find_key(chord), "{chord:?} opens terminal find");
+    }
+    for chord in [
+        ch('f', CTRL),
+        ch('F', CTRL),
+        ch('f', NONE),
+        ch('F', NONE),
+        ch('f', ALT),
+        ch('f', CTRL | SHIFT),
+        ch('f', SUPER | SHIFT),
+        ch('f', CTRL | ALT | SHIFT),
+        ch('f', SUPER | ALT | SHIFT),
+        ch('g', CTRL | ALT),
+        key(KeyCode::Esc, CTRL | ALT),
+    ] {
+        assert!(
+            !is_terminal_find_key(chord),
+            "{chord:?} must not open terminal find"
+        );
+    }
 }
 
 /// Run Terminal: Run Selected Text in Active Terminal the way the palette
@@ -5215,6 +5332,88 @@ fn focused_terminal_forwards_ctrl_b_q_v_and_f9_to_child() {
         app.editor.breakpoints.is_empty(),
         "nor toggled a breakpoint"
     );
+}
+
+/// Ctrl+P in a focused terminal belongs to the shell's previous-history key:
+/// it reaches the PTY as 0x10 instead of opening Quick Open. Cmd+P,
+/// Ctrl+Shift+P and every non-shell focus keep their Croft meanings.
+#[test]
+fn focused_terminal_forwards_ctrl_p_to_child_while_quick_open_keeps_other_contexts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = focused_terminal_app(tmp.path());
+
+    // Ctrl+P -> 0x10 to PTY (does not open Quick Open).
+    let before = pty_bytes(&app).len();
+    app.handle_key(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        pty_bytes(&app)[before..].contains(&0x10),
+        "Ctrl+P must reach the PTY as 0x10"
+    );
+    assert!(
+        app.file_finder.is_none(),
+        "Ctrl+P in the terminal must not open Quick Open"
+    );
+    // The uppercase form (no SHIFT, as some modified-key hosts send it) is
+    // still Ctrl+P and keeps the same passthrough.
+    let before = pty_bytes(&app).len();
+    app.handle_key(key(KeyCode::Char('P'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        pty_bytes(&app)[before..].contains(&0x10),
+        "uppercase Ctrl+P must reach the PTY as 0x10"
+    );
+    assert!(
+        app.file_finder.is_none(),
+        "uppercase Ctrl+P in the terminal must not open Quick Open"
+    );
+
+    // Cmd+P still opens Quick Open from the terminal.
+    app.handle_key(key(KeyCode::Char('p'), KeyModifiers::SUPER))
+        .unwrap();
+    assert!(
+        app.file_finder.is_some(),
+        "Cmd+P still opens Quick Open from the terminal"
+    );
+    app.close_file_finder();
+
+    // Ctrl+Shift+P still opens the Command Palette.
+    app.handle_key(key(
+        KeyCode::Char('P'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(
+        app.command_palette.is_some(),
+        "Ctrl+Shift+P still opens the Command Palette"
+    );
+    app.close_command_palette();
+
+    // The passthrough needs both the Terminal pane focus and the live
+    // Terminal tab: another bottom-panel tab, or an editor focus, still
+    // opens Quick Open and sends nothing to the shell.
+    for (focus, tab) in [
+        (Pane::Terminal, BottomPanelTab::Output),
+        (Pane::Editor, BottomPanelTab::Terminal),
+        (Pane::Editor, BottomPanelTab::Problems),
+    ] {
+        app.focus_pane(focus);
+        app.bottom_panel_tab = tab;
+        app.file_finder = None;
+        let before = pty_bytes(&app).len();
+        app.handle_key(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
+            .unwrap();
+        assert!(
+            app.file_finder.is_some(),
+            "Ctrl+P opens Quick Open with {focus:?}/{tab:?}"
+        );
+        assert_eq!(
+            pty_bytes(&app).len(),
+            before,
+            "Ctrl+P must not reach the terminal with {focus:?}/{tab:?}"
+        );
+        app.close_file_finder();
+    }
 }
 
 /// #474: a rendered app whose only pane is tracking the mouse with SGR
