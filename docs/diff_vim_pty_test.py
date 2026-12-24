@@ -82,9 +82,12 @@ with genuine terminal bytes:
     hunk near the vertical middle (not the old third row), and `Alt+Down` /
     `Alt+Up` centre the second, third and second hunks in turn (screen
     geometry checked against the body's middle); the right-hand overview
-    ruler shows one `━` tick per hunk, hovering a tick names `Jump to hunk`,
-    and a real mouse click on the last tick jumps to the third hunk,
-    centring it with footer `: 3/3`; in an 80-column PTY the footer keeps
+    ruler shows one `━` tick per hunk, the current hunk's tick carries the
+    accent chip (SGR cell style checked, and it moves from hunk 2 to the
+    clicked third tick while old ticks return to normal), hovering a tick
+    names `Jump to hunk` with the same chip, and a real mouse click on the
+    last tick jumps to the third hunk, centring it with footer `: 3/3`; in an
+    80-column PTY the footer keeps
     both `Alt + ↓ next` / `Alt + ↑ prev` hints with no retired F7/Ctrl+Alt
     text and drops the overwrite hint;
   * a real two-file diff whose left side is a writable file paints a `←`
@@ -2254,16 +2257,18 @@ def run_hunk_navigation_centres_active_change(croft_bin: str) -> None:
             tui.send(ALT_UP, settle=0.40)
             wait_for(
                 tui,
-                lambda s: "new fortyfive" in s,
-                "Alt+Up returns to the second hunk",
+                lambda s: "new fortyfive" in s and has_footer(s, ": 2/3"),
+                "Alt+Up returns to the second hunk (: 2/3)",
             )
             tui.pump(0.10)
             hunk_is_centred(tui, "new fortyfive", "second hunk after Alt+Up")
 
             # The right-hand overview ruler paints one `━` tick per hunk.
-            # Hovering a tick names `Jump to hunk`; a real mouse click on
-            # the last one jumps to hunk 3, centring it and advancing the
-            # footer counter to : 3/3.
+            # The current hunk's tick carries the accent chip (fg + bg) so it
+            # stands out from the red/green ticks; hover lifts a tick with the
+            # same chip. A real mouse click on the last one jumps to hunk 3,
+            # centring it, advancing the footer to : 3/3 and moving the
+            # highlight to that tick.
             rows = screen_rows(tui)
             header_y = next(
                 i for i, line in enumerate(rows) if "sample.txt" in line and "\u2194" in line
@@ -2284,9 +2289,28 @@ def run_hunk_navigation_centres_active_change(croft_bin: str) -> None:
             assert len({x for x, _ in markers}) == 1, (
                 f"hunk ticks must share one ruler column: {markers}"
             )
+            styles_second = [
+                tui.cell_style(x - 1, y - 1) for x, y in markers
+            ]
+            normal_bg = styles_second[0][1]
+            active_style = styles_second[1]
+            assert styles_second[2][1] == normal_bg, (
+                "inactive ruler ticks share the normal background: "
+                f"{styles_second!r}"
+            )
+            assert active_style[1] != normal_bg, (
+                "the current hunk's ruler tick must be highlighted with the "
+                f"accent background: {styles_second!r}"
+            )
             marker_col, marker_row = markers[-1]
             hover_cell(tui, marker_col, marker_row)
             wait_for(tui, lambda s: "Jump to hunk" in s, "hunk tick hover tooltip")
+            tui.pump(0.08)
+            hover_style = tui.cell_style(marker_col - 1, marker_row - 1)
+            assert hover_style == active_style, (
+                "hovering a tick uses the same accent chip as the current hunk: "
+                f"{hover_style!r} != {active_style!r}"
+            )
             tui.send(
                 f"\x1b[<0;{marker_col};{marker_row}M"
                 f"\x1b[<0;{marker_col};{marker_row}m",
@@ -2301,6 +2325,20 @@ def run_hunk_navigation_centres_active_change(croft_bin: str) -> None:
             tui.pump(0.10)
             hunk_is_centred(
                 tui, "new seventy", "third hunk after clicking its ruler tick"
+            )
+            styles_third = [
+                tui.cell_style(x - 1, y - 1) for x, y in markers
+            ]
+            assert styles_third[2] == active_style, (
+                "the clicked hunk's ruler tick takes the current-hunk accent chip: "
+                f"{styles_third!r}"
+            )
+            assert (
+                styles_third[0][1] == normal_bg
+                and styles_third[1][1] == normal_bg
+            ), (
+                "previous hunk ticks return to their normal ruler colours: "
+                f"{styles_third!r}"
             )
 
             rc = tui.quit_and_wait()

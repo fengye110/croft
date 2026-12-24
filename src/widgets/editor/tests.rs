@@ -12954,8 +12954,10 @@ fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
 
 /// A side-by-side diff's rightmost column is a hunk overview ruler: one `━`
 /// tick per change hunk, aligned to the body row when the whole diff fits
-/// and scaled across the body when it scrolls; hunks that remove or replace
-/// a line are git-deleted red and insertion-only hunks git-added green.
+/// and scaled across the body when it scrolls; the current hunk's tick (the
+/// one the footer `: n/m` counts) carries the accent chip, while the other
+/// hunks that remove or replace a line are git-deleted red and insertion-only
+/// hunks git-added green.
 /// Each tick publishes a 1x1 hit rect and lifts under the pointer, while the
 /// body hit-test/geometry use the narrowed content rect. Turning the overview
 /// ruler off, unified or unchanged diffs, and panes too narrow for both
@@ -13008,10 +13010,27 @@ fn diff_overview_ruler_marks_hunks_and_tracks_geometry() {
         );
         assert_eq!(buf[(rect.x, rect.y)].symbol(), "\u{2501}");
     }
-    let fg = |row: usize| buf[(ruler_x, body_top + row as u16)].fg;
-    assert_eq!(fg(1), theme.git_deleted(), "a replaced hunk is red");
-    assert_eq!(fg(6), theme.git_added(), "an insertion-only hunk is green");
-    assert_eq!(fg(8), theme.git_deleted(), "a removal-only hunk is red");
+    let cell_style = |buf: &ratatui::buffer::Buffer, row: usize| {
+        let cell = &buf[(ruler_x, body_top + row as u16)];
+        (cell.fg, cell.bg)
+    };
+    // The current (first) hunk's tick carries the accent chip so it stands
+    // out from the red/green hunk ticks.
+    assert_eq!(
+        cell_style(&buf, 1),
+        (theme.accent_contrast_fg(), theme.accent()),
+        "the current hunk's tick is highlighted"
+    );
+    assert_eq!(
+        cell_style(&buf, 6).0,
+        theme.git_added(),
+        "an insertion-only hunk is green"
+    );
+    assert_eq!(
+        cell_style(&buf, 8).0,
+        theme.git_deleted(),
+        "a removal-only hunk is red"
+    );
     assert!(
         marks
             .iter()
@@ -13037,8 +13056,8 @@ fn diff_overview_ruler_marks_hunks_and_tracks_geometry() {
         Some((crate::widgets::diff::DiffSide::Right, 0, 0))
     );
 
-    // Hovering a tick lifts it with the accent chip.
-    let (hover_rect, _) = marks[0];
+    // Hovering a non-current tick lifts it with the same accent chip.
+    let (hover_rect, _) = marks[1];
     t.editors[i].pointer = Some((hover_rect.x, hover_rect.y));
     let buf = guide_buf(&mut t.editors[i], 60, 20);
     assert_eq!(buf[(hover_rect.x, hover_rect.y)].bg, theme.accent());
@@ -13047,6 +13066,38 @@ fn diff_overview_ruler_marks_hunks_and_tracks_geometry() {
         theme.accent_contrast_fg()
     );
     t.editors[i].pointer = None;
+
+    // The accent chip follows the current hunk: moving the diff's active
+    // row to hunk 2 highlights its tick and restores hunk 1's red tick.
+    t.editors[i].diff.as_mut().unwrap().nav_anchor = Some(6);
+    let buf = guide_buf(&mut t.editors[i], 60, 20);
+    assert_eq!(
+        cell_style(&buf, 6),
+        (theme.accent_contrast_fg(), theme.accent()),
+        "the second hunk becomes the highlighted current tick"
+    );
+    assert_eq!(
+        cell_style(&buf, 1).0,
+        theme.git_deleted(),
+        "the first hunk returns to its red ruler colour"
+    );
+    assert_ne!(
+        cell_style(&buf, 1).1,
+        theme.accent(),
+        "the first hunk loses the current-hunk accent background"
+    );
+    assert_eq!(cell_style(&buf, 8).0, theme.git_deleted());
+
+    // An equal row before a hunk belongs to the next hunk, matching the
+    // footer's `: n/m` counter: row 5 highlights the hunk starting at row 6.
+    t.editors[i].diff.as_mut().unwrap().nav_anchor = Some(5);
+    let buf = guide_buf(&mut t.editors[i], 60, 20);
+    assert_eq!(
+        cell_style(&buf, 6),
+        (theme.accent_contrast_fg(), theme.accent())
+    );
+    assert_ne!(cell_style(&buf, 1).1, theme.accent());
+    t.editors[i].diff.as_mut().unwrap().nav_anchor = None;
 
     // Scrollable diff (body shorter than the 11 rows): the ticks scale over
     // the whole diff and dedupe any two mapped to the same track row.

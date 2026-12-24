@@ -1067,6 +1067,23 @@ pub(crate) fn diff_content_rect(
     }
 }
 
+/// The track row a hunk starting at `start` maps to in an overview ruler of
+/// `track_rows` cells: its own body row when the diff fits, or a proportional
+/// mapping over the whole file when the diff scrolls.
+fn diff_ruler_track_row(start: usize, total: usize, track_rows: u16) -> Option<u16> {
+    let track_rows = usize::from(track_rows);
+    if track_rows == 0 {
+        return None;
+    }
+    let total = total.max(1);
+    let row = if total <= track_rows {
+        start.min(track_rows - 1)
+    } else {
+        (start.saturating_mul(track_rows) / total).min(track_rows - 1)
+    };
+    Some(row as u16)
+}
+
 /// One column of overview-ruler markers for the diff's hunks: `(track row,
 /// hunk start row)` pairs, top to bottom. A diff that fits maps each hunk to
 /// its actual visible row; a scrollable diff scales the whole file onto the
@@ -1077,25 +1094,19 @@ fn diff_ruler_rows(
     track_rows: u16,
     hunk_starts: &[usize],
 ) -> Vec<(u16, usize)> {
-    let track_rows = usize::from(track_rows);
     if track_rows == 0 || hunk_starts.is_empty() {
         return Vec::new();
     }
     let total = diff.rows.len().max(1);
     let mut rows: Vec<(u16, usize)> = Vec::new();
     for &start in hunk_starts {
-        let row = if total <= track_rows {
-            start.min(track_rows - 1)
-        } else {
-            (start.saturating_mul(track_rows) / total).min(track_rows - 1)
+        let Some(row) = diff_ruler_track_row(start, total, track_rows) else {
+            continue;
         };
-        if rows
-            .last()
-            .is_some_and(|&(last, _)| usize::from(last) == row)
-        {
+        if rows.last().is_some_and(|&(last, _)| last == row) {
             continue;
         }
-        rows.push((row as u16, start));
+        rows.push((row, start));
     }
     rows
 }
@@ -1736,12 +1747,20 @@ pub(super) fn render_diff(
     // Right-hand overview ruler: one heavy tick per change hunk over the
     // body height, so off-screen hunks are visible; clicking a tick jumps
     // to that hunk (the hit rects are returned for App's mouse routing).
+    // The current hunk (the one the footer counter reports) is lifted with
+    // the accent chip so it stands out among the red/green hunk ticks.
+    let (hunk_cur, hunk_total) = diff.hunk_position_at(diff.action_row());
+    let active_ruler_row = hunk_cur.checked_sub(1).and_then(|index| {
+        let start = *hunk_starts.get(index)?;
+        diff_ruler_track_row(start, diff.rows.len(), body_height)
+    });
     let mut ruler_marks = Vec::new();
     if let Some(rx) = ruler_x {
         for (row, start) in diff_ruler_rows(diff, body_height, &hunk_starts) {
             let y = body_top + row;
             let hovered = pointer == Some((rx, y));
-            let style = if hovered {
+            let active = active_ruler_row == Some(row);
+            let style = if hovered || active {
                 Style::default()
                     .fg(theme.accent_contrast_fg())
                     .bg(theme.accent())
@@ -1769,7 +1788,6 @@ pub(super) fn render_diff(
     // Status footer.
     let visible_first = diff.scroll + 1;
     let visible_last = end;
-    let (hunk_cur, hunk_total) = diff.hunk_position_at(diff.action_row());
     let hunk_count = format!(": {hunk_cur}/{hunk_total}");
     if let Some(t) = tones {
         // The two hunk-jump directions lead the footer and switch to their
