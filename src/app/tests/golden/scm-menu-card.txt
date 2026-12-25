@@ -8,22 +8,22 @@ caret: hidden
 --- symbols
 00|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕ · main.rs ✕                                                                [  _  # |
 01|  · ▏SOURCE CONTROL          ⋯  ↻  ▕ src › · main.rs                                                                    |
-02|    ▏                        ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
-03|  F ▏Y main                  ▏↓ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
-04|    ▏                        ▏↑ Push             ▕                                                                ⢻⣿⡟⠃  |
-05|  ? ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏C Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
-06|    ▏▕ Message           ⏎ co▏Y Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
-07|▎ Y ▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▏↓ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
-08|   2▏                        ─────────────────────uct Greeting<'a> {                                              ⠊⠉⠁   |
-09|  D ▏                        ▏✓ Commit          ›▕e: &'a str,                                                           |
-10|    ▏▐        ✓ Commit       ▏+ Changes         ›▕ited: bool,                                                           |
-11|  R ▏                        ▏↻ Pull, Push      ›▕                                                                      |
-12|    ▏                        ▏Y Branch          ›▕                                                                      |
-13|  X ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏( Remote          ›▕t::Display for Greeting<'_> {                                         |
-14|    ▏▾ STAGED CHANGES   1   +▏A Stash           ›▕fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
-15|  T ▏ · greeting.rs src      ▏# Tags            ›▕ let mark = if self.excited { '!' } else { '.' };                     |
-16|    ▏▾ CHANGES   1   +2      ───────────────────── write!(f, "Hello, {}{mark}", self.name)                              |
-17|    ▏ · README.md            ▏> Show Git Output  ▕                                                                      |
+02|    ▏Y main                  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
+03|  F ▏▾ COMMIT                ▏↓ Pull             ▕iny greeter.                                                    ⠭⠭⠁   |
+04|    ▏ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏↑ Push             ▕                                                                ⢻⣿⡟⠃  |
+05|  ? ▏▕ Message           ⏎ co▏C Clone            ▕::fmt;                                                          ⢥⣤⣤⣤⣄⣀|
+06|    ▏▕                       ▏Y Checkout to      ▕                                                                ⡠⠛⠛⠛⠛⠛|
+07|▎ Y ▏▕                       ▏↓ Fetch            ▕ to greet, and how.                                             ⢲⣦⣤⡤⠤⠤|
+08|   2▏ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔─────────────────────uct Greeting<'a> {                                              ⠊⠉⠁   |
+09|  D ▏▐        ✓ Commit       ▏✓ Commit          ›▕e: &'a str,                                                           |
+10|    ▏▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▏+ Changes         ›▕ited: bool,                                                           |
+11|  R ▏▾ STAGED CHANGES   1   +▏↻ Pull, Push      ›▕                                                                      |
+12|    ▏ · greeting.rs src      ▏Y Branch          ›▕                                                                      |
+13|  X ▏▾ CHANGES   1   +2      ▏( Remote          ›▕t::Display for Greeting<'_> {                                         |
+14|    ▏ · README.md            ▏A Stash           ›▕fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {               |
+15|  T ▏                        ▏# Tags            ›▕ let mark = if self.excited { '!' } else { '.' };                     |
+16|    ▏                        ───────────────────── write!(f, "Hello, {}{mark}", self.name)                              |
+17|    ▏                        ▏> Show Git Output  ▕                                                                      |
 18|    ▏                        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                                      |
 19|    ▏                              ▕   17                                                                               |
 20|    ▏                              ▕  ▾18  fn main() {                                                                  |
@@ -86,7 +86,9 @@ r01 c045-051 fg=#dddddd bg=#121314
 r01 c052-119 fg=reset bg=#121314
 r02 c000-003 fg=reset bg=#191a1b
 r02 c004-004 fg=#2a2b2c bg=#191a1b
-r02 c005-028 fg=reset bg=#191a1b
+r02 c005-006 fg=#8c8c8c bg=#191a1b
+r02 c007-010 fg=#dddddd bg=#191a1b mod=BOLD
+r02 c011-028 fg=reset bg=#191a1b
 r02 c029-029 fg=#3994bc bg=#202122
 r02 c030-030 fg=#388fb6 bg=#202122
 r02 c031-031 fg=#3584a6 bg=#202122
@@ -103,8 +105,8 @@ r03 c002-002 fg=#8c8c8c bg=#191a1b
 r03 c003-003 fg=reset bg=#191a1b
 r03 c004-004 fg=#2a2b2c bg=#191a1b
 r03 c005-006 fg=#8c8c8c bg=#191a1b
-r03 c007-010 fg=#dddddd bg=#191a1b mod=BOLD
-r03 c011-028 fg=reset bg=#191a1b
+r03 c007-012 fg=#dddddd bg=#191a1b mod=BOLD
+r03 c013-028 fg=reset bg=#191a1b
 r03 c029-029 fg=#202122 bg=#202122
 r03 c030-030 fg=#dddddd bg=#2c2d2e
 r03 c031-031 fg=reset bg=#2c2d2e
@@ -120,7 +122,7 @@ r03 c114-116 fg=#8b949e bg=#2c2e31
 r03 c117-119 fg=reset bg=#2c2e31
 r04 c000-003 fg=reset bg=#191a1b
 r04 c004-004 fg=#2a2b2c bg=#191a1b
-r04 c005-028 fg=reset bg=#191a1b
+r04 c005-028 fg=#3994bc bg=#191a1b
 r04 c029-029 fg=#202122 bg=#202122
 r04 c030-030 fg=#8c8c8c bg=#202122
 r04 c031-031 fg=reset bg=#202122
@@ -137,7 +139,11 @@ r05 c000-001 fg=reset bg=#191a1b
 r05 c002-002 fg=#8c8c8c bg=#191a1b
 r05 c003-003 fg=reset bg=#191a1b
 r05 c004-004 fg=#2a2b2c bg=#191a1b
-r05 c005-028 fg=#3994bc bg=#191a1b
+r05 c005-005 fg=#3994bc bg=#191a1b
+r05 c006-006 fg=reset bg=#202122
+r05 c007-013 fg=#8c8c8c bg=#202122 mod=ITALIC
+r05 c014-024 fg=reset bg=#202122
+r05 c025-028 fg=#515252 bg=#202122
 r05 c029-029 fg=#202122 bg=#202122
 r05 c030-030 fg=#8c8c8c bg=#202122
 r05 c031-031 fg=reset bg=#202122
@@ -156,10 +162,7 @@ r05 c119-119 fg=#bbbebf bg=#2c2e31
 r06 c000-003 fg=reset bg=#191a1b
 r06 c004-004 fg=#2a2b2c bg=#191a1b
 r06 c005-005 fg=#3994bc bg=#191a1b
-r06 c006-006 fg=reset bg=#202122
-r06 c007-013 fg=#8c8c8c bg=#202122 mod=ITALIC
-r06 c014-024 fg=reset bg=#202122
-r06 c025-028 fg=#515252 bg=#202122
+r06 c006-028 fg=reset bg=#202122
 r06 c029-029 fg=#202122 bg=#202122
 r06 c030-030 fg=#8c8c8c bg=#202122
 r06 c031-031 fg=reset bg=#202122
@@ -181,7 +184,8 @@ r07 c001-001 fg=reset bg=#191a1b
 r07 c002-002 fg=#f4f4f4 bg=#191a1b
 r07 c003-003 fg=reset bg=#191a1b
 r07 c004-004 fg=#2a2b2c bg=#191a1b
-r07 c005-028 fg=#3994bc bg=#191a1b
+r07 c005-005 fg=#3994bc bg=#191a1b
+r07 c006-028 fg=reset bg=#202122
 r07 c029-029 fg=#202122 bg=#202122
 r07 c030-030 fg=#8c8c8c bg=#202122
 r07 c031-031 fg=reset bg=#202122
@@ -201,7 +205,7 @@ r07 c119-119 fg=#a5d6ff bg=#2c2e31
 r08 c000-002 fg=reset bg=#191a1b
 r08 c003-003 fg=#7eb9d3 bg=#20353e
 r08 c004-004 fg=#2a2b2c bg=#191a1b
-r08 c005-028 fg=reset bg=#191a1b
+r08 c005-028 fg=#3994bc bg=#191a1b
 r08 c029-049 fg=#39393a bg=#202122
 r08 c050-050 fg=#733733 bg=#080909 mod=BOLD
 r08 c051-052 fg=#ff7b72 bg=#121314 mod=BOLD
@@ -221,7 +225,10 @@ r09 c000-001 fg=reset bg=#191a1b
 r09 c002-002 fg=#8c8c8c bg=#191a1b
 r09 c003-003 fg=reset bg=#191a1b
 r09 c004-004 fg=#2a2b2c bg=#191a1b
-r09 c005-028 fg=reset bg=#191a1b
+r09 c005-005 fg=#0e7e76 bg=#191a1b
+r09 c006-013 fg=reset bg=#0e7e76
+r09 c014-021 fg=#f4f4f4 bg=#0e7e76 mod=BOLD
+r09 c022-028 fg=reset bg=#0e7e76
 r09 c029-029 fg=#202122 bg=#202122
 r09 c030-030 fg=#8c8c8c bg=#202122
 r09 c031-031 fg=reset bg=#202122
@@ -239,11 +246,7 @@ r09 c061-111 fg=reset bg=#121314
 r09 c112-112 fg=reset bg=#2a2b2c
 r09 c113-119 fg=reset bg=#121314
 r10 c000-003 fg=reset bg=#191a1b
-r10 c004-004 fg=#2a2b2c bg=#191a1b
-r10 c005-005 fg=#0e7e76 bg=#191a1b
-r10 c006-013 fg=reset bg=#0e7e76
-r10 c014-021 fg=#f4f4f4 bg=#0e7e76 mod=BOLD
-r10 c022-028 fg=reset bg=#0e7e76
+r10 c004-028 fg=#2a2b2c bg=#191a1b
 r10 c029-029 fg=#202122 bg=#202122
 r10 c030-030 fg=#8c8c8c bg=#202122
 r10 c031-031 fg=reset bg=#202122
@@ -263,7 +266,12 @@ r11 c000-001 fg=reset bg=#191a1b
 r11 c002-002 fg=#8c8c8c bg=#191a1b
 r11 c003-003 fg=reset bg=#191a1b
 r11 c004-004 fg=#2a2b2c bg=#191a1b
-r11 c005-028 fg=reset bg=#191a1b
+r11 c005-006 fg=#8c8c8c bg=#191a1b
+r11 c007-020 fg=#dddddd bg=#191a1b mod=BOLD
+r11 c021-022 fg=reset bg=#191a1b
+r11 c023-025 fg=#8c8c8c bg=#2d2d2e
+r11 c026-027 fg=reset bg=#191a1b
+r11 c028-028 fg=#a3be8c bg=#191a1b mod=BOLD
 r11 c029-029 fg=#202122 bg=#202122
 r11 c030-030 fg=#8c8c8c bg=#202122
 r11 c031-031 fg=reset bg=#202122
@@ -277,7 +285,12 @@ r11 c112-112 fg=reset bg=#2a2b2c
 r11 c113-119 fg=reset bg=#121314
 r12 c000-003 fg=reset bg=#191a1b
 r12 c004-004 fg=#2a2b2c bg=#191a1b
-r12 c005-028 fg=reset bg=#191a1b
+r12 c005-005 fg=reset bg=#191a1b
+r12 c006-006 fg=#dea584 bg=#191a1b
+r12 c007-007 fg=reset bg=#191a1b
+r12 c008-018 fg=#dddddd bg=#191a1b
+r12 c019-022 fg=#8c8c8c bg=#191a1b
+r12 c023-028 fg=reset bg=#191a1b
 r12 c029-029 fg=#202122 bg=#202122
 r12 c030-030 fg=#8c8c8c bg=#202122
 r12 c031-031 fg=reset bg=#202122
@@ -292,7 +305,14 @@ r12 c113-119 fg=reset bg=#121314
 r13 c000-001 fg=reset bg=#191a1b
 r13 c002-002 fg=#8c8c8c bg=#191a1b
 r13 c003-003 fg=reset bg=#191a1b
-r13 c004-028 fg=#2a2b2c bg=#191a1b
+r13 c004-004 fg=#2a2b2c bg=#191a1b
+r13 c005-006 fg=#8c8c8c bg=#191a1b
+r13 c007-013 fg=#dddddd bg=#191a1b mod=BOLD
+r13 c014-015 fg=reset bg=#191a1b
+r13 c016-018 fg=#8c8c8c bg=#2d2d2e
+r13 c019-020 fg=reset bg=#191a1b
+r13 c021-022 fg=#a3be8c bg=#191a1b mod=BOLD
+r13 c023-028 fg=reset bg=#191a1b
 r13 c029-029 fg=#202122 bg=#202122
 r13 c030-030 fg=#8c8c8c bg=#202122
 r13 c031-031 fg=reset bg=#202122
@@ -316,12 +336,11 @@ r13 c112-112 fg=reset bg=#2a2b2c
 r13 c113-119 fg=reset bg=#121314
 r14 c000-003 fg=reset bg=#191a1b
 r14 c004-004 fg=#2a2b2c bg=#191a1b
-r14 c005-006 fg=#8c8c8c bg=#191a1b
-r14 c007-020 fg=#dddddd bg=#191a1b mod=BOLD
-r14 c021-022 fg=reset bg=#191a1b
-r14 c023-025 fg=#8c8c8c bg=#2d2d2e
-r14 c026-027 fg=reset bg=#191a1b
-r14 c028-028 fg=#a3be8c bg=#191a1b mod=BOLD
+r14 c005-005 fg=reset bg=#191a1b
+r14 c006-006 fg=#519aba bg=#191a1b
+r14 c007-007 fg=reset bg=#191a1b
+r14 c008-016 fg=#dddddd bg=#191a1b
+r14 c017-028 fg=reset bg=#191a1b
 r14 c029-029 fg=#202122 bg=#202122
 r14 c030-030 fg=#8c8c8c bg=#202122
 r14 c031-031 fg=reset bg=#202122
@@ -359,12 +378,7 @@ r15 c000-001 fg=reset bg=#191a1b
 r15 c002-002 fg=#8c8c8c bg=#191a1b
 r15 c003-003 fg=reset bg=#191a1b
 r15 c004-004 fg=#2a2b2c bg=#191a1b
-r15 c005-005 fg=reset bg=#191a1b
-r15 c006-006 fg=#dea584 bg=#191a1b
-r15 c007-007 fg=reset bg=#191a1b
-r15 c008-018 fg=#dddddd bg=#191a1b
-r15 c019-022 fg=#8c8c8c bg=#191a1b
-r15 c023-028 fg=reset bg=#191a1b
+r15 c005-028 fg=reset bg=#191a1b
 r15 c029-029 fg=#202122 bg=#202122
 r15 c030-030 fg=#8c8c8c bg=#202122
 r15 c031-031 fg=reset bg=#202122
@@ -400,13 +414,7 @@ r15 c112-112 fg=reset bg=#2a2b2c
 r15 c113-119 fg=reset bg=#121314
 r16 c000-003 fg=reset bg=#191a1b
 r16 c004-004 fg=#2a2b2c bg=#191a1b
-r16 c005-006 fg=#8c8c8c bg=#191a1b
-r16 c007-013 fg=#dddddd bg=#191a1b mod=BOLD
-r16 c014-015 fg=reset bg=#191a1b
-r16 c016-018 fg=#8c8c8c bg=#2d2d2e
-r16 c019-020 fg=reset bg=#191a1b
-r16 c021-022 fg=#a3be8c bg=#191a1b mod=BOLD
-r16 c023-028 fg=reset bg=#191a1b
+r16 c005-028 fg=reset bg=#191a1b
 r16 c029-049 fg=#39393a bg=#202122
 r16 c050-050 fg=#545656 bg=#080909
 r16 c051-056 fg=#2fdba2 bg=#121314
@@ -423,11 +431,7 @@ r16 c112-112 fg=reset bg=#2a2b2c
 r16 c113-119 fg=reset bg=#121314
 r17 c000-003 fg=reset bg=#191a1b
 r17 c004-004 fg=#2a2b2c bg=#191a1b
-r17 c005-005 fg=reset bg=#191a1b
-r17 c006-006 fg=#519aba bg=#191a1b
-r17 c007-007 fg=reset bg=#191a1b
-r17 c008-016 fg=#dddddd bg=#191a1b
-r17 c017-028 fg=reset bg=#191a1b
+r17 c005-028 fg=reset bg=#191a1b
 r17 c029-029 fg=#202122 bg=#202122
 r17 c030-030 fg=#8c8c8c bg=#202122
 r17 c031-031 fg=reset bg=#202122

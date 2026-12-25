@@ -191,6 +191,42 @@ fn menus_and_tooltips_coordinate_with_inline_image_overlays() {
     );
 }
 
+/// A no-repo Source Control hero that was painted must arm a terminal clear
+/// the moment the workspace becomes a repo (Initialize Repository): on
+/// iTerm2 plain SGR repaints do not evict the cached OSC-1337 cells, so the
+/// hero's blue ring stayed painted over the new commit box.
+#[test]
+fn leaving_the_no_repo_hero_requests_a_terminal_clear() {
+    use crate::iterm2_inline::InlineImageProtocol;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.sidebar_view = SidebarView::SourceControl;
+    app.inline_protocol = InlineImageProtocol::ITerm2;
+    app.cell_pixel = Some((8, 16));
+    let backend = ratatui::backend::TestBackend::new(63, 50);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(!app.source_control.status.in_repo, "tempdir is not a repo");
+    let hero = app.source_control.last_hero_area;
+    assert!(hero.width > 0 && hero.height > 0, "hero must be laid out");
+
+    // The hero was painted on the terminal and is currently on screen.
+    app.overlays
+        .hero
+        .set_test_state(Some("hero-osc".into()), None, true);
+
+    // Entering a repo hides the hero; that transition must arm terminal.clear.
+    app.source_control.status.in_repo = true;
+    app.flush_no_repo_hero_overlay(&ratatui::buffer::Buffer::empty(app.last_frame_area));
+    assert!(
+        app.consume_no_repo_hero_image_clear(),
+        "entering a repository must arm the clear that evicts the hero cells"
+    );
+    // Subsequent hidden frames do not keep clearing the screen.
+    app.flush_no_repo_hero_overlay(&ratatui::buffer::Buffer::empty(app.last_frame_area));
+    assert!(!app.consume_no_repo_hero_image_clear());
+}
+
 /// Right-clicking the editor gutter (glyph margin / line-number column)
 /// opens the breakpoint context menu and toggles the breakpoint on the
 /// CLICKED line, not the cursor line, mirroring VS Code's glyph-margin

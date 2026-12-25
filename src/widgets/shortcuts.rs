@@ -1472,6 +1472,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "",
             },
             ShortcutEntry {
+                keys: "B in Source Control",
+                description: "In the change list, REPOSITORIES or COMMITS: fold or unfold the commit composer (Git: Toggle Commit Box)",
+                handler: "",
+            },
+            ShortcutEntry {
                 keys: "Enter / S / U / D",
                 description: "In the change list: open / stage / unstage / discard the selected file. Git: Open / Stage / Unstage / Discard Changes do it to the open file",
                 handler: "",

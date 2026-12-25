@@ -2122,6 +2122,7 @@ const PROOF_PLACES: &[ProofPlace] = &[
             Command::GitOpenChanges,
             Command::GitStageChanges,
             Command::GitDiscardChanges,
+            Command::GitToggleCommitBox,
         ],
     },
     ProofPlace {
@@ -2131,6 +2132,18 @@ const PROOF_PLACES: &[ProofPlace] = &[
             setup: |app| scm_list_on(app, "docs/notes.md"),
         },
         commands: &[Command::GitUnstageChanges],
+    },
+    ProofPlace {
+        context: Context {
+            name: "Source Control's change list with the composer folded",
+            repo: true,
+            setup: |app| {
+                scm_list_on(app, "todo.txt");
+                app.source_control.commit_collapsed = true;
+                app.source_control.settle_keys();
+            },
+        },
+        commands: &[Command::GitToggleCommitBox],
     },
     ProofPlace {
         context: Context {

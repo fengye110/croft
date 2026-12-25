@@ -48,6 +48,8 @@ impl SourceControlPanel {
         self.last_area = area;
         self.last_inner = inner;
         self.last_input_area = Rect::default();
+        self.commit_header_area = Rect::default();
+        self.last_message_splitter = Rect::default();
         self.last_button_area = Rect::default();
         self.last_commit_caret_area = Rect::default();
         self.last_list_area = Rect::default();
@@ -163,8 +165,10 @@ impl SourceControlPanel {
         self.last_init_repo_button_area = Rect::default();
         self.nested_repo_button_areas.clear();
 
-        // Row 2: branch row — a green branch glyph plus the branch name.
-        let mut y = inner.y + 2;
+        // Row 1: branch row — a green branch glyph plus the branch name,
+        // right under the SOURCE CONTROL header rather than a blank row
+        // down, so the message area keeps the rows.
+        let mut y = inner.y + 1;
         y = self.render_repositories_section(cx, inner, y, buf);
         if y >= inner.y + inner.height {
             return;
@@ -224,92 +228,128 @@ impl SourceControlPanel {
             ));
         }
         buf.set_line(inner.x, y, &Line::from(spans), inner.width);
-        y += 2; // blank gap below branch row
+        y += 1;
 
-        // Rows y..y+3: commit-message input, a rounded box one row per
-        // message line (up to MESSAGE_MAX_ROWS, then it scrolls).
-        if y + 3 > inner.y + inner.height {
+        // The commit composer's section header: like CHANGES and COMMITS,
+        // its chevron folds the block and a click on the row toggles it.
+        if y >= inner.y + inner.height {
             return;
         }
-        let line_count = self.message.split('\n').count();
-        // Below the box: gap, Commit button, gap, the feedback line when
-        // there is one, the separator and a couple of change-list rows. A
-        // long message gives up rows (and scrolls) before any of those do;
-        // a short panel still gets a one-line box.
-        let feedback_rows = if self.commit_feedback.is_some() { 2 } else { 0 };
-        let below = 1 + 3 + 1 + feedback_rows + 1 + MESSAGE_LIST_MIN_ROWS;
-        let left = inner.y + inner.height - y;
-        let input_box = Rect {
+        let commit_header_rect = Rect {
             x: inner.x,
             y,
             width: inner.width,
-            height: (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16 + 2)
-                .min(left.saturating_sub(below).max(3))
-                .min(left),
+            height: 1,
         };
-        self.last_input_area = input_box;
-        let input_border_style = if cx.focused && self.keys == KeyStop::Message {
-            Style::default().fg(accent)
-        } else {
-            Style::default().fg(cx.theme.ui(Color::Rgb(0x60, 0x68, 0x78)))
-        };
-        let input_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(input_border_style);
-        let input_inner = input_block.inner(input_box);
-        // Croft Loch: a raised well with a hairline edge (the rim at rest,
-        // the accent while it has the keyboard) in place of the rounded line
-        // box. The inner rect is the box's, so the text and the caret land on
-        // the same cells.
-        let field_focused = cx.focused && self.keys == KeyStop::Message;
-        match tones {
-            Some(t) => crate::widgets::surface::paint_field(
-                buf,
-                input_box,
-                t,
-                if field_focused { t.accent() } else { t.rim() },
-            ),
-            None => input_block.render(input_box, buf),
-        }
-        if input_inner.width > 0 && input_inner.height > 0 {
-            let content_y = input_inner.y;
-            // 1-cell left padding inside the rounded border, and clamp the
-            // available text width to `input_inner.width - 2` so the
-            // string can never overflow past the right border into the
-            // editor pane. The previous `buf.set_string` call had no width
-            // cap and bled "r = push)" past the sidebar's right edge into
-            // the editor area on narrow sidebar widths, which the user
-            // reported as the placeholder visibly leaking out of the box.
-            let text_x = input_inner.x + 1;
-            let text_max = (input_inner.width as usize).saturating_sub(2);
-            if self.message.is_empty() {
-                self.message_scroll = 0;
-                self.message_line_scroll = 0;
-                if let Some(t) = tones {
-                    // Croft Loch: "Message" in the muted ink, and the keys
-                    // as a faint hint at the field's right edge, as long a
-                    // hint as fits whole: never cut mid-word.
-                    buf.set_stringn(
-                        text_x,
-                        content_y,
-                        COMMIT_PLACEHOLDER,
-                        text_max,
-                        Style::default()
-                            .fg(t.muted())
-                            .add_modifier(Modifier::ITALIC),
-                    );
-                    if let Some(hint) = commit_placeholder_hint(text_max) {
-                        let w = unicode_width::UnicodeWidthStr::width(hint);
-                        buf.set_string(
-                            text_x + (text_max - w) as u16,
+        self.commit_header_area = commit_header_rect;
+        crate::widgets::surface::paint_section_header(
+            buf,
+            commit_header_rect,
+            cx.theme,
+            !self.commit_collapsed,
+            COMMIT_SECTION_LABEL,
+            Vec::new(),
+            crate::widgets::hover::contains(commit_header_rect, cx.pointer),
+        );
+        y += 1;
+
+        if !self.commit_collapsed {
+            // Rows y..y+3: commit-message input, a rounded box one row per
+            // message line (at least `message_rows`, up to MESSAGE_MAX_ROWS,
+            // then it scrolls).
+            if y + 3 > inner.y + inner.height {
+                return;
+            }
+            let line_count = self.message.split('\n').count();
+            // Below the box: the Commit button, the feedback line when there is
+            // one, the separator and the change-list rows. A long message gives
+            // up rows (and scrolls) before any of those do; a short panel still
+            // gets a one-line box. The button is one row under the soft
+            // (surfaces) theme and three under a boxed theme, where the rounded
+            // button needs its corner rows. The list's reserve is the rows it
+            // actually has, up to `MESSAGE_LIST_MIN_ROWS`, so a folded list
+            // does not hold empty rows against the message box.
+            let button_h: u16 = if tones.is_some() { 1 } else { 3 };
+            let list_rows = self.list_layout().len().max(1) as u16;
+            let list_reserve = list_rows.min(MESSAGE_LIST_MIN_ROWS);
+            let feedback_rows = if self.commit_feedback.is_some() { 2 } else { 0 };
+            let below = button_h + feedback_rows + 1 + list_reserve;
+            let left = inner.y + inner.height - y;
+            let shown_rows = match self.message_rows {
+                Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
+                None => (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16).max(MESSAGE_DEFAULT_ROWS),
+            };
+            let input_box = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: (shown_rows + 2)
+                    .min(left.saturating_sub(below).max(3))
+                    .min(left),
+            };
+            self.last_input_area = input_box;
+            let input_border_style = if cx.focused && self.keys == KeyStop::Message {
+                Style::default().fg(accent)
+            } else {
+                Style::default().fg(cx.theme.ui(Color::Rgb(0x60, 0x68, 0x78)))
+            };
+            let input_block = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(input_border_style);
+            let input_inner = input_block.inner(input_box);
+            // Croft Loch: a raised well with a hairline edge (the rim at rest,
+            // the accent while it has the keyboard) in place of the rounded line
+            // box. The inner rect is the box's, so the text and the caret land on
+            // the same cells.
+            let field_focused = cx.focused && self.keys == KeyStop::Message;
+            match tones {
+                Some(t) => crate::widgets::surface::paint_field(
+                    buf,
+                    input_box,
+                    t,
+                    if field_focused { t.accent() } else { t.rim() },
+                ),
+                None => input_block.render(input_box, buf),
+            }
+            if input_inner.width > 0 && input_inner.height > 0 {
+                let content_y = input_inner.y;
+                // 1-cell left padding inside the rounded border, and clamp the
+                // available text width to `input_inner.width - 2` so the
+                // string can never overflow past the right border into the
+                // editor pane. The previous `buf.set_string` call had no width
+                // cap and bled "r = push)" past the sidebar's right edge into
+                // the editor area on narrow sidebar widths, which the user
+                // reported as the placeholder visibly leaking out of the box.
+                let text_x = input_inner.x + 1;
+                let text_max = (input_inner.width as usize).saturating_sub(2);
+                if self.message.is_empty() {
+                    self.message_scroll = 0;
+                    self.message_line_scroll = 0;
+                    if let Some(t) = tones {
+                        // Croft Loch: "Message" in the muted ink, and the keys
+                        // as a faint hint at the field's right edge, as long a
+                        // hint as fits whole: never cut mid-word.
+                        buf.set_stringn(
+                            text_x,
                             content_y,
-                            hint,
-                            Style::default().fg(t.faint()),
+                            COMMIT_PLACEHOLDER,
+                            text_max,
+                            Style::default()
+                                .fg(t.muted())
+                                .add_modifier(Modifier::ITALIC),
                         );
-                    }
-                } else {
-                    buf.set_stringn(
+                        if let Some(hint) = commit_placeholder_hint(text_max) {
+                            let w = unicode_width::UnicodeWidthStr::width(hint);
+                            buf.set_string(
+                                text_x + (text_max - w) as u16,
+                                content_y,
+                                hint,
+                                Style::default().fg(t.faint()),
+                            );
+                        }
+                    } else {
+                        buf.set_stringn(
                         text_x,
                         content_y,
                         "Message (Enter = commit, \u{21e7}Enter = new line, \u{2303}Enter = push)",
@@ -322,154 +362,172 @@ impl SourceControlPanel {
                             ))
                             .add_modifier(Modifier::ITALIC),
                     );
-                }
-            } else {
-                // Horizontal scroll: keep the caret inside the box so a
-                // message wider than the input (e.g. a pasted path) stays
-                // editable. Without this the box always shows byte 0, the
-                // caret falls off the right edge, and edits at the tail are
-                // invisible — the field reads as frozen. Vertical scroll
-                // does the same for the caret's line in a long message.
-                let (line, cursor) = self.caret_line_col();
-                if cursor < self.message_scroll {
-                    self.message_scroll = cursor;
-                } else if text_max > 0 && cursor > self.message_scroll + text_max {
-                    self.message_scroll = cursor - text_max;
-                }
-                let rows = input_inner.height as usize;
-                if line < self.message_line_scroll {
-                    self.message_line_scroll = line;
-                } else if line >= self.message_line_scroll + rows {
-                    self.message_line_scroll = line + 1 - rows;
-                }
-                for (row, text) in self
-                    .message
-                    .split('\n')
-                    .skip(self.message_line_scroll)
-                    .take(rows)
-                    .enumerate()
-                {
-                    let visible: String = text
-                        .chars()
-                        .skip(self.message_scroll)
-                        .take(text_max)
-                        .collect();
-                    buf.set_stringn(
-                        text_x,
-                        content_y + row as u16,
-                        &visible,
-                        text_max,
-                        Style::default()
-                            .fg(tones.map_or_else(|| cx.theme.ui(Color::White), |t| t.text())),
-                    );
+                    }
+                } else {
+                    // Horizontal scroll: keep the caret inside the box so a
+                    // message wider than the input (e.g. a pasted path) stays
+                    // editable. Without this the box always shows byte 0, the
+                    // caret falls off the right edge, and edits at the tail are
+                    // invisible — the field reads as frozen. Vertical scroll
+                    // does the same for the caret's line in a long message.
+                    let (line, cursor) = self.caret_line_col();
+                    if cursor < self.message_scroll {
+                        self.message_scroll = cursor;
+                    } else if text_max > 0 && cursor > self.message_scroll + text_max {
+                        self.message_scroll = cursor - text_max;
+                    }
+                    let rows = input_inner.height as usize;
+                    if line < self.message_line_scroll {
+                        self.message_line_scroll = line;
+                    } else if line >= self.message_line_scroll + rows {
+                        self.message_line_scroll = line + 1 - rows;
+                    }
+                    for (row, text) in self
+                        .message
+                        .split('\n')
+                        .skip(self.message_line_scroll)
+                        .take(rows)
+                        .enumerate()
+                    {
+                        let visible: String = text
+                            .chars()
+                            .skip(self.message_scroll)
+                            .take(text_max)
+                            .collect();
+                        buf.set_stringn(
+                            text_x,
+                            content_y + row as u16,
+                            &visible,
+                            text_max,
+                            Style::default()
+                                .fg(tones.map_or_else(|| cx.theme.ui(Color::White), |t| t.text())),
+                        );
+                    }
                 }
             }
-        }
-        y += input_box.height + 1; // input box + 1-row gap
+            y += input_box.height;
 
-        // Rows y..y+3: chunky split-button — wide "Commit" main + narrow
-        // chevron caret. The caret reveals a "Commit & Push" dropdown so
-        // users have the same affordance VS Code surfaces. Narrow panels
-        // skip the split and render a plain Commit button so the caret
-        // never collides with the label.
-        if y + 3 > inner.y + inner.height {
-            return;
-        }
-        // Black theme: brand-teal Commit button; Croft Dark keeps VS Code blue.
-        let (blue, white) = primary_button_colors(cx.theme, cx.theme.gradient());
-        let split_caret_w: u16 = 3;
-        let split_gap_w: u16 = 1;
-        if inner.width >= 16 + split_caret_w + split_gap_w {
-            let main_w = inner.width.saturating_sub(split_caret_w + split_gap_w);
-            let main_area = Rect {
-                x: inner.x,
-                y,
-                width: main_w,
-                height: 3,
-            };
-            let caret_area = Rect {
-                x: inner.x + main_w + split_gap_w,
-                y,
-                width: split_caret_w,
-                height: 3,
-            };
-            self.last_button_area = main_area;
-            self.last_commit_caret_area = caret_area;
-            // Nerd Fonts `cod-check` (U+EAB2, verified against
-            // ryanoasis/nerd-fonts glyphnames.json v3.4.0) — the same crisp
-            // codicon VS Code paints on its Commit button, replacing the
-            // generic Unicode check that did not match the dropdown glyphs.
-            if tones.is_some() {
-                self.render_soft_split_button(cx, buf, main_area, caret_area);
-            } else {
-                render_rounded_button(buf, main_area, "\u{eab2} Commit", blue, white);
-                render_rounded_button(buf, caret_area, "▾", blue, white);
+            // Rows y..y+button_h: chunky split-button — wide "Commit" main +
+            // narrow chevron caret. The caret reveals a "Commit & Push"
+            // dropdown so users have the same affordance VS Code surfaces.
+            // Narrow panels skip the split and render a plain Commit button so
+            // the caret never collides with the label.
+            if y + button_h > inner.y + inner.height {
+                return;
             }
-        } else {
-            let button_area = Rect {
+            // Black theme: brand-teal Commit button; Croft Dark keeps VS Code blue.
+            let (blue, white) = primary_button_colors(cx.theme, cx.theme.gradient());
+            let split_caret_w: u16 = 3;
+            let split_gap_w: u16 = 1;
+            if inner.width >= 16 + split_caret_w + split_gap_w {
+                let main_w = inner.width.saturating_sub(split_caret_w + split_gap_w);
+                let main_area = Rect {
+                    x: inner.x,
+                    y,
+                    width: main_w,
+                    height: button_h,
+                };
+                let caret_area = Rect {
+                    x: inner.x + main_w + split_gap_w,
+                    y,
+                    width: split_caret_w,
+                    height: button_h,
+                };
+                self.last_button_area = main_area;
+                self.last_commit_caret_area = caret_area;
+                // Nerd Fonts `cod-check` (U+EAB2, verified against
+                // ryanoasis/nerd-fonts glyphnames.json v3.4.0) — the same crisp
+                // codicon VS Code paints on its Commit button, replacing the
+                // generic Unicode check that did not match the dropdown glyphs.
+                if tones.is_some() {
+                    self.render_soft_split_button(cx, buf, main_area, caret_area);
+                } else {
+                    render_rounded_button(buf, main_area, "\u{eab2} Commit", blue, white);
+                    render_rounded_button(buf, caret_area, "▾", blue, white);
+                }
+            } else {
+                let button_area = Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: button_h,
+                };
+                self.last_button_area = button_area;
+                let hovered = crate::widgets::hover::contains(button_area, cx.pointer);
+                render_button(buf, button_area, "Commit", blue, white, cx.theme, hovered);
+            }
+            y += button_h;
+
+            // Optional feedback line: its first line only, cut at the panel's
+            // edge. Git's output runs to several lines and past any sidebar, and
+            // an uncapped `set_string` painted it across the editor (#858).
+            // Leave the separator and the change-list rows their room.
+            let reserved_rows = 1 + list_reserve;
+            let feedback_space = inner
+                .bottom()
+                .saturating_sub(y)
+                .saturating_sub(reserved_rows);
+            if let Some(msg) = self.commit_feedback.as_ref()
+                && feedback_space > 0
+            {
+                let style = if self.commit_feedback_is_error {
+                    Style::default().fg(cx.theme.ui(Color::Rgb(0xe7, 0x70, 0x70)))
+                } else {
+                    Style::default().fg(cx.theme.ui(Color::Rgb(0xa3, 0xbe, 0x8c)))
+                };
+                // git's headline (#858), wrapped to the panel: a refusal ran on
+                // past its edge into the editor, which painted over it (#989).
+                let line = crate::git::headline(msg);
+                let max_rows = FEEDBACK_MAX_ROWS.min(usize::from(feedback_space));
+                let rows = wrap_feedback(line, inner.width as usize, max_rows);
+                for row in &rows {
+                    buf.set_stringn(inner.x, y, row, inner.width as usize, style);
+                    y += 1;
+                }
+                if rows.len() < usize::from(feedback_space) {
+                    y += 1;
+                }
+            }
+
+            // Thin separator line; it is also the drag grip for the message
+            // area (a press on it starts a resize drag), so it lifts to the
+            // accent under the pointer.
+            if y >= inner.y + inner.height {
+                return;
+            }
+            let splitter_rect = Rect {
                 x: inner.x,
                 y,
                 width: inner.width,
-                height: 3,
+                height: 1,
             };
-            self.last_button_area = button_area;
-            let hovered = crate::widgets::hover::contains(button_area, cx.pointer);
-            render_button(buf, button_area, "Commit", blue, white, cx.theme, hovered);
-        }
-        y += 3 + 1; // button + 1-row gap
-
-        // Optional feedback line: its first line only, cut at the panel's
-        // edge. Git's output runs to several lines and past any sidebar, and
-        // an uncapped `set_string` painted it across the editor (#858).
-        // Leave a section header and file row when there are changes to stage.
-        let reserved_rows = if self.entries.is_empty() {
-            0
-        } else {
-            1 + MESSAGE_LIST_MIN_ROWS // separator and list
-        };
-        let feedback_space = inner
-            .bottom()
-            .saturating_sub(y)
-            .saturating_sub(reserved_rows);
-        if let Some(msg) = self.commit_feedback.as_ref()
-            && feedback_space > 0
-        {
-            let style = if self.commit_feedback_is_error {
-                Style::default().fg(cx.theme.ui(Color::Rgb(0xe7, 0x70, 0x70)))
-            } else {
-                Style::default().fg(cx.theme.ui(Color::Rgb(0xa3, 0xbe, 0x8c)))
+            self.last_message_splitter = splitter_rect;
+            let splitter_hovered = crate::widgets::hover::contains(splitter_rect, cx.pointer);
+            // Croft Loch: a hairline seam hugging the list below, not a line
+            // twice as bright as every other seam in the side bar.
+            let (sep_glyph, sep_style) = match tones {
+                Some(t) => (
+                    "\u{2581}",
+                    Style::default().fg(if splitter_hovered {
+                        t.accent()
+                    } else {
+                        t.hairline()
+                    }),
+                ),
+                None => (
+                    "─",
+                    Style::default().fg(if splitter_hovered {
+                        cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
+                    } else {
+                        cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
+                    }),
+                ),
             };
-            // git's headline (#858), wrapped to the panel: a refusal ran on
-            // past its edge into the editor, which painted over it (#989).
-            let line = crate::git::headline(msg);
-            let max_rows = FEEDBACK_MAX_ROWS.min(usize::from(feedback_space));
-            let rows = wrap_feedback(line, inner.width as usize, max_rows);
-            for row in &rows {
-                buf.set_stringn(inner.x, y, row, inner.width as usize, style);
-                y += 1;
+            for x in inner.x..inner.x + inner.width {
+                buf.set_string(x, y, sep_glyph, sep_style);
             }
-            if rows.len() < usize::from(feedback_space) {
-                y += 1;
-            }
+            y += 1;
         }
-
-        // Thin separator line.
-        if y >= inner.y + inner.height {
-            return;
-        }
-        // Croft Loch: a hairline seam hugging the list below, not a line
-        // twice as bright as every other seam in the side bar.
-        let (sep_glyph, sep_style) = match tones {
-            Some(t) => ("\u{2581}", Style::default().fg(t.hairline())),
-            None => (
-                "─",
-                Style::default().fg(cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))),
-            ),
-        };
-        for x in inner.x..inner.x + inner.width {
-            buf.set_string(x, y, sep_glyph, sep_style);
-        }
-        y += 1;
 
         // List of changes.
         if y >= inner.y + inner.height {
@@ -482,21 +540,24 @@ impl SourceControlPanel {
             height: inner.y + inner.height - y,
         };
         self.last_list_area = list_area;
-        let lines = self.list_layout();
-        let total = lines.len();
-        let viewport = list_area.height as usize;
-        if viewport == 0 {
+        let (open_lines, folded_lines, viewport) = self.visible_list_layout();
+        let list_h = list_area.height as usize;
+        let folded_visible = folded_lines.len().min(list_h);
+        let total = open_lines.len();
+        if list_area.height == 0 {
             return;
         }
         if self.scroll > total.saturating_sub(viewport) {
             self.scroll = total.saturating_sub(viewport);
         }
 
+        // The scrollbar belongs to the open rows' scrolling region above the
+        // folded headers pinned to the bottom.
         let scrollbar_area = Rect {
             x: list_area.x + list_area.width.saturating_sub(1),
             y: list_area.y,
             width: u16::from(list_area.width > 0),
-            height: list_area.height,
+            height: viewport as u16,
         };
         let scrollbar_metrics =
             scrollbar::vertical_metrics(scrollbar_area, total, viewport, self.scroll);
@@ -507,7 +568,7 @@ impl SourceControlPanel {
             .width
             .saturating_sub(u16::from(scrollbar_metrics.is_some()));
 
-        if total == 0 {
+        if total == 0 && folded_visible == 0 {
             buf.set_stringn(
                 list_area.x,
                 list_area.y,
@@ -520,29 +581,65 @@ impl SourceControlPanel {
 
         let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
         let end = (self.scroll + viewport).min(total);
-        for (row, idx) in (self.scroll..end).enumerate() {
-            let row_y = list_area.y + row as u16;
-            match &lines[idx] {
+        // Open-section rows scroll in the upper region; folded-section
+        // headers sit in the bottom rows of the list area, right above
+        // COMMITS, leaving the rows above them to the area above.
+        let mut draws: Vec<(u16, ListLine)> = Vec::with_capacity(viewport + folded_visible);
+        for idx in self.scroll..end {
+            draws.push((list_area.y + (idx - self.scroll) as u16, open_lines[idx]));
+        }
+        let pinned_start = folded_lines.len() - folded_visible;
+        let pinned_y = list_area.y + viewport as u16;
+        for (offset, line) in folded_lines[pinned_start..].iter().enumerate() {
+            draws.push((pinned_y + offset as u16, *line));
+        }
+        for (row_y, line) in draws {
+            match line {
                 ListLine::Header(section) => {
                     let (count, sec_add, sec_del) = self
                         .entries
                         .iter()
-                        .filter(|e| e.kind.section() == *section)
+                        .filter(|e| e.kind.section() == section)
                         .fold((0usize, 0usize, 0usize), |(c, a, d), e| {
                             (c + 1, a + e.additions, d + e.deletions)
                         });
+                    let open = !self.section_collapsed(section);
+                    let chev = crate::widgets::surface::chevron(cx.theme, open);
+                    let header_rect = Rect {
+                        x: list_area.x,
+                        y: row_y,
+                        width: row_width,
+                        height: 1,
+                    };
+                    let header_hovered = crate::widgets::hover::contains(header_rect, cx.pointer);
+                    if let Some(t) = tones
+                        && header_hovered
+                    {
+                        buf.set_style(
+                            Rect {
+                                width: row_width.saturating_sub(1).max(1),
+                                ..header_rect
+                            },
+                            Style::default().bg(t.hover_on(t.chrome)),
+                        );
+                    }
                     let mut header_spans = match tones {
                         // Croft Loch: the side bar's section header (a muted
                         // codicon chevron, the label in body text) and a
                         // quiet count chip, muted on a faint lift.
                         Some(t) => vec![
+                            Span::styled(format!("{chev} "), Style::default().fg(t.muted())),
                             Span::styled(
-                                format!("{} ", crate::widgets::surface::CHEVRON_UNFOLDED),
-                                Style::default().fg(t.muted()),
-                            ),
-                            Span::styled(
-                                section_label(*section),
-                                Style::default().fg(t.text()).add_modifier(Modifier::BOLD),
+                                section_label(section),
+                                Style::default()
+                                    .fg(if header_hovered {
+                                        t.strong()
+                                    } else if open {
+                                        t.text()
+                                    } else {
+                                        t.muted()
+                                    })
+                                    .add_modifier(Modifier::BOLD),
                             ),
                             Span::raw("  "),
                             Span::styled(
@@ -552,11 +649,11 @@ impl SourceControlPanel {
                         ],
                         None => vec![
                             Span::styled(
-                                "\u{25be} ",
+                                format!("{chev} "),
                                 Style::default().fg(cx.theme.ui(Color::Rgb(0xb0, 0xb8, 0xc8))),
                             ),
                             Span::styled(
-                                section_label(*section),
+                                section_label(section),
                                 Style::default()
                                     .fg(Color::Rgb(
                                         SECTION_HEADER_RGB.0,
@@ -608,15 +705,15 @@ impl SourceControlPanel {
                     buf.set_line(list_area.x, row_y, &Line::from(header_spans), row_width);
                 }
                 ListLine::Entry(entry_idx) => {
-                    let entry = &self.entries[*entry_idx];
+                    let entry = &self.entries[entry_idx];
                     let row_rect = Rect {
                         x: list_area.x,
                         y: row_y,
                         width: row_width,
                         height: 1,
                     };
-                    let is_primary = self.selected_change == Some(*entry_idx);
-                    let is_in_multi = self.multi_selection.contains(entry_idx);
+                    let is_primary = self.selected_change == Some(entry_idx);
+                    let is_in_multi = self.multi_selection.contains(&entry_idx);
                     // Multi-selected rows all carry the VS Code list-active
                     // blue bg so a Cmd+A → Cmd+S sweep makes its scope
                     // visible; the primary row (the one driving the diff)
@@ -766,7 +863,7 @@ impl SourceControlPanel {
                                 action_style,
                             );
                             self.last_row_actions = Some(RowActionAreas {
-                                entry_idx: *entry_idx,
+                                entry_idx,
                                 discard: Rect::default(),
                                 stage: Rect::default(),
                                 unstage: cell(unstage_x),
@@ -782,7 +879,7 @@ impl SourceControlPanel {
                             );
                             buf.set_string(stage_x, row_y, STAGE_GLYPH.to_string(), action_style);
                             self.last_row_actions = Some(RowActionAreas {
-                                entry_idx: *entry_idx,
+                                entry_idx,
                                 discard: cell(discard_x),
                                 stage: cell(stage_x),
                                 unstage: Rect::default(),
@@ -795,6 +892,65 @@ impl SourceControlPanel {
         if let Some(metrics) = scrollbar_metrics {
             scrollbar::render_vertical_on_chrome(buf, metrics, cx.focused, cx.theme);
         }
+    }
+}
+
+/// Test-only height the repository panel naturally uses, its border
+/// included: the header, the repositories overview when shown, the branch
+/// row, the commit composer (message field, Commit button, feedback,
+/// divider) unless folded, and the change list as laid out now (a folded
+/// section is just its header, an empty list its "No changes" row). The
+/// live layout docks COMMITS at the bottom and lets the strip fill the rest,
+/// so this is kept only for the sizing tests.
+#[cfg(test)]
+impl SourceControlPanel {
+    pub fn natural_height(&self, outer_width: u16, soft_buttons: bool) -> u16 {
+        self.natural_height_with_folds(outer_width, soft_buttons, true)
+    }
+
+    /// The height the panel would use with the commit composer and every
+    /// change-list section open. Subtracting [`Self::natural_height`] from
+    /// this is how many rows the current folds released.
+    pub fn unfolded_natural_height(&self, outer_width: u16, soft_buttons: bool) -> u16 {
+        self.natural_height_with_folds(outer_width, soft_buttons, false)
+    }
+
+    fn natural_height_with_folds(&self, outer_width: u16, soft_buttons: bool, folds: bool) -> u16 {
+        let inner_width = outer_width.saturating_sub(2).max(1) as usize;
+        let mut rows: u16 = 1; // SOURCE CONTROL header
+        if self.repositories.len() >= 2 {
+            // REPOSITORIES label + one row per repository + its spacer.
+            rows = rows.saturating_add(2 + self.repositories.len() as u16);
+        }
+        rows = rows.saturating_add(1); // branch row
+        rows = rows.saturating_add(1); // commit composer's section header
+        if !(folds && self.commit_collapsed) {
+            let line_count = self.message.split('\n').count();
+            let shown_rows = match self.message_rows {
+                Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
+                None => (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16).max(MESSAGE_DEFAULT_ROWS),
+            };
+            rows = rows.saturating_add(shown_rows + 2); // message field
+            rows = rows.saturating_add(if soft_buttons { 1 } else { 3 }); // Commit button
+            if let Some(msg) = self.commit_feedback.as_ref() {
+                let line = crate::git::headline(msg);
+                let wrapped = wrap_feedback(line, inner_width, FEEDBACK_MAX_ROWS);
+                // Its rows plus the quiet row under them while there is room.
+                rows = rows.saturating_add(wrapped.len() as u16 + 1);
+            }
+            rows = rows.saturating_add(1); // divider / resize grip
+        }
+        let list_rows = if folds {
+            self.list_layout().len()
+        } else {
+            let mut sections = BTreeSet::new();
+            for entry in &self.entries {
+                sections.insert(entry.kind.section());
+            }
+            self.entries.len() + sections.len()
+        };
+        rows = rows.saturating_add(list_rows.max(1) as u16);
+        rows.saturating_add(2) // outer border top and bottom
     }
 }
 

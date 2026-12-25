@@ -590,6 +590,17 @@ pub(super) enum SplitterDrag {
         press_col: u16,
         moved: bool,
     },
+    /// Dragging the divider between Source Control's message/Commit area
+    /// and its change list: the message box grows or shrinks by the rows
+    /// dragged. The height at the press keeps the drag relative to where it
+    /// started rather than to the last clamped frame.
+    ScmMessage {
+        press_row: u16,
+        start_rows: u16,
+    },
+    /// Dragging the top edge of Source Control's COMMITS graph: the pointer
+    /// row sets how many rows the graph keeps at the bottom of the side bar.
+    ScmCommits,
 }
 
 /// State for an in-progress drag inside the explorer pane. The drag is only
@@ -1859,7 +1870,7 @@ impl App {
             // sidebar replaces it.
             if self.sidebar_view == SidebarView::SourceControl && view != SidebarView::SourceControl
             {
-                self.overlays.hero.request_clear_if_displayed();
+                self.overlays.hero.hide_and_request_clear();
             }
             // Source Control's menus are anchored to that view; close them
             // on any view change so they can't linger over the next sidebar.
@@ -2350,6 +2361,29 @@ impl App {
                 if target != diff.split_half(inner.width) {
                     diff.set_split_left(inner.width, target);
                 }
+            }
+            SplitterDrag::ScmMessage {
+                press_row,
+                start_rows,
+            } => {
+                use crate::widgets::source_control::{MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
+                let delta = i32::from(row) - i32::from(*press_row);
+                let rows = i32::from(*start_rows) + delta;
+                self.source_control.message_rows =
+                    Some(rows.clamp(i32::from(MESSAGE_MIN_ROWS), MESSAGE_MAX_ROWS as i32) as u16);
+            }
+            SplitterDrag::ScmCommits => {
+                let Some(side) = self.last_sidebar_area else {
+                    return;
+                };
+                let bottom = side.y.saturating_add(side.height);
+                let floor = 2u16; // the header and the top border the drag grabs
+                let max = side
+                    .height
+                    .saturating_sub(crate::widgets::source_control::SCM_STRIP_MIN_HEIGHT)
+                    .max(floor);
+                self.commit_graph.pinned_height =
+                    Some(bottom.saturating_sub(row).clamp(floor, max));
             }
         }
     }

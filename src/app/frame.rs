@@ -2696,18 +2696,49 @@ impl App {
             SidebarView::Search => self.search.draw(side_cx, usable_area, frame.buffer_mut()),
             SidebarView::SourceControl => {
                 scm_drawn = true;
-                // The COMMITS graph section docks under the change list,
-                // capped at half the strip (like the Explorer sub-views).
-                // Hidden entirely while the repo empty-state hero shows.
-                let graph_h = if self.source_control.status.in_repo {
-                    self.commit_graph
-                        .desired_height(usable_area.height)
-                        .min(usable_area.height.saturating_sub(6))
+                // Folded sections dock at the bottom and release their rows
+                // to the area above, so the layout never leaves a blank band
+                // between two folded headers or grows COMMITS from a fold:
+                //
+                // * COMMITS is always bottom-anchored: expanded it is the
+                //   graph's desired height (its default half-height or the
+                //   height its top edge was dragged to), folded it is only
+                //   its bar on the strip's last row(s) and the Source
+                //   Control strip above takes the rest. Hidden entirely while
+                //   the repo empty-state hero shows.
+                // * The Source Control strip fills everything above COMMITS.
+                //   Its change list pins folded section headers to its own
+                //   bottom (right above COMMITS), so folding CHANGES gives
+                //   the rows to the area above rather than to COMMITS.
+                //
+                // On a layered-surface theme the folded COMMITS bar is one
+                // bare header row overlapping the SCM strip's bottom padding
+                // row (so the strip keeps the full height); boxed themes keep
+                // the two-row bordered bar above the strip's bottom border.
+                let (scm_h, graph_h) = if self.source_control.status.in_repo {
+                    let soft = crate::theme::tones(side_cx.theme).is_some();
+                    let overlap = u16::from(soft);
+                    let max_graph = usable_area
+                        .height
+                        .saturating_sub(crate::widgets::source_control::SCM_STRIP_MIN_HEIGHT);
+                    let graph_h = if self.commit_graph.collapsed {
+                        (if soft { 1u16 } else { 2u16 }).min(usable_area.height)
+                    } else {
+                        self.commit_graph
+                            .desired_height(usable_area.height)
+                            .min(max_graph)
+                    };
+                    let scm_h = usable_area
+                        .height
+                        .saturating_sub(graph_h)
+                        .saturating_add(overlap)
+                        .min(usable_area.height);
+                    (scm_h, graph_h)
                 } else {
-                    0
+                    (usable_area.height, 0)
                 };
                 let scm_area = Rect {
-                    height: usable_area.height - graph_h,
+                    height: scm_h,
                     ..usable_area
                 };
                 self.sync_nested_repos();
@@ -2715,7 +2746,7 @@ impl App {
                     .draw(side_cx, scm_area, frame.buffer_mut());
                 if graph_h > 0 {
                     let graph_area = Rect {
-                        y: usable_area.y + usable_area.height - graph_h,
+                        y: usable_area.y + usable_area.height.saturating_sub(graph_h),
                         height: graph_h,
                         ..usable_area
                     };

@@ -1129,6 +1129,18 @@ impl App {
             return;
         }
         self.source_control.settle_keys();
+        // `B` in Source Control's lists folds or unfolds the commit
+        // composer, as the palette's Git: Toggle Commit Box and a click on
+        // its header do. The message field keeps plain letters for typing.
+        if self.source_control.keys != KeyStop::Message
+            && self.source_control.status.in_repo
+            && !cmd_or_ctrl
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('b' | 'B'))
+        {
+            self.toggle_source_control_commit_box();
+            return;
+        }
         match self.source_control.keys {
             KeyStop::Repositories => return self.handle_repositories_key(key),
             KeyStop::Commits => return self.handle_commit_graph_key(key),
@@ -1232,21 +1244,26 @@ impl App {
     }
 
     /// Keys while the change list holds the keyboard (#871): Up/Down move
-    /// the selection, Enter opens its diff, Space or `s` stages it, `u`
+    /// the selection, Left folds the selected row's section and Right
+    /// unfolds it again, Enter opens its diff, Space or `s` stages it, `u`
     /// unstages it, and Backspace, Delete or `d` asks before discarding it.
-    /// Tab, or Up from the first row, returns to the message box.
+    /// Tab, or Up from the first row, returns to the message box. Rows
+    /// folded out of sight do not act on Enter or the action keys.
     pub(super) fn handle_source_control_list_key(&mut self, key: KeyEvent) {
+        use crate::git::ChangeSection;
         let has_mod = key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
         let selected = self.source_control.selected_change.filter(|_| !has_mod);
+        let section = selected
+            .and_then(|i| self.source_control.entries.get(i))
+            .map(|e| e.kind.section());
+        let visible = selected.is_some_and(|i| self.source_control.entry_visible(i));
         // Stage acts on a row outside Staged and Unstage on a Staged one, as
         // the mouse's row actions do: a partly staged file has a row in
         // each, and `git add` from its Staged row (or `git reset` from its
         // Changes row) would undo the half the user kept apart.
-        let staged = selected
-            .and_then(|i| self.source_control.entries.get(i))
-            .is_some_and(|e| e.kind.section() == crate::git::ChangeSection::Staged);
+        let staged = section == Some(ChangeSection::Staged);
         let sc = &mut self.source_control;
         match (key.code, selected) {
             // Source Control's Tab stops, in VS Code's order (#871): the
@@ -1254,20 +1271,46 @@ impl App {
             (KeyCode::BackTab, _) => self.step_source_control_keys(false),
             (KeyCode::Tab, _) => self.step_source_control_keys(true),
             (KeyCode::Char('r'), _) => self.refresh_source_control_from_key(),
+            (KeyCode::Left, _) if !has_mod => {
+                if let Some(section) = section {
+                    sc.collapse_section(section);
+                }
+            }
+            (KeyCode::Right, _) if !has_mod => {
+                let target = section.or_else(|| {
+                    const ORDER: [ChangeSection; 4] = [
+                        ChangeSection::Conflicts,
+                        ChangeSection::Staged,
+                        ChangeSection::Changes,
+                        ChangeSection::Untracked,
+                    ];
+                    ORDER
+                        .into_iter()
+                        .find(|s| sc.collapsed_sections.contains(s))
+                });
+                if let Some(section) = target {
+                    sc.expand_section(section);
+                }
+            }
             (KeyCode::Up, _) => {
                 if !sc.move_selection(true) {
                     sc.keys = KeyStop::Message;
+                    if sc.commit_collapsed {
+                        sc.settle_keys();
+                    }
                 }
             }
             (KeyCode::Down, _) => {
                 sc.move_selection(false);
             }
-            (KeyCode::Enter, Some(idx)) => self.open_source_control_entry(idx),
-            (KeyCode::Char(' ' | 's'), Some(idx)) if !staged => {
+            (KeyCode::Enter, Some(idx)) if visible => self.open_source_control_entry(idx),
+            (KeyCode::Char(' ' | 's'), Some(idx)) if visible && !staged => {
                 self.stage_source_control_entry(idx)
             }
-            (KeyCode::Char('u'), Some(idx)) if staged => self.unstage_source_control_entry(idx),
-            (KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('d'), Some(idx)) => {
+            (KeyCode::Char('u'), Some(idx)) if visible && staged => {
+                self.unstage_source_control_entry(idx)
+            }
+            (KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('d'), Some(idx)) if visible => {
                 self.request_discard_source_control_entry(idx)
             }
             _ => {}
@@ -1586,6 +1629,22 @@ impl App {
         self.source_control.commit_feedback_is_error = false;
         self.refresh_source_control();
         self.status = String::from("Refreshed Source Control");
+    }
+
+    /// Git: Toggle Commit Box: the palette's route to the same fold as a
+    /// click on the commit composer's section header, showing Source
+    /// Control first when it is not up.
+    pub(super) fn toggle_source_control_commit_box(&mut self) {
+        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+            self.set_sidebar_view(SidebarView::SourceControl);
+        }
+        self.source_control.toggle_commit_collapsed();
+        if self.source_control.commit_collapsed {
+            self.source_control.settle_keys();
+        } else {
+            self.source_control.keys = KeyStop::Message;
+            self.poke_cursor();
+        }
     }
 
     /// A key while COMMITS has the keys (#871): the arrows, Home / End and
@@ -1987,7 +2046,7 @@ impl App {
         if self.repo_git_busy() {
             return;
         }
-        let indices: Vec<usize> = if self.source_control.multi_selection.is_empty() {
+        let chosen: Vec<usize> = if self.source_control.multi_selection.is_empty() {
             self.source_control
                 .selected_change
                 .iter()
@@ -2000,6 +2059,12 @@ impl App {
                 .copied()
                 .collect()
         };
+        // A folded section hides its rows; Cmd+S must not stage a row the
+        // user cannot see (its list keys are gated the same way).
+        let indices: Vec<usize> = chosen
+            .into_iter()
+            .filter(|&i| self.source_control.entry_visible(i))
+            .collect();
         if indices.is_empty() {
             self.status = String::from("No change selected to stage");
             return;

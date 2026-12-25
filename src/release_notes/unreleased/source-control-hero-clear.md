@@ -1,0 +1,1 @@
+fix: Leaving Source Control's no-repository empty state (for example after Initialize Repository or hiding the side bar) now clears the terminal's cached OSC-1337 hero image on iTerm2-class terminals, so the blue ring no longer stays painted over the commit box.

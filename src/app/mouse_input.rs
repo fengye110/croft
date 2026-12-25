@@ -2964,10 +2964,35 @@ impl App {
                 }
                 if in_tree && self.sidebar_view == SidebarView::SourceControl {
                     self.focus_pane(Pane::Tree);
+                    // The divider under the message box is the resize grip
+                    // for the message area: a press starts a drag that grows
+                    // or shrinks the commit input by the rows dragged.
+                    if rect_contains(self.source_control.last_message_splitter, m.column, m.row) {
+                        // Start from the rows the box actually shows (not the
+                        // message's unclamped line count), so a multi-line
+                        // message follows the drag from the first row.
+                        let start_rows = self
+                            .source_control
+                            .last_input_area
+                            .height
+                            .saturating_sub(2)
+                            .max(crate::widgets::source_control::MESSAGE_MIN_ROWS);
+                        self.gesture = Some(Gesture::Splitter(SplitterDrag::ScmMessage {
+                            press_row: m.row,
+                            start_rows,
+                        }));
+                        return;
+                    }
                     // COMMITS graph: header toggles collapse; a row opens that
                     // commit's full patch in a read-only tab. Checked first —
                     // its rect is carved out of the Source Control strip.
                     if rect_contains(self.commit_graph.last_area, m.column, m.row) {
+                        // Its top border is the resize grip: dragging it sets
+                        // how tall the graph docks at the bottom.
+                        if m.row == self.commit_graph.last_area.y && !self.commit_graph.collapsed {
+                            self.gesture = Some(Gesture::Splitter(SplitterDrag::ScmCommits));
+                            return;
+                        }
                         if rect_contains(self.commit_graph.last_scrollbar, m.column, m.row) {
                             self.commit_graph.scroll_to_bar_y(m.row);
                             self.gesture = Some(Gesture::Scrollbar(Bar::CommitGraph));
@@ -3022,6 +3047,10 @@ impl App {
                         self.refresh_source_control_from_key();
                         return;
                     }
+                    if self.source_control.click_commit_header(m.column, m.row) {
+                        self.toggle_source_control_commit_box();
+                        return;
+                    }
                     if self.source_control.click_commit_caret(m.column, m.row) {
                         self.open_commit_actions_menu(false);
                         return;
@@ -3067,6 +3096,11 @@ impl App {
                     }
                     if let Some(idx) = self.source_control.click_unstage_action(m.column, m.row) {
                         self.unstage_source_control_entry(idx);
+                        return;
+                    }
+                    if let Some(section) = self.source_control.section_header_at_y(m.row) {
+                        self.source_control.keys = KeyStop::List;
+                        self.source_control.toggle_section(section);
                         return;
                     }
                     if let Some(idx) = self.source_control.entry_at_y(m.row) {

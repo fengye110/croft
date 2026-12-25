@@ -76,6 +76,7 @@ editor | alt+up | tabs=*● main.rs text=15L#614ba9a0 caret=3:8
 editor | alt+w | tabs=*untitled text=0L#811c9dc5 caret=0:0 status="Closed tab"
 editor | alt+x | caret=5:0 status="Ran 1 line in " typed=0:"    let total = add(1, 2);\r"
 editor | alt+z | +wrap
+editor | b | tabs=*● main.rs text=15L#40fe734e caret=4:9
 editor | backspace | tabs=*● main.rs text=15L#9e4f1a90 caret=4:7
 editor | cmd+[ | -
 editor | cmd+\ | groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs]
@@ -265,7 +266,7 @@ editor | ctrl+shift+l | caret=4:13 sel=4:8-4:13 carets=1:35-1:40,5:7-5:12,6:19-6
 editor | ctrl+shift+m | focus=panel panel=Problems
 editor | ctrl+shift+n | -
 editor | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-editor | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+editor | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 editor | ctrl+shift+pagedown | status="Move: the editor is already the last tab"
 editor | ctrl+shift+pageup | status="Move: the editor is already the first tab"
 editor | ctrl+shift+r | focus=side side=Remote
@@ -372,6 +373,7 @@ selection | alt+up | tabs=*● main.rs text=15L#614ba9a0 caret=3:13 sel=3:8-3:13
 selection | alt+w | tabs=*untitled text=0L#811c9dc5 caret=0:0 sel=- status="Closed tab"
 selection | alt+x | status="Ran 1 line in " typed=0:"total\r"
 selection | alt+z | +wrap
+selection | b | tabs=*● main.rs text=15L#15f99eb6 caret=4:9 sel=-
 selection | backspace | tabs=*● main.rs text=15L#bb0bf786 caret=4:8 sel=-
 selection | cmd+[ | -
 selection | cmd+\ | groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs] sel=-
@@ -561,7 +563,7 @@ selection | ctrl+shift+l | carets=1:35-1:40,5:7-5:12,6:19-6:24 status="Selected 
 selection | ctrl+shift+m | focus=panel panel=Problems
 selection | ctrl+shift+n | -
 selection | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-selection | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+selection | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 selection | ctrl+shift+pagedown | status="Move: the editor is already the last tab"
 selection | ctrl+shift+pageup | status="Move: the editor is already the first tab"
 selection | ctrl+shift+r | focus=side side=Remote
@@ -668,6 +670,7 @@ explorer | alt+up | tree=./+,.vscode/,docs/,main.rs > docs
 explorer | alt+w | -
 explorer | alt+x | -
 explorer | alt+z | -
+explorer | b | -
 explorer | backspace | +input("Move 'main.rs' to Trash?" "" @0)
 explorer | cmd+[ | -
 explorer | cmd+\ | focus=editor groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs]
@@ -857,7 +860,7 @@ explorer | ctrl+shift+l | -
 explorer | ctrl+shift+m | focus=panel panel=Problems
 explorer | ctrl+shift+n | +prompt("New Folder in ." "")
 explorer | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-explorer | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+explorer | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 explorer | ctrl+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
 explorer | ctrl+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | ctrl+shift+r | side=Remote
@@ -963,6 +966,7 @@ terminal | alt+up | typed=0:"\u{1b}[1;3A"
 terminal | alt+w | typed=0:"\u{1b}w"
 terminal | alt+x | typed=0:"\u{1b}x"
 terminal | alt+z | typed=0:"\u{1b}z"
+terminal | b | typed=0:"b"
 terminal | backspace | typed=0:"\u{7f}"
 terminal | cmd+[ | -
 terminal | cmd+\ | focus=editor groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs]
@@ -1152,7 +1156,7 @@ terminal | ctrl+shift+l | typed=0:"\u{c}"
 terminal | ctrl+shift+m | panel=Problems
 terminal | ctrl+shift+n | typed=0:"\u{e}"
 terminal | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-terminal | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+terminal | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 terminal | ctrl+shift+pagedown | -
 terminal | ctrl+shift+pageup | -
 terminal | ctrl+shift+r | focus=side side=Remote
@@ -1259,6 +1263,7 @@ search | alt+up | -
 search | alt+w | status="Search: Match Whole Word on" search="total" @Query:5 +word hits=0@0
 search | alt+x | -
 search | alt+z | -
+search | b | search="totalb" @Query:6 hits=0@0
 search | backspace | search="tota" @Query:4 hits=0@0
 search | cmd+[ | status="Search: unhandled Cmd+["
 search | cmd+\ | focus=editor groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs] search="total" hits=4@0
@@ -1448,7 +1453,7 @@ search | ctrl+shift+l | status="Search: unhandled Ctrl+L"
 search | ctrl+shift+m | focus=panel panel=Problems search="total" hits=4@0
 search | ctrl+shift+n | status="Search: unhandled Ctrl+N"
 search | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-search | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+search | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 search | ctrl+shift+pagedown | -
 search | ctrl+shift+pageup | -
 search | ctrl+shift+r | side=Remote search="total" hits=4@0
@@ -1555,6 +1560,7 @@ scm | alt+up | -
 scm | alt+w | -
 scm | alt+x | -
 scm | alt+z | -
+scm | b | scm="Ship itb"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | backspace | scm="Ship i"@6 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | cmd+[ | -
 scm | cmd+\ | focus=editor groups=0,0+60x40[*main.rs] *60,0+60x40[*main.rs] scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1744,7 +1750,7 @@ scm | ctrl+shift+l | -
 scm | ctrl+shift+m | focus=panel panel=Problems scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+shift+n | -
 scm | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-scm | ctrl+shift+p | status="Command Palette: 439 commands — Esc to close" +palette("" @0 > "Move Line Up")
+scm | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
 scm | ctrl+shift+pagedown | -
 scm | ctrl+shift+pageup | -
 scm | ctrl+shift+r | side=Remote scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1851,6 +1857,7 @@ palette | alt+up | -
 palette | alt+w | ~palette("w" @1 > "File: Save with Sudo")
 palette | alt+x | ~palette("x" @1 > "Quick Fix")
 palette | alt+z | ~palette("z" @1 > "View: Toggle Zen Mode")
+palette | b | ~palette("b" @1 > "Git: Open Commit for Line")
 palette | backspace | status="Go to File: 3 files indexed — Esc to close" -palette +quick_open("" @0 > ".vscode/launch.json")
 palette | cmd+[ | -
 palette | cmd+\ | -
@@ -2150,6 +2157,7 @@ confirm | alt+up | -
 confirm | alt+w | -
 confirm | alt+x | -
 confirm | alt+z | -
+confirm | b | -
 confirm | backspace | -
 confirm | cmd+[ | -
 confirm | cmd+\ | -

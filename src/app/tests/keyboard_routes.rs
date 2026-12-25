@@ -64,6 +64,10 @@ const SCM_CONTROLS: &[(&str, Route)] = &[
         "header_more_btn",
         Route::Command("git_show_source_control_actions"),
     ),
+    (
+        "commit_header_area",
+        Route::Command("git_toggle_commit_box"),
+    ),
 ];
 
 /// Hit areas the panel records that are not controls of their own.
@@ -73,6 +77,10 @@ const SCM_NOT_CONTROLS: &[(&str, &str)] = &[
     (
         "last_scrollbar",
         "the change list's scrollbar; the list's arrows and PageUp / PageDown scroll it",
+    ),
+    (
+        "last_message_splitter",
+        "the divider under the message box; dragged with the mouse to resize the message area, like the sidebar and terminal splitters",
     ),
     ("last_hero_area", "the no-repository card's picture"),
 ];

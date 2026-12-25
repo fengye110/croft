@@ -42,6 +42,11 @@ pub fn lane_color(lane: usize) -> Color {
 
 pub struct CommitGraphPanel {
     pub collapsed: bool,
+    /// Height the user dragged the COMMITS top edge to. `None` sizes the
+    /// section to its rows, capped at half the strip; a pinned height wins
+    /// over that cap (the strip keeps room above it), and the mouse drag on
+    /// the top border sets it.
+    pub pinned_height: Option<u16>,
     rows: Vec<GraphRow>,
     /// `true` once a fetch (even an empty one) has landed, so the panel can
     /// show "No commits" instead of spinning on "Loading".
@@ -71,6 +76,7 @@ impl CommitGraphPanel {
             // Expanded by default: the graph is the section's whole point,
             // like VS Code shipping its Source Control Graph visible.
             collapsed: false,
+            pinned_height: None,
             rows: Vec::new(),
             loaded: false,
             scroll: 0,
@@ -216,7 +222,8 @@ impl CommitGraphPanel {
 
     /// Collapsed is the header + top separator; expanded adds one row per
     /// commit, capped at half the Source Control strip so the change list
-    /// above always keeps room.
+    /// above always keeps room. A height the user dragged the top edge to
+    /// wins over the content and the half cap, still bounded by `available`.
     pub fn desired_height(&self, available: u16) -> u16 {
         const BORDER: u16 = 1;
         if available == 0 {
@@ -226,6 +233,9 @@ impl CommitGraphPanel {
         let floor = header + BORDER;
         if self.collapsed {
             return floor.min(available);
+        }
+        if let Some(h) = self.pinned_height {
+            return h.clamp(floor.min(available), available);
         }
         let content = (self.rows.len() as u16).max(1);
         let half = (available / 2).max(floor);
@@ -268,13 +278,23 @@ fn badge_of(decoration: &str) -> (&str, bool, bool) {
 impl CommitGraphPanel {
     /// Draw the view into `area` with this frame's [`ViewCx`].
     pub fn draw(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
-        let block = crate::widgets::surface::section_block(
-            cx.theme,
-            Borders::TOP,
-            Style::default().fg(cx.theme.ui(COLOR_DIM)),
-        );
-        let inner = block.inner(area);
-        block.render(area, buf);
+        // A folded COMMITS on a layered-surface theme is a bare header row:
+        // no top hairline or inset row, so the frame can dock it on the SCM
+        // strip's bottom padding row at the panel's last row. Boxed themes
+        // keep the bordered header row.
+        let bare_folded = self.collapsed && crate::theme::tones(cx.theme).is_some();
+        let inner = if bare_folded {
+            area
+        } else {
+            let block = crate::widgets::surface::section_block(
+                cx.theme,
+                Borders::TOP,
+                Style::default().fg(cx.theme.ui(COLOR_DIM)),
+            );
+            let inner = block.inner(area);
+            block.render(area, buf);
+            inner
+        };
         self.last_area = area;
         self.last_scrollbar = Rect::default();
         self.visible_rows = 0;
@@ -506,6 +526,63 @@ mod tests {
             p.commit_at(2).map(|c| c.short_hash.as_str()),
             Some("abc1234")
         );
+    }
+
+    #[test]
+    fn desired_height_honors_a_dragged_pin_and_the_collapsed_floor() {
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![commit("abc1234", &[])]));
+        assert_eq!(p.desired_height(40), 3, "header, one row, top border");
+        p.pinned_height = Some(12);
+        assert_eq!(p.desired_height(40), 12, "the dragged height wins");
+        assert_eq!(p.desired_height(8), 8, "bounded by the available strip");
+        p.collapsed = true;
+        assert_eq!(
+            p.desired_height(40),
+            2,
+            "collapsed stays header + border, whatever height was pinned"
+        );
+    }
+
+    #[test]
+    fn folded_header_is_bare_on_surfaces_and_bordered_on_boxed_themes() {
+        let mut p = CommitGraphPanel::new();
+        p.collapsed = true;
+
+        // Layered surfaces: a one-row bare header with no top hairline row.
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 24,
+            height: 1,
+        };
+        let mut buf = Buffer::empty(area);
+        let cx = ViewCx {
+            theme: crate::theme::Theme::default_theme(),
+            ..ViewCx::default()
+        };
+        p.draw(&cx, area, &mut buf);
+        let text: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(text.contains("COMMITS"), "got {text:?}");
+        assert_eq!(p.last_header_row, 0, "folded header has no row above it");
+        assert_eq!(p.last_area, area);
+
+        // Boxed themes keep the top rule row above the header.
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 24,
+            height: 2,
+        };
+        let mut buf = Buffer::empty(area);
+        let cx = ViewCx {
+            theme: crate::theme::Theme::BLACK,
+            ..ViewCx::default()
+        };
+        p.draw(&cx, area, &mut buf);
+        let top: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(top.contains('\u{2500}'), "top rule row: {top:?}");
+        assert_eq!(p.last_header_row, 1, "boxed keeps its top rule row");
     }
 
     #[test]

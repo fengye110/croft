@@ -7,6 +7,17 @@ use super::*;
 /// Most message rows the box shows before it scrolls.
 pub const MESSAGE_MAX_ROWS: usize = 6;
 
+/// Label of the commit composer's collapsible section header.
+pub(super) const COMMIT_SECTION_LABEL: &str = "COMMIT";
+
+/// Message rows the box shows when the message is shorter, so a fresh
+/// commit box is a usable multi-line field, not a single squeezed line.
+/// Dragging the divider under the box adjusts it.
+pub const MESSAGE_DEFAULT_ROWS: u16 = 3;
+
+/// Fewest message rows the divider can drag the box down to.
+pub const MESSAGE_MIN_ROWS: u16 = 1;
+
 /// Change-list rows a growing commit message never takes over.
 pub(super) const MESSAGE_LIST_MIN_ROWS: u16 = 2;
 

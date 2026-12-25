@@ -29,6 +29,7 @@ use clicks::*;
 pub use commit_menu::CommitMenuItem;
 pub use empty_state::CardButton;
 use message::*;
+pub use message::{MESSAGE_DEFAULT_ROWS, MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
 use palette::*;
 #[cfg(test)]
 use render::*;
@@ -104,6 +105,23 @@ pub struct SourceControlPanel {
     pub last_area: Rect,
     pub last_inner: Rect,
     pub last_input_area: Rect,
+    /// The commit input's text-row height once the user dragged the divider
+    /// under it, clamped to `MESSAGE_MIN_ROWS..=MESSAGE_MAX_ROWS`. `None`
+    /// sizes the box to its message: at least `MESSAGE_DEFAULT_ROWS`, one
+    /// row per line up to `MESSAGE_MAX_ROWS`.
+    pub message_rows: Option<u16>,
+    /// Whether the commit composer (message box and Commit button) is
+    /// folded to its section header line.
+    pub commit_collapsed: bool,
+    /// Hit rect for the commit composer's section header: a click toggles
+    /// its fold, like the CHANGES and COMMITS headers.
+    pub commit_header_area: Rect,
+    /// Hit rect for the divider between the message/Commit area and the
+    /// change list. Dragging it up or down resizes the message box.
+    pub last_message_splitter: Rect,
+    /// Change-list sections the user folded: their header still draws with
+    /// its counts and diffstat, their rows hide from `list_layout`.
+    pub collapsed_sections: BTreeSet<ChangeSection>,
     pub last_button_area: Rect,
     /// Hit-test rect for the chevron split-button that opens the Commit
     /// dropdown (Commit & Push, Push, View …). Empty when the panel is in
@@ -193,6 +211,11 @@ impl SourceControlPanel {
             last_area: Rect::default(),
             last_inner: Rect::default(),
             last_input_area: Rect::default(),
+            message_rows: None,
+            commit_collapsed: false,
+            commit_header_area: Rect::default(),
+            last_message_splitter: Rect::default(),
+            collapsed_sections: BTreeSet::new(),
             last_button_area: Rect::default(),
             last_commit_caret_area: Rect::default(),
             last_list_area: Rect::default(),
@@ -223,6 +246,10 @@ impl Default for SourceControlPanel {
         Self::new()
     }
 }
+
+/// Rows of the Source Control strip kept above the COMMITS graph when the
+/// graph is pinned at its tallest by dragging its top edge.
+pub const SCM_STRIP_MIN_HEIGHT: u16 = 6;
 
 #[cfg(test)]
 mod tests;

@@ -1263,18 +1263,26 @@ impl App {
             && self.sidebar_view == SidebarView::SourceControl
             && !self.source_control.status.in_repo;
         if !panel_visible {
-            self.overlays.hero.mark_hidden();
+            // Leaving Source Control (a repo appeared, the side bar folded,
+            // a view switch, …) must evict the cached OSC-1337 cells: plain
+            // SGR overwrites do not remove iTerm2's image layer, so the hero's
+            // blue ring stayed painted over the new panel (the commit box).
+            self.overlays.hero.hide_and_request_clear();
             return;
         }
         let hero = self.source_control.last_hero_area;
-        if hero.width == 0 || hero.height == 0 || self.update_card_covers(hero) {
+        if hero.width == 0 || hero.height == 0 {
+            self.overlays.hero.hide_and_request_clear();
+            return;
+        }
+        if self.update_card_covers(hero) {
             return;
         }
         // The hero asset carries its own opaque dark backdrop; on a light
         // theme it would sit as a dark slab on the white panel, so the
         // panel keeps its text-only empty state instead.
         if self.theme.is_light() {
-            self.overlays.hero.mark_hidden();
+            self.overlays.hero.hide_and_request_clear();
             return;
         }
         let Some((cw, ch)) = self.cell_pixel else {

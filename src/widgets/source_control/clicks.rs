@@ -40,6 +40,17 @@ impl SourceControlPanel {
         rect_hit(self.last_branch_area, x, y)
     }
 
+    /// True when (x, y) lands on the commit composer's section header, so
+    /// the App can fold or unfold the message box and Commit button.
+    pub fn click_commit_header(&self, x: u16, y: u16) -> bool {
+        rect_hit(self.commit_header_area, x, y)
+    }
+
+    /// Fold or unfold the commit composer (message box and Commit button).
+    pub fn toggle_commit_collapsed(&mut self) {
+        self.commit_collapsed = !self.commit_collapsed;
+    }
+
     /// True when (x, y) lands on the header refresh pill, so the App can
     /// force an immediate git re-scan.
     pub fn click_header_refresh(&self, x: u16, y: u16) -> bool {

@@ -39,6 +39,7 @@ cargo test --bin croft -- --test-threads=4 vim
   - `docs/vim_vsplit_pty_test.py`：Vim Ex `:vs[plit]`（含 `:vsp` 等缩写）与 `:sp[lit]` 缩写分屏，见 `docs/VIM_VSPLIT.md`；
   - `docs/settings_menu_help_pty_test.py`：齿轮菜单 `Help` 行（与 F1 同效），见 `docs/SETTINGS_MENU.md`；
   - `docs/activity_bar_zoom_pty_test.py`：活动栏 4 格宽与竖线紧贴、字号放大后图标按新 cell 像素重烘且间隙保持 chrome 背景、Sixel 终端无 TIOCGWINSZ 像素尺寸时仍显示图标而不误报不支持（无 XTWINOPS 回复用 8×16 保守画布，有 `CSI 16 t` 回复则随字号缩放按真实 cell 像素重烘），见 `docs/LAYOUT.md`；
+  - `docs/source_control_resize_pty_test.py`：Source Control 提交区三行消息框、无空行、鼠标拖拽消息框分隔条/COMMITS 顶边钳制、CHANGES 与 COMMIT 折叠、折叠区块贴底（COMMITS 停靠侧栏最后一行，CHANGES 折叠条贴在列表底部 / COMMITS 上方，折叠 CHANGES 不改变 COMMITS 高度，两者都折叠时标题在上方空白下堆叠），以及 `B` 键切换提交区；`docs/source_control_hero_clear_pty_test.py`：无仓库 hero 图（蓝色圆环 Y 形）切到仓库后触发终端清屏且不重发（iTerm2 OSC-1337 路径）；
   - `docs/inline_blame_gitlens_pty_test.py`：GitLens inline blame 固定 120 列位置（超过 120 列的行尾 +2）、状态栏 Tab Size 切换（4↔2）、齿轮菜单 `Show GitLens` 快速开关与 `disable_inline_blame` 持久化/重启，见 `docs/SETTINGS_MENU.md`；
   - `docs/explorer_keyboard_pty_test.py`：Explorer `j`/`k`、`h`/`l`（`h` 在文件上折叠其所在目录）、`o`、`Ctrl+O` 激活、`/` 名称搜索（含 `n`/`p`/`Esc`），以及打开文件自动展开并居中、活动文件/目录高亮（含鼠标点击文件与颜色断言，以及 `TERM=xterm` 16 色下活动/聚焦/失焦选中行的可见底色断言），见 `docs/EXPLORER_KEYBOARD.md`；
   - `docs/bottom_panel_hide_pty_test.py`：底部面板隐藏按钮，见 `docs/BOTTOM_PANEL_HIDE_BUTTON.md`；

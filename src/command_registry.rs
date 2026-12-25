@@ -2459,6 +2459,14 @@ commands! {
         title: "Git: Show Commit Actions",
         hint: "Cmd+K Shift+C",
     }
+    /// Fold or unfold Source Control's commit composer (message box and
+    /// Commit button): the same toggle as clicking its section header or
+    /// pressing `B` in Source Control's lists.
+    GitToggleCommitBox {
+        id: "git_toggle_commit_box",
+        title: "Git: Toggle Commit Box",
+        hint: "B in Source Control",
+    }
     /// The open file's changes (#871), or the selected Source Control row's
     /// while the change list has the keys; its keys are the shortcuts.
     GitOpenChanges {

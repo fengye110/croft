@@ -16,6 +16,7 @@ impl App {
         match rx.try_recv() {
             Ok(updated) => {
                 self.ext_index_refresh = None;
+
                 if updated {
                     self.refresh_extensions();
                 }
@@ -2280,6 +2281,7 @@ impl App {
             Cmd::GitStash => self.dispatch_scm_action(crate::widgets::scm_menu::ScmAction::Stash),
             Cmd::GitShowSourceControlActions => self.open_scm_actions_menu_from_keyboard(),
             Cmd::GitShowCommitActions => self.open_commit_actions_menu_from_keyboard(),
+            Cmd::GitToggleCommitBox => self.toggle_source_control_commit_box(),
             Cmd::GitOpenChanges => self.git_file_command(super::scm::GitFileCommand::Open),
             Cmd::GitStageChanges => self.git_file_command(super::scm::GitFileCommand::Stage),
             Cmd::GitUnstageChanges => self.git_file_command(super::scm::GitFileCommand::Unstage),

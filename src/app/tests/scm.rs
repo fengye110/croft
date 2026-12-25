@@ -8331,3 +8331,866 @@ fn seam_revert_button_reverts_only_the_clicked_hunk() {
         Some("Revert hunk (Alt+Right)")
     );
 }
+
+/// The Source Control message area and COMMITS graph resize by dragging
+/// their split grips: the divider under the message box sets the box's
+/// visible rows (one to `MESSAGE_MAX_ROWS`), the COMMITS top border sets the
+/// graph's docked height with the change list above taking the rest, both
+/// clamp inside the panel, and a collapsed COMMITS ignores its border drag.
+#[test]
+fn source_control_resizes_message_box_and_commits_by_dragging_split_grips() {
+    use crate::widgets::source_control::{
+        MESSAGE_DEFAULT_ROWS, MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS, SCM_STRIP_MIN_HEIGHT,
+    };
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let (_tmp, mut app) = scm_with_history(12);
+    app.sync_focus_flags();
+    draw(&mut app, 120, 40);
+
+    // Defaults: three text rows, the divider right under the Commit button,
+    // and the change list right below the divider.
+    assert_eq!(app.source_control.message_rows, None);
+    let input = app.source_control.last_input_area;
+    assert_eq!(input.height, MESSAGE_DEFAULT_ROWS + 2);
+    let divider = app.source_control.last_message_splitter;
+    let button = app.source_control.last_button_area;
+    assert_eq!(divider.y, button.y + button.height);
+    assert_eq!(app.source_control.last_list_area.y, divider.y + 1);
+
+    // A multi-line message grows the box before any drag. Starting the drag
+    // from what the box shows makes the first row of movement follow the
+    // pointer instead of eating the message's line surplus first.
+    app.source_control.insert_str("one\ntwo\nthree\nfour");
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_input_area.height, 4 + 2);
+    let divider = app.source_control.last_message_splitter;
+    let x = divider.x + 4;
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, divider.y));
+    assert!(matches!(
+        app.gesture,
+        Some(Gesture::Splitter(SplitterDrag::ScmMessage { .. }))
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        x,
+        divider.y + 1,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        x,
+        divider.y + 1,
+    ));
+    assert!(app.gesture.is_none());
+    assert_eq!(app.source_control.message_rows, Some(5));
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        app.source_control.last_input_area.height,
+        5 + 2,
+        "the box follows the pointer by one row from a multi-line message"
+    );
+
+    // Drag the divider down to its maximum; the change list moves down too.
+    let divider = app.source_control.last_message_splitter;
+    let list_top = app.source_control.last_list_area.y;
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, divider.y));
+    let down = divider.y + 10;
+    app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, down));
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, down));
+    assert_eq!(
+        app.source_control.message_rows,
+        Some(MESSAGE_MAX_ROWS as u16)
+    );
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        app.source_control.last_input_area.height,
+        MESSAGE_MAX_ROWS as u16 + 2
+    );
+    assert!(
+        app.source_control.last_list_area.y > list_top,
+        "the change list moves down with the grown message box"
+    );
+
+    // Drag it back up past the top: clamps at one text row even though the
+    // message still has four lines (the box scrolls).
+    let divider = app.source_control.last_message_splitter;
+    let up = divider.y.saturating_sub(20);
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, divider.y));
+    app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, up));
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, up));
+    assert_eq!(app.source_control.message_rows, Some(MESSAGE_MIN_ROWS));
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        app.source_control.last_input_area.height,
+        MESSAGE_MIN_ROWS + 2
+    );
+    assert_eq!(
+        app.source_control.last_list_area.y,
+        app.source_control.last_message_splitter.y + 1
+    );
+
+    // COMMITS: dragging its top border down shrinks the graph and grows the
+    // change list; the list's top stays put.
+    let side = app.last_sidebar_area.expect("side bar drawn");
+    let bottom = side.y + side.height;
+    let graph = app.commit_graph.last_area;
+    let list_top = app.source_control.last_list_area.y;
+    let list_h = app.source_control.last_list_area.height;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        graph.x + 4,
+        graph.y,
+    ));
+    assert!(matches!(
+        app.gesture,
+        Some(Gesture::Splitter(SplitterDrag::ScmCommits))
+    ));
+    let target = graph.y + 6;
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        graph.x + 4,
+        target,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        graph.x + 4,
+        target,
+    ));
+    let max_graph = side.height.saturating_sub(SCM_STRIP_MIN_HEIGHT);
+    let want_pinned = (bottom - target).clamp(2, max_graph);
+    assert_eq!(app.commit_graph.pinned_height, Some(want_pinned));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.y, bottom - want_pinned);
+    assert_eq!(app.source_control.last_list_area.y, list_top);
+    assert!(app.source_control.last_list_area.height > list_h);
+
+    // Drag it to the very top: the Source Control strip keeps its minimum.
+    let graph = app.commit_graph.last_area;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        graph.x + 4,
+        graph.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        graph.x + 4,
+        side.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        graph.x + 4,
+        side.y,
+    ));
+    assert_eq!(
+        app.commit_graph.pinned_height,
+        Some(side.height.saturating_sub(SCM_STRIP_MIN_HEIGHT))
+    );
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        app.commit_graph.last_area.height,
+        side.height - SCM_STRIP_MIN_HEIGHT
+    );
+
+    // Drag it to the bottom edge: the graph keeps its two-row header floor.
+    let graph = app.commit_graph.last_area;
+    let bottom_row = side.y + side.height - 1;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        graph.x + 4,
+        graph.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        graph.x + 4,
+        bottom_row,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        graph.x + 4,
+        bottom_row,
+    ));
+    assert_eq!(app.commit_graph.pinned_height, Some(2));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, 2);
+    assert_eq!(
+        app.source_control.last_list_area.y,
+        app.source_control.last_message_splitter.y + 1,
+        "the change list is back in view"
+    );
+
+    // A collapsed COMMITS does not grab its top border for a resize drag.
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 120, 40);
+    let graph = app.commit_graph.last_area;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        graph.x + 4,
+        graph.y,
+    ));
+    assert!(
+        app.gesture.is_none(),
+        "collapsed COMMITS border is not a grip"
+    );
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        graph.x + 4,
+        graph.y,
+    ));
+
+    // Leaving Source Control leaves the old divider rect un-grabbable.
+    app.set_sidebar_view(SidebarView::Search);
+    draw(&mut app, 120, 40);
+    let stale = app.source_control.last_message_splitter;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        stale.x + 4,
+        stale.y,
+    ));
+    assert!(
+        !matches!(
+            app.gesture,
+            Some(Gesture::Splitter(SplitterDrag::ScmMessage { .. }))
+        ),
+        "a stale divider rect must not grab clicks in another view"
+    );
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        stale.x + 4,
+        stale.y,
+    ));
+}
+
+/// Source Control with two rows under Changes and Untracked and a loaded
+/// commit graph, drawn once: the starting point for the folding tests.
+fn scm_ready_with_changes() -> (tempfile::TempDir, App) {
+    let (tmp, mut app) = scm_with_two_changes();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !app.commit_graph.is_loaded() {
+        app.sync_explorer_panels();
+        assert!(std::time::Instant::now() < deadline, "COMMITS loads");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    draw(&mut app, 120, 40);
+    (tmp, app)
+}
+
+/// The row a change-list section header is drawn on.
+fn scm_section_header_row(app: &App, section: crate::git::ChangeSection) -> Option<u16> {
+    let list = app.source_control.last_list_area;
+    (list.y..list.y + list.height)
+        .find(|&y| app.source_control.section_header_at_y(y) == Some(section))
+}
+
+/// Clicking a change-list section header folds its rows away and pins the
+/// header to the bottom of the list (right above COMMITS); the released rows
+/// stay in the list area above instead of resizing or moving COMMITS.
+/// Clicking the pinned header again (or another section's header) restores
+/// the open order without touching the graph.
+#[test]
+fn source_control_sections_fold_pin_headers_to_bottom_without_resizing_commits() {
+    use crate::git::ChangeSection;
+
+    let (_tmp, mut app) = scm_ready_with_changes();
+    let scm_h = app.source_control.last_area.height;
+    let graph_y = app.commit_graph.last_area.y;
+    let graph_h = app.commit_graph.last_area.height;
+    let list = app.source_control.last_list_area;
+    let list_top = list.y;
+    let list_bottom = list.y + list.height - 1;
+    let seed = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "seed.txt")
+        .unwrap();
+    let scratch = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "scratch.txt")
+        .unwrap();
+    assert_eq!(
+        app.source_control.entries[seed].kind.section(),
+        ChangeSection::Changes
+    );
+    assert_eq!(
+        app.source_control.entries[scratch].kind.section(),
+        ChangeSection::Untracked
+    );
+
+    let x = app.source_control.last_list_area.x + 2;
+    let changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("CHANGES header drawn");
+    let untracked_y =
+        scm_section_header_row(&app, ChangeSection::Untracked).expect("UNTRACKED header drawn");
+    assert_eq!(
+        untracked_y,
+        changes_y + 2,
+        "CHANGES header, the seed row, then UNTRACKED"
+    );
+
+    // Click CHANGES: its row leaves and the header pins to the list bottom;
+    // UNTRACKED and its entry stay at the top and COMMITS is untouched.
+    left_click(&mut app, x, changes_y);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    assert!(app.source_control.section_collapsed(ChangeSection::Changes));
+    assert!(!app.source_control.entry_visible(seed));
+    assert!(app.source_control.entry_visible(scratch));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(app.source_control.last_list_area.y, list_top);
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list_bottom),
+        "the folded CHANGES header pins to the list bottom, right above COMMITS"
+    );
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list_top),
+        "the open UNTRACKED section keeps the top of the list"
+    );
+    assert_eq!(
+        app.source_control.entry_at_y(list_top + 1),
+        Some(scratch),
+        "the open UNTRACKED entry follows its header at the top"
+    );
+
+    // Fold UNTRACKED too: both headers stack at the bottom in section order,
+    // leaving the rows above to COMMIT; the graph still does not change.
+    let untracked_y =
+        scm_section_header_row(&app, ChangeSection::Untracked).expect("UNTRACKED header drawn");
+    left_click(&mut app, x, untracked_y);
+    assert!(
+        app.source_control
+            .section_collapsed(ChangeSection::Untracked)
+    );
+    assert!(!app.source_control.entry_visible(scratch));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list_bottom - 1)
+    );
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list_bottom)
+    );
+
+    // Clicking the pinned CHANGES header unfolds it: its rows return at the
+    // top and the folded UNTRACKED header stays pinned at the bottom.
+    let changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("folded CHANGES header drawn");
+    left_click(&mut app, x, changes_y);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+    assert!(app.source_control.entry_visible(seed));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list_top)
+    );
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list_bottom)
+    );
+
+    // Unfolding UNTRACKED from its pinned row restores the starting layout.
+    let untracked_y = scm_section_header_row(&app, ChangeSection::Untracked)
+        .expect("folded UNTRACKED header drawn");
+    left_click(&mut app, x, untracked_y);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list_top)
+    );
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list_top + 2)
+    );
+}
+
+/// Clicking the commit composer's COMMIT header folds the message box and
+/// Commit row: the list follows the header and takes the seven freed rows,
+/// COMMITS stays docked at its height, Tab skips the gone Message stop, and
+/// unfolding lands in the box again. The palette command does the same from
+/// another view.
+#[test]
+fn source_control_commit_header_click_folds_composer_and_tab_skips_message() {
+    use crate::widgets::command_palette::Command;
+
+    let (_tmp, mut app) = scm_ready_with_changes();
+    let header = app.source_control.commit_header_area;
+    assert!(header.width > 10 && header.height == 1);
+    let input = app.source_control.last_input_area;
+    let splitter_y = app.source_control.last_message_splitter.y;
+    let graph_y = app.commit_graph.last_area.y;
+    let graph_h = app.commit_graph.last_area.height;
+    let scm_h = app.source_control.last_area.height;
+    let list_h = app.source_control.last_list_area.height;
+    assert_eq!(header.y, app.source_control.last_branch_area.y + 1);
+    assert_eq!(input.y, header.y + 1);
+    assert_eq!(
+        app.source_control.last_button_area.y,
+        input.y + input.height
+    );
+    assert_eq!(splitter_y, app.source_control.last_button_area.y + 1);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+
+    // Click COMMIT: the box and Commit row leave; the list follows the header
+    // and takes the seven freed rows while COMMITS stays docked.
+    left_click(&mut app, header.x + 2, header.y);
+    assert!(app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_input_area, Rect::default());
+    assert_eq!(app.source_control.last_button_area, Rect::default());
+    assert_eq!(app.source_control.last_message_splitter, Rect::default());
+    assert_eq!(app.source_control.commit_header_area, header);
+    assert_eq!(app.source_control.last_list_area.y, header.y + 1);
+    assert_eq!(app.source_control.last_list_area.height, list_h + 7);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+
+    // Tab walks List <-> COMMITS only while the composer is folded.
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    press(&mut app, KeyCode::BackTab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+
+    // Click COMMIT again: the composer returns and takes the keys in its box.
+    left_click(&mut app, header.x + 2, header.y);
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_input_area, input);
+    assert_eq!(app.source_control.last_message_splitter.y, splitter_y);
+    assert_eq!(app.source_control.last_list_area.height, list_h);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+
+    // The palette command reaches the same fold from another view, opening
+    // Source Control first, and lands back in the message box on unfold.
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.show_tree = false;
+    app.run_command(Command::GitToggleCommitBox);
+    assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+    assert!(app.show_tree);
+    assert!(app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    app.run_command(Command::GitToggleCommitBox);
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+}
+
+/// `B` in Source Control's lists folds and unfolds the commit composer like
+/// its header click; the message field keeps `b` for typing, and modified
+/// keys and non-repo cards do not toggle.
+#[test]
+fn source_control_b_key_toggles_composer_in_lists_only() {
+    let (_tmp, mut app) = scm_ready_with_changes();
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    assert!(!app.source_control.commit_collapsed);
+
+    // The message box keeps plain letters: `b` types into the message.
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert_eq!(app.source_control.message, "b");
+    assert!(!app.source_control.commit_collapsed);
+    app.source_control.message.clear();
+    app.source_control.message_cursor = 0;
+
+    // Tab into the change list: `b` folds the composer.
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    // Shift+B unfolds it and lands in the message box.
+    press(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+
+    // COMMITS also toggles: Tab twice from the message box.
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(app.source_control.commit_collapsed);
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+
+    // Modified/control chords and a no-repository card do not toggle.
+    app.handle_source_control_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    assert!(!app.source_control.commit_collapsed);
+    app.handle_source_control_key(key(KeyCode::Char('b'), KeyModifiers::ALT));
+    assert!(!app.source_control.commit_collapsed);
+    app.source_control.status.in_repo = false;
+    app.source_control.keys = KeyStop::List;
+    app.handle_source_control_key(key(KeyCode::Char('b'), KeyModifiers::NONE));
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.keys, KeyStop::Card);
+}
+
+/// With the change list's keys, Left folds the selected row's section and
+/// Right unfolds it. A pick left on a folded row opens no diff and runs no
+/// stage, unstage, discard or Cmd+S; arrows step to the nearest visible row,
+/// and an all-folded list still keeps the keys.
+#[test]
+fn source_control_list_keys_fold_sections_and_ignore_hidden_rows() {
+    use crate::git::ChangeSection;
+
+    let (_tmp, mut app) = scm_ready_with_changes();
+    let seed = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "seed.txt")
+        .unwrap();
+    let scratch = app
+        .source_control
+        .entries
+        .iter()
+        .position(|e| e.path == "scratch.txt")
+        .unwrap();
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    assert!(app.editor.diff.is_none());
+
+    // Tab enters the list on its first drawn row: the CHANGES row.
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    assert_eq!(app.source_control.selected_change, Some(seed));
+
+    // Left folds the selected row's section; the pick stays on the hidden row
+    // (so Right can unfold it) but its keys act on nothing.
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert!(app.source_control.section_collapsed(ChangeSection::Changes));
+    assert_eq!(app.source_control.selected_change, Some(seed));
+    assert!(!app.source_control.entry_visible(seed));
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.editor.diff.is_none(),
+        "Enter on a folded row opens no diff"
+    );
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(
+        app.source_control
+            .entries
+            .iter()
+            .all(|e| e.kind.section() != ChangeSection::Staged),
+        "s on a folded row stages nothing: {:?}",
+        app.source_control.entries
+    );
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::SUPER);
+    assert_eq!(app.status, "No change selected to stage");
+    assert!(
+        app.source_control
+            .entries
+            .iter()
+            .all(|e| e.kind.section() != ChangeSection::Staged),
+        "Cmd+S on a folded row stages nothing: {:?}",
+        app.source_control.entries
+    );
+
+    // Down steps to the nearest visible row in that direction (UNTRACKED) ...
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(scratch));
+    assert!(app.source_control.entry_visible(scratch));
+    // ... and Up from the only visible row hands the keys to the message box.
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+
+    // Right unfolds the selected row's section, even from its hidden row.
+    app.source_control.keys = KeyStop::List;
+    app.source_control.selected_change = Some(seed);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+    assert!(app.source_control.entry_visible(seed));
+
+    // Left with no selection does nothing; Right with no selection unfolds the
+    // first folded section in drawn order.
+    app.source_control.selected_change = None;
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+    app.source_control.collapse_section(ChangeSection::Changes);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+
+    // With every section folded, Up/Down stay in the list without panicking.
+    app.source_control.collapse_section(ChangeSection::Changes);
+    app.source_control
+        .collapse_section(ChangeSection::Untracked);
+    app.source_control.keys = KeyStop::List;
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+}
+
+/// A COMMITS height dragged to a pin docks at the bottom; folding CHANGES
+/// never changes the graph's height or position, and clearing the pin
+/// returns the graph to its default height; a folded COMMITS docks its bar
+/// on the side bar's last row(s), ignoring a pin until unfolded.
+#[test]
+fn source_control_folding_respects_a_pinned_commits_and_a_folded_graph() {
+    use crate::git::ChangeSection;
+
+    let (_tmp, mut app) = scm_ready_with_changes();
+    let side = app.last_sidebar_area.expect("side bar drawn");
+    let bottom = side.y + side.height;
+    let free_graph_h = app.commit_graph.last_area.height;
+    let free_graph_y = app.commit_graph.last_area.y;
+    let soft = app.source_control.last_button_area.height == 1;
+    let bar_h = if soft { 1 } else { 2 };
+    let overlap = u16::from(soft);
+    let x = app.source_control.last_list_area.x + 2;
+
+    // A dragged pin docks the graph at its height; folding CHANGES pins the
+    // header to the list bottom without resizing or moving the graph.
+    app.commit_graph.pinned_height = Some(10);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, 10);
+    assert_eq!(app.commit_graph.last_area.y, bottom - 10);
+    let changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("CHANGES header drawn");
+    left_click(&mut app, x, changes_y);
+    assert!(app.source_control.section_collapsed(ChangeSection::Changes));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, 10);
+    assert_eq!(app.commit_graph.last_area.y, bottom - 10);
+    let list = app.source_control.last_list_area;
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list.y + list.height - 1),
+        "the folded CHANGES header pins to the list bottom"
+    );
+
+    // Clearing the pin gives the graph back its default height (the folded
+    // rows stay with the list above, not with COMMITS).
+    app.commit_graph.pinned_height = None;
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, free_graph_h);
+    assert_eq!(app.commit_graph.last_area.y, free_graph_y);
+
+    // A folded COMMITS is only its bar docked on the side bar's last row(s);
+    // the strip above takes the full remaining height even with CHANGES
+    // folded.
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, bar_h);
+    assert_eq!(app.commit_graph.last_area.y, bottom - bar_h);
+    assert_eq!(
+        app.source_control.last_area.height,
+        side.height - bar_h + overlap
+    );
+    let list = app.source_control.last_list_area;
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Changes),
+        Some(list.y + list.height - 1)
+    );
+
+    // Unfold COMMITS and the section: the starting layout returns exactly.
+    app.commit_graph.collapsed = false;
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, free_graph_h);
+    assert_eq!(app.commit_graph.last_area.y, free_graph_y);
+    let changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("folded CHANGES header drawn");
+    left_click(&mut app, x, changes_y);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, free_graph_h);
+    assert_eq!(app.commit_graph.last_area.y, free_graph_y);
+}
+
+/// With COMMITS folded, folding CHANGES never resizes or moves its docked
+/// bar: the strip keeps the full height above it, the folded CHANGES header
+/// pins to the list bottom (directly above COMMITS on layered surfaces), and
+/// a dragged pin is ignored while COMMITS is folded.
+#[test]
+fn source_control_folded_commits_docks_at_bottom_and_ignores_changes_folds() {
+    use crate::git::ChangeSection;
+
+    let (_tmp, mut app) = scm_ready_with_changes();
+    let side = app.last_sidebar_area.expect("side bar drawn");
+    let bottom = side.y + side.height;
+    let soft = app.source_control.last_button_area.height == 1;
+    let bar_h = if soft { 1 } else { 2 };
+    let overlap = u16::from(soft);
+
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, bar_h);
+    assert_eq!(app.commit_graph.last_area.y, bottom - bar_h);
+    assert_eq!(
+        app.source_control.last_area.height,
+        side.height - bar_h + overlap,
+        "the strip fills the full height above the docked COMMITS bar"
+    );
+    let list = app.source_control.last_list_area;
+    let mut changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("CHANGES header drawn");
+    assert_eq!(changes_y, list.y, "the open list starts at the list top");
+    let bar_y = app.commit_graph.last_area.y;
+
+    // Folding CHANGES pins its header to the list bottom without moving the
+    // docked COMMITS bar.
+    let x = app.source_control.last_list_area.x + 2;
+    left_click(&mut app, x, changes_y);
+    assert!(app.source_control.section_collapsed(ChangeSection::Changes));
+    draw(&mut app, 120, 40);
+    assert_eq!(
+        app.source_control.last_area.height,
+        side.height - bar_h + overlap
+    );
+    assert_eq!(app.commit_graph.last_area.height, bar_h);
+    assert_eq!(app.commit_graph.last_area.y, bar_y);
+    let list = app.source_control.last_list_area;
+    changes_y =
+        scm_section_header_row(&app, ChangeSection::Changes).expect("folded CHANGES header drawn");
+    assert_eq!(
+        changes_y,
+        list.y + list.height - 1,
+        "the folded CHANGES header pins to the list bottom"
+    );
+    if soft {
+        assert_eq!(
+            app.commit_graph.last_area.y,
+            changes_y + 1,
+            "the pinned CHANGES header sits directly above the folded COMMITS bar"
+        );
+    }
+
+    // A dragged pin is ignored while COMMITS stays folded.
+    app.commit_graph.pinned_height = Some(10);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, bar_h);
+    assert_eq!(app.commit_graph.last_area.y, bar_y);
+
+    // Unfolding CHANGES returns its header to the top and keeps the bar
+    // docked; unfolding COMMITS hands the pin back.
+    left_click(&mut app, x, changes_y);
+    assert!(!app.source_control.section_collapsed(ChangeSection::Changes));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, bar_h);
+    assert_eq!(app.commit_graph.last_area.y, bar_y);
+    let list = app.source_control.last_list_area;
+    changes_y = scm_section_header_row(&app, ChangeSection::Changes).expect("CHANGES header drawn");
+    assert_eq!(changes_y, list.y);
+
+    app.commit_graph.collapsed = false;
+    draw(&mut app, 120, 40);
+    assert_eq!(app.commit_graph.last_area.height, 10);
+    assert_eq!(
+        app.commit_graph.last_area.y,
+        side.y + side.height - 10,
+        "the pinned graph docks at the bottom again"
+    );
+}
+
+/// A change list longer than its strip keeps its area when a section folds:
+/// the folded header pins to the bottom of the list (right above COMMITS),
+/// the rows above stay with the open list, and folding the composer moves
+/// the list top up without ever resizing COMMITS. Unfolding both restores
+/// the scrolled allocation.
+#[test]
+fn source_control_folding_a_long_list_pins_folded_headers_to_bottom() {
+    use crate::git::ChangeSection;
+
+    let tmp = make_committed_repo();
+    for i in 0..30 {
+        std::fs::write(tmp.path().join(format!("scratch{i:02}.txt")), b"new\n").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    assert!(wait_for_changes(&mut app, |a| a
+        .source_control
+        .entries
+        .len()
+        >= 30));
+    app.set_sidebar_view(SidebarView::SourceControl);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !app.commit_graph.is_loaded() {
+        app.sync_explorer_panels();
+        assert!(std::time::Instant::now() < deadline, "COMMITS loads");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    draw(&mut app, 120, 40);
+    let scm_h = app.source_control.last_area.height;
+    let graph_y = app.commit_graph.last_area.y;
+    let graph_h = app.commit_graph.last_area.height;
+    let list = app.source_control.last_list_area;
+    let list_top = list.y;
+
+    let x = app.source_control.last_list_area.x + 2;
+    let untracked_y =
+        scm_section_header_row(&app, ChangeSection::Untracked).expect("UNTRACKED header drawn");
+    assert_eq!(
+        untracked_y, list_top,
+        "UNTRACKED is the only section header"
+    );
+    left_click(&mut app, x, untracked_y);
+    assert!(
+        app.source_control
+            .section_collapsed(ChangeSection::Untracked)
+    );
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    let list = app.source_control.last_list_area;
+    let untracked_y = scm_section_header_row(&app, ChangeSection::Untracked)
+        .expect("folded UNTRACKED header drawn");
+    assert_eq!(
+        untracked_y,
+        list.y + list.height - 1,
+        "the folded header pins to the bottom of the list"
+    );
+    assert_eq!(
+        app.source_control.scroll, 0,
+        "a folded list has nothing to scroll"
+    );
+
+    // Folding the composer as well moves the list top up but keeps COMMITS.
+    let header = app.source_control.commit_header_area;
+    left_click(&mut app, header.x + 2, header.y);
+    assert!(app.source_control.commit_collapsed);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(app.source_control.last_list_area.y, header.y + 1);
+    let list = app.source_control.last_list_area;
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list.y + list.height - 1)
+    );
+
+    // Unfolding both returns the baseline allocation.
+    let header = app.source_control.commit_header_area;
+    left_click(&mut app, header.x + 2, header.y);
+    draw(&mut app, 120, 40);
+    let untracked_y = scm_section_header_row(&app, ChangeSection::Untracked)
+        .expect("folded UNTRACKED header drawn");
+    left_click(&mut app, x, untracked_y);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.source_control.last_area.height, scm_h);
+    assert_eq!(app.commit_graph.last_area.y, graph_y);
+    assert_eq!(app.commit_graph.last_area.height, graph_h);
+    assert_eq!(
+        scm_section_header_row(&app, ChangeSection::Untracked),
+        Some(list_top)
+    );
+}

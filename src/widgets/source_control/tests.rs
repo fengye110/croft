@@ -478,7 +478,7 @@ fn cursor_screen_pos_visibility_and_position() {
 
     render_panel(&mut p, &focused, 40, 16);
     let r = p.last_input_area;
-    assert!(r.width >= 3 && r.height == 3, "input must be laid out");
+    assert!(r.width >= 3 && r.height == 5, "input must be laid out");
     assert_eq!(
         p.cursor_screen_pos(true),
         Some((r.x + 2, r.y + 1)),
@@ -492,9 +492,9 @@ fn cursor_screen_pos_visibility_and_position() {
     );
 }
 
-/// Single-line messages stay in a 3-row box alongside the Commit button;
-/// multi-line messages grow per line, scroll past `MESSAGE_MAX_ROWS`, and
-/// shrink in short panels to preserve room for the Commit button and list.
+/// A fresh message box defaults to three text rows (not one squeezed line);
+/// longer messages grow per line, scroll past `MESSAGE_MAX_ROWS`, and shrink
+/// in short panels to preserve room for the Commit button and list.
 #[test]
 fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
     let focused = ViewCx {
@@ -502,18 +502,18 @@ fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
         ..ViewCx::default()
     };
 
-    // Compact 16-row panel still paints 3-row input and Commit button.
+    // Compact 16-row panel still paints the default 5-row input and Commit button.
     let mut p = SourceControlPanel::new();
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     render_panel(&mut p, &focused, 40, 16);
-    assert_eq!(p.last_input_area.height, 3);
+    assert_eq!(p.last_input_area.height, 5);
     assert!(p.last_input_area.width >= 20);
     assert!(p.last_button_area.height > 0);
 
-    // One-line typed message keeps the 3-row box.
+    // One-line typed message keeps the default 5-row box.
     p.insert_str("just a subject");
     render_rows(&mut p, &ViewCx::default());
-    assert_eq!(p.last_input_area.height, 3);
+    assert_eq!(p.last_input_area.height, 5);
 
     // Three-line message grows to 5 rows and places caret on line 3.
     let mut p = SourceControlPanel::new();
@@ -553,13 +553,18 @@ fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
     let mut p = long_message_panel(5);
     let rows = render_rows_in(&mut p, &focused, 16);
     let button = p.last_button_area;
-    assert_eq!(button.height, 3, "{rows:#?}");
-    assert!(button.y + button.height <= 16, "{button:?}");
-    assert!(
-        rows[(button.y + 1) as usize].contains("Commit"),
-        "{rows:#?}"
+    assert_eq!(
+        button.height, 1,
+        "the soft Commit row is one row tall: {rows:#?}"
     );
-    assert!(p.last_input_area.y + p.last_input_area.height < button.y);
+    assert!(button.y + button.height <= 16, "{button:?}");
+    assert!(rows[button.y as usize].contains("Commit"), "{rows:#?}");
+    assert!(p.last_input_area.y + p.last_input_area.height <= button.y);
+    assert_eq!(
+        button.y,
+        p.last_input_area.y + p.last_input_area.height,
+        "the Commit row sits flush under the message box: {rows:#?}"
+    );
     let (_, caret_y) = p.cursor_screen_pos(true).unwrap();
     assert!(rows[caret_y as usize].contains("line5"), "{rows:#?}");
 
@@ -572,6 +577,54 @@ fn multiline_message_box_grows_scrolls_and_preserves_button_and_list_room() {
         p.last_list_area
     );
     assert!(p.last_list_area.y + p.last_list_area.height <= 20);
+}
+
+/// The message box sizes itself to its message (at least three text rows by
+/// default) until the user drags the divider under the Commit button, which
+/// pins it within one to `MESSAGE_MAX_ROWS` rows, with the change list right
+/// below the divider.
+#[test]
+fn message_rows_resize_and_splitter_sits_between_button_and_list() {
+    let mut p = SourceControlPanel::new();
+    p.set_status(dummy_status_with_branch("main"), Vec::new());
+    assert_eq!(p.message_rows, None, "sizes to the message until dragged");
+    let _ = render_rows(&mut p, &ViewCx::default());
+    assert_eq!(p.last_input_area.height, MESSAGE_DEFAULT_ROWS + 2);
+
+    p.message_rows = Some(MESSAGE_MIN_ROWS);
+    let _ = render_rows(&mut p, &ViewCx::default());
+    assert_eq!(p.last_input_area.height, MESSAGE_MIN_ROWS + 2);
+    assert_eq!(
+        p.last_message_splitter.y,
+        p.last_button_area.y + p.last_button_area.height
+    );
+    assert_eq!(p.last_list_area.y, p.last_message_splitter.y + 1);
+
+    p.message_rows = Some(99);
+    let _ = render_rows(&mut p, &ViewCx::default());
+    assert_eq!(p.last_input_area.height, MESSAGE_MAX_ROWS as u16 + 2);
+
+    // A longer message grows past the default while unpinned; a pinned
+    // height holds even when the message needs more rows and scrolls.
+    let mut long = SourceControlPanel::new();
+    long.set_status(dummy_status_with_branch("main"), Vec::new());
+    long.insert_str("one\ntwo\nthree\nfour");
+    let _ = render_rows(&mut long, &ViewCx::default());
+    assert_eq!(long.last_input_area.height, 4 + 2);
+    long.message_rows = Some(2);
+    let _ = render_rows(&mut long, &ViewCx::default());
+    assert_eq!(long.last_input_area.height, 2 + 2);
+
+    // Hovering the divider lifts it to the accent so the grip reads.
+    let mut cx = ViewCx::default();
+    let s = p.last_message_splitter;
+    let plain = {
+        let buf = render_panel(&mut p, &cx, 40, 30);
+        buf[(s.x + 2, s.y)].fg
+    };
+    cx.pointer = Some((s.x + 2, s.y));
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    assert_ne!(buf[(s.x + 2, s.y)].fg, plain, "the splitter lifts on hover");
 }
 
 /// Header paints `SOURCE CONTROL` on the first inner row (not the outer
@@ -599,7 +652,7 @@ fn header_row_title_branch_glyph_and_refresh_pill() {
 
     // Branch row carries cod-source-control (U+EA68) in cyan, never U+EB14/U+EA84.
     let inner = p.last_inner;
-    let branch_y = inner.y + 2;
+    let branch_y = inner.y + 1;
     let glyph_x = (inner.x..inner.right())
         .find(|&x| buf[(x, branch_y)].symbol() == "\u{ea68}")
         .expect("branch row must carry U+EA68");
@@ -733,7 +786,7 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     let buf = render_panel(&mut p, &cx, 40, 30);
     let r = p.last_input_area;
-    assert_eq!(r.height, 3);
+    assert_eq!(r.height, 5);
     assert_eq!(buf[(r.x + 3, r.y)].symbol(), "\u{2581}", "top edge");
     assert_eq!(buf[(r.x + 3, r.y)].fg, t.rim(), "the rim at rest");
     assert_eq!(buf[(r.x, r.y + 1)].symbol(), "\u{2595}", "left edge");
@@ -807,7 +860,9 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
 
 /// Croft Loch draws both the split Commit button (on chrome) and the empty-state
 /// Initialize Repository button (on the raised card) as one-row half-block-capped
-/// teal pills whose face lifts on hover while keeping the 3-row click targets.
+/// teal pills whose face lifts on hover. The Commit row is flush under the
+/// message box and above the divider (one row, no blank rows around it), while
+/// the Initialize button keeps its 3-row click target on the card.
 #[test]
 fn croft_loch_split_commit_and_initialize_pills() {
     let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
@@ -821,14 +876,18 @@ fn croft_loch_split_commit_and_initialize_pills() {
     p.set_status(dummy_status_with_branch("main"), Vec::new());
     let buf = render_panel(&mut p, &cx, 40, 30);
     let (m, c) = (p.last_button_area, p.last_commit_caret_area);
-    assert_eq!((m.height, c.x), (3, m.x + m.width + 1));
-    let face_y = m.y + 1;
-    for y in [m.y, m.bottom() - 1] {
-        for x in m.x..c.right() {
-            assert_eq!(buf[(x, y)].symbol(), " ");
-            assert_eq!(buf[(x, y)].bg, t.chrome());
-        }
-    }
+    assert_eq!((m.height, c.x), (1, m.x + m.width + 1));
+    let face_y = m.y;
+    assert_eq!(
+        m.y,
+        p.last_input_area.y + p.last_input_area.height,
+        "the Commit row sits flush under the message box"
+    );
+    assert_eq!(
+        p.last_message_splitter.y,
+        m.y + 1,
+        "the divider sits flush under the Commit row"
+    );
     assert_eq!(
         (
             buf[(m.x, face_y)].symbol(),
@@ -863,7 +922,11 @@ fn croft_loch_split_commit_and_initialize_pills() {
     let buf = render_panel(&mut p, &cx, 40, 30);
     assert_ne!(buf[(m.x + 1, face_y)].bg, teal, "hovered half lifts");
     assert_eq!(buf[(c.x + 1, face_y)].bg, teal, "other half stays");
-    assert_eq!(buf[(m.x + 1, m.y)].bg, t.chrome(), "only face lifts");
+    assert_eq!(
+        buf[(m.x + 1, m.y - 1)].bg,
+        t.chrome(),
+        "only face lifts, not the input box edge above it"
+    );
 
     cx.pointer = Some((c.x + 1, c.bottom() - 1));
     let buf = render_panel(&mut p, &cx, 40, 30);
@@ -946,7 +1009,7 @@ fn croft_loch_change_list_and_repository_rows() {
     assert_eq!(buf[(list.x + 2, list.y - 1)].symbol(), "\u{2581}");
     assert_eq!(buf[(list.x + 2, list.y - 1)].fg, t.hairline());
 
-    let branch_y = p.last_inner.y + 2;
+    let branch_y = p.last_inner.y + 1;
     let glyph = (0..40)
         .find(|&x| buf[(x, branch_y)].symbol() == "\u{ea68}")
         .unwrap();
@@ -1527,4 +1590,478 @@ fn repositories_overview_renders_clicks_and_bounds_keyboard_navigation() {
         short.repo_under_cursor().map(|r| r.label.as_str()),
         Some(["a", "b", "c"][drawn - 1])
     );
+}
+
+/// Folding a change-list section keeps its header (count and diffstat with
+/// the folded chevron) while its rows leave the layout; every section can
+/// fold at once without losing the list's keys, and unfolding restores the
+/// drawn order. A refresh preserves the folds.
+#[test]
+fn change_sections_fold_by_header_and_restore_order() {
+    use crate::widgets::surface::chevron;
+
+    let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
+    let cx = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        ..ViewCx::default()
+    };
+    let mut p = SourceControlPanel::new();
+    let mut edit = change("edit.txt", ChangeKind::Modified);
+    edit.additions = 5;
+    edit.deletions = 2;
+    let entries = || {
+        vec![
+            change("new.txt", ChangeKind::Untracked),
+            edit.clone(),
+            change("added.txt", ChangeKind::StagedAdded),
+            change("both.txt", ChangeKind::Deleted),
+        ]
+    };
+    p.set_status(dummy_status_with_branch("main"), entries());
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let staged_y = find_row_y(&buf, |r| r.contains("STAGED CHANGES"));
+    let changes_y = find_row_y(&buf, |r| r.contains("CHANGES") && !r.contains("STAGED"));
+    let untracked_y = find_row_y(&buf, |r| r.contains("UNTRACKED"));
+    assert_eq!(p.section_header_at_y(staged_y), Some(ChangeSection::Staged));
+    assert_eq!(
+        p.section_header_at_y(changes_y),
+        Some(ChangeSection::Changes)
+    );
+    assert_eq!(
+        p.section_header_at_y(untracked_y),
+        Some(ChangeSection::Untracked)
+    );
+    assert_eq!(
+        p.section_header_at_y(changes_y + 1),
+        None,
+        "an entry row is not a header"
+    );
+    assert_eq!(p.section_header_at_y(0), None, "outside the list area");
+    assert!(p.entry_at_y(changes_y + 1).is_some());
+    assert_eq!(p.entry_at_y(changes_y), None);
+    let open_height = p.natural_height(40, true);
+    assert_eq!(p.list_layout().len(), 7, "3 headers and 4 entries");
+
+    // Fold CHANGES: its two rows disappear, the header keeps count and diffstat
+    // and draws the folded chevron.
+    p.toggle_section(ChangeSection::Changes);
+    assert!(p.section_collapsed(ChangeSection::Changes));
+    assert!(!p.entry_visible(1));
+    assert!(!p.entry_visible(3));
+    assert_eq!(p.list_layout().len(), 5);
+    assert_eq!(p.natural_height(40, true), open_height - 2);
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let list = p.last_list_area;
+    assert_eq!(
+        p.section_header_at_y(list.y + list.height - 1),
+        Some(ChangeSection::Changes),
+        "the folded CHANGES header pins to the bottom of the list"
+    );
+    assert_eq!(
+        p.section_header_at_y(list.y),
+        Some(ChangeSection::Staged),
+        "the open STAGED section keeps the list top"
+    );
+    assert_eq!(
+        p.entry_at_y(list.y + list.height - 1),
+        None,
+        "a pinned folded header is not an entry row"
+    );
+    assert!(p.entry_at_y(list.y + 1).is_some());
+    let text = buffer_to_string(&buf);
+    assert!(!text.contains("edit.txt"), "{text}");
+    assert!(!text.contains("both.txt"), "{text}");
+    let changes_y = find_row_y(&buf, |r| r.contains("CHANGES") && !r.contains("STAGED"));
+    let row: String = (buf.area.x..buf.area.right())
+        .map(|x| buf[(x, changes_y)].symbol())
+        .collect();
+    assert!(
+        row.contains(&chevron(cx.theme, false).to_string()),
+        "{row:?}"
+    );
+    assert!(row.contains("CHANGES"), "{row:?}");
+    assert!(row.contains('2'), "count stays: {row:?}");
+    assert!(
+        row.contains("+5") && row.contains("-2"),
+        "diffstat stays: {row:?}"
+    );
+
+    // Hovering the header lifts it (the surfaces theme's row hover).
+    let hover_x = p.last_list_area.x + 2;
+    let plain_bg = buf[(hover_x, changes_y)].bg;
+    let plain_fg = buf[(hover_x, changes_y)].fg;
+    let mut hover = cx;
+    hover.pointer = Some((hover_x, changes_y));
+    let hbuf = render_panel(&mut p, &hover, 40, 30);
+    assert_ne!(hbuf[(hover_x, changes_y)].bg, plain_bg);
+    assert_ne!(hbuf[(hover_x, changes_y)].fg, plain_fg);
+    assert_eq!(hbuf[(hover_x, changes_y)].bg, t.hover_on(t.chrome));
+
+    // A refresh to the same change set keeps the fold.
+    p.set_status(dummy_status_with_branch("main"), entries());
+    assert!(p.section_collapsed(ChangeSection::Changes));
+
+    // Fold everything: headers remain hittable, the list still takes the keys
+    // (nothing clickable row-wise is drawn) and scrolling stays clamped.
+    p.collapse_section(ChangeSection::Staged);
+    p.collapse_section(ChangeSection::Untracked);
+    assert!(p.entry_order().is_empty());
+    assert!(p.focus_list());
+    assert_eq!(p.keys, KeyStop::List);
+    p.scroll_down(10);
+    assert_eq!(p.scroll, 0, "three headers fit the view");
+    p.selected_change = Some(1);
+    p.reveal_selected();
+    assert_eq!(p.scroll, 0);
+    assert!(
+        p.move_selection(false),
+        "an all-folded list stays in the list stop"
+    );
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let text = buffer_to_string(&buf);
+    for label in ["STAGED CHANGES", "CHANGES", "UNTRACKED"] {
+        assert!(text.contains(label), "{label} header stays: {text}");
+    }
+    assert!(!text.contains("added.txt") && !text.contains("new.txt"));
+    let untracked_y = find_row_y(&buf, |r| r.contains("UNTRACKED"));
+    assert_eq!(
+        p.section_header_at_y(untracked_y),
+        Some(ChangeSection::Untracked)
+    );
+
+    // Unfold one: its rows return in drawn order; toggle flips a folded one open.
+    p.expand_section(ChangeSection::Changes);
+    assert_eq!(p.entry_order(), vec![1, 3]);
+    assert!(p.entry_visible(1));
+    assert!(!p.entry_visible(2));
+    p.toggle_section(ChangeSection::Untracked);
+    assert!(!p.section_collapsed(ChangeSection::Untracked));
+    assert_eq!(p.entry_order(), vec![1, 3, 0]);
+    p.expand_section(ChangeSection::Staged);
+    assert_eq!(p.entry_order(), vec![2, 1, 3, 0]);
+    assert_eq!(p.natural_height(40, true), open_height);
+}
+
+/// Folded section headers pinned to the bottom take their rows out of the
+/// scrolling viewport: the scrollbar spans only the open region above them,
+/// scrolling reaches the last open row, and a list too short for every
+/// pinned header shows the bottom-most ones without panicking.
+#[test]
+fn pinned_folded_headers_keep_the_scrollbar_above_and_clamp_at_the_bottom() {
+    let cx = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        focused: true,
+        ..ViewCx::default()
+    };
+    let mut p = SourceControlPanel::new();
+    let mut entries: Vec<ChangeEntry> = (0..20)
+        .map(|i| change(&format!("edit{i:02}.txt"), ChangeKind::Modified))
+        .collect();
+    entries.push(change("new.txt", ChangeKind::Untracked));
+    p.set_status(dummy_status_with_branch("main"), entries);
+    p.collapse_section(ChangeSection::Untracked);
+
+    let _buf = render_panel(&mut p, &cx, 40, 16);
+    let list = p.last_list_area;
+    let (open, folded, open_h) = p.visible_list_layout();
+    assert_eq!(folded.len(), 1);
+    assert_eq!(open.len(), 21, "CHANGES header + 20 entries");
+    assert_eq!(open_h, list.height as usize - 1);
+    assert_eq!(
+        p.section_header_at_y(list.y + list.height - 1),
+        Some(ChangeSection::Untracked),
+        "the folded UNTRACKED header pins to the list bottom"
+    );
+    assert_eq!(p.section_header_at_y(list.y), Some(ChangeSection::Changes));
+    assert_eq!(p.entry_at_y(list.y + list.height - 1), None);
+    assert!(p.entry_at_y(list.y + 1).is_some());
+    let bar = p.last_scrollbar;
+    assert_eq!(bar.y, list.y);
+    assert_eq!(
+        bar.height, open_h as u16,
+        "the scrollbar track skips the pinned folded header"
+    );
+    p.scroll_down(1000);
+    assert_eq!(
+        p.scroll,
+        open.len() - open_h,
+        "scrolling clamps to the open region above the pinned header"
+    );
+    let buf = render_panel(&mut p, &cx, 40, 16);
+    let text = buffer_to_string(&buf);
+    assert!(
+        text.contains("UNTRACKED"),
+        "the pinned header stays on screen: {text}"
+    );
+    assert!(
+        text.contains("edit19.txt"),
+        "the last open row is reachable: {text}"
+    );
+
+    // Too short for every pinned header: the bottom-most ones still render
+    // and stay hittable.
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("a.txt", ChangeKind::StagedAdded),
+            change("b.txt", ChangeKind::Modified),
+            change("c.txt", ChangeKind::Untracked),
+        ],
+    );
+    p.collapse_section(ChangeSection::Staged);
+    p.collapse_section(ChangeSection::Changes);
+    p.collapse_section(ChangeSection::Untracked);
+    p.toggle_commit_collapsed();
+    let _ = render_panel(&mut p, &cx, 40, 7);
+    let list = p.last_list_area;
+    assert!(
+        (1..3).contains(&list.height),
+        "a two-row list area under the folded composer: {list:?}"
+    );
+    assert_eq!(
+        p.section_header_at_y(list.y + list.height - 1),
+        Some(ChangeSection::Untracked),
+        "the bottom-most pinned header is visible"
+    );
+    assert_eq!(
+        p.section_header_at_y(list.y),
+        Some(ChangeSection::Changes),
+        "the overflowed STAGED header is hidden first"
+    );
+}
+
+/// Clicking the commit composer's COMMIT header folds the message box and
+/// Commit row away; the change list then follows the header directly, the
+/// Message Tab stop leaves the cycle, and unfolding brings both back. The
+/// header hit rect is empty in the no-repository card.
+#[test]
+fn commit_header_folds_composer_and_drops_message_stop() {
+    use crate::widgets::surface::chevron;
+
+    let t = crate::theme::tones(crate::theme::Theme::LOCH).unwrap();
+    let cx = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        focused: true,
+        ..ViewCx::default()
+    };
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("edit.txt", ChangeKind::Modified)],
+    );
+    let open = p.natural_height(40, true);
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    let header = p.commit_header_area;
+    assert!(header.height == 1 && header.width > 10);
+    assert_eq!(header.y, p.last_branch_area.y + 1);
+    assert_eq!(p.last_input_area.y, header.y + 1);
+    assert!(p.click_commit_header(header.x + 2, header.y));
+    assert!(!p.click_commit_header(header.x + 2, header.y + 1));
+    assert_eq!(p.keys, KeyStop::Message);
+
+    // Hovering the header lifts it (the surfaces theme's row hover).
+    let row_text = |buf: &Buffer, y: u16| -> String {
+        (buf.area.x..buf.area.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect()
+    };
+    let plain = render_panel(&mut p, &cx, 40, 30);
+    let plain_fg = plain[(header.x + 2, header.y)].fg;
+    let mut hover = cx;
+    hover.pointer = Some((header.x + 2, header.y));
+    let lit = render_panel(&mut p, &hover, 40, 30);
+    assert_ne!(lit[(header.x + 2, header.y)].fg, plain_fg);
+    assert_eq!(
+        lit[(header.x + 2, header.y)].bg,
+        t.hover_on(t.chrome),
+        "the header row lifts under the pointer"
+    );
+
+    // Fold: the composer leaves, the list moves up to the header, and the
+    // Message stop leaves the Tab cycle (settle sends the keys to the list).
+    p.toggle_commit_collapsed();
+    assert!(p.commit_collapsed);
+    p.settle_keys();
+    assert_eq!(p.keys, KeyStop::List);
+    assert_eq!(p.next_stop(true), KeyStop::Commits);
+    assert_eq!(p.next_stop(false), KeyStop::Commits);
+    assert_eq!(p.natural_height(40, true), open - 7);
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    assert_eq!(p.last_input_area, Rect::default());
+    assert_eq!(p.last_button_area, Rect::default());
+    assert_eq!(p.last_message_splitter, Rect::default());
+    assert_eq!(p.commit_header_area, header);
+    assert_eq!(p.last_list_area.y, header.y + 1);
+    assert!(
+        p.cursor_screen_pos(true).is_none(),
+        "no message caret while folded"
+    );
+    let row = row_text(&buf, header.y);
+    assert!(row.contains("COMMIT"), "{row:?}");
+    assert!(row.contains(chevron(cx.theme, false)), "{row:?}");
+    assert!(!row.contains(&chevron(cx.theme, true).to_string()));
+
+    // Without any rows, folding leaves the Message stop for COMMITS.
+    let mut empty = SourceControlPanel::new();
+    empty.set_status(dummy_status_with_branch("main"), Vec::new());
+    empty.toggle_commit_collapsed();
+    empty.settle_keys();
+    assert_eq!(empty.keys, KeyStop::Commits);
+    assert_eq!(empty.next_stop(true), KeyStop::Commits);
+
+    // Unfold: the box, the Commit row and its divider return.
+    p.toggle_commit_collapsed();
+    assert!(!p.commit_collapsed);
+    p.keys = KeyStop::Message;
+    let open_buf = render_panel(&mut p, &cx, 40, 30);
+    assert_eq!(p.last_input_area.y, header.y + 1);
+    assert_eq!(p.last_button_area.height, 1);
+    assert_eq!(p.last_message_splitter.y, p.last_button_area.y + 1);
+    assert_eq!(p.last_list_area.y, p.last_message_splitter.y + 1);
+    assert_eq!(p.natural_height(40, true), open);
+    let row = row_text(&open_buf, header.y);
+    assert!(row.contains(chevron(cx.theme, true)), "{row:?}");
+
+    // No repository: the card draws no COMMIT header, so nothing records or hits.
+    let mut card = SourceControlPanel::new();
+    let _ = render_panel(&mut card, &cx, 40, 40);
+    assert_eq!(card.commit_header_area, Rect::default());
+    assert!(!card.click_commit_header(2, 2));
+}
+
+/// The panel's natural height counts exactly the rows it draws: header,
+/// branch, commit composer (message box, one-row or three-row Commit button,
+/// feedback and divider), the change list as laid out with folds, and the
+/// border. It is what the App uses to give unused rows to COMMITS.
+#[test]
+fn natural_height_matches_drawn_rows_with_folds_feedback_and_overview() {
+    let soft = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        ..ViewCx::default()
+    };
+    let boxed = ViewCx {
+        theme: crate::theme::Theme::BLACK,
+        ..ViewCx::default()
+    };
+    let entries = || {
+        vec![
+            change("staged.txt", ChangeKind::StagedAdded),
+            change("edit.txt", ChangeKind::Modified),
+            change("new.txt", ChangeKind::Untracked),
+        ]
+    };
+    let mut p = SourceControlPanel::new();
+    p.set_status(dummy_status_with_branch("main"), entries());
+    // 1 header + 1 branch + 1 COMMIT header + 5 box + 1 Commit + 1 divider
+    // + 6 change-list rows (3 headers + 3 entries) + 2 borders.
+    assert_eq!(p.natural_height(40, true), 18);
+    assert_eq!(
+        p.unfolded_natural_height(40, true),
+        18,
+        "nothing is folded yet"
+    );
+    assert_eq!(
+        p.natural_height(40, false),
+        20,
+        "boxed Commit button is 3 rows"
+    );
+
+    // Drawn at exactly its natural height, the last list row ends at the
+    // border and every part stayed on screen.
+    let _ = render_panel(&mut p, &soft, 40, 18);
+    assert_eq!(p.last_list_area.y, 11);
+    assert_eq!(p.last_list_area.height, 6);
+    assert_eq!(p.last_list_area.y + p.last_list_area.height, 17);
+    assert_eq!(p.last_button_area.height, 1);
+
+    let buf = render_panel(&mut p, &boxed, 40, 20);
+    assert_eq!(p.last_button_area.height, 3);
+    assert_eq!(p.last_list_area.height, 6);
+    assert_eq!(p.last_list_area.y + p.last_list_area.height, 19);
+    let text = buffer_to_string(&buf);
+    for needle in ["new.txt", "edit.txt", "staged.txt"] {
+        assert!(text.contains(needle), "{needle} drawn: {text}");
+    }
+
+    // Folding a section releases exactly its hidden rows.
+    p.toggle_section(ChangeSection::Changes);
+    assert_eq!(p.natural_height(40, true), 17);
+    assert_eq!(
+        p.unfolded_natural_height(40, true),
+        18,
+        "the open baseline stays"
+    );
+    p.collapse_section(ChangeSection::Staged);
+    p.collapse_section(ChangeSection::Untracked);
+    assert_eq!(p.natural_height(40, true), 15, "three headers only");
+
+    // Folding the composer releases its box, Commit row and divider.
+    p.toggle_commit_collapsed();
+    assert_eq!(p.natural_height(40, true), 8);
+    assert_eq!(
+        p.unfolded_natural_height(40, true),
+        18,
+        "the open baseline counts the composer and every row"
+    );
+    assert_eq!(
+        p.natural_height(40, false),
+        8,
+        "no button either way when folded"
+    );
+    let _ = render_panel(&mut p, &soft, 40, 8);
+    assert_eq!(p.last_list_area.y + p.last_list_area.height, 7);
+
+    // Fresh panel, empty change list: one "No changes" row.
+    let mut msg = SourceControlPanel::new();
+    msg.set_status(dummy_status_with_branch("main"), Vec::new());
+    assert_eq!(msg.natural_height(40, true), 13);
+    assert_eq!(msg.unfolded_natural_height(40, true), 13);
+    let text = buffer_to_string(&render_panel(&mut msg, &soft, 40, 13));
+    assert!(text.contains("No changes"), "{text}");
+    msg.insert_str("one\ntwo\nthree\nfour");
+    assert_eq!(msg.natural_height(40, true), 14);
+    assert_eq!(msg.unfolded_natural_height(40, true), 14);
+    msg.message_rows = Some(6);
+    assert_eq!(msg.natural_height(40, true), 16);
+    msg.toggle_commit_collapsed();
+    assert_eq!(msg.natural_height(40, true), 6);
+    assert_eq!(
+        msg.unfolded_natural_height(40, true),
+        16,
+        "unfolding the composer keeps the six-row message"
+    );
+    msg.toggle_commit_collapsed();
+
+    // Feedback adds its wrapped rows plus the quiet row under them.
+    msg.message.clear();
+    msg.message_cursor = 0;
+    msg.message_rows = None;
+    let base = msg.natural_height(40, true);
+    msg.commit_feedback = Some(String::from("[main] done"));
+    assert_eq!(msg.natural_height(40, true), base + 2);
+    let text = buffer_to_string(&render_panel(&mut msg, &soft, 40, base + 2));
+    assert!(text.contains("[main] done"), "{text}");
+    assert!(
+        text.contains("No changes"),
+        "the empty list keeps its row: {text}"
+    );
+    msg.commit_feedback = Some(String::from(
+        "error: pathspec 'a-very-long-file-name-that-runs-on.rs' did not match",
+    ));
+    let wrapped = msg.natural_height(40, true);
+    assert!(wrapped > base + 2, "the error wraps past one row");
+    let text = buffer_to_string(&render_panel(&mut msg, &soft, 40, wrapped));
+    assert!(text.contains("error: pathspec"), "{text}");
+
+    // The repositories overview adds its label, one row per repository and
+    // the spacer below when two or more folders are shown.
+    let repo = |label: &str, active: bool| RepoRow {
+        label: label.into(),
+        branch: Some("main".into()),
+        changes: 1,
+        active,
+        workspace_root: std::path::PathBuf::from(format!("/w/{label}")),
+    };
+    msg.repositories = vec![repo("one", true), repo("two", false)];
+    assert_eq!(msg.natural_height(40, true), wrapped + 4);
 }

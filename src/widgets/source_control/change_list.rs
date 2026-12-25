@@ -77,14 +77,17 @@ impl SourceControlPanel {
     }
 
     /// Hand the keyboard to the change list (#871), selecting its first
-    /// row when no row is selected. False, leaving the keys where they
-    /// were, when the list is empty.
+    /// visible row when no row is selected. False, leaving the keys where
+    /// they were, when the list is empty. Every section may be folded: the
+    /// list still takes the keys so a folded section can be unfolded again.
     pub fn focus_list(&mut self) -> bool {
-        let Some(&first) = self.entry_order().first() else {
+        if self.entries.is_empty() {
             return false;
-        };
+        }
         self.keys = KeyStop::List;
-        if self.selected_change.is_none() {
+        if self.selected_change.is_none()
+            && let Some(&first) = self.entry_order().first()
+        {
             self.select_only(first);
         }
         self.reveal_selected();
@@ -93,19 +96,41 @@ impl SourceControlPanel {
 
     /// Move the selection one row up or down the list as it is drawn
     /// (sections first, so not `entries` order), scrolling it into view.
-    /// False on Up from the first row, where the list ends.
+    /// False on Up from the first row, where the list ends. A selection
+    /// folded inside a collapsed section steps to the nearest visible row
+    /// in that direction, keeping its section available to unfold.
     pub fn move_selection(&mut self, up: bool) -> bool {
         let order = self.entry_order();
         let pos = self
             .selected_change
             .and_then(|s| order.iter().position(|&i| i == s));
         let next = match pos {
-            None => order.first(),
+            None => {
+                let rank = |section: ChangeSection| match section {
+                    ChangeSection::Conflicts => 0u8,
+                    ChangeSection::Staged => 1,
+                    ChangeSection::Changes => 2,
+                    ChangeSection::Untracked => 3,
+                };
+                let rank_of = |i: usize| self.entries.get(i).map(|e| rank(e.kind.section()));
+                let current = self.selected_change.and_then(rank_of);
+                let nearest = |wanted: &dyn Fn(u8) -> bool| {
+                    order
+                        .iter()
+                        .find(|&&i| rank_of(i).is_some_and(wanted))
+                        .copied()
+                };
+                match current {
+                    Some(c) if up => nearest(&|r| r < c).or_else(|| order.first().copied()),
+                    Some(c) => nearest(&|r| r > c).or_else(|| order.last().copied()),
+                    None => order.first().copied(),
+                }
+            }
             Some(0) if up => return false,
-            Some(p) if up => order.get(p - 1),
-            Some(p) => order.get(p + 1),
+            Some(p) if up => order.get(p - 1).copied(),
+            Some(p) => order.get(p + 1).copied(),
         };
-        if let Some(&idx) = next {
+        if let Some(idx) = next {
             self.select_only(idx);
             self.reveal_selected();
         }
@@ -130,10 +155,10 @@ impl SourceControlPanel {
     }
 
     /// Scroll so the selected row is on screen, with its section header
-    /// when that is the row above it.
+    /// when that is the row above it. A row folded out of sight has no
+    /// drawn line and leaves the scroll alone.
     pub(super) fn reveal_selected(&mut self) {
-        let viewport = self.last_list_area.height as usize;
-        let lines = self.list_layout();
+        let (lines, _, viewport) = self.visible_list_layout();
         let Some(line) = self
             .selected_change
             .and_then(|s| lines.iter().position(|l| *l == ListLine::Entry(s)))
@@ -158,15 +183,68 @@ impl SourceControlPanel {
         if y < self.last_list_area.y || y >= self.last_list_area.y + self.last_list_area.height {
             return None;
         }
+        let (open, _, open_h) = self.visible_list_layout();
         let row = (y - self.last_list_area.y) as usize;
-        // The list interleaves section headers with rows; tag each visual
-        // line with whether it points to an entry, then look up by offset.
-        let lines = self.list_layout();
+        if row >= open_h {
+            return None; // a header pinned to the bottom is not an entry row
+        }
+        // The open sections interleave headers with entries; look up the
+        // scrolled row by offset.
         let line_idx = self.scroll + row;
-        match lines.get(line_idx)? {
+        match open.get(line_idx)? {
             ListLine::Entry(idx) => Some(*idx),
             ListLine::Header(_) => None,
         }
+    }
+
+    /// The section header drawn at `y`, if any: a click there folds or
+    /// unfolds that section. Folded headers are pinned below the scrolling
+    /// open rows.
+    pub fn section_header_at_y(&self, y: u16) -> Option<ChangeSection> {
+        if y < self.last_list_area.y || y >= self.last_list_area.y + self.last_list_area.height {
+            return None;
+        }
+        let (open, folded, open_h) = self.visible_list_layout();
+        let row = (y - self.last_list_area.y) as usize;
+        if row >= open_h {
+            let visible = folded.len().min(self.last_list_area.height as usize);
+            let start = folded.len() - visible;
+            let offset = row - open_h;
+            return match folded.get(start + offset)? {
+                ListLine::Header(section) => Some(*section),
+                ListLine::Entry(_) => None,
+            };
+        }
+        let line_idx = self.scroll + row;
+        match open.get(line_idx)? {
+            ListLine::Header(section) => Some(*section),
+            ListLine::Entry(_) => None,
+        }
+    }
+
+    /// Fold or unfold one change-list section: its rows leave the layout
+    /// while its header keeps the count and diffstat.
+    pub fn toggle_section(&mut self, section: ChangeSection) {
+        if !self.collapsed_sections.remove(&section) {
+            self.collapsed_sections.insert(section);
+        }
+    }
+
+    pub fn collapse_section(&mut self, section: ChangeSection) {
+        self.collapsed_sections.insert(section);
+    }
+
+    pub fn expand_section(&mut self, section: ChangeSection) {
+        self.collapsed_sections.remove(&section);
+    }
+
+    pub fn section_collapsed(&self, section: ChangeSection) -> bool {
+        self.collapsed_sections.contains(&section)
+    }
+
+    /// Whether entry `idx` is drawn (its section is not folded).
+    pub fn entry_visible(&self, idx: usize) -> bool {
+        self.entry_order().contains(&idx)
     }
 
     pub fn scroll_up(&mut self, rows: usize) {
@@ -174,18 +252,15 @@ impl SourceControlPanel {
     }
 
     pub fn scroll_down(&mut self, rows: usize) {
-        let max = self
-            .list_layout()
-            .len()
-            .saturating_sub(self.last_list_area.height as usize);
+        let (open, _, viewport) = self.visible_list_layout();
+        let max = open.len().saturating_sub(viewport);
         self.scroll = (self.scroll + rows).min(max);
     }
 
     pub fn scroll_to_bar_y(&mut self, y: u16) -> bool {
-        let total = self.list_layout().len();
-        let viewport = self.last_list_area.height as usize;
+        let (open, _, viewport) = self.visible_list_layout();
         let Some(metrics) =
-            scrollbar::vertical_metrics(self.last_scrollbar, total, viewport, self.scroll)
+            scrollbar::vertical_metrics(self.last_scrollbar, open.len(), viewport, self.scroll)
         else {
             return false;
         };
@@ -194,8 +269,8 @@ impl SourceControlPanel {
     }
 
     /// Compute the visual layout of the change list as a flat sequence of
-    /// rows: section headers and entry rows. Used for hit-testing and
-    /// scrollbar metrics.
+    /// rows in section order: section headers and entry rows. Used for
+    /// selection order and the panel's natural height.
     pub(super) fn list_layout(&self) -> Vec<ListLine> {
         let mut out = Vec::new();
         for section in [
@@ -205,17 +280,81 @@ impl SourceControlPanel {
             ChangeSection::Untracked,
         ] {
             let mut any = false;
+            let open = !self.collapsed_sections.contains(&section);
             for (i, entry) in self.entries.iter().enumerate() {
                 if entry.kind.section() == section {
                     if !any {
                         out.push(ListLine::Header(section));
                         any = true;
                     }
-                    out.push(ListLine::Entry(i));
+                    if open {
+                        out.push(ListLine::Entry(i));
+                    }
                 }
             }
         }
         out
+    }
+
+    /// Folded sections that have rows to show, in section order.
+    pub(super) fn folded_sections(&self) -> Vec<ChangeSection> {
+        [
+            ChangeSection::Conflicts,
+            ChangeSection::Staged,
+            ChangeSection::Changes,
+            ChangeSection::Untracked,
+        ]
+        .into_iter()
+        .filter(|section| {
+            self.collapsed_sections.contains(section)
+                && self.entries.iter().any(|e| e.kind.section() == *section)
+        })
+        .collect()
+    }
+
+    /// Split the drawn list into open-section rows (scrolling in the upper
+    /// region) and folded-section headers (pinned to the list area's bottom,
+    /// right above COMMITS), both in section order.
+    pub(super) fn split_list_layout(&self) -> (Vec<ListLine>, Vec<ListLine>) {
+        let folded = self.folded_sections();
+        let mut open = Vec::new();
+        let mut pinned = Vec::new();
+        for section in [
+            ChangeSection::Conflicts,
+            ChangeSection::Staged,
+            ChangeSection::Changes,
+            ChangeSection::Untracked,
+        ] {
+            let mut any = false;
+            let is_folded = folded.contains(&section);
+            for (i, entry) in self.entries.iter().enumerate() {
+                if entry.kind.section() != section {
+                    continue;
+                }
+                if !any {
+                    if is_folded {
+                        pinned.push(ListLine::Header(section));
+                    } else {
+                        open.push(ListLine::Header(section));
+                    }
+                    any = true;
+                }
+                if !is_folded {
+                    open.push(ListLine::Entry(i));
+                }
+            }
+        }
+        (open, pinned)
+    }
+
+    /// `(open_rows, folded_headers, open_viewport_height)` for the last
+    /// drawn list area: folded headers pinned at the bottom take rows from
+    /// the scrolling open region above them.
+    pub(super) fn visible_list_layout(&self) -> (Vec<ListLine>, Vec<ListLine>, usize) {
+        let (open, folded) = self.split_list_layout();
+        let list_h = self.last_list_area.height as usize;
+        let open_h = list_h.saturating_sub(folded.len().min(list_h));
+        (open, folded, open_h)
     }
 }
 

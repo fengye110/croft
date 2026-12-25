@@ -15,7 +15,11 @@ impl SourceControlPanel {
             stops.push(KeyStop::Repositories);
         }
         if self.shows_repository() {
-            stops.push(KeyStop::Message);
+            // A folded commit composer draws no message box, so its stop
+            // leaves the Tab order until it is unfolded.
+            if !self.commit_collapsed {
+                stops.push(KeyStop::Message);
+            }
             if !self.entries.is_empty() {
                 stops.push(KeyStop::List);
             }
@@ -36,11 +40,16 @@ impl SourceControlPanel {
     /// committed, a folder closed, the folder made a repository. They go to
     /// the message box, or to the card in a folder with no repository.
     pub fn settle_keys(&mut self) {
-        if !self.stops().contains(&self.keys) {
-            self.keys = if self.shows_repository() {
-                KeyStop::Message
-            } else {
+        let stops = self.stops();
+        if !stops.contains(&self.keys) {
+            self.keys = if !self.shows_repository() {
                 KeyStop::Card
+            } else if !self.commit_collapsed {
+                KeyStop::Message
+            } else if stops.contains(&KeyStop::List) {
+                KeyStop::List
+            } else {
+                KeyStop::Commits
             };
         }
         self.repo_cursor = self

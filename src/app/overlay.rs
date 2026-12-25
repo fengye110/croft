@@ -111,13 +111,6 @@ impl<L: PartialEq> ImageOverlay<L> {
         self.dirty = true;
     }
 
-    pub fn mark_hidden(&mut self) {
-        if self.displayed {
-            self.displayed = false;
-            self.dirty = true;
-        }
-    }
-
     pub fn hide_and_request_clear(&mut self) {
         if self.displayed {
             self.displayed = false;
