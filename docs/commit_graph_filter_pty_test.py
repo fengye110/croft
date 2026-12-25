@@ -3,9 +3,10 @@
 
 用最新构建的 croft 二进制在真实伪终端里运行，按真实用户操作路径验证：
 
-* COMMITS 标题行在 `▾ COMMITS` 后紧贴显示蓝底分支节点过滤图标与已选分支名
-  摘要，最右是齿轮设置按钮；过滤生效时图标高亮，摘要按标题行可用宽度截断
-  并以 `…` 结尾，不显示数量；
+* COMMITS 标题行在 `▾ COMMITS` 后紧贴显示过滤入口 `¥` 与摘要：未过滤
+  （显示所有分支）时摘要显示 `$ All Branches`；过滤生效时图标蓝底高亮，
+  摘要显示已选分支名并按标题行可用宽度截断（以 `…` 结尾，不显示数量）；
+  最右是齿轮设置按钮；
 * 过滤生效时鼠标悬浮在摘要上，tooltip 显示完整已选分支名（不截断）；
 * 点击图标（或 COMMITS 有焦点时按 `F`）打开 Filter Branches 弹层：顶部已选
   摘要、Filter Branches 输入框（含空输入光标）、Show All 开关行、多选分支
@@ -13,17 +14,18 @@
   开关；
 * Ctrl+J / Ctrl+K 与 ↑↓ 在 Show All 行和分支行之间移动，支持首尾 loopback；
 * Show All 表示“逻辑全选”模式：界面只勾选 Show All 行，其他分支行全部不
-  打勾，顶部摘要显示 `Show All`，标题行只显示过滤图标且提交图包含全部分支；
+  打勾，顶部摘要显示 `Show All`，标题行显示 `¥ $ All Branches` 且提交图包含
+  全部分支；
 * Show All 模式下点击/空格任意分支会解除 Show All，界面上只勾选并逻辑上只
   选中该分支；之后点击/空格其他分支继续多选或取消勾选；
 * 未选中分支的独有提交和分支徽标从 COMMITS 图中消失，标题摘要同步更新；
   全部取消选择时弹层摘要显示 `(no branches selected)`、标题行显示 `(none)`；
 * 输入文字过滤分支列表；Ctrl+R 与点击切换 Show Remote Branches，远端分支
   进出列表与提交图；
-* 过滤入口热区覆盖 `COMMITS` 图标到齿轮左侧的整段空白：没有指定分支过滤时
-  摘要区为空白占位，点击空白任意位置都能打开 Filter Branches 弹层而不误触
-  COMMITS 折叠；点击 `▾ COMMITS` 标题文字仍可折叠，折叠状态下点击过滤热区
-  会打开弹层并展开 COMMITS 显示提交图；
+* 过滤入口热区覆盖 `COMMITS` 过滤图标到齿轮左侧整段：未过滤时摘要显示
+  `$ All Branches`，点击图标、摘要或右侧空白任意位置都能打开 Filter Branches
+  弹层而不误触 COMMITS 折叠；点击 `▾ COMMITS` 标题文字仍可折叠，折叠状态下
+  点击过滤热区会打开弹层并展开 COMMITS 显示提交图；
 * 点击齿轮（或 COMMITS 有焦点时按 `S`）打开 COMMITS Settings 弹层：图 2 的
   四个选项、(i) 说明行、Ctrl+J/K 循环导航与 Space/Enter 切换；Show Stashes、
   Show Tags、Include commits only mentioned by reflogs、Only follow the first
@@ -411,8 +413,14 @@ def run() -> None:
             time.sleep(0.4)
             tui.pump(0.2)
             header_y, icon_x, gear_x, initial_header = header_info(tui)
+            assert "¥" in initial_header, (
+                f"COMMITS 过滤入口应显示 ¥ 而不是私有区图标：{initial_header!r}"
+            )
+            assert "$ All Branches" in initial_header, (
+                f"Show All 模式标题行应显示 $ All Branches：{initial_header!r}"
+            )
             assert "yaoj/40g-otp," not in initial_header, (
-                f"Show All 模式不应显示分支摘要：{initial_header!r}"
+                f"Show All 模式不应显示已选分支名摘要：{initial_header!r}"
             )
             assert "3/5" not in initial_header
             inactive_style = tui.cell_style(icon_x, header_y)
@@ -503,6 +511,10 @@ def run() -> None:
                 wait_commit_graph_gone(tui, marker, f"只选 develop 后 {marker} 从图中消失")
             header_y, icon_x, gear_x, header_row = header_info(tui)
             assert "develop" in header_row, f"标题行应显示 develop 摘要：{header_row!r}"
+            assert "¥" in header_row, f"过滤生效时过滤入口仍应显示 ¥：{header_row!r}"
+            assert "$ All Branches" not in header_row, (
+                f"过滤生效后不应再显示 $ All Branches：{header_row!r}"
+            )
             assert "yaoj/40g-otp" not in header_row
             active_style = tui.cell_style(icon_x, header_y)
             assert active_style[1] != inactive_style[1], (
@@ -586,7 +598,8 @@ def run() -> None:
             wait_commit_graph_gone(tui, "DEVELOP_ONLY", "取消 develop 后其提交消失")
 
             # 鼠标点击 Show All 选项行：重新进入逻辑全选；只勾 Show All，分支
-            # 行全部不勾，摘要回到 Show All，标题摘要清空，图恢复全部分支。
+            # 行全部不勾，摘要回到 Show All，标题行显示 `¥ $ All Branches`，
+            # 图恢复全部分支。
             click_popup_show_all(tui)
             wait_for(
                 tui,
@@ -599,8 +612,11 @@ def run() -> None:
             wait_commit_graph_has(tui, "S30_ONLY", "Show All 恢复后 S30_ONLY 回到图中")
             wait_commit_graph_has(tui, "origin/remote-only", "Show All 恢复后远端分支回到图中")
             header_y, icon_x, gear_x, header_row = header_info(tui)
+            assert "$ All Branches" in header_row and "¥" in header_row, (
+                f"Show All 模式下标题行应显示 ¥ $ All Branches：{header_row!r}"
+            )
             assert "yaoj/40g-otp" not in header_row and "develop" not in header_row, (
-                f"Show All 模式下标题摘要应清空：{header_row!r}"
+                f"Show All 模式下标题不应显示已选分支名：{header_row!r}"
             )
             assert tui.cell_style(icon_x, header_y)[1] == inactive_style[1], (
                 "Show All 模式下图标应恢复未激活样式"
@@ -651,8 +667,11 @@ def run() -> None:
             wait_commit_graph_has(tui, "DEVELOP_ONLY", "恢复 Show All 后 DEVELOP_ONLY 回到图中")
             wait_commit_graph_has(tui, "origin/remote-only", "恢复 Show All 后远端分支回到图中")
             header_y, _, _, header_row = header_info(tui)
+            assert "$ All Branches" in header_row, (
+                f"恢复 Show All 后标题行应显示 $ All Branches：{header_row!r}"
+            )
             assert "(none)" not in header_row and "yaoj/40g-otp" not in header_row, (
-                f"恢复 Show All 后标题行摘要应清空：{header_row!r}"
+                f"恢复 Show All 后标题不应残留 (none)/分支名：{header_row!r}"
             )
 
             # Show All 状态下 Ctrl+R 关闭 Show Remote Branches：远端分支从列表和
@@ -906,12 +925,15 @@ def run() -> None:
             click_cell(tui, 140, 5, settle=0.35)
             wait_for(tui, lambda s: "COMMITS Settings" not in s, "点击弹层外关闭设置弹层")
 
-            # 过滤热区加长：未过滤（Show All）时标题行摘要为空白占位，点击
-            # 图标到齿轮之间任意空白都应打开过滤弹层，而不是误触 COMMITS 折叠。
+            # 过滤热区：未过滤（Show All）时标题行显示 `¥ $ All Branches`，点击
+            # 图标、摘要或到齿轮之间任意空白都应打开过滤弹层，而不是误触 COMMITS 折叠。
             wait_commit_graph_has(tui, "MERGE_SIDE", "过滤热区验证前图仍可见")
             header_y, icon_x, gear_x, header_row = header_info(tui)
+            assert "$ All Branches" in header_row, (
+                f"未过滤时标题行应显示 $ All Branches：{header_row!r}"
+            )
             assert "yaoj/40g-otp" not in header_row and "develop" not in header_row, (
-                f"未过滤时标题摘要应为空白占位：{header_row!r}"
+                f"未过滤时标题不应显示分支名摘要：{header_row!r}"
             )
             blank_x = (icon_x + gear_x) // 2
             assert icon_x < blank_x < gear_x, f"过滤热区空白坐标异常：{blank_x}"

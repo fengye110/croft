@@ -28,6 +28,11 @@ const COLOR_COMPARE_BG: Color = Color::Rgb(0x33, 0x2B, 0x45);
 const COLOR_COMPARE_ANCHOR: Color = Color::Rgb(0x5F, 0xB4, 0xB4);
 /// 比较对象左侧色条的颜色。
 const COLOR_COMPARE_PEER: Color = Color::Rgb(0xD0, 0x87, 0x70);
+/// COMMITS 标题行分支过滤入口的图标：用通用单宽字符 `¥`，避免 Nerd Font
+/// 私有区 codicon 在缺少对应字体的终端里退化成 `Y`。
+const FILTER_ICON: char = '¥';
+/// 未过滤（显示所有分支）时标题行紧随过滤图标显示的摘要。
+const ALL_BRANCHES_SUMMARY: &str = "$ All Branches";
 
 /// Left indent matching the tree's `Borders::ALL` inset, like TIMELINE.
 const CONTENT_INDENT: u16 = 1;
@@ -394,8 +399,9 @@ fn badge_of(decoration: &str) -> (&str, bool, bool) {
 }
 
 impl CommitGraphPanel {
-    /// 在 COMMITS 标题行上绘制两个入口：紧跟标题的分支过滤图标/已选分支名
-    /// 摘要（过滤生效时蓝底高亮），以及最右侧的齿轮设置按钮。
+    /// 在 COMMITS 标题行上绘制两个入口：紧跟标题的分支过滤图标（`¥`）与
+    /// 摘要（未过滤显示 `$ All Branches`，过滤生效时显示已选分支名并蓝底
+    /// 高亮），以及最右侧的齿轮设置按钮。
     fn paint_header_buttons(&mut self, cx: &ViewCx, row: Rect, buf: &mut Buffer) {
         self.filter_area = Rect::default();
         self.settings_area = Rect::default();
@@ -438,18 +444,18 @@ impl CommitGraphPanel {
                 crate::widgets::commit_filter::join_branch_names(&self.filter_names)
             }
         } else {
-            String::new()
+            ALL_BRANCHES_SUMMARY.to_string()
         };
         let summary_x = icon_x.saturating_add(2);
         let avail = usize::from(gear_x.saturating_sub(1).saturating_sub(summary_x));
-        let summary_text = if active && avail >= 2 {
+        let summary_text = if avail >= 2 {
             crate::widgets::commit_filter::ellipsize(&joined, avail)
         } else {
             String::new()
         };
-        // 过滤入口热区从图标延伸到齿轮左侧的整段空白：未过滤时摘要区留空
-        // 占位（不显示分支名），但整段空白都可点击/悬浮打开分支过滤，避免
-        // 只有图标一格可点、点到旁边空白就误触 COMMITS 折叠。
+        // 过滤入口热区从图标延伸到齿轮左侧整段：点击/悬浮摘要、空白都能
+        // 打开分支过滤，避免只有图标一格可点、点到旁边空白就误触 COMMITS
+        // 折叠。
         self.filter_area = Rect {
             x: icon_x,
             y: row.y,
@@ -458,29 +464,28 @@ impl CommitGraphPanel {
         };
         let hovered = crate::widgets::hover::contains(self.filter_area, cx.pointer);
         if active {
-            // 蓝色方块中的分支节点图标，与图 1 的高亮样式一致。
+            // 蓝色方块中的过滤图标，与图 1 的高亮样式一致。
             let style = Style::default()
                 .bg(cx.theme.accent())
                 .fg(cx.theme.accent_contrast_fg())
                 .add_modifier(Modifier::BOLD);
-            buf.set_string(icon_x, row.y, "\u{ea96}", style);
-            if !summary_text.is_empty() {
-                buf.set_stringn(
-                    summary_x,
-                    row.y,
-                    &summary_text,
-                    usize::from(avail),
-                    Style::default().fg(cx.theme.accent()),
-                );
-            }
+            let mut icon_buf = [0u8; 4];
+            buf.set_string(icon_x, row.y, FILTER_ICON.encode_utf8(&mut icon_buf), style);
         } else {
-            crate::widgets::header_pill::render(
-                buf,
-                icon_x,
+            crate::widgets::header_pill::render(buf, icon_x, row.y, FILTER_ICON, cx.theme, hovered);
+        }
+        if !summary_text.is_empty() {
+            let summary_style = if active {
+                Style::default().fg(cx.theme.accent())
+            } else {
+                Style::default().fg(cx.theme.ui(COLOR_SUMMARY))
+            };
+            buf.set_stringn(
+                summary_x,
                 row.y,
-                '\u{ea96}',
-                cx.theme,
-                hovered,
+                &summary_text,
+                usize::from(avail),
+                summary_style,
             );
         }
     }
@@ -1052,9 +1057,10 @@ mod tests {
         (0..width).map(|x| buf[(x, y)].symbol()).collect()
     }
 
-    /// COMMITS 标题行：未过滤只有蓝底分支图标，过滤生效时紧跟标题显示按
-    /// 可用宽度截断（以 `…` 结尾、不带数量）的分支名摘要，最右是齿轮设置
-    /// 按钮；命中区域只覆盖各自的按钮。
+    /// COMMITS 标题行：未过滤（显示所有分支）时紧跟标题显示 `¥ $ All Branches`，
+    /// 过滤生效时 `¥` 蓝底高亮并紧跟显示按可用宽度截断（以 `…` 结尾、不带
+    /// 数量）的分支名摘要，最右是齿轮设置按钮；过滤命中区从图标延伸到齿轮
+    /// 左侧整段（含摘要与空白），齿轮命中区只覆盖齿轮一格。
     #[test]
     fn header_filter_summary_settings_button_and_hit_areas() {
         let theme = crate::theme::Theme::default_theme();
@@ -1093,11 +1099,11 @@ mod tests {
         let icon_x = p.filter_area.x;
         let icon_y = p.filter_area.y;
         let inactive_icon = buf[(icon_x, icon_y)].clone();
-        assert_eq!(inactive_icon.symbol(), "\u{ea96}");
+        assert_eq!(inactive_icon.symbol(), "¥");
         assert!(p.click_filter_button(icon_x, icon_y));
         assert!(
             p.click_filter_button(icon_x + 1, icon_y),
-            "未过滤时图标右侧空白占位也属于过滤热区"
+            "未过滤时摘要前空格也属于过滤热区"
         );
         assert!(
             p.click_filter_button(p.settings_area.x - 1, icon_y),
@@ -1108,12 +1114,19 @@ mod tests {
         assert!(!p.click_settings_button(icon_x, icon_y));
         let header_line = line_symbols(&buf, icon_y, area.width);
         assert!(header_line.contains("COMMITS"), "got: {header_line:?}");
-        assert!(!header_line.contains('…'), "未过滤不显示摘要：{header_line:?}");
+        assert!(
+            header_line.contains("$ All Branches"),
+            "未过滤时应显示 $ All Branches：{header_line:?}"
+        );
+        assert!(
+            !header_line.contains('…'),
+            "未过滤不显示截断摘要：{header_line:?}"
+        );
         assert!(!header_line.contains("yaoj/40g-otp"));
         assert_eq!(
             buf[(icon_x + 1, icon_y)].symbol(),
             " ",
-            "未过滤时图标后是空白占位"
+            "图标与摘要之间留一格空格"
         );
         assert_eq!(
             buf[(p.settings_area.x - 1, icon_y)].symbol(),
@@ -1152,7 +1165,7 @@ mod tests {
             "过滤命中区不能盖住齿轮"
         );
         let active_icon = filtered[(p.filter_area.x, p.filter_area.y)].clone();
-        assert_eq!(active_icon.symbol(), "\u{ea96}");
+        assert_eq!(active_icon.symbol(), "¥");
         assert_ne!(active_icon.bg, inactive_icon.bg, "过滤生效时图标高亮");
         assert_eq!(active_icon.bg, theme.accent());
         assert_eq!(active_icon.fg, theme.accent_contrast_fg());
@@ -1160,6 +1173,10 @@ mod tests {
         assert!(
             filtered_line.contains("yaoj/40g-otp,"),
             "摘要紧贴图标：{filtered_line:?}"
+        );
+        assert!(
+            !filtered_line.contains("$ All Branches"),
+            "过滤生效后不应再显示 $ All Branches：{filtered_line:?}"
         );
         assert!(
             filtered_line.contains('…'),

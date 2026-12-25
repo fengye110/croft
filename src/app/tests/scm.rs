@@ -11757,20 +11757,20 @@ fn commit_graph_header_buttons_open_popups_before_folding_header() {
     assert!(app.gesture.is_none(), "点击过滤入口不应开始拖拽");
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    // 未过滤时摘要区是空白占位：点击热区中间的空白也打开过滤弹层，
-    // 而不是触发 COMMITS 折叠。
+    // 未过滤时标题显示 `$ All Branches`：点击热区中间的空白区域也打开过滤
+    // 弹层，而不是触发 COMMITS 折叠。
     draw(&mut app, 110, 44);
     let filter_area = app.commit_graph.filter_area;
     let blank_x = filter_area.x + filter_area.width / 2;
     assert!(
         blank_x > filter_area.x && blank_x < app.commit_graph.settings_area.x,
-        "空白占位点击点应在过滤热区内且在齿轮左侧"
+        "热区中间点击点应在过滤热区内且在齿轮左侧"
     );
     left_click(&mut app, blank_x, filter_area.y);
-    assert!(app.commit_filter.is_some(), "点击过滤热区空白应打开过滤弹层");
+    assert!(app.commit_filter.is_some(), "点击过滤热区中间空白应打开过滤弹层");
     assert!(app.commit_settings.is_none());
-    assert!(!app.commit_graph.collapsed, "点击过滤热区空白不应折叠 COMMITS");
-    assert!(app.gesture.is_none(), "点击过滤热区空白不应开始拖拽");
+    assert!(!app.commit_graph.collapsed, "点击过滤热区中间空白不应折叠 COMMITS");
+    assert!(app.gesture.is_none(), "点击过滤热区中间空白不应开始拖拽");
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     // 展开状态点击齿轮：打开设置弹层、不折叠。
