@@ -108,7 +108,10 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
     `Showing working changes`（原本不在详情上下文中时不动状态栏）。
   * 进行中的详情加载、比较加载与详情内单文件 diff 加载都带 `detail_request`
     令牌；退出详情、离开视图、切换仓库（含多仓库下点击 REPOSITORIES 切换活动
-    仓库）都会使它过期，旧回调不会把详情或旧文件 diff 弹回。
+    仓库）都会使它过期，旧回调不会把详情或旧文件 diff 弹回。Compare with
+    Working Tree 打开 `git diff <短 hash>` 标签的 `Loading git diff <短 hash>…`
+    是独立加载（不走令牌、不会过期），不属于详情上下文，离开视图不会改写它
+    的状态；只有 `Loading git diff <左>..<右>…` 的两 commit 比较加载算详情加载。
 * **只读保护**：详情态禁用 `Ctrl+Enter`（提交并推送）、`Cmd`/`Ctrl+A`
   （全选工作区改动）、`Cmd`/`Ctrl+S`（暂存选中）；工作区写操作不可触发。
   后台 `set_status` 仍更新工作区 `entries` 与状态，但不覆盖详情，退出详情后

@@ -5943,6 +5943,27 @@ fn commit_detail_close_esc_guards_and_view_switch() {
     );
     finish_git_view(&mut app, "the detail load superseded by rebind");
     assert!(app.source_control.detail.is_none(), "旧详情加载不弹回");
+
+    // Compare with Working Tree 的 `Loading git diff <short>…` 是独立标签
+    // 加载，不属于详情上下文：加载中离开 Source Control 不改写它的状态，
+    // 完成后仍打开标签；对比上面带 `..` 的两 commit 比较加载。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.open_commit_diff_against_working_tree(&first.hash, &first.short_hash);
+    assert_eq!(
+        app.status,
+        format!("Loading git diff {}\u{2026}", first.short_hash)
+    );
+    app.set_sidebar_view(SidebarView::Explorer);
+    assert_eq!(
+        app.status,
+        format!("Loading git diff {}\u{2026}", first.short_hash),
+        "Compare with Working Tree 加载不被当作详情上下文"
+    );
+    finish_git_view(&mut app, "the working-tree compare load left mid-flight");
+    let wt_label = format!("git diff {}", first.short_hash);
+    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&wt_label)));
+    assert_eq!(app.status, format!("Showing {wt_label}"));
+    app.set_sidebar_view(SidebarView::SourceControl);
 }
 
 /// 历史详情态的折叠与调高：拖拽只读消息框下方分隔条只改详情高度，

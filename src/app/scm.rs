@@ -166,10 +166,16 @@ pub enum BranchPurpose {
     Rebase,
 }
 
-/// A COMMITS graph reply: the root and revspec it answers, and the rows.
+/// A COMMITS graph reply: the root and revspec it answers, the laid-out rows,
+/// and the freshly read branch list (newest commit first).
 /// Tagged rather than bare so a reply for a since-left root or a superseded
 /// view is discarded on drain (#348).
-pub(super) type GraphReply = (PathBuf, Option<String>, Vec<crate::git::GraphRow>);
+pub(super) type GraphReply = (
+    PathBuf,
+    Option<String>,
+    Vec<crate::git::GraphRow>,
+    Vec<crate::git::GraphBranch>,
+);
 
 impl App {
     /// Re-query git status, but no more than once every ~400ms to avoid
@@ -2032,21 +2038,24 @@ impl App {
     /// 离开历史详情上下文（多仓库切换活动仓库、离开 Source Control 视图）：
     /// 退出详情并让仍在进行的详情/比较/单文件 diff 加载过期；若此前有详情
     /// 或正在加载详情，把状态栏从旧详情提示恢复为工作区提示。
+    ///
+    /// `Loading git diff <short>…` 是 Compare with Working Tree 标签的独立加载
+    /// （不走 `detail_request`，也不会过期），不属于详情上下文；只有带 `..`
+    /// 的两 commit 比较加载才属于详情上下文。
     pub(super) fn leave_commit_detail(&mut self) {
         let was_detail = self.source_control.detail.is_some()
             || self.status.starts_with("Loading commit ")
-            || self.status.starts_with("Loading git diff ");
+            || (self.status.starts_with("Loading git diff ") && self.status.contains(".."));
         self.source_control.clear_detail();
         if was_detail {
             self.status = String::from("Showing working changes");
         }
     }
 
-    /// 退出历史详情态，恢复工作区 CHANGES 与可编辑提交区。进行中的详情加载
-    /// 也一并作废，避免按 Esc 关闭后旧结果又弹回详情视图。
+    /// 退出历史详情态（Esc 或点击 COMMIT 标题的关闭按钮），恢复工作区
+    /// CHANGES 与可编辑提交区；清理规则与离开详情上下文保持一致。
     pub(super) fn close_commit_detail(&mut self) {
-        self.source_control.clear_detail();
-        self.status = String::from("Showing working changes");
+        self.leave_commit_detail();
     }
 
     /// View Stash (#1581): stash `index`'s changes against the commit it

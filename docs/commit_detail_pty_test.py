@@ -22,6 +22,9 @@
   切回主仓库后可再次进入详情；
 * 单文件 diff 加载中按 `Esc` 退出详情时旧回调因 `detail_request` 过期被丢弃，
   不打开旧 diff 标签、不抢焦点；正常加载仍可打开；
+* Compare with Working Tree 的 `Loading git diff <短 hash>` 是独立标签加载（不
+  属于详情上下文）：加载中离开 Source Control 不改写它的状态，完成后仍打开
+  `git diff <短 hash>` 标签；
 * Vim 开启且详情 Message 获得焦点时 `Ctrl+w` 进入窗口前缀（`Ctrl+w l` 切回
   编辑器），不改写只读 message 或工作区提交草稿。
 
@@ -176,6 +179,37 @@ def click_graph_commit(tui: vt.RealCroftPty, summary: str, ctrl: bool = False) -
         tui.send(f"\x1b[<{cb};{col1};{row1}M\x1b[<{cb};{col1};{row1}m", settle=0.35)
         return
     raise AssertionError(f"COMMITS 中找不到 {summary!r}：\n" + "\n".join(rows))
+
+
+def right_click_commit(tui: vt.RealCroftPty, summary: str) -> None:
+    """在 COMMITS 中右键点击给定 commit 行，打开提交右键菜单。"""
+    lines = tui.screen_text().splitlines()
+    left, _, rows = inner_rows(lines)
+    header = next((y for y, row in enumerate(rows) if "COMMITS" in row), None)
+    assert header is not None, "找不到 COMMITS 标题：\n" + "\n".join(rows)
+    for y in range(header + 1, len(rows)):
+        idx = rows[y].find(summary)
+        if idx < 0:
+            continue
+        col1 = left + idx + 2
+        row1 = y + 1
+        tui.send(f"\x1b[<2;{col1};{row1}M\x1b[<2;{col1};{row1}m", settle=0.3)
+        return
+    raise AssertionError(f"COMMITS 中找不到 {summary!r}：\n" + "\n".join(rows))
+
+
+def click_menu_label(tui: vt.RealCroftPty, label: str) -> None:
+    """点击屏幕上右键/弹出菜单里的文本项。"""
+    lines = tui.screen_text().splitlines()
+    for y, line in enumerate(lines):
+        idx = line.find(label)
+        if idx < 0:
+            continue
+        col1 = idx + 2
+        row1 = y + 1
+        tui.send(f"\x1b[<0;{col1};{row1}M\x1b[<0;{col1};{row1}m", settle=0.3)
+        return
+    raise AssertionError(f"菜单项 {label!r} 不在屏幕上：\n" + "\n".join(lines))
 
 
 def detail_parts(tui: vt.RealCroftPty) -> tuple[str, str, str]:
@@ -749,9 +783,9 @@ def run() -> None:
             tui.quit_and_wait()
 
         # 8. 多仓库（REPOSITORIES 行切换）退出旧仓库详情；9. 文件 diff 加载中
-        #    按 Esc 使旧回调过期。
+        #    按 Esc 使旧回调过期；Compare with Working Tree 标签加载不被误判。
         run_repo_switch_scenario(croft_bin, ws, notes, s2)
-        run_stale_file_diff_scenario(croft_bin, ws, notes, s2)
+        run_stale_file_diff_scenario(croft_bin, ws, notes, s1, s2)
         print("Source Control 历史详情真实 PTY 测试通过！")
 
 
@@ -852,10 +886,12 @@ def run_repo_switch_scenario(
 
 
 def run_stale_file_diff_scenario(
-    croft_bin: str, ws: Path, notes: Path, s2: str
+    croft_bin: str, ws: Path, notes: Path, s1: str, s2: str
 ) -> None:
     """点击详情文件后、单文件 diff 尚未返回时按 Esc 退出详情：旧回调必须因
-    `detail_request` 过期被丢弃，不打开 diff 标签/不抢焦点；正常加载仍可用。"""
+    `detail_request` 过期被丢弃，不打开 diff 标签/不抢焦点；正常加载仍可用。
+    另外验证 Compare with Working Tree 标签的独立加载在离开 Source Control 时
+    不被误判为详情上下文。"""
     real_git = shutil.which("git")
     assert real_git, "找不到 git"
     wrapper_dir = Path(tempfile.mkdtemp(prefix="croft-git-wrapper-"))
@@ -864,6 +900,7 @@ def run_stale_file_diff_scenario(
         "#!/bin/sh\n"
         'case "$*" in\n'
         "  *--literal-pathspecs*--no-color*) sleep 1.2 ;;\n"
+        '  *" diff "*"--no-color"*"--no-ext-diff"*) sleep 1.2 ;;\n'
         "esac\n"
         f'exec "{real_git}" "$@"\n'
     )
@@ -939,6 +976,46 @@ def run_stale_file_diff_scenario(
                 timeout=10.0,
             )
             assert f"notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
+
+            # 关闭详情回到工作区，从 COMMITS 右键发起 Compare with Working Tree。
+            # 它的 `Loading git diff <s1>…`（不含 `..`）不属于详情上下文：加载
+            # 中直接切到 Explorer 不应把状态改成 Showing working changes，完成后
+            # 仍打开 `git diff <s1>` 标签。
+            click_sidebar_needle(tui, CLOSE)
+            wait_for(
+                tui,
+                lambda s: "Showing working changes" in s and "✓ Commit" in s,
+                "关闭详情回到工作区以发起工作区比较",
+            )
+            right_click_commit(tui, "first commit")
+            tui.wait_contains("Compare with Working Tree", timeout=5.0)
+            click_menu_label(tui, "Compare with Working Tree")
+            wait_for(
+                tui,
+                lambda s: f"Loading git diff {s1}" in s,
+                "工作区比较标签正在加载（延迟的 git）",
+                timeout=5.0,
+            )
+            tui.send(CTRL_SHIFT_E, settle=0.3)
+            wait_for(
+                tui,
+                lambda s: "SOURCE CONTROL" not in s,
+                "离开 Source Control 到 Explorer",
+            )
+            scr = tui.screen_text()
+            assert f"Loading git diff {s1}" in scr, (
+                f"工作区比较标签加载不应被当作详情上下文改写状态：\n{scr}"
+            )
+            assert "Showing working changes" not in scr, (
+                f"误把工作区比较加载判成详情上下文：\n{scr}"
+            )
+            wait_for(
+                tui,
+                lambda s: f"Showing git diff {s1}" in s
+                and f"git diff {s1}" in "\n".join(s.splitlines()[:2]),
+                "工作区比较标签加载完成并打开",
+                timeout=10.0,
+            )
         finally:
             tui.quit_and_wait()
     finally:
