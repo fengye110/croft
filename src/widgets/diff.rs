@@ -94,6 +94,13 @@ pub enum GitDiffKind {
     Staged,
     AgainstBranch(String),
     PreviousCommit,
+    /// 某个 commit 与当前工作区的比较（`git diff <commit>`）。
+    AgainstCommit(String),
+    /// 两个 commit 之间的比较：`left` 为左栏，`right` 为右栏。
+    BetweenCommits {
+        left: String,
+        right: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

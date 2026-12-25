@@ -59,6 +59,12 @@ git -C <repo> diff --no-color --no-ext-diff 2f68ccfe2a228cc5375a4a21e14ae93d5d5d
 ## diff_previous_commit
 git -C <repo> diff --no-color --no-ext-diff HEAD~1
     in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
+## diff_against_commit
+git -C <repo> diff --no-color --no-ext-diff c59cbc2d25b7cff77ef7bcd3426317cfc363251d
+    in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
+## diff_between_commits
+git -C <repo> diff --no-color --no-ext-diff 2f68ccfe2a228cc5375a4a21e14ae93d5d5d4180 c59cbc2d25b7cff77ef7bcd3426317cfc363251d
+    in croft's folder | env unchanged | stdin nowhere | stdout pipe | stderr pipe | croft's session
 ## is_submodule
 git -C <repo> --literal-pathspecs ls-files --stage -- a.txt
     in croft's folder | env GIT_OPTIONAL_LOCKS=0 | stdin nowhere | stdout pipe | stderr pipe | croft's session

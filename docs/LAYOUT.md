@@ -531,6 +531,8 @@ Below the change list, a **COMMITS** section draws the repo-wide commit graph.
 * Colour-cycled box-drawing rails trace every branch and merge across local branches and tags.
 * Each row shows its ref badges (HEAD's branch bold, tags gold), subject, and age.
 * Clicking a commit opens its full patch (header, message, diffstat, diff) in a read-only editor tab.
+* 右键 commit 可用 **Compare with Working Tree** 与该 commit 比较当前工作区（含暂存与未暂存的跟踪修改，不含未跟踪文件），或用 **Select for Compare** 设置基准后通过 **Compare with Selected (<基准短 hash>)** 比较两个 commit（成功后保留基准并同时高亮两个 commit）；右键已选为基准的 commit 时菜单显示 **Unselect for Compare**，取消选择并清除高亮；也可先选中一个 commit，再 Ctrl+点击（Cmd+点击）另一个 commit 直接比较。比较结果在只读 side-by-side diff 标签页中显示（`git diff <短 hash>` / `git diff <左短 hash>..<右短 hash>`，相同比较复用标签页），失败在状态栏提示。
+* 比较完成后参与比较的两个 commit 同时高亮：当前选中行保持主选中样式，比较基准与比较对象用次级底色和左侧色条标记；普通点击或键盘移动只清掉比较对象、保留基准，Unselect for Compare 或切换仓库时清空。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
 * The graph refreshes itself whenever HEAD moves.
 
 ## Pull request review

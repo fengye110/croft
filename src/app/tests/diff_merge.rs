@@ -1502,6 +1502,79 @@ fn open_git_diff_views_follow_working_tree_head_and_index() {
     assert!(!app.refresh_open_diff_views(true, &[], &no_paths()));
 }
 
+/// 提交比较的 GitCommand diff：AgainstCommit 随 git 状态刷新重建，
+/// BetweenCommits 重建内容不变时保持视图不动。
+#[test]
+fn commit_compare_git_command_views_refresh() {
+    use crate::widgets::diff::{DiffSource, GitDiffKind};
+    let (tmp, f) = repo_with_seed("one\ntwo\n");
+    let root = tmp.path().to_path_buf();
+    let first = git_stdout(&root, &["rev-parse", "HEAD"]);
+    rewrite_later(&f, "one\ntwo\nsecond\n");
+    git_ok(&root, &["commit", "-qam", "second"]);
+    let second = git_stdout(&root, &["rev-parse", "HEAD"]);
+
+    let mut app = App::new(root.clone()).unwrap();
+    let raw = crate::git::diff_against_commit(&root, &second).unwrap();
+    app.editor
+        .open_git_diff_side_by_side(std::path::Path::new("git diff second"), &raw)
+        .unwrap();
+    app.tag_open_diff(DiffSource::GitCommand {
+        root: root.clone(),
+        kind: GitDiffKind::AgainstCommit(second.clone()),
+    });
+    assert!(
+        app.editor
+            .diff
+            .as_ref()
+            .unwrap()
+            .right_lines
+            .iter()
+            .any(|l| l == "(no changes)")
+    );
+    rewrite_later(&f, "one\ntwo\nsecond\nworking\n");
+    assert!(!app.refresh_open_diff_views(false, &[], &no_paths()));
+    assert!(app.refresh_open_diff_views(true, &[], &no_paths()));
+    assert!(
+        app.editor
+            .diff
+            .as_ref()
+            .unwrap()
+            .right_lines
+            .iter()
+            .any(|l| l == "working")
+    );
+    assert!(!app.refresh_open_diff_views(true, &[], &no_paths()));
+
+    app.editor.close_all();
+    let raw = crate::git::diff_between_commits(&root, &first, &second).unwrap();
+    app.editor
+        .open_git_diff_side_by_side(std::path::Path::new("git diff first..second"), &raw)
+        .unwrap();
+    app.tag_open_diff(DiffSource::GitCommand {
+        root: root.clone(),
+        kind: GitDiffKind::BetweenCommits {
+            left: first.clone(),
+            right: second.clone(),
+        },
+    });
+    let d = app.editor.diff.as_ref().unwrap();
+    assert!(
+        d.right_lines.iter().any(|l| l == "second"),
+        "{:?}",
+        d.right_lines
+    );
+    assert!(
+        d.left_lines.iter().any(|l| l == "two"),
+        "{:?}",
+        d.left_lines
+    );
+    assert!(
+        !app.refresh_open_diff_views(true, &[], &no_paths()),
+        "两 commit diff 重建内容相同则保持视图"
+    );
+}
+
 /// #471: FixedLeft snapshots, two-file diffs, and diffs in inactive splits all
 /// refresh from disk while leaving the active diff's find/anchor untouched and
 /// recomputing a background diff's find band in place.

@@ -537,7 +537,8 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 | `Cmd+K` `Shift+C` (Command Palette "Git: Show Commit Actions") | Open the same quick actions menu from anywhere but the terminal, Source Control coming up first: `Up` / `Down` move, `Enter` runs the row, `Esc` closes |
 | Click the `⋯` icon in the header | Open the full Source Control actions menu with fly-out submenus (listed below the table); `Esc` closes |
 | `Cmd+K` `Shift+A` (Command Palette "Git: Show Source Control Actions") | Open the same `⋯` menu from anywhere, Source Control coming up first: `Up` / `Down` move, `Enter` or `→` opens a fly-out, `←` leaves it, `Enter` runs the row, `Esc` closes. After a click on `⋯`, the first key shows the highlight |
-| Right-click a row in COMMITS | The commit's actions: Cherry-Pick, Revert, Checkout (Detached), Create Branch Here, Create Tag Here, Reset Current Branch to Here (Soft / Mixed / Hard), Copy Commit Hash, Copy Commit Message |
+| 右键 COMMITS 中的一行 | 该 commit 的动作：Cherry-Pick、Revert、Checkout (Detached)、Create Branch Here、Create Tag Here、Reset Current Branch to Here (Soft / Mixed / Hard)、Copy Commit Hash、Copy Commit Message，以及 Compare with Working Tree、Select for Compare（设为比较基准并高亮，不改选中行、不打开补丁；右键已选为基准的 commit 时显示为 Unselect for Compare，清除基准与高亮）、Compare with Selected (<基准短 hash>，已有基准且不是当前 commit 时显示，打开基准到当前 commit 的只读 side-by-side diff，成功后保留基准与比较对象高亮) |
+| Ctrl+点击 / Cmd+点击 COMMITS 中的另一行 | 以当前选中的 commit 为左、点击的 commit 为右打开只读 side-by-side 比较 diff（标签 `git diff <选中短 hash>..<点击短 hash>`）；当前选中行保持主高亮，点击行只加次级高亮，不改变选中、不打开第二个 commit 的补丁；比较成功后当前选中行成为比较基准。没有选中行时等同普通点击；Ctrl+点击当前选中行不发比较，按普通点击处理 |
 | Discard All Changes | Revert every tracked file to HEAD after a `Y`/`N` confirm (untracked files are kept) |
 | Click the header refresh icon | Force an immediate git re-scan |
 | Stash, Stash (Include Untracked), Stash Staged | Ask for the stash's name, seeded with the commit box's first line: `Enter` names it, a blank name keeps git's `WIP on <branch>`, `Esc` stashes nothing |
@@ -564,6 +565,8 @@ Not supported yet: transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}`, a picker 
 * Tags: Create asks for an optional message, and one makes an annotated tag; Delete Remote Tag asks before deleting. Palette: "Git: Create Tag", "Git: Push Tags", "Git: Delete Remote Tag".
 
 * COMMITS menu: Reset … Hard warns first and runs when chosen again for the same commit. A cherry-pick or revert that conflicts stops for Git: Continue / Skip / Abort.
+
+* COMMITS 比较：比较 diff 在只读 side-by-side 标签页中显示（`git diff <短 hash>` 或 `git diff <左短 hash>..<右短 hash>`），相同比较复用已有标签页；Compare with Working Tree 包含暂存与未暂存的跟踪文件修改，未跟踪文件不包含；失败信息显示在状态栏。比较 diff 成功打开后才更新比较基准/对象高亮（Ctrl+点击与 Compare with Selected 成功后都保留基准与对象高亮，基准可继续用于下一次比较），失败、被后续请求取代，或加载期间移动选择/重选基准/Unselect for Compare/清空图时不改动状态；高亮按 commit hash 保持，刷新后按 hash 恢复，普通点击或键盘移动只清掉比较对象、保留基准，Unselect for Compare 或切换仓库时基准与对象全部清空。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
 
 * The message box scrolls horizontally when a line outgrows it. `Shift`+`Enter` starts the blank line before the body and trailers.
 

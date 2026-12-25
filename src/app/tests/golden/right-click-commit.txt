@@ -14,4 +14,7 @@ New File goes in <ws>
   ---
   Copy Commit Hash  =>  CommitAction { action: CopyHash, hash: "<id>", short: "<id>" }
   Copy Commit Message  =>  CommitAction { action: CopyMessage, hash: "<id>", short: "<id>" }
+  ---
+  Compare with Working Tree  =>  CommitAction { action: CompareWithWorkingTree, hash: "<id>", short: "<id>" }
+  Select for Compare  =>  CommitAction { action: SelectForCompare, hash: "<id>", short: "<id>" }
 keys: Tree

@@ -21,6 +21,12 @@ use crate::widgets::view_cx::ViewCx;
 const COLOR_DIM: Color = Color::Rgb(0x60, 0x68, 0x78);
 const COLOR_SUMMARY: Color = Color::Rgb(0xCC, 0xCC, 0xCC);
 const COLOR_TAG: Color = Color::Rgb(0xEB, 0xCB, 0x8B);
+/// 比较基准/对象的次级高亮底色（普通 boxed 主题）。
+const COLOR_COMPARE_BG: Color = Color::Rgb(0x33, 0x2B, 0x45);
+/// 比较基准左侧色条的颜色。
+const COLOR_COMPARE_ANCHOR: Color = Color::Rgb(0x5F, 0xB4, 0xB4);
+/// 比较对象左侧色条的颜色。
+const COLOR_COMPARE_PEER: Color = Color::Rgb(0xD0, 0x87, 0x70);
 
 /// Left indent matching the tree's `Borders::ALL` inset, like TIMELINE.
 const CONTENT_INDENT: u16 = 1;
@@ -59,6 +65,13 @@ pub struct CommitGraphPanel {
     /// The row the keyboard or a click picked, kept on screen and kept
     /// across a refresh by its commit.
     selected: Option<usize>,
+    /// 比较基准：Select for Compare 或 Ctrl+点击 的第一个 commit。
+    compare_anchor: Option<usize>,
+    /// 本次比较的另一端：Ctrl+点击 的第二个 commit 或 Compare with Selected 的对象。
+    compare_peer: Option<usize>,
+    /// 比较上下文版本：用户改变选择、比较基准、比较高亮或清空图时递增；
+    /// 异步比较回调据此判断请求是否已过期，不再写回高亮。
+    compare_epoch: u64,
 
     pub last_area: Rect,
     pub last_scrollbar: Rect,
@@ -82,6 +95,9 @@ impl CommitGraphPanel {
             scroll: 0,
             has_keys: false,
             selected: None,
+            compare_anchor: None,
+            compare_peer: None,
+            compare_epoch: 0,
             last_area: Rect::default(),
             last_scrollbar: Rect::default(),
             last_header_row: 0,
@@ -101,15 +117,22 @@ impl CommitGraphPanel {
             _ => false,
         };
         let picked = self.selected_commit().map(|c| c.hash.clone());
+        let anchor = self.compare_anchor().map(|c| c.hash.clone());
+        let peer = self.compare_peer().map(|c| c.hash.clone());
         self.rows = rows;
         self.loaded = true;
         if !same_tip {
             self.scroll = 0;
         }
         // The picked commit stays picked where it went; a row that left
-        // the history (a reset, a rebase) leaves nothing picked.
+        // the history (a reset, a rebase) leaves nothing picked. 比较的
+        // 两端同样按 hash 重新定位，离开新图的端清空。
         self.selected =
             picked.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        self.compare_anchor =
+            anchor.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        self.compare_peer =
+            peer.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
     }
 
     /// The history row of the commit the keyboard or a click picked.
@@ -124,8 +147,61 @@ impl CommitGraphPanel {
             .map(|r| &r.commit)
     }
 
+    /// 当前比较基准。
+    pub fn compare_anchor(&self) -> Option<&GraphCommit> {
+        self.compare_anchor
+            .and_then(|i| self.rows.get(i))
+            .map(|r| &r.commit)
+    }
+
+    /// 当前比较对象。
+    pub fn compare_peer(&self) -> Option<&GraphCommit> {
+        self.compare_peer
+            .and_then(|i| self.rows.get(i))
+            .map(|r| &r.commit)
+    }
+
+    /// 比较上下文版本号；异步比较请求在发起时记录它，回调落盘前核对。
+    pub fn compare_epoch(&self) -> u64 {
+        self.compare_epoch
+    }
+
+    fn bump_compare_epoch(&mut self) {
+        self.compare_epoch = self.compare_epoch.wrapping_add(1);
+    }
+
+    fn row_of_hash(&self, hash: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.commit.hash == hash)
+    }
+
+    /// 设置比较基准并清掉旧比较对象；hash 不在图中则清空基准。
+    pub fn set_compare_anchor(&mut self, hash: &str) {
+        self.compare_anchor = self.row_of_hash(hash);
+        self.compare_peer = None;
+        self.bump_compare_epoch();
+    }
+
+    /// 同时设置比较的两端（Ctrl+点击 / Compare with Selected）；找不到的
+    /// hash 对应端为空。
+    pub fn set_compare_pair(&mut self, anchor: &str, peer: &str) {
+        self.compare_anchor = self.row_of_hash(anchor);
+        self.compare_peer = self.row_of_hash(peer);
+        self.bump_compare_epoch();
+    }
+
+    /// 清除比较基准与比较对象高亮（Unselect for Compare）；不改变选中行，
+    /// 并递增比较版本使加载中的请求过期。
+    pub fn clear_compare(&mut self) {
+        self.compare_anchor = None;
+        self.compare_peer = None;
+        self.bump_compare_epoch();
+    }
+
     /// Pick row `index` (clamped to the history) and scroll it on screen.
+    /// 普通选择会清掉本次比较的另一端，但保留比较基准。
     pub fn select(&mut self, index: usize) {
+        self.compare_peer = None;
+        self.bump_compare_epoch();
         let Some(last) = self.rows.len().checked_sub(1) else {
             self.selected = None;
             return;
@@ -185,6 +261,7 @@ impl CommitGraphPanel {
         self.loaded = false;
         self.scroll = 0;
         self.selected = None;
+        self.clear_compare();
     }
 
     pub fn toggle_collapse(&mut self) {
@@ -383,8 +460,22 @@ impl CommitGraphPanel {
             .max()
             .unwrap_or(1);
 
+        let tones = crate::theme::tones(cx.theme);
+        let compare_bg = match tones {
+            // card 主题在侧栏底色上混一点紫调，和强调色选中的底色区分开。
+            Some(t) => crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+                t.chrome,
+                (0xB4, 0x8E, 0xAD),
+                0.20,
+            )),
+            None => cx.theme.ui(COLOR_COMPARE_BG),
+        };
+        let anchor_mark = cx.theme.ui(COLOR_COMPARE_ANCHOR);
+        let peer_mark = cx.theme.ui(COLOR_COMPARE_PEER);
+
         for row in 0..visible {
-            let graph_row = &self.rows[self.scroll + row];
+            let index = self.scroll + row;
+            let graph_row = &self.rows[index];
             let y = body_y + row as u16;
             let row_rect = Rect {
                 x: inner.x,
@@ -395,8 +486,15 @@ impl CommitGraphPanel {
             // The picked row: the change list's selected-row anatomy, the
             // band (greyed while COMMITS has not the keys) on a card, the
             // list blue on a plain panel.
-            let picked = self.selected == Some(self.scroll + row);
-            let tones = crate::theme::tones(cx.theme);
+            let picked = self.selected == Some(index);
+            // 比较基准/对象的左侧色条；基准优先，避免异常重叠状态。
+            let compare_mark = if self.compare_anchor == Some(index) {
+                Some(anchor_mark)
+            } else if self.compare_peer == Some(index) {
+                Some(peer_mark)
+            } else {
+                None
+            };
             if picked {
                 match tones {
                     Some(t) => crate::widgets::surface::paint_selected_row(
@@ -415,10 +513,25 @@ impl CommitGraphPanel {
                         Style::default().bg(cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78))),
                     ),
                 }
+            } else if compare_mark.is_some() {
+                // 非选中但参与比较的行：次级底色铺到行首缩进列。
+                buf.set_style(
+                    Rect {
+                        x: area.x,
+                        width: row_rect.right().saturating_sub(area.x),
+                        ..row_rect
+                    },
+                    Style::default().bg(compare_bg),
+                );
             } else if let Some(bg) =
                 crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
             {
                 buf.set_style(row_rect, Style::default().bg(bg));
+            }
+            if let Some(mark) = compare_mark {
+                let cell = &mut buf[(area.x, y)];
+                cell.set_symbol(crate::widgets::surface::ROW_BAR);
+                cell.set_fg(mark);
             }
             let mut spans: Vec<Span> = Vec::new();
             for &(ch, lane) in &graph_row.cells {
@@ -583,6 +696,195 @@ mod tests {
         let top: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(top.contains('\u{2500}'), "top rule row: {top:?}");
         assert_eq!(p.last_header_row, 1, "boxed keeps its top rule row");
+    }
+
+    /// 随主题绘制面板并返回缓冲区，便于检查行样式与色条。
+    fn paint_panel(
+        p: &mut CommitGraphPanel,
+        theme: crate::theme::Theme,
+        focused: bool,
+    ) -> (Rect, Buffer) {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 8,
+        };
+        let mut buf = Buffer::empty(area);
+        let cx = ViewCx {
+            theme,
+            focused,
+            ..ViewCx::default()
+        };
+        p.draw(&cx, area, &mut buf);
+        (area, buf)
+    }
+
+    fn row_y(p: &CommitGraphPanel, area: Rect, index: usize) -> u16 {
+        (area.y..area.y + area.height)
+            .find(|&y| p.row_index_at(y) == Some(index))
+            .unwrap_or_else(|| panic!("row {index} is drawn"))
+    }
+
+    #[test]
+    fn compare_marks_survive_select_and_refresh_and_clear() {
+        let mut p = CommitGraphPanel::new();
+        let rows = |order: &[&str]| layout_graph(order.iter().map(|h| commit(h, &[])).collect());
+        p.set_rows(rows(&["a", "b", "c"]));
+        p.select(0);
+        p.set_compare_pair("a", "b");
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer().map(|c| c.hash.as_str()), Some("b"));
+
+        // 键盘移动同样清 peer、保留 anchor。
+        p.move_selection(1);
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("b"));
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer(), None, "键盘移动清 peer");
+
+        // 普通选择清 peer、保留 anchor。
+        p.set_compare_pair("a", "b");
+        p.select(2);
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("c"));
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer(), None);
+
+        // Select for Compare（set_compare_anchor）覆盖基准并清掉旧对象。
+        p.set_compare_pair("c", "b");
+        assert_eq!(p.compare_peer().map(|c| c.hash.as_str()), Some("b"));
+        p.set_compare_anchor("c");
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("c"));
+        assert_eq!(p.compare_peer(), None);
+        p.set_compare_pair("c", "missing");
+        assert_eq!(p.compare_peer(), None, "不在图中的 peer 清空");
+
+        // 刷新后按 hash 重新定位；不存在的端清掉。
+        p.set_compare_pair("a", "b");
+        p.set_rows(rows(&["c", "b", "a"]));
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer().map(|c| c.hash.as_str()), Some("b"));
+        assert_eq!(
+            p.selected_commit().map(|c| c.hash.as_str()),
+            Some("c"),
+            "selected 也随 hash 恢复"
+        );
+        p.set_rows(rows(&["c", "a"]));
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer(), None, "离开新图的 peer 清空");
+        p.set_rows(rows(&["c"]));
+        assert_eq!(p.compare_anchor(), None, "离开新图的 anchor 清空");
+
+        // clear() 清空所有状态。
+        p.set_rows(rows(&["a", "b"]));
+        p.set_compare_pair("a", "b");
+        p.clear();
+        assert_eq!(p.compare_anchor(), None);
+        assert_eq!(p.compare_peer(), None);
+        p.set_rows(rows(&["a", "b"]));
+        assert_eq!(p.compare_anchor(), None);
+        assert_eq!(p.compare_peer(), None);
+
+        // 后台刷新 set_rows 不递增版本；用户改变选择、基准、比较高亮或清空图
+        // 都会递增版本，使进行中的异步比较不再写回高亮。
+        let before_refresh = p.compare_epoch();
+        p.set_rows(rows(&["b", "a"]));
+        assert_eq!(
+            p.compare_epoch(),
+            before_refresh,
+            "set_rows 不使进行中的比较过期"
+        );
+        p.select(0);
+        let after_select = p.compare_epoch();
+        assert!(after_select > before_refresh);
+        p.move_selection(1);
+        let after_move = p.compare_epoch();
+        assert!(after_move > after_select);
+        p.set_compare_anchor("a");
+        let after_anchor = p.compare_epoch();
+        assert!(after_anchor > after_move);
+        p.set_compare_pair("a", "b");
+        let after_pair = p.compare_epoch();
+        assert!(after_pair > after_anchor);
+        p.clear_compare();
+        assert_eq!(p.compare_anchor(), None);
+        assert_eq!(p.compare_peer(), None);
+        assert_eq!(
+            p.selected_commit().map(|c| c.hash.as_str()),
+            Some("a"),
+            "Unselect for Compare 不改选中行"
+        );
+        let after_unselect = p.compare_epoch();
+        assert!(after_unselect > after_pair);
+        p.clear();
+        assert!(p.compare_epoch() > after_unselect);
+    }
+
+    #[test]
+    fn compare_rows_highlight_distinctly_on_card_and_boxed_themes() {
+        use crate::widgets::surface::ROW_BAR;
+        for theme in [
+            crate::theme::Theme::default_theme(),
+            crate::theme::Theme::BLACK,
+        ] {
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![
+                commit("a", &[]),
+                commit("b", &[]),
+                commit("c", &[]),
+                commit("d", &[]),
+            ]));
+            p.select(0);
+            p.set_compare_pair("b", "c");
+            let (area, buf) = paint_panel(&mut p, theme, false);
+            let y0 = row_y(&p, area, 0);
+            let y1 = row_y(&p, area, 1);
+            let y2 = row_y(&p, area, 2);
+            let y3 = row_y(&p, area, 3);
+            // row 0 选中，row 1 基准，row 2 比较对象，row 3 普通。
+            let plain_bg = buf[(area.x + 8, y3)].bg;
+            let compare_bg = buf[(area.x + 8, y1)].bg;
+            assert_eq!(
+                compare_bg,
+                buf[(area.x + 8, y2)].bg,
+                "基准与对象共用次级底色"
+            );
+            assert_ne!(compare_bg, plain_bg, "比较行底色不同于普通行");
+            let selected_bg = buf[(area.x + 8, y0)].bg;
+            assert_ne!(selected_bg, plain_bg, "选中底色不同于普通行");
+            assert_ne!(selected_bg, compare_bg, "选中底色不同于次级比较底色");
+            assert_eq!(buf[(area.x, y1)].symbol(), ROW_BAR, "基准左侧色条");
+            assert_eq!(buf[(area.x, y2)].symbol(), ROW_BAR, "比较对象左侧色条");
+            assert_eq!(buf[(area.x, y1)].fg, theme.ui(COLOR_COMPARE_ANCHOR));
+            assert_eq!(buf[(area.x, y2)].fg, theme.ui(COLOR_COMPARE_PEER));
+            assert_ne!(buf[(area.x, y1)].fg, buf[(area.x, y2)].fg);
+            assert_ne!(buf[(area.x, y3)].symbol(), ROW_BAR, "普通行没有色条");
+
+            // 选中行同时是基准：保留主选中底色，左侧色条显示基准色。
+            let mut focused = CommitGraphPanel::new();
+            focused.set_rows(layout_graph(vec![
+                commit("a", &[]),
+                commit("b", &[]),
+                commit("c", &[]),
+            ]));
+            focused.has_keys = true;
+            focused.select(0);
+            focused.set_compare_pair("a", "c");
+            let (area, buf) = paint_panel(&mut focused, theme, true);
+            let y0 = row_y(&focused, area, 0);
+            let y2 = row_y(&focused, area, 2);
+            assert_eq!(buf[(area.x, y0)].symbol(), ROW_BAR);
+            assert_eq!(
+                buf[(area.x, y0)].fg,
+                theme.ui(COLOR_COMPARE_ANCHOR),
+                "选中行保留基准色条"
+            );
+            assert_eq!(buf[(area.x, y2)].fg, theme.ui(COLOR_COMPARE_PEER));
+            assert_ne!(
+                buf[(area.x + 8, y0)].bg,
+                buf[(area.x + 8, y2)].bg,
+                "选中行主底色优先"
+            );
+        }
     }
 
     #[test]

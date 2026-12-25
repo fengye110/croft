@@ -2112,6 +2112,10 @@ pub(super) fn rebuild_diff_view(
                 GitDiffKind::Staged => crate::git::diff_staged(root),
                 GitDiffKind::AgainstBranch(branch) => crate::git::diff_against_branch(root, branch),
                 GitDiffKind::PreviousCommit => crate::git::diff_previous_commit(root),
+                GitDiffKind::AgainstCommit(commit) => crate::git::diff_against_commit(root, commit),
+                GitDiffKind::BetweenCommits { left, right } => {
+                    crate::git::diff_between_commits(root, left, right)
+                }
             }
             .ok()?;
             DiffData::build_side_by_side_from_git_text(old.left_path.clone(), &raw)

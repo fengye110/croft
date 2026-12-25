@@ -44,6 +44,18 @@ pub fn diff_previous_commit(root: &Path) -> Result<String, String> {
     diff_text(root, &["diff", "HEAD~1"])
 }
 
+/// `git diff <commit>`：该 commit 与当前工作区的差异，包含暂存与未暂存的
+/// 已跟踪文件修改；未跟踪文件按 git 语义不包含。错误原样返回 stderr。
+pub fn diff_against_commit(root: &Path, commit: &str) -> Result<String, String> {
+    diff_text(root, &["diff", commit])
+}
+
+/// `git diff <left> <right>`：两个 commit 之间的差异，`left` 为左栏、
+/// `right` 为右栏。错误原样返回 stderr。
+pub fn diff_between_commits(root: &Path, left: &str, right: &str) -> Result<String, String> {
+    diff_text(root, &["diff", left, right])
+}
+
 pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
     let path_str = root
         .to_str()

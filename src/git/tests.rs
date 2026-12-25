@@ -2279,6 +2279,64 @@ fn diff_staged_previous_commit_and_diff_config_isolation() {
     );
 }
 
+/// COMMITS 图的提交比较：`diff_against_commit` 比较指定 commit 与工作区
+/// （暂存与未暂存的已跟踪修改都包含，未跟踪文件不包含），
+/// `diff_between_commits` 比较两个 commit；方向与 `git diff` 一致，空差异
+/// 返回空串，坏 revision 返回错误。
+#[test]
+fn diff_against_commit_and_between_commits_match_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    init_empty_repo(p);
+    std::fs::write(p.join("f.txt"), "before\n").unwrap();
+    git_in(p, &["add", "."]);
+    git_in(p, &["commit", "-qm", "first"]);
+    let first = git_in(p, &["rev-parse", "HEAD"]);
+    std::fs::write(p.join("f.txt"), "after\n").unwrap();
+    git_in(p, &["commit", "-qam", "second"]);
+    let second = git_in(p, &["rev-parse", "HEAD"]);
+
+    // 两个 commit 之间：first 为左、second 为右，反向结果相反。
+    let forward = diff_between_commits(p, &first, &second).unwrap();
+    assert!(
+        forward.contains("-before") && forward.contains("+after"),
+        "{forward}"
+    );
+    assert_eq!(forward, app_git_out(p, &["diff", &first, &second]));
+    let reverse = diff_between_commits(p, &second, &first).unwrap();
+    assert!(
+        reverse.contains("-after") && reverse.contains("+before"),
+        "{reverse}"
+    );
+    assert_eq!(reverse, app_git_out(p, &["diff", &second, &first]));
+
+    // 暂存和未暂存的已跟踪改动都进入与 commit 的比较，未跟踪文件不进入。
+    std::fs::write(p.join("staged.txt"), "staged\n").unwrap();
+    git_in(p, &["add", "staged.txt"]);
+    std::fs::write(p.join("f.txt"), "after\nwork\n").unwrap();
+    std::fs::write(p.join("untracked.txt"), "UNTRACKED\n").unwrap();
+    let vs_second = diff_against_commit(p, &second).unwrap();
+    assert!(
+        vs_second.contains("+work") && vs_second.contains("staged.txt"),
+        "{vs_second}"
+    );
+    assert!(!vs_second.contains("UNTRACKED"), "{vs_second}");
+    assert_eq!(vs_second, app_git_out(p, &["diff", &second]));
+    let vs_first = diff_against_commit(p, &first).unwrap();
+    assert!(
+        vs_first.contains("-before") && vs_first.contains("+after"),
+        "{vs_first}"
+    );
+    assert_eq!(vs_first, app_git_out(p, &["diff", &first]));
+
+    // 空差异（只剩未跟踪文件）与错误 revision。
+    git_in(p, &["reset", "--hard", "HEAD"]);
+    let _ = std::fs::remove_file(p.join("staged.txt"));
+    assert_eq!(diff_against_commit(p, "HEAD").unwrap(), "");
+    assert!(diff_against_commit(p, "no-such-commit").is_err());
+    assert!(diff_between_commits(p, &second, "no-such-commit").is_err());
+}
+
 /// #1057: clicking a merge commit in the Source Control COMMITS graph must
 /// show the full `diff --git` patches matching its diffstat (for both regular
 /// 2-parent merges and octopus merges), not an empty combined diff.

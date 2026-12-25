@@ -1,0 +1,1 @@
+feature: 在 Source Control 的 COMMITS 图中，可以右键选择 Compare with Working Tree，或用 Select for Compare / Compare with Selected 比较两个 commit，也可以先选中一个 commit 再 Ctrl+点击（Cmd+点击）另一个 commit 直接比较。已选为比较基准的 commit 右键会显示 Unselect for Compare 用于取消选择；参与比较的两个 commit 会同时高亮，差异在只读 side-by-side 标签页中显示并随工作区刷新。

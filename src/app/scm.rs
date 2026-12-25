@@ -101,6 +101,10 @@ pub(super) enum CommitAction {
     Reset(crate::git::ResetMode),
     CopyHash,
     CopyMessage,
+    CompareWithWorkingTree,
+    SelectForCompare,
+    UnselectForCompare,
+    CompareWithSelected,
 }
 
 /// What a network git operation's worker hands back: the UI-thread half
@@ -1766,6 +1770,103 @@ impl App {
             Ok(job) => self.graph_fetch = Some(job),
             Err(e) => self.status = format!("Could not start the commit graph: {e}"),
         }
+    }
+
+    /// 在只读 side-by-side 标签页打开 `git diff <commit>`：该 commit 与当前
+    /// 工作区比较（含暂存与未暂存的已跟踪文件修改）。标签页按 `git diff <短 hash>`
+    /// 复用，并记录 `GitDiffKind::AgainstCommit` 以便随工作区刷新。
+    pub(super) fn open_commit_diff_against_working_tree(&mut self, hash: &str, short: &str) {
+        let root = self.scm_root();
+        let hash = hash.to_string();
+        let label = format!("git diff {short}");
+        self.status = format!("Loading {label}\u{2026}");
+        let kind_root = root.clone();
+        let kind_hash = hash.clone();
+        self.spawn_git_view(move || {
+            let result = crate::git::diff_against_commit(&root, &hash);
+            Box::new(move |app: &mut App| match result {
+                Ok(raw) => match app
+                    .editor
+                    .open_git_diff_side_by_side(Path::new(&label), &raw)
+                {
+                    Ok(()) => {
+                        app.tag_open_diff(crate::widgets::diff::DiffSource::GitCommand {
+                            root: kind_root,
+                            kind: crate::widgets::diff::GitDiffKind::AgainstCommit(kind_hash),
+                        });
+                        app.focus_pane(Pane::Editor);
+                        app.status = format!("Showing {label}");
+                    }
+                    Err(e) => app.status = format!("Open diff failed: {e}"),
+                },
+                Err(e) => {
+                    let why = app.git_error_line(&label, &e);
+                    app.status = format!("Compare failed: {why}");
+                }
+            })
+        });
+    }
+
+    /// 在只读 side-by-side 标签页打开 `git diff <left> <right>`：左栏为
+    /// `left`、右栏为 `right`。标签页为 `git diff <左短 hash>..<右短 hash>`，
+    /// 重复打开同一比较会复用。成功后保留 anchor=左、peer=右 高亮，基准可
+    /// 继续用于下一次 Compare with Selected。
+    pub(super) fn open_commit_diff_between(
+        &mut self,
+        left_hash: &str,
+        left_short: &str,
+        right_hash: &str,
+        right_short: &str,
+    ) {
+        let root = self.scm_root();
+        let left = left_hash.to_string();
+        let right = right_hash.to_string();
+        let label = format!("git diff {left_short}..{right_short}");
+        // 记录发起时的比较上下文：加载期间用户移动选择、重新选择基准或
+        // 清空图后，回调不再用旧请求覆盖新状态。
+        let epoch = self.commit_graph.compare_epoch();
+        let selected_hash = self.commit_graph.selected_commit().map(|c| c.hash.clone());
+        let anchor_hash = self.commit_graph.compare_anchor().map(|c| c.hash.clone());
+        self.status = format!("Loading {label}\u{2026}");
+        let kind_root = root.clone();
+        let (kind_left, kind_right) = (left.clone(), right.clone());
+        self.spawn_git_view(move || {
+            let result = crate::git::diff_between_commits(&root, &left, &right);
+            Box::new(move |app: &mut App| match result {
+                Ok(raw) => match app
+                    .editor
+                    .open_git_diff_side_by_side(Path::new(&label), &raw)
+                {
+                    Ok(()) => {
+                        // 只有 diff 成功打开、且发起后用户没有改变选择或比较
+                        // 基准时才更新高亮；失败、被后续 git view 请求取代，
+                        // 或加载期间移动选择/重选基准/清空图都不改变既有状态。
+                        let still_current = app.commit_graph.compare_epoch() == epoch
+                            && app.commit_graph.selected_commit().map(|c| c.hash.as_str())
+                                == selected_hash.as_deref()
+                            && app.commit_graph.compare_anchor().map(|c| c.hash.as_str())
+                                == anchor_hash.as_deref();
+                        if still_current {
+                            app.commit_graph.set_compare_pair(&kind_left, &kind_right);
+                        }
+                        app.tag_open_diff(crate::widgets::diff::DiffSource::GitCommand {
+                            root: kind_root,
+                            kind: crate::widgets::diff::GitDiffKind::BetweenCommits {
+                                left: kind_left,
+                                right: kind_right,
+                            },
+                        });
+                        app.focus_pane(Pane::Editor);
+                        app.status = format!("Showing {label}");
+                    }
+                    Err(e) => app.status = format!("Open diff failed: {e}"),
+                },
+                Err(e) => {
+                    let why = app.git_error_line(&label, &e);
+                    app.status = format!("Compare failed: {why}");
+                }
+            })
+        });
     }
 
     /// View Stash (#1581): stash `index`'s changes against the commit it
@@ -5061,7 +5162,7 @@ impl App {
                 short: commit.short_hash.clone(),
             },
         };
-        let items = vec![
+        let mut items = vec![
             item("Cherry-Pick", CommitAction::CherryPick),
             item("Revert", CommitAction::Revert),
             MenuEntry::Separator,
@@ -5088,7 +5189,40 @@ impl App {
             MenuEntry::Separator,
             item("Copy Commit Hash", CommitAction::CopyHash),
             item("Copy Commit Message", CommitAction::CopyMessage),
+            MenuEntry::Separator,
+            item(
+                "Compare with Working Tree",
+                CommitAction::CompareWithWorkingTree,
+            ),
         ];
+        let anchor = self.commit_graph.compare_anchor().cloned();
+        // 右键当前比较基准时提供 Unselect for Compare，其余情况提供
+        // Select for Compare。
+        if anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.hash == commit.hash)
+        {
+            items.push(item(
+                "Unselect for Compare",
+                CommitAction::UnselectForCompare,
+            ));
+        } else {
+            items.push(item("Select for Compare", CommitAction::SelectForCompare));
+        }
+        // 动态标签先取翻译模板再替换为基准短 hash；静态项由
+        // ContextMenu::localize 统一翻译。
+        if let Some(anchor) = anchor.filter(|anchor| anchor.hash != commit.hash) {
+            let label =
+                crate::i18n::tr("Compare with Selected ({})").replace("{}", &anchor.short_hash);
+            items.push(MenuEntry::Item {
+                label,
+                action: MenuAction::CommitAction {
+                    action: CommitAction::CompareWithSelected,
+                    hash: commit.hash.clone(),
+                    short: commit.short_hash.clone(),
+                },
+            });
+        }
         ContextMenu {
             origin,
             items,
@@ -5197,6 +5331,36 @@ impl App {
                     }
                     Err(e) => format!("Could not read the message of {short}: {e}"),
                 };
+            }
+            CommitAction::CompareWithWorkingTree => {
+                self.open_commit_diff_against_working_tree(hash, short);
+            }
+            CommitAction::SelectForCompare => {
+                // 只设置比较基准并清掉旧对象；不改选中行、不打开补丁。
+                self.commit_graph.set_compare_anchor(hash);
+                self.status = format!("Selected {short} for compare");
+            }
+            CommitAction::UnselectForCompare => {
+                // 只清除比较基准与比较高亮；不改选中行、不打开补丁。
+                if self
+                    .commit_graph
+                    .compare_anchor()
+                    .is_some_and(|anchor| anchor.hash.as_str() == hash)
+                {
+                    self.commit_graph.clear_compare();
+                    self.status = format!("Unselected {short} for compare");
+                }
+            }
+            CommitAction::CompareWithSelected => {
+                let Some(anchor) = self.commit_graph.compare_anchor().cloned() else {
+                    self.status = String::from("Compare with Selected: nothing selected yet");
+                    return;
+                };
+                if anchor.hash == hash {
+                    self.status = String::from("Compare with Selected: pick a different commit");
+                    return;
+                }
+                self.open_commit_diff_between(&anchor.hash, &anchor.short_hash, hash, short);
             }
         }
     }

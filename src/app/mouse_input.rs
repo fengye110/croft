@@ -3003,6 +3003,34 @@ impl App {
                             // the keys, as a click on a change row does for
                             // the change list (#871).
                             self.source_control.keys = KeyStop::Commits;
+                            // Ctrl+点击 / Cmd+点击：与当前选中的 commit 比较，
+                            // 保持选中不变、不打开点击行的补丁。
+                            let compare_mod = m.modifiers.contains(KeyModifiers::CONTROL)
+                                || m.modifiers.contains(KeyModifiers::SUPER);
+                            if compare_mod {
+                                let clicked = self
+                                    .commit_graph
+                                    .commit_at(m.row)
+                                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
+                                let selected = self
+                                    .commit_graph
+                                    .selected_commit()
+                                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
+                                if let (
+                                    Some((clicked_hash, clicked_short)),
+                                    Some((selected_hash, selected_short)),
+                                ) = (clicked, selected)
+                                    && clicked_hash != selected_hash
+                                {
+                                    self.open_commit_diff_between(
+                                        &selected_hash,
+                                        &selected_short,
+                                        &clicked_hash,
+                                        &clicked_short,
+                                    );
+                                    return;
+                                }
+                            }
                             self.commit_graph.select(row);
                             if let Some((hash, short)) = self
                                 .commit_graph

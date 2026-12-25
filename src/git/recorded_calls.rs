@@ -233,6 +233,10 @@ fn child_records_every_git_call() {
     s.step("diff_against_branch");
     let _ = diff_previous_commit(&repo);
     s.step("diff_previous_commit");
+    let _ = diff_against_commit(&repo, &second);
+    s.step("diff_against_commit");
+    let _ = diff_between_commits(&repo, &first, &second);
+    s.step("diff_between_commits");
     let _ = is_submodule(&repo, "a.txt");
     s.step("is_submodule");
     let _ = submodule_diff(&repo, "a.txt");

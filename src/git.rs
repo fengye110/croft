@@ -74,6 +74,8 @@ pub use contents::read_file_at_stage;
 pub use contents::remerge_diff3;
 use contents::*;
 pub use diffs::diff_against_branch;
+pub use diffs::diff_against_commit;
+pub use diffs::diff_between_commits;
 pub use diffs::diff_previous_commit;
 pub use diffs::diff_staged;
 pub use diffs::is_submodule;
