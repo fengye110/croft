@@ -17,7 +17,13 @@
   只读显示两条 message（带各自短 hash），不打开整对 `git diff A..B` 标签；
   点击文件打开 `<路径> @ A..B` 的单文件 diffview；
 * COMMIT 标题右侧的关闭按钮、`Esc`（先退出详情、再切回 Explorer）都能回到
-  工作区 CHANGES 与可编辑提交区；键盘 Up/Down + Enter 可切换查看的 commit。
+  工作区 CHANGES 与可编辑提交区；键盘 Up/Down + Enter 可切换查看的 commit；
+* 多仓库下点击 REPOSITORIES 切到另一仓库时退出旧仓库详情并恢复工作区视图，
+  切回主仓库后可再次进入详情；
+* 单文件 diff 加载中按 `Esc` 退出详情时旧回调因 `detail_request` 过期被丢弃，
+  不打开旧 diff 标签、不抢焦点；正常加载仍可打开；
+* Vim 开启且详情 Message 获得焦点时 `Ctrl+w` 进入窗口前缀（`Ctrl+w l` 切回
+  编辑器），不改写只读 message 或工作区提交草稿。
 
 用法（在仓库根目录）：
     cargo build --bin croft
@@ -27,7 +33,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -539,6 +547,26 @@ def run() -> None:
             )
             assert msg_row is not None, "找不到只读消息正文行：\n" + "\n".join(rows)
             click_sidebar_at(tui, msg_row, rows[msg_row].find("second body line"))
+            # 3a. Vim 开启时，只读详情 Message 焦点下的 Ctrl+w 走窗口前缀（而非
+            #     文本输入/删词）：Ctrl+w l 把焦点切回编辑器（只读 diff 对 `i`
+            #     报 read-only），且详情只读 message 与状态不被改写。
+            tui.send(b"\x17", settle=0.25)
+            tui.send(b"l", settle=0.25)
+            tui.send(b"i", settle=0.3)
+            wait_for(
+                tui,
+                lambda s: "read-only" in s and "INSERT" not in s,
+                "详情 Message 下 Ctrl+w l 切回编辑器（只读 diff 拒绝 i）",
+            )
+            header, msg_box, _ = detail_parts(tui)
+            assert s2 in header and "second body line" in msg_box, (
+                f"Ctrl+w 不应改写只读详情或退出详情：\n{header}\n{msg_box}"
+            )
+            assert "✓ Commit" not in sidebar_text(tui), (
+                "Ctrl+w 不应把详情切回工作区：\n" + sidebar_text(tui)
+            )
+            # 重新点击只读消息区回到 Message 焦点，继续键盘路径。
+            click_sidebar_at(tui, msg_row, rows[msg_row].find("second body line"))
             tui.send(b"\t", settle=0.25)
             tui.send(b"\x1b[B", settle=0.2)
             tui.send(b"\r", settle=0.5)
@@ -696,10 +724,204 @@ def run() -> None:
             )
             work = sidebar_text(tui)
             assert "Message" in work and "untracked.txt" in work, work
-
-            print("Source Control 历史详情真实 PTY 测试通过！")
         finally:
             tui.quit_and_wait()
+
+        # 8. 多仓库（REPOSITORIES 行切换）退出旧仓库详情；9. 文件 diff 加载中
+        #    按 Esc 使旧回调过期。
+        run_repo_switch_scenario(croft_bin, ws, notes, s2)
+        run_stale_file_diff_scenario(croft_bin, ws, notes, s2)
+        print("Source Control 历史详情真实 PTY 测试通过！")
+
+
+def run_repo_switch_scenario(
+    croft_bin: str, ws: Path, notes: Path, s2: str
+) -> None:
+    """多仓库下从主仓库详情点击 REPOSITORIES 另一个仓库：退出旧详情并恢复
+    新仓库工作区；切回主仓库后仍可重新进入详情（覆盖 seed_active_scm 清详情）。"""
+    other_parent = Path(tempfile.mkdtemp(prefix="croft-other-repo-"))
+    other = other_parent / "other-repo"
+    cfg = Path(tempfile.mkdtemp(prefix="croft-detail-pty-cfg-"))
+    try:
+        other.mkdir()
+        git(other, "init", "-b", "main")
+        (other / "other.txt").write_text("other one\n")
+        git(other, "add", ".")
+        git(other, "commit", "-m", "other commit")
+
+        croft_cfg = cfg / "croft"
+        croft_cfg.mkdir()
+        (croft_cfg / "config.json").write_text(
+            json.dumps(
+                {
+                    "vim_mode": True,
+                    "suppress_terminal_warning": True,
+                    "vim": {"use_system_clipboard": False},
+                },
+                indent=2,
+            )
+        )
+        (croft_cfg / "workspace_folders.json").write_text(
+            json.dumps({str(ws.resolve()): [str(other.resolve())]})
+        )
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=notes,
+            config={"vim_mode": True, "suppress_terminal_warning": True},
+            rows=40,
+            cols=160,
+            zen=False,
+            env_overrides={"XDG_CONFIG_HOME": str(cfg)},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("notes.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("REPOSITORIES", timeout=10.0)
+            tui.wait_contains("other-repo", timeout=8.0)
+            for summary in ("first commit", "second subject", "third commit"):
+                tui.wait_contains(summary, timeout=8.0)
+            tui.pump(0.4)
+
+            # 主仓库进入历史详情。
+            click_graph_commit(tui, "second subject")
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                "多仓库：主仓库进入历史详情",
+            )
+            assert "second body line" in sidebar_text(tui), sidebar_text(tui)
+
+            # 点击 REPOSITORIES 的第二仓库行：退出旧仓库详情，显示新仓库工作区。
+            click_sidebar_needle(tui, "other-repo", after_text="REPOSITORIES")
+            wait_for(
+                tui,
+                lambda s: "other commit" in s and "✓ Commit" in s and "second body line" not in s,
+                "切到第二仓库退出旧详情并恢复工作区视图",
+            )
+            work = sidebar_text(tui)
+            assert "second body line" not in work, f"旧仓库详情仍残留：\n{work}"
+            assert "Message" in work and "✓ Commit" in work, (
+                f"切换仓库后应恢复可编辑提交区：\n{work}"
+            )
+            assert "Showing commit" not in tui.screen_text(), tui.screen_text()
+
+            # 切回主仓库，确认可以再次进入历史详情。
+            click_sidebar_needle(tui, ws.name[:12], after_text="REPOSITORIES")
+            wait_for(
+                tui,
+                lambda s: "second subject" in s and "untracked.txt" in s and "✓ Commit" in s,
+                "切回主仓库恢复工作区视图",
+            )
+            click_graph_commit(tui, "second subject")
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                "切回主仓库后重新进入历史详情",
+            )
+            header, msg_box, _ = detail_parts(tui)
+            assert s2 in header and "second body line" in msg_box, (header, msg_box)
+        finally:
+            tui.quit_and_wait()
+    finally:
+        shutil.rmtree(other_parent, ignore_errors=True)
+        shutil.rmtree(cfg, ignore_errors=True)
+
+
+def run_stale_file_diff_scenario(
+    croft_bin: str, ws: Path, notes: Path, s2: str
+) -> None:
+    """点击详情文件后、单文件 diff 尚未返回时按 Esc 退出详情：旧回调必须因
+    `detail_request` 过期被丢弃，不打开 diff 标签/不抢焦点；正常加载仍可用。"""
+    real_git = shutil.which("git")
+    assert real_git, "找不到 git"
+    wrapper_dir = Path(tempfile.mkdtemp(prefix="croft-git-wrapper-"))
+    wrapper = wrapper_dir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *--literal-pathspecs*--no-color*) sleep 1.2 ;;\n"
+        "esac\n"
+        f'exec "{real_git}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    path = f"{wrapper_dir}:{os.environ.get('PATH', '')}"
+    try:
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=notes,
+            config={"vim_mode": True, "suppress_terminal_warning": True},
+            rows=40,
+            cols=160,
+            zen=False,
+            env_overrides={"PATH": path},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("notes.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            for summary in ("first commit", "second subject", "third commit"):
+                tui.wait_contains(summary, timeout=8.0)
+            tui.pump(0.4)
+
+            click_graph_commit(tui, "second subject")
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                "慢 git 下进入第二提交详情",
+                timeout=10.0,
+            )
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Loading notes.txt @ {s2}" in s,
+                "单文件 diff 正在加载（延迟的 git）",
+                timeout=5.0,
+            )
+            # 加载中按 Esc 退出详情：旧结果到达后应被丢弃。
+            tui.send(b"\x1b", settle=0.35)
+            wait_for(
+                tui,
+                lambda s: "Showing working changes" in s and "✓ Commit" in s,
+                "加载中 Esc 退出详情回工作区",
+            )
+            tui.pump(1.9)
+            assert f"notes.txt @ {s2}" not in tab_bar(tui), (
+                f"过期文件 diff 不应打开标签：\n{tab_bar(tui)}"
+            )
+            assert "Showing working changes" in tui.screen_text(), (
+                "过期文件 diff 不应改写状态栏：\n" + tui.screen_text()
+            )
+            work = sidebar_text(tui)
+            assert "✓ Commit" in work and "plan.txt" in work, (
+                f"过期文件 diff 不应改动面板：\n{work}"
+            )
+
+            # 再次进入详情并点击同一文件：延迟结束后应正常打开单文件 diff。
+            click_graph_commit(tui, "second subject")
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                "重新进入详情",
+                timeout=10.0,
+            )
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s2}" in s,
+                "正常单文件 diff 加载完成",
+                timeout=10.0,
+            )
+            assert f"notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
+        finally:
+            tui.quit_and_wait()
+    finally:
+        shutil.rmtree(wrapper_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

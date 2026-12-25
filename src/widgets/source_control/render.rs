@@ -511,37 +511,9 @@ impl SourceControlPanel {
             if y >= inner.y + inner.height {
                 return;
             }
-            let splitter_rect = Rect {
-                x: inner.x,
-                y,
-                width: inner.width,
-                height: 1,
-            };
-            self.last_message_splitter = splitter_rect;
-            let splitter_hovered = crate::widgets::hover::contains(splitter_rect, cx.pointer);
             // Croft Loch: a hairline seam hugging the list below, not a line
             // twice as bright as every other seam in the side bar.
-            let (sep_glyph, sep_style) = match tones {
-                Some(t) => (
-                    "\u{2581}",
-                    Style::default().fg(if splitter_hovered {
-                        t.accent()
-                    } else {
-                        t.hairline()
-                    }),
-                ),
-                None => (
-                    "─",
-                    Style::default().fg(if splitter_hovered {
-                        cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
-                    } else {
-                        cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
-                    }),
-                ),
-            };
-            for x in inner.x..inner.x + inner.width {
-                buf.set_string(x, y, sep_glyph, sep_style);
-            }
+            self.last_message_splitter = paint_message_splitter(buf, cx, tones, inner, y);
             y += 1;
         }
 
@@ -993,9 +965,10 @@ impl SourceControlPanel {
         }
 
         // 只读 message 框：默认高度随消息行数变化（最多 MESSAGE_MAX_ROWS 行），
-        // 也可拖动下方分隔条调整（与工作区提交框共用 message_rows 和分隔条
-        // 拖拽手势）；超出可见行数可用键盘滚动。面板够高时为分隔线和 CHANGES
-        // 标题留空间，避免长 message 把文件列表完全挤掉。
+        // 也可拖动下方分隔条调整（使用独立的 `detail_message_rows`，与工作区
+        // 提交框共用同一种分隔条拖拽手势，互不影响高度）；超出可见行数可用
+        // 键盘滚动。面板够高时为分隔线和 CHANGES 标题留空间，避免长 message
+        // 把文件列表完全挤掉。
         if !self.commit_collapsed {
             let lines = detail.message_lines();
             let rem = inner.bottom().saturating_sub(y);
@@ -1084,38 +1057,9 @@ impl SourceControlPanel {
                 0
             };
             y += message_box_h;
-            // 只读消息框下的分隔条：与工作区提交框的分隔条一样是拖拽调高
-            // 的抓手，hover 时抬到强调色。
+            // 只读消息框下的分隔条：与工作区提交框共享同一种绘制与拖拽抓手。
             if message_box_h > 0 && y < inner.bottom() {
-                let splitter_rect = Rect {
-                    x: inner.x,
-                    y,
-                    width: inner.width,
-                    height: 1,
-                };
-                self.last_message_splitter = splitter_rect;
-                let splitter_hovered = crate::widgets::hover::contains(splitter_rect, cx.pointer);
-                let (sep_glyph, sep_style) = match tones {
-                    Some(t) => (
-                        "\u{2581}",
-                        Style::default().fg(if splitter_hovered {
-                            t.accent()
-                        } else {
-                            t.hairline()
-                        }),
-                    ),
-                    None => (
-                        "─",
-                        Style::default().fg(if splitter_hovered {
-                            cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
-                        } else {
-                            cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
-                        }),
-                    ),
-                };
-                for x in inner.x..inner.x + inner.width {
-                    buf.set_string(x, y, sep_glyph, sep_style);
-                }
+                self.last_message_splitter = paint_message_splitter(buf, cx, tones, inner, y);
                 y += 1;
             }
         }
@@ -1465,4 +1409,44 @@ pub(super) fn wrap_feedback(msg: &str, width: usize, max_rows: usize) -> Vec<Str
         last.push('…');
     }
     rows
+}
+
+/// 画提交框 / 历史详情只读消息框下方的细分隔线，返回拖拽命中矩形（调用方
+/// 记录到 `last_message_splitter`）；hover 时抬到强调色。
+fn paint_message_splitter(
+    buf: &mut Buffer,
+    cx: &ViewCx,
+    tones: Option<crate::theme::Tones>,
+    inner: Rect,
+    y: u16,
+) -> Rect {
+    let splitter_rect = Rect {
+        x: inner.x,
+        y,
+        width: inner.width,
+        height: 1,
+    };
+    let splitter_hovered = crate::widgets::hover::contains(splitter_rect, cx.pointer);
+    let (sep_glyph, sep_style) = match tones {
+        Some(t) => (
+            "\u{2581}",
+            Style::default().fg(if splitter_hovered {
+                t.accent()
+            } else {
+                t.hairline()
+            }),
+        ),
+        None => (
+            "─",
+            Style::default().fg(if splitter_hovered {
+                cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
+            } else {
+                cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
+            }),
+        ),
+    };
+    for x in inner.x..inner.x + inner.width {
+        buf.set_string(x, y, sep_glyph, sep_style);
+    }
+    splitter_rect
 }

@@ -3318,6 +3318,61 @@ fn vim_ctrl_w_leaves_sidebar_text_inputs_alone() {
     assert_eq!(app.source_control.message, "alpha x");
 }
 
+/// 历史详情的 COMMIT 消息区是只读的：Vim 开启且 Message stop 获得焦点时，
+/// `Ctrl+w` 进入窗口前缀而不是删词或改写只读 message / 工作区提交草稿。
+#[test]
+fn vim_ctrl_w_arms_window_prefix_in_history_detail_message() {
+    use crate::widgets::source_control::{
+        CommitDetail, CommitDetailMessage, CommitDetailMode, KeyStop,
+    };
+    let (mut app, _t) = vim_app("one\n");
+    app.show_tree = true;
+    app.show_terminal = true;
+    app.side_bar_position = SideBarPosition::Left;
+    app.panel_alignment = PanelAlignment::Center;
+    app.sidebar_auto_hide = false;
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.focus_pane(Pane::Tree);
+    app.source_control.status_known = false;
+    app.source_control.status.in_repo = true;
+    app.source_control.set_detail(CommitDetail {
+        root: std::path::PathBuf::from("/repo"),
+        mode: CommitDetailMode::Single {
+            hash: "1111111111111111111111111111111111111111".into(),
+            short: "1111111".into(),
+        },
+        messages: vec![CommitDetailMessage {
+            short: "1111111".into(),
+            text: "alpha beta".into(),
+        }],
+        entries: Vec::new(),
+    });
+    app.source_control.message = String::from("draft keep");
+    app.source_control.message_cursor = app.source_control.message.chars().count();
+    app.source_control.keys = KeyStop::Message;
+    draw(&mut app, 140, 40);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    let read_only = app.source_control.detail.as_ref().unwrap().messages[0]
+        .text
+        .clone();
+    app.handle_key(ctrl('w')).unwrap();
+    assert!(
+        app.vim_pane_window,
+        "Ctrl+w 在只读历史详情消息区进入窗口前缀"
+    );
+    assert_eq!(
+        app.source_control.detail.as_ref().unwrap().messages[0].text,
+        read_only,
+        "只读 message 不变"
+    );
+    assert_eq!(
+        app.source_control.message, "draft keep",
+        "Ctrl+w 不改写工作区提交草稿"
+    );
+    type_char(&mut app, 'l');
+    assert_eq!(app.focus, Pane::Editor, "Ctrl+w l 从历史详情切到编辑器");
+}
+
 /// `Ctrl+w h/j/k/l` navigates panes from the Search side bar too when it is
 /// out of editing (the state Ctrl+Alt+F lands in), and from every other
 /// side-bar view besides Explorer — only a focused side-bar text input keeps

@@ -105,8 +105,9 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
     Explorer。
   * 点击 COMMIT 标题右侧 `✕`、离开 Source Control 视图、切换仓库同样退出
     详情。
-  * 进行中的详情加载带 `detail_request` 令牌；退出详情、切换仓库会使它过期，
-    旧回调不会把详情弹回。
+  * 进行中的详情加载、比较加载与详情内单文件 diff 加载都带 `detail_request`
+    令牌；退出详情、离开视图、切换仓库（含多仓库下点击 REPOSITORIES 切换活动
+    仓库）都会使它过期，旧回调不会把详情或旧文件 diff 弹回。
 * **只读保护**：详情态禁用 `Ctrl+Enter`（提交并推送）、`Cmd`/`Ctrl+A`
   （全选工作区改动）、`Cmd`/`Ctrl+S`（暂存选中）；工作区写操作不可触发。
   后台 `set_status` 仍更新工作区 `entries` 与状态，但不覆盖详情，退出详情后
@@ -196,8 +197,8 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
    * `cargo test git::recorded_calls`
 4. `cargo fmt --check`（本次新增/修改的代码已按 rustfmt 对齐；仓库既有文件
    与当前 rustfmt 版本的格式差异属于基线，不在本次改动范围）
-5. `cargo clippy --all-targets -- -D warnings`（当前环境有既有基线告警，不在
-   本次改动范围）
+5. `cargo clippy --all-targets`（当前环境有既有基线告警，不在本次改动范围；
+   检查输出中本次新增/修改文件是否有新告警）
 6. `python3 -m unittest discover -s scripts/tests`
 
 已知基线：`app::tests::scm::copy_permalink_links_selection_head_remote_and_refuses_unpushed_or_empty`

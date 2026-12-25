@@ -463,6 +463,15 @@ impl App {
         if active != self.active_scm_root {
             self.source_control.commit_feedback = None;
             self.source_control.commit_feedback_is_error = false;
+            // 多仓库下切换活动仓库时退出上一个仓库的历史详情，并使仍在
+            // 进行的详情加载过期，避免新仓库分支下继续显示旧仓库详情。
+            let was_detail = self.source_control.detail.is_some()
+                || self.status.starts_with("Loading commit ")
+                || self.status.starts_with("Loading git diff ");
+            self.source_control.clear_detail();
+            if was_detail {
+                self.status = String::from("Showing working changes");
+            }
         }
         self.active_scm_root = active.clone();
         self.default_branch_label = None;
@@ -2069,6 +2078,7 @@ impl App {
         };
         let root = detail.root.clone();
         let mode = detail.mode.clone();
+        let token = self.source_control.detail_request();
         self.source_control.detail_selected = Some(entry_idx);
         let path = entry.path;
         let old_path = entry.old_path;
@@ -2087,20 +2097,27 @@ impl App {
                     crate::git::diff_entry_between(&root, left, right, &path, old_path.as_deref())
                 }
             };
-            Box::new(move |app: &mut App| match result {
-                Ok(raw) => match app
-                    .editor
-                    .open_git_diff_side_by_side(Path::new(&label), &raw)
-                {
-                    Ok(()) => {
-                        app.focus_pane(Pane::Editor);
-                        app.status = format!("Showing {label}");
+            Box::new(move |app: &mut App| {
+                // 文件 diff 属于当前详情：期间按 Esc 退出详情、离开视图或
+                // 切换仓库会由 clear_detail 递增令牌，旧结果直接丢弃。
+                if app.source_control.detail_request() != token {
+                    return;
+                }
+                match result {
+                    Ok(raw) => match app
+                        .editor
+                        .open_git_diff_side_by_side(Path::new(&label), &raw)
+                    {
+                        Ok(()) => {
+                            app.focus_pane(Pane::Editor);
+                            app.status = format!("Showing {label}");
+                        }
+                        Err(e) => app.status = format!("Open diff failed: {e}"),
+                    },
+                    Err(e) => {
+                        let why = app.git_error_line(&label, &e);
+                        app.status = format!("{error_prefix}: {why}");
                     }
-                    Err(e) => app.status = format!("Open diff failed: {e}"),
-                },
-                Err(e) => {
-                    let why = app.git_error_line(&label, &e);
-                    app.status = format!("{error_prefix}: {why}");
                 }
             })
         });

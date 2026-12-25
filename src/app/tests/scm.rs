@@ -1053,6 +1053,89 @@ fn repo_switch_clears_commit_feedback_and_ignores_stale_push() {
     assert!(!app.source_control.commit_feedback_is_error);
 }
 
+/// 多仓库下切换活动仓库（REPOSITORIES 行 pin，走 `seed_active_scm`）退出旧仓库
+/// 历史详情，并使仍在进行的旧详情加载过期，不把旧仓库内容留在新仓库面板。
+#[test]
+fn repo_switch_clears_commit_detail_and_drops_pending_detail_load() {
+    let (_tmp, mut app, a, b) = scm_with_two_repositories();
+    for repo in [&a, &b] {
+        git_ok(repo, &["add", "."]);
+        git_ok(
+            repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "repo commit",
+            ],
+        );
+    }
+    let commit = crate::git::commit_graph(&a, 10)
+        .into_iter()
+        .next()
+        .expect("第一仓库有提交");
+    assert!(app.git_view_job.is_none());
+
+    // 第一仓库进入历史详情。
+    app.open_commit_detail(&commit.hash, &commit.short_hash);
+    finish_git_view(&mut app, "the first repository commit detail");
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("第一仓库进入详情");
+    assert_eq!(detail.mode.short_label(), commit.short_hash);
+    assert_eq!(
+        detail.root.canonicalize().unwrap(),
+        a,
+        "详情数据属于第一仓库"
+    );
+    assert!(
+        detail.entries.iter().any(|e| e.path == "f.txt"),
+        "{:?}",
+        detail.entries
+    );
+
+    // 点击 REPOSITORIES 的第二个仓库（pin_scm_repository）：退出第一仓库详情。
+    app.pin_scm_repository(b.clone());
+    assert_eq!(app.active_scm_root, b);
+    assert!(
+        app.source_control.detail.is_none(),
+        "切换仓库清掉旧仓库详情"
+    );
+    assert_eq!(
+        app.status, "Showing working changes",
+        "切换仓库恢复工作区状态"
+    );
+    assert!(app.editor.path.is_none(), "切换仓库不打开旧详情文件");
+
+    // 切回第一仓库发起详情加载，加载中再切到第二仓库：旧请求过期不弹回。
+    app.pin_scm_repository(a.clone());
+    assert_eq!(app.active_scm_root, a);
+    app.open_commit_detail(&commit.hash, &commit.short_hash);
+    assert!(app.git_view_job.is_some(), "旧仓库详情正在加载");
+    app.pin_scm_repository(b.clone());
+    assert_eq!(app.active_scm_root, b);
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(
+        app.status, "Showing working changes",
+        "加载中切仓库也恢复工作区状态"
+    );
+    finish_git_view(&mut app, "the superseded first-repository detail");
+    assert!(
+        app.source_control.detail.is_none(),
+        "切换仓库后旧仓库详情加载结果被丢弃"
+    );
+    assert!(
+        !app.status.starts_with("Showing commit"),
+        "状态栏不显示过期详情：{}",
+        app.status
+    );
+}
+
 /// #1350: Undo Last Commit (from menu and command palette) restores the
 /// commit's changes staged and refills an empty box, preserves an existing
 /// user draft, and warns before undoing a commit already pushed to upstream.
@@ -5742,6 +5825,21 @@ fn commit_detail_close_esc_guards_and_view_switch() {
     assert!(app.source_control.detail.is_none(), "点击关闭按钮退出详情");
     assert_eq!(app.status, "Showing working changes");
     assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+
+    // 详情态点击 CHANGES 文件打开 diff，加载中按 Esc：旧文件 diff 回调过期，
+    // 不打开标签、不抢焦点，状态保持退出详情后的提示。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail before file diff race");
+    assert!(app.source_control.detail.is_some());
+    app.open_source_control_entry(0);
+    assert!(app.git_view_job.is_some(), "单文件 diff 正在加载");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(app.status, "Showing working changes");
+    finish_git_view(&mut app, "the superseded single-file detail diff");
+    assert!(app.editor.path.is_none(), "过期文件 diff 不打开标签页");
+    assert!(matches!(app.focus, Pane::Tree), "过期文件 diff 不切换焦点");
+    assert_eq!(app.status, "Showing working changes");
 
     // 切换仓库（rebind）同样退出详情并使进行中的加载过期。
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
