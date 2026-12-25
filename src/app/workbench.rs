@@ -1873,7 +1873,7 @@ impl App {
                 self.overlays.hero.hide_and_request_clear();
                 // 离开 Source Control 时退出历史详情态，并让进行中的详情
                 // 加载过期；重新打开视图时回到工作区的 CHANGES/提交区。
-                self.source_control.clear_detail();
+                self.leave_commit_detail();
             }
             // Source Control's menus are anchored to that view; close them
             // on any view change so they can't linger over the next sidebar.

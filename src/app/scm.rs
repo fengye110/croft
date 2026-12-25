@@ -465,13 +465,7 @@ impl App {
             self.source_control.commit_feedback_is_error = false;
             // 多仓库下切换活动仓库时退出上一个仓库的历史详情，并使仍在
             // 进行的详情加载过期，避免新仓库分支下继续显示旧仓库详情。
-            let was_detail = self.source_control.detail.is_some()
-                || self.status.starts_with("Loading commit ")
-                || self.status.starts_with("Loading git diff ");
-            self.source_control.clear_detail();
-            if was_detail {
-                self.status = String::from("Showing working changes");
-            }
+            self.leave_commit_detail();
         }
         self.active_scm_root = active.clone();
         self.default_branch_label = None;
@@ -1817,7 +1811,7 @@ impl App {
         self.source_control.commit_feedback = None;
         self.source_control.commit_feedback_is_error = false;
         // 切换仓库时退出历史详情态，并使旧仓库进行中的详情加载过期。
-        self.source_control.clear_detail();
+        self.leave_commit_detail();
         self.refresh_git_status_debounced();
         self.commit_graph.clear();
         self.refresh_source_control();
@@ -2033,6 +2027,19 @@ impl App {
                 }
             })
         });
+    }
+
+    /// 离开历史详情上下文（多仓库切换活动仓库、离开 Source Control 视图）：
+    /// 退出详情并让仍在进行的详情/比较/单文件 diff 加载过期；若此前有详情
+    /// 或正在加载详情，把状态栏从旧详情提示恢复为工作区提示。
+    pub(super) fn leave_commit_detail(&mut self) {
+        let was_detail = self.source_control.detail.is_some()
+            || self.status.starts_with("Loading commit ")
+            || self.status.starts_with("Loading git diff ");
+        self.source_control.clear_detail();
+        if was_detail {
+            self.status = String::from("Showing working changes");
+        }
     }
 
     /// 退出历史详情态，恢复工作区 CHANGES 与可编辑提交区。进行中的详情加载

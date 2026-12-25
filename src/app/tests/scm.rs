@@ -5705,7 +5705,9 @@ fn commit_detail_close_esc_guards_and_view_switch() {
     let tmp = commit_compare_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
+    let first = commit_row_at(&mut app, "first commit").1;
     let second = commit_row_at(&mut app, "second commit").1;
+    let third = commit_row_at(&mut app, "third commit").1;
 
     // 进入 second 单 commit 详情。
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
@@ -5792,8 +5794,85 @@ fn commit_detail_close_esc_guards_and_view_switch() {
         app.source_control.detail.is_none(),
         "离开 Source Control 清详情"
     );
+    assert_eq!(
+        app.status, "Showing working changes",
+        "离开 Source Control 恢复工作区状态"
+    );
     app.set_sidebar_view(SidebarView::SourceControl);
     assert!(app.source_control.detail.is_none(), "切回不恢复旧详情");
+
+    // 详情加载中离开 Source Control：旧加载过期不弹回，状态恢复。
+    click_commit_row(&mut app, "third commit", KeyModifiers::NONE);
+    assert_eq!(
+        app.status,
+        format!("Loading commit {}\u{2026}", third.short_hash)
+    );
+    app.set_sidebar_view(SidebarView::Explorer);
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(
+        app.status, "Showing working changes",
+        "详情加载中离开 Source Control 恢复工作区状态"
+    );
+    finish_git_view(&mut app, "the detail load superseded by leaving the view");
+    assert!(
+        app.source_control.detail.is_none(),
+        "离开视图后旧详情加载不弹回"
+    );
+
+    // 比较加载中离开 Source Control：同样过期比较请求并恢复状态。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    click_commit_row(&mut app, "first commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the first commit detail before compare walk-away");
+    click_commit_row(&mut app, "third commit", KeyModifiers::CONTROL);
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..{}\u{2026}",
+            first.short_hash, third.short_hash
+        )
+    );
+    app.set_sidebar_view(SidebarView::Explorer);
+    assert_eq!(
+        app.status, "Showing working changes",
+        "比较加载中离开 Source Control 恢复工作区状态"
+    );
+    finish_git_view(&mut app, "the compare load superseded by leaving the view");
+    assert!(
+        app.source_control.detail.is_none(),
+        "离开视图后旧比较加载不弹回详情"
+    );
+
+    // detail 为 None 时发起比较加载再离开视图：`Loading git diff ` 前缀
+    // 分支同样恢复工作区状态并使过期比较回调不弹回。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    assert!(app.source_control.detail.is_none());
+    right_click_commit(&mut app, "first commit");
+    pick_commit_menu(&mut app, None, "Select for Compare");
+    let compare_first = format!("Compare with Selected ({})", first.short_hash);
+    right_click_commit(&mut app, "third commit");
+    pick_commit_menu(&mut app, None, &compare_first);
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..{}\u{2026}",
+            first.short_hash, third.short_hash
+        )
+    );
+    assert!(app.source_control.detail.is_none());
+    app.set_sidebar_view(SidebarView::Explorer);
+    assert_eq!(
+        app.status, "Showing working changes",
+        "无详情时比较加载中离开 Source Control 恢复工作区状态"
+    );
+    finish_git_view(
+        &mut app,
+        "the compare load without detail superseded by leaving the view",
+    );
+    assert!(
+        app.source_control.detail.is_none(),
+        "离开视图后比较加载不弹回详情"
+    );
+    app.set_sidebar_view(SidebarView::SourceControl);
 
     // 已有详情时点击另一个 commit 发起新加载，加载中按 Esc：旧详情关闭、
     // 新请求过期，完成后不会重新弹回详情。
@@ -5841,12 +5920,29 @@ fn commit_detail_close_esc_guards_and_view_switch() {
     assert!(matches!(app.focus, Pane::Tree), "过期文件 diff 不切换焦点");
     assert_eq!(app.status, "Showing working changes");
 
-    // 切换仓库（rebind）同样退出详情并使进行中的加载过期。
+    // 切换仓库（rebind）同样退出详情并使进行中的加载过期，状态恢复。
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
     finish_git_view(&mut app, "the second commit detail before rebind");
     assert!(app.source_control.detail.is_some());
     app.rebind_source_control(p);
     assert!(app.source_control.detail.is_none(), "切换仓库清除详情");
+    assert_eq!(
+        app.status, "Showing working changes",
+        "切换仓库恢复工作区状态"
+    );
+    // 详情加载中 rebind（无当前详情）：加载请求过期且状态恢复。
+    app.open_commit_detail(&third.hash, &third.short_hash);
+    assert_eq!(
+        app.status,
+        format!("Loading commit {}\u{2026}", third.short_hash)
+    );
+    app.rebind_source_control(p);
+    assert_eq!(
+        app.status, "Showing working changes",
+        "详情加载中切换仓库恢复工作区状态"
+    );
+    finish_git_view(&mut app, "the detail load superseded by rebind");
+    assert!(app.source_control.detail.is_none(), "旧详情加载不弹回");
 }
 
 /// 历史详情态的折叠与调高：拖拽只读消息框下方分隔条只改详情高度，

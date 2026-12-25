@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vim_pty_test as vt  # noqa: E402
 
 CTRL_SHIFT_S = b"\x1b[115;6u"
+CTRL_SHIFT_E = b"\x1b[101;6u"
 BAR = "\u258e"  # ▎ 比较色条 / 选中行条
 CLOSE = "\u2715"  # ✕
 
@@ -646,6 +647,26 @@ def run() -> None:
             assert "Message" in work and "untracked.txt" in work, (
                 f"重新进入 Source Control 应回到工作区视图：\n{work}"
             )
+
+            # 6a. 详情态直接切 Explorer（Ctrl+Shift+E，不先按 Esc）：同样退出
+            #     详情并把状态栏从 Showing commit 恢复为工作区提示；回到
+            #     Source Control 时是工作区视图。
+            click_graph_commit(tui, "third commit")
+            wait_for(tui, lambda s: f"Showing commit {s3}" in s, "再次进入第三提交详情")
+            tui.send(CTRL_SHIFT_E, settle=0.6)
+            wait_for(
+                tui,
+                lambda s: "SOURCE CONTROL" not in s and "Showing working changes" in s,
+                "详情态直接切 Explorer 并恢复工作区状态",
+            )
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            work = sidebar_text(tui)
+            assert (
+                "Message" in work
+                and "untracked.txt" in work
+                and "second body line" not in work
+            ), f"直接切视图后再回 Source Control 应是工作区视图：\n{work}"
 
             # 7. 比较两个 commit：Ctrl+点击第三行（当前选中第一行）后，CHANGES
             #    显示两 commit 间改动文件，COMMIT 只读显示两条 message，不再打开

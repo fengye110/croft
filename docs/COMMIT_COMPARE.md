@@ -104,7 +104,8 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
     entries、COMMIT 恢复可编辑提交框和 Commit 按钮）；再按 `Esc` 才切回
     Explorer。
   * 点击 COMMIT 标题右侧 `✕`、离开 Source Control 视图、切换仓库同样退出
-    详情。
+    详情，并把状态栏从 `Showing commit ...` / `Loading ...` 恢复为
+    `Showing working changes`（原本不在详情上下文中时不动状态栏）。
   * 进行中的详情加载、比较加载与详情内单文件 diff 加载都带 `detail_request`
     令牌；退出详情、离开视图、切换仓库（含多仓库下点击 REPOSITORIES 切换活动
     仓库）都会使它过期，旧回调不会把详情或旧文件 diff 弹回。
