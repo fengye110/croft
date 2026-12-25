@@ -1871,6 +1871,9 @@ impl App {
             if self.sidebar_view == SidebarView::SourceControl && view != SidebarView::SourceControl
             {
                 self.overlays.hero.hide_and_request_clear();
+                // 离开 Source Control 时退出历史详情态，并让进行中的详情
+                // 加载过期；重新打开视图时回到工作区的 CHANGES/提交区。
+                self.source_control.clear_detail();
             }
             // Source Control's menus are anchored to that view; close them
             // on any view change so they can't linger over the next sidebar.
@@ -2369,8 +2372,12 @@ impl App {
                 use crate::widgets::source_control::{MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
                 let delta = i32::from(row) - i32::from(*press_row);
                 let rows = i32::from(*start_rows) + delta;
-                self.source_control.message_rows =
-                    Some(rows.clamp(i32::from(MESSAGE_MIN_ROWS), MESSAGE_MAX_ROWS as i32) as u16);
+                let rows = rows.clamp(i32::from(MESSAGE_MIN_ROWS), MESSAGE_MAX_ROWS as i32) as u16;
+                if self.source_control.detail.is_some() {
+                    self.source_control.detail_message_rows = Some(rows);
+                } else {
+                    self.source_control.message_rows = Some(rows);
+                }
             }
             SplitterDrag::ScmCommits => {
                 let Some(side) = self.last_sidebar_area else {

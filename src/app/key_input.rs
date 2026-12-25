@@ -3452,6 +3452,7 @@ impl App {
             SidebarView::Explorer => self.tree.search_input_active(),
             SidebarView::SourceControl => {
                 self.source_control.keys == crate::widgets::source_control::KeyStop::Message
+                    && self.source_control.detail.is_none()
             }
             _ => false,
         }

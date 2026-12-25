@@ -2337,6 +2337,213 @@ fn diff_against_commit_and_between_commits_match_git() {
     assert!(diff_between_commits(p, &second, "no-such-commit").is_err());
 }
 
+/// 历史详情的数据来源：`commit_changes` 按第一父提交列出单个 commit 的
+/// 新增/修改/删除/重命名（merge commit 显示带入第一父的改动，根 commit
+/// 正常），`changes_between_commits` 给出两 commit 的方向性差异；重命名
+/// 保留 `old_path` 供单文件 diff 使用。
+#[test]
+fn commit_detail_changes_and_between_commits_match_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    init_empty_repo(p);
+    std::fs::write(p.join("rename-me.txt"), "alpha\nbeta\ngamma\n").unwrap();
+    std::fs::write(p.join("gone.txt"), "remove me\n").unwrap();
+    std::fs::write(p.join("edit.txt"), "before\n").unwrap();
+    git_in(p, &["add", "."]);
+    git_in(p, &["commit", "-qm", "root"]);
+    let root = git_in(p, &["rev-parse", "HEAD"]);
+
+    let root_changes = commit_changes(p, &root).unwrap();
+    assert_eq!(
+        root_changes
+            .iter()
+            .map(|e| (e.path.as_str(), e.kind))
+            .collect::<Vec<_>>(),
+        vec![
+            ("edit.txt", ChangeKind::CommittedAdded),
+            ("gone.txt", ChangeKind::CommittedAdded),
+            ("rename-me.txt", ChangeKind::CommittedAdded),
+        ]
+    );
+    assert!(root_changes.iter().all(|e| e.old_path.is_none()));
+
+    // 第二个 commit：修改 edit.txt、删除 gone.txt、重命名并修改
+    // rename-me.txt、新增 new.txt。
+    std::fs::write(p.join("edit.txt"), "before\nafter\n").unwrap();
+    std::fs::remove_file(p.join("gone.txt")).unwrap();
+    git_in(p, &["mv", "rename-me.txt", "renamed.txt"]);
+    std::fs::write(p.join("renamed.txt"), "alpha\nbeta\ngamma\ndelta\n").unwrap();
+    std::fs::write(p.join("new.txt"), "fresh\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-qm", "second"]);
+    let second = git_in(p, &["rev-parse", "HEAD"]);
+
+    let changes = commit_changes(p, &second).unwrap();
+    assert_eq!(changes.len(), 4, "重命名按一个文件算：{changes:?}");
+    let find = |path: &str| changes.iter().find(|e| e.path == path).unwrap();
+    assert_eq!(find("edit.txt").kind, ChangeKind::CommittedModified);
+    assert_eq!(
+        (find("edit.txt").additions, find("edit.txt").deletions),
+        (1, 0)
+    );
+    assert_eq!(find("gone.txt").kind, ChangeKind::CommittedDeleted);
+    assert_eq!(
+        (find("gone.txt").additions, find("gone.txt").deletions),
+        (0, 1)
+    );
+    assert_eq!(find("new.txt").kind, ChangeKind::CommittedAdded);
+    assert_eq!(find("new.txt").additions, 1);
+    let renamed = find("renamed.txt");
+    assert_eq!(renamed.kind, ChangeKind::CommittedRenamed);
+    assert_eq!(renamed.old_path.as_deref(), Some("rename-me.txt"));
+    assert_eq!((renamed.additions, renamed.deletions), (1, 0));
+
+    // 重命名的单 commit diff 同时传旧、新路径，并去掉 commit 头信息。
+    let rename_diff =
+        show_commit_entry_diff(p, &second, "renamed.txt", Some("rename-me.txt")).unwrap();
+    assert!(
+        rename_diff.contains("rename from rename-me.txt"),
+        "{rename_diff}"
+    );
+    assert!(
+        rename_diff.contains("rename to renamed.txt"),
+        "{rename_diff}"
+    );
+    assert!(rename_diff.contains("+delta"), "{rename_diff}");
+    assert!(
+        !rename_diff.contains("commit "),
+        "无 commit 头：{rename_diff}"
+    );
+    assert!(
+        show_commit_entry_diff(p, &second, "renamed.txt", None)
+            .unwrap()
+            .contains("+delta")
+    );
+
+    // 两 commit 之间的文件列表与单文件 diff（root 为左、second 为右）。
+    let between = changes_between_commits(p, &root, &second).unwrap();
+    assert_eq!(between.len(), 4, "{between:?}");
+    let between_renamed = between.iter().find(|e| e.path == "renamed.txt").unwrap();
+    assert_eq!(between_renamed.kind, ChangeKind::CommittedRenamed);
+    assert_eq!(between_renamed.old_path.as_deref(), Some("rename-me.txt"));
+    let between_diff = diff_entry_between(p, &root, &second, "edit.txt", None).unwrap();
+    assert!(between_diff.contains("+after"), "{between_diff}");
+    let between_rename =
+        diff_entry_between(p, &root, &second, "renamed.txt", Some("rename-me.txt")).unwrap();
+    assert!(between_rename.contains("+delta"), "{between_rename}");
+    let reverse = diff_entry_between(p, &second, &root, "edit.txt", None).unwrap();
+    assert!(reverse.contains("-after"), "{reverse}");
+
+    // merge commit 显示其带入第一父提交的改动，不显示第一父自己的改动。
+    git_in(p, &["checkout", "-qb", "feature"]);
+    std::fs::write(p.join("feature.txt"), "feature\n").unwrap();
+    git_in(p, &["add", "feature.txt"]);
+    git_in(p, &["commit", "-qm", "feature"]);
+    git_in(p, &["checkout", "-q", "main"]);
+    std::fs::write(p.join("main.txt"), "main\n").unwrap();
+    git_in(p, &["add", "main.txt"]);
+    git_in(p, &["commit", "-qm", "main"]);
+    git_in(p, &["merge", "-q", "--no-edit", "feature"]);
+    let merge = git_in(p, &["rev-parse", "HEAD"]);
+    let merged = commit_changes(p, &merge).unwrap();
+    assert!(
+        merged
+            .iter()
+            .any(|e| e.path == "feature.txt" && e.kind == ChangeKind::CommittedAdded),
+        "merge 显示带入第一父的 feature.txt：{merged:?}"
+    );
+    assert!(
+        merged.iter().all(|e| e.path != "main.txt"),
+        "merge 不显示来自第一父自己的改动：{merged:?}"
+    );
+
+    assert!(commit_changes(p, "no-such-commit").is_err());
+    assert!(changes_between_commits(p, &root, "no-such-commit").is_err());
+}
+
+/// `parse_name_status_z` 按 `-z` 字段解析所有状态，重命名保留旧路径；
+/// 以 `:`、`*` 开头的文件名按 literal pathspec 读取，不能被当成 magic。
+#[test]
+fn commit_detail_pathspecs_and_name_status_parsing() {
+    let entries = parse_name_status_z(
+        "M\0edit.txt\0A\0new.txt\0D\0gone.txt\0R100\0old.txt\0new name.txt\0C095\0src.txt\0copy.txt\0",
+    );
+    assert_eq!(
+        entries,
+        vec![
+            ChangeEntry {
+                path: "edit.txt".into(),
+                kind: ChangeKind::CommittedModified,
+                ..Default::default()
+            },
+            ChangeEntry {
+                path: "new.txt".into(),
+                kind: ChangeKind::CommittedAdded,
+                ..Default::default()
+            },
+            ChangeEntry {
+                path: "gone.txt".into(),
+                kind: ChangeKind::CommittedDeleted,
+                ..Default::default()
+            },
+            ChangeEntry {
+                path: "new name.txt".into(),
+                old_path: Some("old.txt".into()),
+                kind: ChangeKind::CommittedRenamed,
+                ..Default::default()
+            },
+            ChangeEntry {
+                path: "copy.txt".into(),
+                kind: ChangeKind::CommittedAdded,
+                ..Default::default()
+            },
+        ]
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    init_empty_repo(p);
+    std::fs::write(p.join(":colon.txt"), "first\n").unwrap();
+    std::fs::write(p.join("*star.txt"), "second\n").unwrap();
+    git_in(
+        p,
+        &[
+            "--literal-pathspecs",
+            "add",
+            "--",
+            ":colon.txt",
+            "*star.txt",
+        ],
+    );
+    git_in(p, &["commit", "-qm", "odd names"]);
+    let hash = git_in(p, &["rev-parse", "HEAD"]);
+
+    let changes = commit_changes(p, &hash).unwrap();
+    assert!(
+        changes.iter().any(|e| e.path == ":colon.txt"),
+        "{changes:?}"
+    );
+    assert!(changes.iter().any(|e| e.path == "*star.txt"), "{changes:?}");
+    let colon = show_commit_entry_diff(p, &hash, ":colon.txt", None).unwrap();
+    assert!(
+        colon.contains("+first"),
+        "冒号文件名按字面路径读取：{colon}"
+    );
+    let star = show_commit_entry_diff(p, &hash, "*star.txt", None).unwrap();
+    assert!(star.contains("+second"), "星号文件名按字面路径读取：{star}");
+
+    // 两 commit 之间同样按字面路径取单文件 diff。
+    std::fs::write(p.join(":colon.txt"), "first\nchanged\n").unwrap();
+    git_in(p, &["--literal-pathspecs", "add", "--", ":colon.txt"]);
+    git_in(p, &["commit", "-qm", "edit odd name"]);
+    let second = git_in(p, &["rev-parse", "HEAD"]);
+    let colon_between = diff_entry_between(p, &hash, &second, ":colon.txt", None).unwrap();
+    assert!(
+        colon_between.contains("+changed"),
+        "两 commit 之间也按字面路径读取：{colon_between}"
+    );
+}
+
 /// #1057: clicking a merge commit in the Source Control COMMITS graph must
 /// show the full `diff --git` patches matching its diffstat (for both regular
 /// 2-parent merges and octopus merges), not an empty combined diff.

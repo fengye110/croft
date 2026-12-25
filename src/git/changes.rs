@@ -11,6 +11,8 @@ use super::*;
 pub struct ChangeEntry {
     /// Workspace-relative path. For renames this is the destination path.
     pub path: String,
+    /// 重命名前的路径（历史详情列表使用）；非重命名为 None。
+    pub old_path: Option<String>,
     pub kind: ChangeKind,
     pub additions: usize,
     pub deletions: usize,
@@ -20,6 +22,7 @@ impl Default for ChangeEntry {
     fn default() -> Self {
         Self {
             path: String::new(),
+            old_path: None,
             kind: ChangeKind::Modified,
             additions: 0,
             deletions: 0,
@@ -37,6 +40,14 @@ pub enum ChangeKind {
     Deleted,
     Untracked,
     Conflicted,
+    /// 历史详情（单个 commit）中的新增文件。
+    CommittedAdded,
+    /// 历史详情（单个 commit）中的修改文件。
+    CommittedModified,
+    /// 历史详情（单个 commit）中的删除文件。
+    CommittedDeleted,
+    /// 历史详情（单个 commit）中的重命名文件。
+    CommittedRenamed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,7 +65,12 @@ impl ChangeKind {
             | Self::StagedModified
             | Self::StagedDeleted
             | Self::StagedRenamed => ChangeSection::Staged,
-            Self::Modified | Self::Deleted => ChangeSection::Changes,
+            Self::Modified
+            | Self::Deleted
+            | Self::CommittedAdded
+            | Self::CommittedModified
+            | Self::CommittedDeleted
+            | Self::CommittedRenamed => ChangeSection::Changes,
             Self::Untracked => ChangeSection::Untracked,
             Self::Conflicted => ChangeSection::Conflicts,
         }
@@ -62,10 +78,10 @@ impl ChangeKind {
 
     pub fn badge(self) -> char {
         match self {
-            Self::StagedAdded => 'A',
-            Self::StagedModified | Self::Modified => 'M',
-            Self::StagedDeleted | Self::Deleted => 'D',
-            Self::StagedRenamed => 'R',
+            Self::StagedAdded | Self::CommittedAdded => 'A',
+            Self::StagedModified | Self::Modified | Self::CommittedModified => 'M',
+            Self::StagedDeleted | Self::Deleted | Self::CommittedDeleted => 'D',
+            Self::StagedRenamed | Self::CommittedRenamed => 'R',
             Self::Untracked => 'U',
             Self::Conflicted => '!',
         }
@@ -252,10 +268,14 @@ impl GitDecoration {
 
     pub(super) fn from_kind(kind: ChangeKind) -> Self {
         match kind {
-            ChangeKind::StagedAdded => Self::Added,
-            ChangeKind::StagedModified | ChangeKind::Modified => Self::Modified,
-            ChangeKind::StagedDeleted | ChangeKind::Deleted => Self::Deleted,
-            ChangeKind::StagedRenamed => Self::Renamed,
+            ChangeKind::StagedAdded | ChangeKind::CommittedAdded => Self::Added,
+            ChangeKind::StagedModified | ChangeKind::Modified | ChangeKind::CommittedModified => {
+                Self::Modified
+            }
+            ChangeKind::StagedDeleted | ChangeKind::Deleted | ChangeKind::CommittedDeleted => {
+                Self::Deleted
+            }
+            ChangeKind::StagedRenamed | ChangeKind::CommittedRenamed => Self::Renamed,
             ChangeKind::Untracked => Self::Untracked,
             ChangeKind::Conflicted => Self::Conflicted,
         }
@@ -417,6 +437,129 @@ pub fn query_changes(root: &Path) -> Vec<ChangeEntry> {
         }
     }
     entries
+}
+
+/// 解析 `git diff/show --name-status -z` 输出为历史详情文件列表。
+///
+/// `-z` 让状态和路径都用 NUL 分隔：普通记录为 `M\0path\0`，重命名/复制为
+/// `R100\0old\0new\0`。状态映射到历史详情专用的 `ChangeKind`，重命名保留
+/// `old_path` 以便点击文件时打开正确的重命名 diff。
+pub fn parse_name_status_z(out: &str) -> Vec<ChangeEntry> {
+    let mut entries = Vec::new();
+    let mut fields = out.split('\0');
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let code = status.chars().next().unwrap_or('M');
+        let Some(first_path) = fields.next() else {
+            break;
+        };
+        let entry = match code {
+            'R' | 'C' => {
+                let Some(second_path) = fields.next() else {
+                    break;
+                };
+                if code == 'R' {
+                    ChangeEntry {
+                        path: second_path.to_string(),
+                        old_path: Some(first_path.to_string()),
+                        kind: ChangeKind::CommittedRenamed,
+                        ..Default::default()
+                    }
+                } else {
+                    // 复制（C）没有旧路径可对比，按新增文件列出目标路径。
+                    ChangeEntry {
+                        path: second_path.to_string(),
+                        kind: ChangeKind::CommittedAdded,
+                        ..Default::default()
+                    }
+                }
+            }
+            'A' => ChangeEntry {
+                path: first_path.to_string(),
+                kind: ChangeKind::CommittedAdded,
+                ..Default::default()
+            },
+            'D' => ChangeEntry {
+                path: first_path.to_string(),
+                kind: ChangeKind::CommittedDeleted,
+                ..Default::default()
+            },
+            _ => ChangeEntry {
+                path: first_path.to_string(),
+                kind: ChangeKind::CommittedModified,
+                ..Default::default()
+            },
+        };
+        entries.push(entry);
+    }
+    entries
+}
+
+/// 把 `git diff/show --numstat -z` 的增删行数按目标路径填进文件列表。
+fn attach_numstat(
+    mut entries: Vec<ChangeEntry>,
+    stats: &std::collections::HashMap<String, (usize, usize)>,
+) -> Vec<ChangeEntry> {
+    for entry in &mut entries {
+        if let Some((additions, deletions)) = stats.get(&entry.path) {
+            entry.additions = *additions;
+            entry.deletions = *deletions;
+        }
+    }
+    entries
+}
+
+/// 单个 commit 相对第一父提交改动的文件列表，按 `git show --name-status`
+/// 的顺序返回。`-m --first-parent` 让 merge commit 显示它带入第一父的改动，
+/// 根 commit 与普通 commit 同样适用；`-M` 显式启用重命名检测。
+pub fn commit_changes(root: &Path, hash: &str) -> Result<Vec<ChangeEntry>, String> {
+    let name_status = diff_text(
+        root,
+        &[
+            "show",
+            "--format=",
+            "-m",
+            "--first-parent",
+            "--name-status",
+            "-z",
+            "-M",
+            hash,
+        ],
+    )?;
+    let numstat = diff_text(
+        root,
+        &[
+            "show",
+            "--format=",
+            "-m",
+            "--first-parent",
+            "--numstat",
+            "-z",
+            "-M",
+            hash,
+        ],
+    )?;
+    Ok(attach_numstat(
+        parse_name_status_z(&name_status),
+        &parse_numstat(&numstat),
+    ))
+}
+
+/// 两个 commit 之间（`left` 到 `right`）改动的文件列表，按 `git diff`
+/// 的顺序返回。错误原样返回 stderr。
+pub fn changes_between_commits(
+    root: &Path,
+    left: &str,
+    right: &str,
+) -> Result<Vec<ChangeEntry>, String> {
+    let name_status = diff_text(root, &["diff", "--name-status", "-z", "-M", left, right])?;
+    let numstat = diff_text(root, &["diff", "--numstat", "-z", "-M", left, right])?;
+    Ok(attach_numstat(
+        parse_name_status_z(&name_status),
+        &parse_numstat(&numstat),
+    ))
 }
 
 /// Parse `git diff --numstat -z` output into a path→(additions, deletions)

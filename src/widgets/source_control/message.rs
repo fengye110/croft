@@ -293,7 +293,8 @@ impl SourceControlPanel {
     /// column `input_box.x + 2 + col`, row `input_box.y + 1 + line`
     /// (rounded border occupies one cell on each side).
     pub fn cursor_screen_pos(&self, focused: bool) -> Option<(u16, u16)> {
-        if !focused || self.keys != KeyStop::Message {
+        // 历史详情态的 COMMIT 区域是只读消息框，不放置文本光标。
+        if !focused || self.keys != KeyStop::Message || self.detail.is_some() {
             return None;
         }
         let r = self.last_input_area;

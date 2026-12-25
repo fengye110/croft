@@ -1198,12 +1198,14 @@ fn change_list_section_ordering_headers_and_diffstats() {
         vec![
             ChangeEntry {
                 path: "a.py".into(),
+                old_path: None,
                 kind: ChangeKind::Modified,
                 additions: 12,
                 deletions: 3,
             },
             ChangeEntry {
                 path: "b.py".into(),
+                old_path: None,
                 kind: ChangeKind::Modified,
                 additions: 5,
                 deletions: 7,
@@ -2064,4 +2066,346 @@ fn natural_height_matches_drawn_rows_with_folds_feedback_and_overview() {
     };
     msg.repositories = vec![repo("one", true), repo("two", false)];
     assert_eq!(msg.natural_height(40, true), wrapped + 4);
+}
+
+/// 构造历史详情测试数据；messages 传入每条 message 的（短 hash，正文）。
+fn detail_fixture(messages: Vec<(&str, &str)>, files: &[(&str, ChangeKind)]) -> CommitDetail {
+    let mode = if messages.len() == 1 {
+        CommitDetailMode::Single {
+            hash: "1111111111111111111111111111111111111111".into(),
+            short: messages[0].0.into(),
+        }
+    } else {
+        CommitDetailMode::Compare {
+            left: "1111111111111111111111111111111111111111".into(),
+            left_short: messages[0].0.into(),
+            right: "2222222222222222222222222222222222222222".into(),
+            right_short: messages[1].0.into(),
+        }
+    };
+    CommitDetail {
+        root: std::path::PathBuf::from("/repo"),
+        mode,
+        messages: messages
+            .iter()
+            .map(|(short, text)| CommitDetailMessage {
+                short: (*short).into(),
+                text: (*text).into(),
+            })
+            .collect(),
+        entries: files
+            .iter()
+            .map(|(path, kind)| ChangeEntry {
+                path: (*path).into(),
+                kind: *kind,
+                additions: 2,
+                deletions: 1,
+                ..Default::default()
+            })
+            .collect(),
+    }
+}
+
+/// 历史详情渲染与折叠/调高：只读 message 框、拖拽分隔条、COMMIT 与 CHANGES
+/// 折叠行为和工作区一致（标题贴底、Tab stop 跳过折叠的 Message、拖拽高度
+/// 独立保存），详情切换保留折叠/高度、退出详情恢复工作区视图与默认值。
+#[test]
+fn commit_detail_renders_messages_files_and_folds_like_workspace() {
+    use crate::widgets::surface::chevron;
+
+    let cx = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        focused: true,
+        ..ViewCx::default()
+    };
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("work.txt", ChangeKind::Modified)],
+    );
+    p.insert_str("unsaved draft");
+    p.message_rows = Some(3);
+    p.set_detail(detail_fixture(
+        vec![("abc1234", "subject line\nbody line\ntail line")],
+        &[
+            ("gone.txt", ChangeKind::CommittedDeleted),
+            ("new.txt", ChangeKind::CommittedAdded),
+            ("notes.txt", ChangeKind::CommittedModified),
+            ("old.txt", ChangeKind::CommittedRenamed),
+        ],
+    ));
+    assert_eq!(
+        p.message.as_str(),
+        "unsaved draft",
+        "详情不改工作区提交草稿"
+    );
+    assert_eq!(p.entries.len(), 1, "详情不覆盖工作区 entries");
+    assert_eq!(p.keys, KeyStop::Message, "详情默认聚焦只读消息区");
+
+    let buf = render_panel(&mut p, &cx, 40, 34);
+    let text = buffer_to_string(&buf);
+    let header = p.commit_header_area;
+    let input = p.last_input_area;
+    let splitter = p.last_message_splitter;
+    let list = p.last_list_area;
+    assert_eq!(header.y, p.last_branch_area.y + 1);
+    assert_eq!(input.y, header.y + 1);
+    assert_eq!(input.height, 3 + 2, "三行 message 加圆角边框");
+    assert_eq!(splitter.y, input.y + input.height);
+    assert_eq!(list.y, splitter.y + 1);
+    assert!(
+        text.contains("subject line") && text.contains("body line") && text.contains("tail line"),
+        "只读消息框显示完整 message：{text}"
+    );
+    assert!(text.contains("abc1234"), "标题右侧显示短 hash：{text}");
+    assert!(text.contains("CHANGES"), "{text}");
+    assert!(
+        text.contains("notes.txt") && text.contains("gone.txt"),
+        "{text}"
+    );
+    assert!(!text.contains("work.txt"), "详情态不显示工作区文件：{text}");
+    assert!(!text.contains("Commit"), "只读详情不画 Commit 按钮：{text}");
+    assert!(
+        p.cursor_screen_pos(true).is_none(),
+        "只读消息区没有文本光标"
+    );
+    assert!(
+        p.click_detail_close(p.detail_close_area.x, p.detail_close_area.y),
+        "关闭按钮可命中"
+    );
+    assert!(!p.click_detail_close(header.x + 2, header.y));
+    assert_eq!(p.section_header_at_y(list.y), Some(ChangeSection::Changes));
+    assert_eq!(p.entry_at_y(list.y), None, "标题行不是文件行");
+    assert_eq!(p.entry_at_y(list.y + 1), Some(0));
+    assert_eq!(p.entry_at_y(list.y + 4), Some(3));
+    assert!(p.entry_visible(0) && !p.entry_visible(4));
+
+    // 折叠 COMMIT：只读消息框与分隔条消失，CHANGES 紧接标题；Message
+    // Tab stop 离开循环，settle 把焦点交给列表，折叠 chevron 翻向。
+    p.toggle_commit_collapsed();
+    p.settle_keys();
+    let buf = render_panel(&mut p, &cx, 40, 34);
+    let text = buffer_to_string(&buf);
+    assert_eq!(p.last_input_area, Rect::default());
+    assert_eq!(p.last_message_splitter, Rect::default());
+    assert_eq!(p.last_list_area.y, header.y + 1);
+    assert!(!text.contains("body line"), "折叠隐藏只读消息框：{text}");
+    assert_eq!(p.keys, KeyStop::List, "折叠后 Message stop 离开 Tab 循环");
+    assert_eq!(p.next_stop(true), KeyStop::Commits);
+    let row: String = (buf.area.x..buf.area.right())
+        .map(|x| buf[(x, header.y)].symbol())
+        .collect();
+    assert!(
+        row.contains("COMMIT") && row.contains(chevron(cx.theme, false)),
+        "{row:?}"
+    );
+    assert!(
+        row.contains("abc1234") && row.contains("\u{2715}"),
+        "{row:?}"
+    );
+    p.toggle_commit_collapsed();
+    p.keys = KeyStop::Message;
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(p.last_input_area.height, 3 + 2);
+    assert_eq!(
+        p.last_message_splitter.y,
+        p.last_input_area.y + p.last_input_area.height
+    );
+    assert!(!p.commit_collapsed);
+
+    // 拖动分隔条后的高度由 detail_message_rows 固定并 clamp，与工作区
+    // message_rows 互不影响。
+    p.detail_message_rows = Some(2);
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(p.last_input_area.height, 2 + 2, "拖到 2 行内容加边框");
+    assert_eq!(p.message_rows, Some(3), "详情拖拽不改工作区提交框高度");
+    p.detail_message_rows = Some(99);
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(p.last_input_area.height, MESSAGE_MAX_ROWS as u16 + 2);
+    p.detail_message_rows = None;
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(p.last_input_area.height, 3 + 2, "未拖拽时按消息行数自适应");
+
+    // 折叠 CHANGES：标题贴底、文件行隐藏、只保留数量与增删统计；选择、
+    // 滚动和滚动条都不动作，展开后恢复顶部标题与文件命中。
+    p.detail_selected = Some(0);
+    p.toggle_section(ChangeSection::Changes);
+    assert!(p.detail_changes_collapsed);
+    assert!(
+        !p.section_collapsed(ChangeSection::Changes),
+        "详情折叠不改工作区的折叠集合"
+    );
+    assert!(!p.entry_visible(0));
+    let buf = render_panel(&mut p, &cx, 40, 34);
+    let list = p.last_list_area;
+    let pinned = list.y + list.height - 1;
+    assert_eq!(
+        p.section_header_at_y(pinned),
+        Some(ChangeSection::Changes),
+        "折叠的 CHANGES 标题贴底"
+    );
+    assert_eq!(
+        p.section_header_at_y(list.y),
+        None,
+        "折叠时标题不在列表顶部"
+    );
+    assert_eq!(p.entry_at_y(list.y + 1), None);
+    let text = buffer_to_string(&buf);
+    for name in ["gone.txt", "new.txt", "notes.txt", "old.txt"] {
+        assert!(!text.contains(name), "折叠隐藏文件 {name}：{text}");
+    }
+    let row: String = (buf.area.x..buf.area.right())
+        .map(|x| buf[(x, pinned)].symbol())
+        .collect();
+    assert!(row.contains("CHANGES"), "{row:?}");
+    assert!(row.contains('4'), "数量保留：{row:?}");
+    assert!(
+        row.contains("+8") && row.contains("-4"),
+        "增删统计保留：{row:?}"
+    );
+    assert_eq!(p.last_scrollbar, Rect::default(), "折叠后不画滚动条");
+    assert!(p.move_selection(false), "折叠列表仍保持 List stop");
+    assert_eq!(p.detail_selected, Some(0), "折叠时选择不移动");
+    p.scroll_down(3);
+    assert_eq!(p.detail_scroll, 0, "折叠时列表不滚动");
+    p.last_scrollbar = Rect {
+        x: list.x + list.width - 1,
+        y: list.y + 1,
+        width: 1,
+        height: 4,
+    };
+    assert!(!p.scroll_to_bar_y(pinned), "折叠时滚动条拖动忽略");
+    assert_eq!(p.detail_scroll, 0);
+    p.toggle_section(ChangeSection::Changes);
+    assert!(!p.detail_changes_collapsed);
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(
+        p.section_header_at_y(p.last_list_area.y),
+        Some(ChangeSection::Changes)
+    );
+    assert_eq!(p.entry_at_y(p.last_list_area.y + 1), Some(0));
+    assert!(p.entry_visible(0));
+
+    // 切换详情保留 CHANGES 折叠与拖拽高度，但重置选择与滚动。
+    p.detail_changes_collapsed = true;
+    p.detail_message_rows = Some(4);
+    p.detail_selected = Some(1);
+    p.detail_scroll = 1;
+    p.detail_message_scroll = 1;
+    p.set_detail(detail_fixture(
+        vec![("def5678", "another subject")],
+        &[("other.txt", ChangeKind::CommittedModified)],
+    ));
+    assert_eq!(p.detail_selected, None);
+    assert_eq!(p.detail_scroll, 0);
+    assert_eq!(p.detail_message_scroll, 0);
+    assert!(p.detail_changes_collapsed, "切换详情保留 CHANGES 折叠");
+    assert_eq!(p.detail_message_rows, Some(4), "切换详情保留拖拽高度");
+    let _ = render_panel(&mut p, &cx, 40, 34);
+    assert_eq!(p.last_input_area.height, 4 + 2);
+    assert!(!p.entry_visible(0), "折叠状态在新详情中继续生效");
+
+    // 退出详情：清掉详情折叠、拖拽高度与只读滚动，恢复工作区列表与按钮，
+    // 工作区的提交框高度保持不变。
+    p.clear_detail();
+    assert!(p.detail.is_none());
+    assert!(!p.detail_changes_collapsed, "退出详情恢复展开");
+    assert_eq!(p.detail_message_rows, None, "退出详情恢复自适应");
+    assert_eq!(p.message_rows, Some(3), "退出详情不改工作区提交框高度");
+    let buf = render_panel(&mut p, &cx, 40, 34);
+    let text = buffer_to_string(&buf);
+    assert!(text.contains("work.txt"), "退出详情恢复工作区文件：{text}");
+    assert!(!text.contains("another subject"));
+    assert!(text.contains("Commit"), "退出详情恢复 Commit 按钮：{text}");
+    assert!(p.cursor_screen_pos(true).is_some(), "恢复工作区文本光标");
+
+    // 空详情的 CHANGES 显示 No changes，List 不进入 Tab 顺序。
+    let mut empty = SourceControlPanel::new();
+    empty.set_status(dummy_status_with_branch("main"), Vec::new());
+    empty.set_detail(detail_fixture(vec![("cafe000", "empty commit")], &[]));
+    let text = buffer_to_string(&render_panel(&mut empty, &cx, 40, 30));
+    assert!(text.contains("No changes"), "{text}");
+    assert_eq!(empty.next_stop(true), KeyStop::Commits);
+    assert_eq!(empty.next_stop(false), KeyStop::Commits);
+    empty.toggle_section(ChangeSection::Changes);
+    assert!(
+        empty.section_header_at_y(empty.last_list_area.y).is_none(),
+        "空详情没有 CHANGES 标题可命中"
+    );
+}
+
+/// 比较详情显示两条 message（各自短 hash 标签 + 空行分隔）；只读消息区按
+/// 可见行数滚动并 clamp 到首尾，短面板保留分隔条与 CHANGES 标题空间。
+#[test]
+fn commit_detail_compare_messages_scroll_and_clamp() {
+    let cx = ViewCx::default();
+    let mut p = SourceControlPanel::new();
+    p.set_status(dummy_status_with_branch("main"), Vec::new());
+    p.set_detail(detail_fixture(
+        vec![
+            ("aaaaaaa", "left subject\nleft body\nleft tail"),
+            ("bbbbbbb", "right subject\nright body"),
+        ],
+        &[("f.txt", ChangeKind::CommittedModified)],
+    ));
+    assert_eq!(
+        p.detail.as_ref().unwrap().mode.short_label(),
+        "aaaaaaa..bbbbbbb"
+    );
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let text = buffer_to_string(&buf);
+    for needle in ["aaaaaaa", "bbbbbbb", "left subject", "left tail"] {
+        assert!(text.contains(needle), "比较详情缺少 {needle}：{text}");
+    }
+    assert!(
+        !text.contains("right body"),
+        "超过最大框高的末尾行先隐藏：{text}"
+    );
+    assert_eq!(
+        p.last_input_area.height,
+        MESSAGE_MAX_ROWS as u16 + 2,
+        "八行（两条 message + 标签 + 空行）封顶为最大框高"
+    );
+
+    // 16 行面板：消息框被压到 8 行（6 行内容），CHANGES 标题和一行文件
+    // 仍可见；滚动 2 行后开头不可见、结尾可见。
+    let _ = render_panel(&mut p, &cx, 40, 16);
+    assert_eq!(p.last_input_area.height, 8);
+    assert_eq!(p.detail_message_viewport(), 6);
+    assert_eq!(p.last_list_area.height, 2, "保留分隔线、标题与一行文件");
+    assert_eq!(p.detail_message_page(), 6);
+    p.scroll_detail_message(-1);
+    assert_eq!(p.detail_message_scroll, 0, "顶部不越过首行");
+    p.scroll_detail_message(p.detail_message_page() as isize);
+    assert_eq!(p.detail_message_scroll, 2, "clamp 到最大滚动行数");
+    p.scroll_detail_message(100);
+    assert_eq!(p.detail_message_scroll, 2);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 16));
+    assert!(
+        !text.contains("left subject"),
+        "滚出顶部的行不再渲染：{text}"
+    );
+    assert!(text.contains("right body"), "末尾行滚入视口：{text}");
+
+    p.detail_message_home();
+    assert_eq!(p.detail_message_scroll, 0);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 16));
+    assert!(text.contains("left subject"), "Home 回到顶部：{text}");
+    p.detail_message_end();
+    assert_eq!(p.detail_message_scroll, 2);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 16));
+    assert!(!text.contains("left subject"), "End 滚到底部：{text}");
+    assert!(text.contains("right body"), "{text}");
+
+    // 先压到一行内容滚到底，再拉高到六行：滚动位置被 clamp 到新的最大
+    // 滚动量，末尾 message 仍可见。
+    p.detail_message_rows = Some(1);
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    assert_eq!(p.detail_message_viewport(), 1);
+    p.detail_message_end();
+    assert_eq!(p.detail_message_scroll, 7);
+    p.detail_message_rows = Some(6);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert_eq!(p.detail_message_scroll, 2, "拉高后滚动位置收回到新的最大量");
+    assert!(text.contains("right body"), "{text}");
 }

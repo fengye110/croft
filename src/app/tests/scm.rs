@@ -4287,7 +4287,7 @@ fn repositories_overview_lists_every_folder_and_a_pin_overrides_the_follow() {
 }
 
 #[test]
-fn clicking_a_commit_graph_row_opens_the_commit_patch_tab() {
+fn clicking_a_commit_graph_row_shows_commit_detail_without_patch_tab() {
     use crossterm::event::{MouseButton, MouseEventKind};
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
@@ -4347,26 +4347,32 @@ fn clicking_a_commit_graph_row_opens_the_commit_patch_tab() {
     // The patch is read off the UI thread.
     crate::test_budget::await_spawned(
         std::time::Duration::from_secs(10),
-        "the commit patch",
+        "the commit detail",
         || {
             app.drain_git_view();
             app.git_view_job.is_none()
         },
     );
     assert!(
-        app.status.contains("Opened commit"),
-        "clicking a commit row must open its patch tab; status: {:?}",
+        app.status.contains("Showing commit"),
+        "clicking a commit row must show its detail; status: {:?}",
         app.status
     );
-    assert_eq!(
-        app.editor.path.as_deref(),
-        Some(Path::new(&format!("commit {short}"))),
-        "the active tab must be the clicked commit's patch"
-    );
-    let body = app.editor.lines.join("\n");
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("clicking a commit row enters the history detail");
+    assert_eq!(detail.mode.short_label(), short);
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].text, "first commit");
+    assert!(detail.entries.iter().any(|e| e.path == "a.txt"));
+    let old_patch_label = format!("commit {short}");
     assert!(
-        body.contains("first commit") && body.contains("diff --git"),
-        "the patch tab must carry the commit message and its diff"
+        app.editor
+            .iter_tabs()
+            .all(|e| e.path.as_deref() != Some(Path::new(&old_patch_label))),
+        "clicking a commit row must not open the old commit patch tab"
     );
 }
 
@@ -5317,7 +5323,9 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
     );
     assert_eq!(app.commit_graph.compare_peer(), None);
 
-    // 右键第三个 commit：动态标签带基准短 hash，执行后打开两 commit 比较。
+    // 右键第三个 commit：动态标签带基准短 hash，执行后进入两 commit 的
+    // 比较详情（COMMIT 只读显示两条 message，CHANGES 列出差异文件），
+    // 不打开整对 diff 标签；点击文件才打开单文件 diffview。
     right_click_commit(&mut app, "third commit");
     let cs_label = format!("Compare with Selected ({})", second.short_hash);
     let labels = menu_labels(&app.context_menu.as_ref().unwrap().items);
@@ -5328,31 +5336,47 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
         None,
         "比较成功前不设置 peer 高亮"
     );
-    finish_git_view(&mut app, "the between-commits diff");
-    let label_23 = format!("git diff {}..{}", second.short_hash, third.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_23)));
-    assert_eq!(app.status, format!("Showing {label_23}"));
-    assert!(matches!(app.focus, Pane::Editor));
-    let diff = app
-        .editor
-        .diff
-        .as_ref()
-        .expect("两 commit 比较 diff 标签打开");
-    assert!(
-        diff.right_lines.iter().any(|l| l == "three"),
-        "{:?}",
-        diff.right_lines
+    finish_git_view(&mut app, "the between-commits detail");
+    assert_eq!(
+        app.status,
+        format!(
+            "Showing changes {}..{}",
+            second.short_hash, third.short_hash
+        )
     );
     assert_eq!(
-        diff.source,
-        DiffSource::GitCommand {
-            root: root.clone(),
-            kind: GitDiffKind::BetweenCommits {
-                left: second.hash.clone(),
-                right: third.hash.clone(),
-            },
-        }
+        app.editor.path.as_deref(),
+        Some(Path::new(&label_wt)),
+        "比较两个 commit 不再自动打开整对 diff 标签"
     );
+    assert!(
+        app.editor
+            .diff
+            .as_ref()
+            .is_some_and(|d| d.left_lines.len() > 1)
+    );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("Compare with Selected 进入比较详情");
+    assert!(matches!(
+        &detail.mode,
+        crate::widgets::source_control::CommitDetailMode::Compare {
+            left,
+            right,
+            ..
+        } if left == &second.hash && right == &third.hash
+    ));
+    assert_eq!(
+        detail
+            .messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["second commit", "third commit"]
+    );
+    assert!(detail.entries.iter().any(|e| e.path == "f.txt"));
     // Compare with Selected 成功后保留基准并设置 peer 高亮，可继续下一次比较。
     assert_eq!(
         app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
@@ -5363,6 +5387,30 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
         Some(third.hash.as_str())
     );
     assert!(app.commit_graph.selected_commit().is_none());
+
+    // 点击比较详情 CHANGES 里的文件才打开单文件 diffview，标签带两短 hash。
+    let f_idx = app
+        .source_control
+        .detail
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| e.path == "f.txt")
+        .unwrap();
+    app.open_source_control_entry(f_idx);
+    finish_git_view(&mut app, "the between-commits single-file diff");
+    let file_label = format!("f.txt @ {}..{}", second.short_hash, third.short_hash);
+    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&file_label)));
+    assert_eq!(app.status, format!("Showing {file_label}"));
+    assert!(matches!(app.focus, Pane::Editor));
+    let file_diff = app.editor.diff.as_ref().expect("单文件比较 diff 打开");
+    assert!(
+        file_diff.right_lines.iter().any(|l| l == "three"),
+        "{:?}",
+        file_diff.right_lines
+    );
+    assert_eq!(file_diff.source, DiffSource::Static);
 
     // 基准仍选中：右键基准显示 Unselect for Compare；右键其他行仍有
     // Compare with Selected (second)。
@@ -5384,35 +5432,40 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
     assert_eq!(app.commit_graph.compare_peer(), None);
 }
 
-/// Ctrl/Super+点击比较：无选中时等同普通点击；有选中时选中行保持主高亮、
-/// 点击行只作次级高亮，不打开点击行的补丁；普通点击清 peer 保留 anchor。
+/// Ctrl/Super+点击比较：无选中时等同普通点击进入单 commit 详情；有选中时
+/// 选中行保持主高亮、点击行只作次级高亮，进入两 commit 的比较详情（不打开
+/// 点击行的补丁或整对 diff 标签）；普通点击清 peer 保留 anchor。
 #[test]
 fn ctrl_click_commits_compares_without_moving_selection() {
-    use crate::widgets::diff::{DiffSource, GitDiffKind};
+    use crate::widgets::source_control::CommitDetailMode;
     let tmp = commit_compare_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
     let first = commit_row_at(&mut app, "first commit").1;
     let second = commit_row_at(&mut app, "second commit").1;
     let third = commit_row_at(&mut app, "third commit").1;
-    let root = app.scm_root();
-    let patch_path =
-        |c: &crate::git::GraphCommit| PathBuf::from(format!("commit {}", c.short_hash));
 
-    // 无选中行：Ctrl+点击等同普通点击，打开补丁、不设比较状态。
+    // 无选中行：Ctrl+点击等同普通点击，进入单 commit 详情、不设比较状态。
     click_commit_row(&mut app, "first commit", KeyModifiers::CONTROL);
-    finish_git_view(&mut app, "the first commit patch");
+    finish_git_view(&mut app, "the first commit detail");
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(first.hash.as_str())
     );
     assert_eq!(app.commit_graph.compare_anchor(), None);
     assert_eq!(app.commit_graph.compare_peer(), None);
-    assert_eq!(
-        app.editor.path.as_deref(),
-        Some(patch_path(&first).as_path())
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入单 commit 详情");
+    assert_eq!(detail.mode.short_label(), first.short_hash);
+    assert!(detail.messages.iter().any(|m| m.text == "first commit"));
+    assert_eq!(app.status, format!("Showing commit {}", first.short_hash));
+    assert!(
+        app.editor.path.is_none(),
+        "单 commit 详情不再打开旧的 commit 补丁标签"
     );
-    assert!(app.status.contains("Opened commit"), "{}", app.status);
 
     // Ctrl+点击第三个 commit：以选中 first 为左、third 为右比较，选中不变。
     click_commit_row(&mut app, "third commit", KeyModifiers::CONTROL);
@@ -5430,7 +5483,7 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         None,
         "比较成功前不设置比较对象"
     );
-    finish_git_view(&mut app, "the ctrl-click between-commits diff");
+    finish_git_view(&mut app, "the ctrl-click between-commits detail");
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(first.hash.as_str())
@@ -5443,36 +5496,34 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         app.commit_graph.compare_peer().map(|c| c.hash.as_str()),
         Some(third.hash.as_str())
     );
-    let label_13 = format!("git diff {}..{}", first.short_hash, third.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_13)));
-    assert_eq!(app.status, format!("Showing {label_13}"));
-    assert!(matches!(app.focus, Pane::Editor));
-    assert!(
-        app.editor
-            .iter_tabs()
-            .all(|e| e.path.as_deref() != Some(patch_path(&third).as_path())),
-        "Ctrl+点击不打开第二个 commit 的补丁"
-    );
-    let diff = app.editor.diff.as_ref().expect("比较 diff 标签打开");
-    assert!(
-        diff.right_lines.iter().any(|l| l == "three"),
-        "{:?}",
-        diff.right_lines
+    let detail = app.source_control.detail.as_ref().expect("进入比较详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::Compare { left, right, .. }
+            if left == &first.hash && right == &third.hash
+    ));
+    assert_eq!(
+        detail
+            .messages
+            .iter()
+            .map(|m| m.short.as_str())
+            .collect::<Vec<_>>(),
+        vec![first.short_hash.as_str(), third.short_hash.as_str()]
     );
     assert_eq!(
-        diff.source,
-        DiffSource::GitCommand {
-            root: root.clone(),
-            kind: GitDiffKind::BetweenCommits {
-                left: first.hash.clone(),
-                right: third.hash.clone(),
-            },
-        }
+        app.status,
+        format!("Showing changes {}..{}", first.short_hash, third.short_hash)
+    );
+    assert!(matches!(app.focus, Pane::Tree));
+    assert!(
+        app.editor.path.is_none(),
+        "比较详情不自动打开整对 diff 标签"
     );
 
-    // 普通点击第二行：选中改到 second、清 peer，但保留 anchor（first）。
+    // 普通点击第二行：选中改到 second、清 peer，但保留 anchor（first），
+    // 进入 second 的单 commit 详情。
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
-    finish_git_view(&mut app, "the second commit patch");
+    finish_git_view(&mut app, "the second commit detail");
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(second.hash.as_str())
@@ -5482,12 +5533,15 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         Some(first.hash.as_str())
     );
     assert_eq!(app.commit_graph.compare_peer(), None);
-    assert_eq!(
-        app.editor.path.as_deref(),
-        Some(patch_path(&second).as_path())
-    );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入第二提交详情");
+    assert_eq!(detail.mode.short_label(), second.short_hash);
+    assert_eq!(app.status, format!("Showing commit {}", second.short_hash));
 
-    // SUPER（Cmd）同样可触发；比较成功后新 anchor 改为当前选中的 second。
+    // SUPER（Cmd）同样可触发；比较成功后锚点改为当前选中的 second。
     click_commit_row(&mut app, "third commit", KeyModifiers::SUPER);
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
@@ -5503,9 +5557,20 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         None,
         "比较成功前不设置比较对象"
     );
-    finish_git_view(&mut app, "the cmd-click between-commits diff");
-    let label_23 = format!("git diff {}..{}", second.short_hash, third.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_23)));
+    finish_git_view(&mut app, "the cmd-click between-commits detail");
+    let detail = app.source_control.detail.as_ref().expect("进入比较详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::Compare { left, right, .. }
+            if left == &second.hash && right == &third.hash
+    ));
+    assert_eq!(
+        app.status,
+        format!(
+            "Showing changes {}..{}",
+            second.short_hash, third.short_hash
+        )
+    );
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(second.hash.as_str())
@@ -5519,9 +5584,10 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         Some(third.hash.as_str())
     );
 
-    // Ctrl+点击当前选中的同一行：不发比较，按普通点击打开补丁。
+    // Ctrl+点击当前选中的同一行：不发比较，按普通点击进入该 commit 详情，
+    // 清 peer 并保留 anchor（second）。
     click_commit_row(&mut app, "second commit", KeyModifiers::CONTROL);
-    finish_git_view(&mut app, "the same-row ctrl-click patch");
+    finish_git_view(&mut app, "the same-row ctrl-click detail");
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(second.hash.as_str())
@@ -5531,16 +5597,315 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         Some(second.hash.as_str())
     );
     assert_eq!(app.commit_graph.compare_peer(), None);
-    assert_eq!(
-        app.editor.path.as_deref(),
-        Some(patch_path(&second).as_path())
-    );
-    assert!(app.status.contains("Opened commit"), "{}", app.status);
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入第二提交详情");
+    assert_eq!(detail.mode.short_label(), second.short_hash);
+    assert_eq!(app.status, format!("Showing commit {}", second.short_hash));
     assert!(
-        !app.status.contains("Showing git diff"),
+        !app.status.contains("Showing changes"),
         "同一行 Ctrl+点击不发起比较：{}",
         app.status
     );
+}
+
+/// 历史详情态关闭与保护：Esc 先退出详情回工作区（再按 Esc 才切回
+/// Explorer），关闭按钮与离开 Source Control 视图也退出详情且让进行中的
+/// 加载过期；详情期间禁用提交/全选/暂存快捷键，只读消息区不接受文本输入，
+/// 上下/翻页/Home/End 只滚动只读消息。
+#[test]
+fn commit_detail_close_esc_guards_and_view_switch() {
+    use crate::widgets::source_control::CommitDetailMode;
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let second = commit_row_at(&mut app, "second commit").1;
+
+    // 进入 second 单 commit 详情。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail");
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+    assert!(matches!(
+        app.source_control.detail.as_ref().map(|d| &d.mode),
+        Some(CommitDetailMode::Single { hash, .. }) if hash == &second.hash
+    ));
+    let status_before = app.status.clone();
+    let draft = app.source_control.message.clone();
+
+    // 写工作区快捷键在详情态被拦下：不提交、不全选、不暂存。
+    press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(app.status, status_before, "详情态写快捷键不改状态");
+    assert!(app.git_net_job.is_none(), "详情态 Ctrl+Enter 不提交");
+    assert!(
+        app.source_control.multi_selection.is_empty(),
+        "详情态 Ctrl+A 不全选"
+    );
+    assert!(app.source_control.detail.is_some(), "写快捷键不退出详情");
+
+    // 只读消息区：普通字符、Backspace、Enter/Shift+Enter 都不改草稿。
+    app.source_control.keys = KeyStop::Message;
+    for code in [
+        KeyCode::Char('x'),
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Enter,
+    ] {
+        press(&mut app, code, KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(
+        app.source_control.message, draft,
+        "只读消息区不接受文本输入"
+    );
+    assert_eq!(app.status, status_before, "普通 Enter 在详情态不提交");
+    assert!(app.git_net_job.is_none());
+
+    // 只读消息滚动：长 message 下 PageDown/End 向下滚，Home 回顶，Down/Up
+    // 不越界；全部滚动键都不改草稿。
+    app.source_control.detail.as_mut().unwrap().messages[0].text = (1..=30)
+        .map(|i| format!("detail line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    draw(&mut app, 110, 44);
+    let viewport = app.source_control.last_input_area.height.saturating_sub(2) as usize;
+    assert!(viewport > 0, "详情消息框已渲染");
+    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    assert!(app.source_control.detail_message_scroll > 0);
+    let after_page = app.source_control.detail_message_scroll;
+    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    assert!(app.source_control.detail_message_scroll >= after_page);
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_message_scroll, 0);
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    assert!(app.source_control.detail_message_scroll > 0);
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert!(app.source_control.detail_message_scroll > 0);
+    assert_eq!(app.source_control.message, draft);
+
+    // Esc 先退出详情回工作区：仍在 Source Control，工作区文件恢复。
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none(), "Esc 退出历史详情");
+    assert_eq!(app.status, "Showing working changes");
+    assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    // 再按 Esc 才切回 Explorer。
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.sidebar_view, SidebarView::Explorer);
+
+    // 从 Explorer 回到 Source Control，再进入详情后切走视图：详情被清除，
+    // 切回来不会恢复。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail again");
+    assert!(app.source_control.detail.is_some());
+    app.set_sidebar_view(SidebarView::Explorer);
+    assert!(
+        app.source_control.detail.is_none(),
+        "离开 Source Control 清详情"
+    );
+    app.set_sidebar_view(SidebarView::SourceControl);
+    assert!(app.source_control.detail.is_none(), "切回不恢复旧详情");
+
+    // 已有详情时点击另一个 commit 发起新加载，加载中按 Esc：旧详情关闭、
+    // 新请求过期，完成后不会重新弹回详情。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail before the race");
+    click_commit_row(&mut app, "third commit", KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_some(), "加载中仍显示旧详情");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+    finish_git_view(&mut app, "the superseded third commit detail");
+    assert!(
+        app.source_control.detail.is_none(),
+        "Esc 后旧加载结果不弹回"
+    );
+    assert_eq!(app.status, "Showing working changes");
+
+    // 关闭按钮：渲染后点击 COMMIT 标题右侧 ✕ 退出详情。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail for close button");
+    draw(&mut app, 110, 44);
+    let close = app.source_control.detail_close_area;
+    assert!(close.width > 0 && close.height > 0, "关闭按钮已渲染");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x,
+        close.y,
+    ));
+    assert!(app.source_control.detail.is_none(), "点击关闭按钮退出详情");
+    assert_eq!(app.status, "Showing working changes");
+    assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+
+    // 切换仓库（rebind）同样退出详情并使进行中的加载过期。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail before rebind");
+    assert!(app.source_control.detail.is_some());
+    app.rebind_source_control(p);
+    assert!(app.source_control.detail.is_none(), "切换仓库清除详情");
+}
+
+/// 历史详情态的折叠与调高：拖拽只读消息框下方分隔条只改详情高度，
+/// 点击 COMMIT 标题 / B 键折叠展开，CHANGES 折叠时 Enter 不打开文件，
+/// 展开后 Enter 打开 `<路径> @ <短 hash>` 单文件 diffview；List 焦点下
+/// 屏幕阅读器读详情改动文件。
+#[test]
+fn commit_detail_folds_resizes_and_opens_single_file_diff() {
+    use crate::git::ChangeKind;
+    use crate::widgets::diff::DiffSource;
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let second = commit_row_at(&mut app, "second commit").1;
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail");
+    draw(&mut app, 110, 44);
+
+    // 拖拽只读消息框下方分隔条：高度写 detail_message_rows，不动工作区
+    // message_rows；CHANGES 随之下移。
+    let splitter = app.source_control.last_message_splitter;
+    let input_h = app.source_control.last_input_area.height;
+    let changes_y = app.source_control.last_list_area.y;
+    assert_eq!(splitter.height, 1);
+    assert_eq!(input_h, 1 + 2, "单行 message 的只读框默认高度");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y + 2,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y + 2,
+    ));
+    assert_eq!(app.source_control.detail_message_rows, Some(3));
+    assert_eq!(
+        app.source_control.message_rows, None,
+        "详情拖拽不动工作区提交框"
+    );
+    draw(&mut app, 110, 44);
+    assert_eq!(app.source_control.last_input_area.height, 5);
+    assert_eq!(app.source_control.last_list_area.y, changes_y + 2);
+
+    // 点击 COMMIT 标题折叠只读消息框；再点一次展开并聚焦只读消息区。
+    let header = app.source_control.commit_header_area;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        header.x + 2,
+        header.y,
+    ));
+    draw(&mut app, 110, 44);
+    assert!(app.source_control.commit_collapsed, "点击 COMMIT 标题折叠");
+    assert_eq!(app.source_control.last_input_area, Rect::default());
+    assert_eq!(
+        app.source_control.last_list_area.y,
+        header.y + 1,
+        "CHANGES 紧接折叠的 COMMIT 标题"
+    );
+    assert_eq!(app.source_control.last_message_splitter, Rect::default());
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        header.x + 2,
+        header.y,
+    ));
+    assert!(!app.source_control.commit_collapsed, "再点展开");
+    assert_eq!(
+        app.source_control.keys,
+        KeyStop::Message,
+        "展开后聚焦只读消息区"
+    );
+    let snap = app.a11y_snapshot();
+    assert_eq!(
+        snap.focus,
+        format!("Source Control, commit details, {}", second.short_hash)
+    );
+    assert_eq!(snap.item.as_deref(), Some("second commit"));
+
+    // Message 焦点按 B 不折叠也不写入；切到 COMMITS 焦点后 B 折叠/展开。
+    let draft = app.source_control.message.clone();
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(!app.source_control.commit_collapsed);
+    assert_eq!(app.source_control.message, draft, "只读区不插入字母");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE); // Message -> List
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE); // List -> Commits
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(app.source_control.commit_collapsed, "COMMITS 焦点按 B 折叠");
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(!app.source_control.commit_collapsed, "再按 B 展开");
+
+    // List 焦点：屏幕阅读器读详情文件数；Left 折叠 CHANGES，折叠时 Enter
+    // 不打开文件、Right 展开后 Enter 打开单文件 diffview。
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE); // Message -> List
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    let snap = app.a11y_snapshot();
+    assert_eq!(snap.focus, "Source Control, 1 changed file");
+    assert_eq!(snap.item.as_deref(), Some("f.txt, modified"));
+    // 屏幕阅读器按详情文件类型读出 renamed/added/deleted/modified。
+    for (kind, word) in [
+        (ChangeKind::CommittedRenamed, "renamed"),
+        (ChangeKind::CommittedAdded, "added"),
+        (ChangeKind::CommittedDeleted, "deleted"),
+        (ChangeKind::CommittedModified, "modified"),
+    ] {
+        app.source_control.detail.as_mut().unwrap().entries[0].kind = kind;
+        let snap = app.a11y_snapshot();
+        let expected = format!("f.txt, {word}");
+        assert_eq!(snap.item.as_deref(), Some(expected.as_str()));
+    }
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert!(app.source_control.detail_changes_collapsed);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.editor.path.is_none(), "折叠时 Enter 不打开文件");
+    assert!(app.git_view_job.is_none());
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert!(!app.source_control.detail_changes_collapsed);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    finish_git_view(&mut app, "the single-file detail diff");
+    let label = format!("f.txt @ {}", second.short_hash);
+    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label)));
+    assert_eq!(app.status, format!("Showing {label}"));
+    assert!(matches!(app.focus, Pane::Editor));
+    let diff = app.editor.diff.as_ref().expect("单文件 diffview 打开");
+    assert!(
+        diff.right_lines.iter().any(|l| l == "two"),
+        "{:?}",
+        diff.right_lines
+    );
+    assert_eq!(diff.source, DiffSource::Static);
+    assert!(
+        app.source_control.detail.is_some(),
+        "打开文件 diff 后详情仍在"
+    );
+
+    // 鼠标点击 CHANGES 文件行走 `open_source_control_entry` 的详情分支，
+    // 打开同一 `<路径> @ <短 hash>` 标签并复用已有标签页。
+    draw(&mut app, 110, 44);
+    let list = app.source_control.last_list_area;
+    let tabs = app.editor.tab_count();
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        list.x + 5,
+        list.y + 1,
+    ));
+    finish_git_view(&mut app, "the mouse-opened single-file detail diff");
+    assert_eq!(app.editor.tab_count(), tabs, "同文件 diff 复用标签页");
+    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label)));
+    assert_eq!(app.status, format!("Showing {label}"));
+    assert!(matches!(app.focus, Pane::Editor));
 }
 
 /// 与工作区无差异时显示 `(no changes)`；无效 revision 在状态栏报错，
@@ -5591,6 +5956,21 @@ fn commit_compare_empty_and_error_paths() {
         "失败不修改比较基准"
     );
     assert_eq!(app.commit_graph.compare_peer(), None, "失败不设置比较对象");
+
+    // 单 commit 详情读取失败：状态栏报 Show commit failed，不进入详情、
+    // 不替换当前标签页。
+    app.open_commit_detail("0000000000000000000000000000000000000000", "0000000");
+    finish_git_view(&mut app, "the failed commit detail");
+    assert!(
+        app.status.starts_with("Show commit failed:"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.source_control.detail.is_none(),
+        "失败的详情加载不进入详情"
+    );
+    assert_eq!(app.editor.path, kept, "失败的详情加载不替换当前标签页");
 }
 
 /// 比较请求尚未落地时被后续 git view 请求取代：旧回调被丢弃，不打开标签页，
@@ -5629,23 +6009,23 @@ fn commit_compare_superseded_request_keeps_highlight() {
     );
 }
 
-/// 比较加载期间用方向键移动选中行：旧比较 diff 仍会打开，但回调完成时
-/// 不把 anchor/peer 覆盖回发起时的组合，保留用户的新选中行。
+/// 比较加载期间用方向键移动选中行：旧比较回调被丢弃，不进入比较详情，
+/// 也不改变既有的单 commit 详情、选中行与比较高亮。
 #[test]
 fn commit_compare_loading_selection_move_keeps_new_selection() {
     let tmp = commit_compare_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
     let second = commit_row_at(&mut app, "second commit").1;
-    let third = commit_row_at(&mut app, "third commit").1;
 
-    // 先选中 second，再 Ctrl+点击 third 发起 second..third 比较。
+    // 先选中并进入 second 详情，再 Ctrl+点击 third 发起 second..third 比较。
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
-    finish_git_view(&mut app, "the second commit patch");
+    finish_git_view(&mut app, "the second commit detail");
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(second.hash.as_str())
     );
+    let kept_tab = app.editor.path.clone();
     click_commit_row(&mut app, "third commit", KeyModifiers::CONTROL);
     assert_eq!(app.commit_graph.compare_anchor(), None);
     assert_eq!(app.commit_graph.compare_peer(), None);
@@ -5663,9 +6043,16 @@ fn commit_compare_loading_selection_move_keeps_new_selection() {
     assert_eq!(app.commit_graph.compare_anchor(), None);
     assert_eq!(app.commit_graph.compare_peer(), None);
 
-    let label = format!("git diff {}..{}", second.short_hash, third.short_hash);
-    finish_git_view(&mut app, "the loading between-commits diff");
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label)));
+    finish_git_view(&mut app, "the superseded between-commits detail");
+    assert_eq!(app.editor.path, kept_tab, "旧比较回调不打开标签页");
+    assert_eq!(
+        app.source_control
+            .detail
+            .as_ref()
+            .map(|d| d.mode.short_label()),
+        Some(second.short_hash.clone()),
+        "旧比较回调不改写当前详情"
+    );
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some(moved.as_str()),
@@ -5684,7 +6071,7 @@ fn commit_compare_loading_selection_move_keeps_new_selection() {
 }
 
 /// 比较加载期间用右键菜单改选基准（包括取消后重新选择与发起时相同的基准）：
-/// 旧比较 diff 仍会打开，但完成时不覆盖新基准、不写回 peer。
+/// 旧比较回调被丢弃，不进入比较详情，也不覆盖新基准或写回 peer。
 #[test]
 fn commit_compare_loading_select_for_compare_keeps_new_anchor() {
     let tmp = commit_compare_repo();
@@ -5692,7 +6079,6 @@ fn commit_compare_loading_select_for_compare_keeps_new_anchor() {
     let mut app = commit_graph_app(p);
     let first = commit_row_at(&mut app, "first commit").1;
     let second = commit_row_at(&mut app, "second commit").1;
-    let third = commit_row_at(&mut app, "third commit").1;
 
     // 基准 first，通过 Compare with Selected 发起 first..third 比较。
     right_click_commit(&mut app, "first commit");
@@ -5715,9 +6101,12 @@ fn commit_compare_loading_select_for_compare_keeps_new_anchor() {
     );
     assert_eq!(app.commit_graph.compare_peer(), None);
 
-    let label_13 = format!("git diff {}..{}", first.short_hash, third.short_hash);
-    finish_git_view(&mut app, "the loading first..third compare diff");
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_13)));
+    finish_git_view(&mut app, "the loading first..third compare detail");
+    assert!(
+        app.source_control.detail.is_none(),
+        "旧比较回调不写入过期的比较详情"
+    );
+    assert!(app.editor.path.is_none(), "旧比较回调不打开标签页");
     assert_eq!(
         app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
         Some(second.hash.as_str()),
@@ -5731,7 +6120,7 @@ fn commit_compare_loading_select_for_compare_keeps_new_anchor() {
 
     // 发起 second..third 比较后，加载中先 Unselect 再重新 Select for Compare
     // second：基准 hash 与发起时相同，但版本已变，旧 Compare with Selected
-    // 完成后不得再次覆盖 anchor 或写回 peer=third。
+    // 完成后被丢弃，不得再次覆盖 anchor 或写回 peer=third。
     let cs_second = format!("Compare with Selected ({})", second.short_hash);
     right_click_commit(&mut app, "third commit");
     pick_commit_menu(&mut app, None, &cs_second);
@@ -5745,9 +6134,15 @@ fn commit_compare_loading_select_for_compare_keeps_new_anchor() {
         app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
         Some(second.hash.as_str())
     );
-    let label_23 = format!("git diff {}..{}", second.short_hash, third.short_hash);
-    finish_git_view(&mut app, "the loading second..third compare diff");
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_23)));
+    finish_git_view(&mut app, "the loading second..third compare detail");
+    assert!(
+        app.source_control.detail.is_none(),
+        "重选同一基准后旧 Compare with Selected 不得写入详情"
+    );
+    assert!(
+        app.editor.path.is_none(),
+        "旧 Compare with Selected 不打开标签页"
+    );
     assert_eq!(
         app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
         Some(second.hash.as_str()),
@@ -8616,6 +9011,7 @@ fn source_control_screen_reader_announcements_cover_changes_commits_repos_and_ca
     app.sidebar_view = SidebarView::SourceControl;
     let change = |path: &str, kind| ChangeEntry {
         path: path.into(),
+        old_path: None,
         kind,
         additions: 1,
         deletions: 0,

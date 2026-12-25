@@ -3665,6 +3665,29 @@ impl App {
                 .map(|c| format!("{}, by {}, {}", c.summary, c.author, c.short_hash));
             return (focus, item);
         }
+        if let Some(detail) = sc.detail.as_ref() {
+            let what = |kind: ChangeKind| match kind {
+                ChangeKind::CommittedAdded => "added",
+                ChangeKind::CommittedDeleted => "deleted",
+                ChangeKind::CommittedRenamed => "renamed",
+                _ => "modified",
+            };
+            if sc.keys == KeyStop::List {
+                let focus = format!(
+                    "{name}, {}",
+                    a11y_count(detail.entries.len(), "changed file", "changed files")
+                );
+                let item = sc
+                    .detail_selected
+                    .and_then(|i| detail.entries.get(i))
+                    .map(|e| format!("{}, {}", e.path, what(e.kind)));
+                return (focus, item);
+            }
+            return (
+                format!("{name}, commit details, {}", detail.mode.short_label()),
+                detail.messages.first().map(|m| m.text.clone()),
+            );
+        }
         let entries = &self.source_control.entries;
         if entries.is_empty() {
             return (name, None);
@@ -3680,10 +3703,12 @@ impl App {
                     ChangeKind::StagedModified => "modified, staged",
                     ChangeKind::StagedDeleted => "deleted, staged",
                     ChangeKind::StagedRenamed => "renamed, staged",
-                    ChangeKind::Modified => "modified",
-                    ChangeKind::Deleted => "deleted",
+                    ChangeKind::Modified | ChangeKind::CommittedModified => "modified",
+                    ChangeKind::Deleted | ChangeKind::CommittedDeleted => "deleted",
                     ChangeKind::Untracked => "untracked",
                     ChangeKind::Conflicted => "conflicted",
+                    ChangeKind::CommittedAdded => "added",
+                    ChangeKind::CommittedRenamed => "renamed",
                 };
                 format!("{}, {what}", e.path)
             });

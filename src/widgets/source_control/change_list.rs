@@ -64,6 +64,9 @@ impl SourceControlPanel {
     /// `selected_change` alone so the diff editor keeps showing the same
     /// file. Returns the new selection count.
     pub fn select_all_changes(&mut self) -> usize {
+        if self.detail.is_some() {
+            return 0;
+        }
         self.multi_selection = (0..self.entries.len()).collect();
         if self.selected_change.is_none() && !self.entries.is_empty() {
             self.selected_change = Some(0);
@@ -81,6 +84,9 @@ impl SourceControlPanel {
     /// they were, when the list is empty. Every section may be folded: the
     /// list still takes the keys so a folded section can be unfolded again.
     pub fn focus_list(&mut self) -> bool {
+        if self.detail.is_some() {
+            return self.detail_focus_list();
+        }
         if self.entries.is_empty() {
             return false;
         }
@@ -100,6 +106,9 @@ impl SourceControlPanel {
     /// folded inside a collapsed section steps to the nearest visible row
     /// in that direction, keeping its section available to unfold.
     pub fn move_selection(&mut self, up: bool) -> bool {
+        if self.detail.is_some() {
+            return self.detail_move_selection(up);
+        }
         let order = self.entry_order();
         let pos = self
             .selected_change
@@ -180,6 +189,9 @@ impl SourceControlPanel {
     }
 
     pub fn entry_at_y(&self, y: u16) -> Option<usize> {
+        if self.detail.is_some() {
+            return self.detail_entry_at_y(y);
+        }
         if y < self.last_list_area.y || y >= self.last_list_area.y + self.last_list_area.height {
             return None;
         }
@@ -201,6 +213,20 @@ impl SourceControlPanel {
     /// unfolds that section. Folded headers are pinned below the scrolling
     /// open rows.
     pub fn section_header_at_y(&self, y: u16) -> Option<ChangeSection> {
+        if let Some(detail) = self.detail.as_ref() {
+            let area = self.last_list_area;
+            if detail.entries.is_empty() || area.height == 0 {
+                return None;
+            }
+            // 展开时标题固定在列表顶部；折叠时与工作区折叠 section 一样
+            // 贴底停在 COMMITS 上方。
+            let header_y = if self.detail_changes_collapsed {
+                area.y + area.height - 1
+            } else {
+                area.y
+            };
+            return (y == header_y).then_some(ChangeSection::Changes);
+        }
         if y < self.last_list_area.y || y >= self.last_list_area.y + self.last_list_area.height {
             return None;
         }
@@ -225,16 +251,38 @@ impl SourceControlPanel {
     /// Fold or unfold one change-list section: its rows leave the layout
     /// while its header keeps the count and diffstat.
     pub fn toggle_section(&mut self, section: ChangeSection) {
+        if self.detail.is_some() {
+            if section == ChangeSection::Changes {
+                self.detail_changes_collapsed = !self.detail_changes_collapsed;
+                if !self.detail_changes_collapsed {
+                    self.detail_reveal_selected();
+                }
+            }
+            return;
+        }
         if !self.collapsed_sections.remove(&section) {
             self.collapsed_sections.insert(section);
         }
     }
 
     pub fn collapse_section(&mut self, section: ChangeSection) {
+        if self.detail.is_some() {
+            if section == ChangeSection::Changes {
+                self.detail_changes_collapsed = true;
+            }
+            return;
+        }
         self.collapsed_sections.insert(section);
     }
 
     pub fn expand_section(&mut self, section: ChangeSection) {
+        if self.detail.is_some() {
+            if section == ChangeSection::Changes {
+                self.detail_changes_collapsed = false;
+                self.detail_reveal_selected();
+            }
+            return;
+        }
         self.collapsed_sections.remove(&section);
     }
 
@@ -244,20 +292,34 @@ impl SourceControlPanel {
 
     /// Whether entry `idx` is drawn (its section is not folded).
     pub fn entry_visible(&self, idx: usize) -> bool {
+        if let Some(detail) = self.detail.as_ref() {
+            return !self.detail_changes_collapsed && idx < detail.entries.len();
+        }
         self.entry_order().contains(&idx)
     }
 
     pub fn scroll_up(&mut self, rows: usize) {
+        if self.detail.is_some() {
+            self.detail_scroll_up(rows);
+            return;
+        }
         self.scroll = self.scroll.saturating_sub(rows);
     }
 
     pub fn scroll_down(&mut self, rows: usize) {
+        if self.detail.is_some() {
+            self.detail_scroll_down(rows);
+            return;
+        }
         let (open, _, viewport) = self.visible_list_layout();
         let max = open.len().saturating_sub(viewport);
         self.scroll = (self.scroll + rows).min(max);
     }
 
     pub fn scroll_to_bar_y(&mut self, y: u16) -> bool {
+        if self.detail.is_some() {
+            return self.detail_scroll_to_bar_y(y);
+        }
         let (open, _, viewport) = self.visible_list_layout();
         let Some(metrics) =
             scrollbar::vertical_metrics(self.last_scrollbar, open.len(), viewport, self.scroll)

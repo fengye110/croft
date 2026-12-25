@@ -56,12 +56,78 @@ pub fn diff_between_commits(root: &Path, left: &str, right: &str) -> Result<Stri
     diff_text(root, &["diff", left, right])
 }
 
+/// 历史详情中一个文件在给定 commit 里的 diff（只有 diff，不含 commit 头信息）。
+/// 重命名文件同时传旧路径与新路径，git 才能生成重命名 diff 而不是把新路径
+/// 当成新增文件。
+pub fn show_commit_entry_diff(
+    root: &Path,
+    hash: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<String, String> {
+    let mut paths = Vec::with_capacity(2);
+    if let Some(old) = old_path
+        && !old.is_empty()
+        && old != path
+    {
+        paths.push(old);
+    }
+    paths.push(path);
+    let mut args = vec![
+        "--literal-pathspecs",
+        "show",
+        "--format=",
+        "-m",
+        "--first-parent",
+        "-M",
+        hash,
+        "--",
+    ];
+    args.extend(paths);
+    diff_text(root, &args)
+}
+
+/// 历史详情中一个文件在两个 commit 之间的 diff（`left` 到 `right`）。
+/// 重命名文件同样需要旧路径与新路径一起作为 pathspec。
+pub fn diff_entry_between(
+    root: &Path,
+    left: &str,
+    right: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<String, String> {
+    let mut paths = Vec::with_capacity(2);
+    if let Some(old) = old_path
+        && !old.is_empty()
+        && old != path
+    {
+        paths.push(old);
+    }
+    paths.push(path);
+    let mut args = vec!["--literal-pathspecs", "diff", "-M", left, right, "--"];
+    args.extend(paths);
+    diff_text(root, &args)
+}
+
 pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
     let path_str = root
         .to_str()
         .ok_or_else(|| "non-utf8 workspace path".to_string())?;
+    // `--literal-pathspecs` 是 git 全局选项，必须放在子命令之前。调用方把它
+    // 写在参数最前面时，这里取出来放在 `at` 之后、子命令之前，同时保留
+    // diff/show 的解析加固。文件路径来自 git 输出，带 `:`、`*` 等字符时
+    // 只应作为字面 pathspec，不能被 git 当成 pathspec magic。
+    let (literal_pathspecs, command) = match args.split_first() {
+        Some((&"--literal-pathspecs", rest)) => (true, rest),
+        _ => (false, args),
+    };
     let git = Git::new().at(path_str);
-    let git = match args.split_first() {
+    let git = if literal_pathspecs {
+        git.arg("--literal-pathspecs")
+    } else {
+        git
+    };
+    let git = match command.split_first() {
         // The patch croft parses, never the user's display settings
         // (#1447): `color.ui = always` wrapped every line in escape codes,
         // and a `diff.external` tool (difftastic) printed its own view in
@@ -70,7 +136,7 @@ pub(super) fn diff_text(root: &Path, args: &[&str]) -> Result<String, String> {
             .arg(sub)
             .args(["--no-color", "--no-ext-diff"])
             .args(rest),
-        _ => git.args(args),
+        _ => git.args(command),
     };
     let output = git
         .into_command()

@@ -3,7 +3,8 @@
 //! Control Graph). The rows are fetched off-thread by the app via
 //! [`crate::git::commit_graph`], laid out into rails by [`crate::git::layout_graph`] (pure,
 //! so it runs on the fetch thread), and handed here with [`set_rows`]; clicking
-//! a row opens that commit's full patch in a read-only editor tab.
+//! a row opens that commit's read-only history detail in the Source Control
+//! panel (CHANGES + COMMIT), or compares two commits in the same detail view.
 
 use ratatui::{
     buffer::Buffer,

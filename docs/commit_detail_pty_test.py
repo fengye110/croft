@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""Source Control 历史详情（单个 commit / 比较两个 commit）的真实 PTY 测试。
+
+用最新构建的 croft 二进制在真实伪终端里运行，按真实用户操作路径验证：
+
+* 点击 COMMITS 中的单个 commit 不再打开 `commit <hash>` 查看标签，而是在
+  Source Control 的 COMMIT 区域只读显示完整 message，在 CHANGES 区域显示
+  该 commit 改动的文件；
+* 在 CHANGES 中点击文件（以及用 Tab 聚焦列表后按 Enter）打开该文件的只读
+  side-by-side diffview，标签为 `<路径> @ <短 hash>`；
+* COMMIT 只读区域不能输入文字或触发提交；重命名/删除/新增文件的 diff 正确；
+* 详情态与工作区保持一致的折叠/高度动作：点击 COMMIT 标题或按 `B` 折叠只读
+  message 框，点击 CHANGES 标题或按 `Left`/`Right` 折叠/展开文件列表（折叠
+  标题贴底停在 COMMITS 上方），拖动消息框下方分隔条调整 COMMIT 高度且不移动
+  COMMITS；
+* 比较两个 commit（Ctrl+点击）后 CHANGES 显示两 commit 间改动的文件，COMMIT
+  只读显示两条 message（带各自短 hash），不打开整对 `git diff A..B` 标签；
+  点击文件打开 `<路径> @ A..B` 的单文件 diffview；
+* COMMIT 标题右侧的关闭按钮、`Esc`（先退出详情、再切回 Explorer）都能回到
+  工作区 CHANGES 与可编辑提交区；键盘 Up/Down + Enter 可切换查看的 commit。
+
+用法（在仓库根目录）：
+    cargo build --bin croft
+    python3 docs/commit_detail_pty_test.py
+可用 `CROFT_BIN` 指定二进制。
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vim_pty_test as vt  # noqa: E402
+
+CTRL_SHIFT_S = b"\x1b[115;6u"
+BAR = "\u258e"  # ▎ 比较色条 / 选中行条
+CLOSE = "\u2715"  # ✕
+
+
+def git(ws: Path, *args: str) -> str:
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["HOME"] = str(ws / ".home")
+    return subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+        cwd=ws,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def make_repo(ws: Path) -> dict[str, str]:
+    (ws / ".home").mkdir()
+    git(ws, "init", "-b", "main")
+    notes = ws / "notes.txt"
+    plan = ws / "plan.txt"
+    gone = ws / "gone.txt"
+    old = ws / "old.txt"
+
+    notes.write_text("alpha\nbeta\n")
+    plan.write_text("keep\n")
+    gone.write_text("gone soon\n")
+    old.write_text("body\nline2\n")
+    git(ws, "add", ".")
+    git(ws, "commit", "-m", "first commit")
+    s1 = git(ws, "log", "-1", "--format=%h").strip()
+
+    notes.write_text("alpha\nbeta\nsecond\n")
+    (ws / "new.txt").write_text("brand new\n")
+    gone.unlink()
+    git(ws, "mv", "old.txt", "renamed.txt")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-m", "second subject", "-m", "second body line")
+    s2 = git(ws, "log", "-1", "--format=%h").strip()
+
+    notes.write_text("alpha\nbeta\nsecond\nthird\n")
+    git(ws, "add", ".")
+    git(ws, "commit", "-m", "third commit")
+    s3 = git(ws, "log", "-1", "--format=%h").strip()
+
+    # 工作区有未暂存修改、已暂存新增和未跟踪文件：详情态下这些都不能出现
+    # 在 CHANGES 里，退出详情后要重新出现。
+    plan.write_text("keep\nchanged\n")
+    (ws / "extra.txt").write_text("extra staged\n")
+    git(ws, "add", "extra.txt")
+    (ws / "untracked.txt").write_text("UNTRACKED_MARKER\n")
+    return {"notes": str(notes), "s1": s1, "s2": s2, "s3": s3}
+
+
+def wait_for(tui: vt.RealCroftPty, pred, what: str, timeout: float = 8.0) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        if pred(last):
+            return last
+    raise AssertionError(f"等待超时：{what}\n当前屏幕：\n{last}")
+
+
+def sidebar_geometry(lines: list[str]) -> tuple[int, int]:
+    for line in lines:
+        if "SOURCE CONTROL" in line:
+            left = line.index("\u258f")
+            right = line.index("\u2595", left + 1)
+            if right - left > 8:
+                return left, right
+    raise AssertionError("找不到 SOURCE CONTROL 侧栏边界：\n" + "\n".join(lines))
+
+
+def inner_rows(lines: list[str]) -> tuple[int, int, list[str]]:
+    left, right = sidebar_geometry(lines)
+    return left, right, [line[left + 1 : right] for line in lines]
+
+
+def sidebar_text(tui: vt.RealCroftPty) -> str:
+    lines = tui.screen_text().splitlines()
+    return "\n".join(inner_rows(lines)[2])
+
+
+def click_sidebar_at(tui: vt.RealCroftPty, y: int, local_col: int) -> None:
+    lines = tui.screen_text().splitlines()
+    left, _ = sidebar_geometry(lines)
+    col1 = left + local_col + 2
+    row1 = y + 1
+    tui.send(f"\x1b[<0;{col1};{row1}M\x1b[<0;{col1};{row1}m", settle=0.3)
+
+
+def click_sidebar_needle(tui: vt.RealCroftPty, needle: str, after_text: str | None = None) -> None:
+    lines = tui.screen_text().splitlines()
+    _, _, rows = inner_rows(lines)
+    start = 0
+    if after_text is not None:
+        start = next(
+            (y + 1 for y, row in enumerate(rows) if after_text in row),
+            len(rows),
+        )
+    for y in range(start, len(rows)):
+        idx = rows[y].find(needle)
+        if idx >= 0:
+            click_sidebar_at(tui, y, idx)
+            return
+    raise AssertionError(
+        f"侧栏中找不到 {needle!r}（after={after_text!r}）：\n" + "\n".join(rows)
+    )
+
+
+def click_graph_commit(tui: vt.RealCroftPty, summary: str, ctrl: bool = False) -> None:
+    lines = tui.screen_text().splitlines()
+    left, _, rows = inner_rows(lines)
+    header = next((y for y, row in enumerate(rows) if "COMMITS" in row), None)
+    assert header is not None, "找不到 COMMITS 标题：\n" + "\n".join(rows)
+    for y in range(header + 1, len(rows)):
+        idx = rows[y].find(summary)
+        if idx < 0:
+            continue
+        col1 = left + idx + 2
+        row1 = y + 1
+        cb = 16 if ctrl else 0
+        tui.send(f"\x1b[<{cb};{col1};{row1}M\x1b[<{cb};{col1};{row1}m", settle=0.35)
+        return
+    raise AssertionError(f"COMMITS 中找不到 {summary!r}：\n" + "\n".join(rows))
+
+
+def detail_parts(tui: vt.RealCroftPty) -> tuple[str, str, str]:
+    """返回详情态的 (COMMIT 标题行, 只读消息区文本, CHANGES 区域文本)。"""
+    lines = tui.screen_text().splitlines()
+    _, _, rows = inner_rows(lines)
+    commit_y = next(
+        (
+            y
+            for y, row in enumerate(rows)
+            if "COMMIT" in row and "COMMITS" not in row
+        ),
+        None,
+    )
+    assert commit_y is not None, "详情态找不到 COMMIT 标题：\n" + "\n".join(rows)
+    changes_y = next(
+        (
+            y
+            for y in range(commit_y + 1, len(rows))
+            if "CHANGES" in rows[y] and "STAGED" not in rows[y]
+        ),
+        None,
+    )
+    assert changes_y is not None, "详情态找不到 CHANGES 标题：\n" + "\n".join(rows)
+    commits_y = next(
+        (y for y in range(changes_y + 1, len(rows)) if "COMMITS" in rows[y]),
+        len(rows),
+    )
+    return (
+        rows[commit_y],
+        "\n".join(rows[commit_y + 1 : changes_y]),
+        "\n".join(rows[changes_y:commits_y]),
+    )
+
+
+def click_detail_change(tui: vt.RealCroftPty, path: str) -> None:
+    lines = tui.screen_text().splitlines()
+    left, _, rows = inner_rows(lines)
+    commit_y = next(
+        (y for y, row in enumerate(rows) if "COMMIT" in row and "COMMITS" not in row),
+        None,
+    )
+    assert commit_y is not None, "找不到详情 COMMIT 标题：\n" + "\n".join(rows)
+    changes_y = next(
+        (
+            y
+            for y in range(commit_y + 1, len(rows))
+            if "CHANGES" in rows[y] and "STAGED" not in rows[y]
+        ),
+        None,
+    )
+    assert changes_y is not None, "找不到详情 CHANGES 标题：\n" + "\n".join(rows)
+    commits_y = next(
+        (y for y in range(changes_y + 1, len(rows)) if "COMMITS" in rows[y]),
+        len(rows),
+    )
+    for y in range(changes_y + 1, commits_y):
+        idx = rows[y].find(path)
+        if idx >= 0:
+            click_sidebar_at(tui, y, idx)
+            return
+    raise AssertionError(f"详情 CHANGES 中找不到 {path!r}：\n" + "\n".join(rows))
+
+
+def tab_bar(tui: vt.RealCroftPty) -> str:
+    return "\n".join(tui.screen_text().splitlines()[:2])
+
+
+def detail_geometry(tui: vt.RealCroftPty) -> dict:
+    """详情态的 COMMIT/分隔条/CHANGES/COMMITS 屏幕行与侧栏边界。"""
+    lines = tui.screen_text().splitlines()
+    left, right, rows = inner_rows(lines)
+    commit_header = next(
+        (y for y, row in enumerate(rows) if "COMMIT" in row and "COMMITS" not in row),
+        None,
+    )
+    assert commit_header is not None, "详情态找不到 COMMIT 标题：\n" + "\n".join(rows)
+    commits = next(
+        (y for y in range(commit_header + 1, len(rows)) if "COMMITS" in rows[y]),
+        None,
+    )
+    assert commits is not None, "找不到 COMMITS 标题：\n" + "\n".join(rows)
+    changes = next(
+        (
+            y
+            for y in range(commit_header + 1, commits)
+            if "CHANGES" in rows[y] and "STAGED" not in rows[y]
+        ),
+        None,
+    )
+    splitter = None
+    if changes is not None:
+        for y in range(commit_header + 1, changes):
+            stripped = rows[y].strip()
+            if stripped and set(stripped) <= {"\u2581", "\u2500"}:
+                splitter = y
+    return {
+        "left": left,
+        "right": right,
+        "rows": rows,
+        "commit_header": commit_header,
+        "changes": changes,
+        "splitter": splitter,
+        "commits": commits,
+    }
+
+
+def drag_rows(tui: vt.RealCroftPty, col1: int, row1: int, target_row1: int) -> None:
+    """真实 SGR 左键竖直拖拽（row1/target_row1 与 col1 都是 1 起始）。"""
+    tui.send(f"\x1b[<0;{col1};{row1}M", settle=0.15)
+    step = 1 if target_row1 > row1 else -1
+    for r in range(row1 + step, target_row1 + step, step):
+        tui.send(f"\x1b[<32;{col1};{r}M", settle=0.07)
+    tui.send(f"\x1b[<0;{col1};{target_row1}m", settle=0.25)
+
+
+def graph_row_has_bar(tui: vt.RealCroftPty, summary: str) -> bool:
+    lines = tui.screen_text().splitlines()
+    left, right, rows = inner_rows(lines)
+    header = next((y for y, row in enumerate(rows) if "COMMITS" in row), None)
+    assert header is not None
+    for y in range(header + 1, len(rows)):
+        if summary in rows[y]:
+            # 比较/选中色条画在侧栏左边界格（原 `▏` 的位置）上，故看整段
+            # 侧栏（含左右边界）而不只是内部文本。
+            return BAR in lines[y][left : right + 1]
+    raise AssertionError(f"COMMITS 中找不到 {summary!r}：\n" + "\n".join(rows))
+
+
+def run() -> None:
+    croft_bin = vt.find_croft_bin()
+    print("Source Control 历史详情真实 PTY 测试...")
+    with tempfile.TemporaryDirectory(prefix="croft-commit-detail-pty-") as ws_str:
+        ws = Path(ws_str)
+        info = make_repo(ws)
+        notes = Path(info["notes"])
+        s1, s2, s3 = info["s1"], info["s2"], info["s3"]
+        head_before = git(ws, "rev-parse", "HEAD").strip()
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=notes,
+            config={"vim_mode": True, "suppress_terminal_warning": True},
+            rows=40,
+            cols=160,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("notes.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            for summary in ("first commit", "second subject", "third commit"):
+                tui.wait_contains(summary, timeout=8.0)
+            tui.pump(0.4)
+
+            # 工作区初始状态：未暂存、已暂存、未跟踪都可见，COMMIT 是可编辑框。
+            work = sidebar_text(tui)
+            assert "Message" in work, f"工作区应有可编辑提交框：\n{work}"
+            assert "plan.txt" in work and "extra.txt" in work and "untracked.txt" in work, work
+
+            # 1. 点击单个 commit（第二提交）：不打开 commit 查看窗口，COMMIT 只读
+            #    显示完整 message，CHANGES 显示该 commit 改动的文件。
+            click_graph_commit(tui, "second subject")
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                f"点击第二个 commit 进入详情（{s2}）",
+            )
+            screen = tui.screen_text()
+            assert f"commit {s2}" not in tab_bar(tui), (
+                f"点击单个 commit 不应打开 commit 查看标签：\n{tab_bar(tui)}"
+            )
+            header, msg_box, changes_box = detail_parts(tui)
+            assert s2 in header and CLOSE in header, (
+                f"详情 COMMIT 标题应显示短 hash 与关闭按钮：\n{header}"
+            )
+            assert "second subject" in msg_box and "second body line" in msg_box, (
+                f"COMMIT 应只读显示完整 message：\n{msg_box}"
+            )
+            work = sidebar_text(tui)
+            assert "Message" not in work, f"详情态不应显示可编辑 Message 占位：\n{work}"
+            assert "✓ Commit" not in work, f"详情态不应显示 Commit 按钮：\n{work}"
+            detail_changes = changes_box
+            for name in ("gone.txt", "new.txt", "notes.txt", "renamed.txt"):
+                assert name in detail_changes, (
+                    f"单个 commit 的 CHANGES 缺少 {name}：\n{detail_changes}"
+                )
+            for name in ("plan.txt", "extra.txt", "untracked.txt"):
+                assert name not in detail_changes, (
+                    f"单个 commit 的 CHANGES 不应出现工作区文件 {name}：\n{detail_changes}"
+                )
+            assert any(
+                "gone.txt" in line and line.rstrip().endswith("D")
+                for line in detail_changes.splitlines()
+            ), detail_changes
+            assert any(
+                "new.txt" in line and line.rstrip().endswith("A")
+                for line in detail_changes.splitlines()
+            ), detail_changes
+            assert any(
+                "renamed.txt" in line and line.rstrip().endswith("R")
+                for line in detail_changes.splitlines()
+            ), detail_changes
+
+            # 1b. 折叠与调整高度：COMMIT 只读区支持点击标题/`B` 折叠，CHANGES
+            #     支持点击标题/Left/Right 折叠并贴底停靠，消息框下方分隔条可
+            #     像工作区提交框一样拖拽调整高度。
+            def assert_files_shown(shown: bool) -> None:
+                text = sidebar_text(tui)
+                for name in ("gone.txt", "new.txt", "notes.txt", "renamed.txt"):
+                    assert (name in text) == shown, (
+                        f"CHANGES files shown={shown}, {name}:\n{text}"
+                    )
+
+            assert_files_shown(True)
+            g0 = detail_geometry(tui)
+            assert g0["splitter"] is not None and g0["changes"] is not None, g0["rows"]
+            changes_top = g0["changes"]
+
+            # 点击 COMMIT 标题折叠只读消息框，再点一次展开。
+            click_sidebar_needle(tui, "COMMIT")
+            tui.pump(0.3)
+            gc = detail_geometry(tui)
+            work = sidebar_text(tui)
+            assert "second body line" not in work, (
+                f"点击 COMMIT 标题应折叠只读消息框：\n{work}"
+            )
+            assert gc["splitter"] is None, gc["rows"]
+            assert gc["changes"] == gc["commit_header"] + 1, (
+                "折叠 COMMIT 后 CHANGES 紧接在 COMMIT 标题下：\n" + "\n".join(gc["rows"])
+            )
+            assert_files_shown(True)
+            click_sidebar_needle(tui, "COMMIT")
+            tui.pump(0.3)
+            gu = detail_geometry(tui)
+            assert gu["splitter"] is not None and "second body line" in sidebar_text(tui), (
+                "再次点击 COMMIT 标题应展开只读消息框：\n" + "\n".join(gu["rows"])
+            )
+            assert gu["changes"] == changes_top, gu["rows"]
+
+            # B 键与点击标题相同（在 COMMITS 焦点下）。
+            click_graph_commit(tui, "second subject")
+            wait_for(tui, lambda s: f"Showing commit {s2}" in s, "重新进入第二提交详情")
+            tui.send(b"b", settle=0.3)
+            assert "second body line" not in sidebar_text(tui), "B 应折叠 COMMIT 只读区"
+            tui.send(b"b", settle=0.3)
+            assert "second body line" in sidebar_text(tui), "再按 B 应展开 COMMIT 只读区"
+
+            # 点击 CHANGES 标题折叠文件列表；标题贴底停在 COMMITS 上方，
+            # 文件行隐藏但标题仍显示数量与增删统计。
+            click_sidebar_needle(tui, "CHANGES")
+            tui.pump(0.3)
+            gc = detail_geometry(tui)
+            work = sidebar_text(tui)
+            for name in ("gone.txt", "new.txt", "notes.txt", "renamed.txt"):
+                assert name not in work, f"折叠 CHANGES 应隐藏文件 {name}：\n{work}"
+            assert "CHANGES" in gc["rows"][gc["changes"]], gc["rows"]
+            assert "4" in gc["rows"][gc["changes"]], (
+                f"折叠的 CHANGES 标题仍应显示文件数：{gc['rows'][gc['changes']]!r}"
+            )
+            assert gc["changes"] > changes_top, (
+                "折叠的 CHANGES 标题应贴底停靠：\n" + "\n".join(gc["rows"])
+            )
+            assert not [
+                y
+                for y in range(gc["changes"] + 1, gc["commits"])
+                if gc["rows"][y].strip()
+                and set(gc["rows"][y].strip()) - {"\u2594", "\u2581", "\u2500"}
+            ], "折叠 CHANGES 标题后到 COMMITS 之间不应再有内容：\n" + "\n".join(gc["rows"])
+            click_sidebar_needle(tui, "CHANGES")
+            tui.pump(0.3)
+            gu = detail_geometry(tui)
+            assert gu["changes"] == changes_top, (
+                "再次点击 CHANGES 标题应恢复展开位置：\n" + "\n".join(gu["rows"])
+            )
+            assert_files_shown(True)
+
+            # 键盘 Left 折叠、Right 展开 CHANGES（焦点在文件列表）。
+            lines = tui.screen_text().splitlines()
+            _, _, rows = inner_rows(lines)
+            body_row = next(y for y, row in enumerate(rows) if "second body line" in row)
+            click_sidebar_at(tui, body_row, rows[body_row].find("second body line"))
+            tui.send(b"\t", settle=0.25)  # Message -> List
+            tui.send(b"\x1b[D", settle=0.25)  # Left 折叠
+            assert "gone.txt" not in sidebar_text(tui), (
+                "Left 应折叠 CHANGES：\n" + sidebar_text(tui)
+            )
+            tui.send(b"\x1b[C", settle=0.25)  # Right 展开
+            assert_files_shown(True)
+
+            # 拖动只读消息框下方分隔条调整 COMMIT 高度（真实 SGR 鼠标拖拽）。
+            click_graph_commit(tui, "second subject")
+            wait_for(tui, lambda s: f"Showing commit {s2}" in s, "重置详情以测试高度拖拽")
+            g0 = detail_geometry(tui)
+            assert g0["splitter"] is not None, g0["rows"]
+            col1 = g0["left"] + 6
+            splitter0 = g0["splitter"]
+            changes_before = g0["changes"]
+            # 拖到最大（6 行内容）：3 行 -> 6 行，CHANGES 下移 3 行。
+            drag_rows(tui, col1, splitter0 + 1, splitter0 + 11)
+            tui.pump(0.2)
+            g1 = detail_geometry(tui)
+            assert g1["changes"] == changes_before + 3, (
+                f"消息框应增长到 6 行并让 CHANGES 下移 3 行：{g1['changes']} vs "
+                f"{changes_before}\n" + "\n".join(g1["rows"])
+            )
+            # 向上拖到最小（1 行内容）：6 行 -> 1 行，CHANGES 上移 5 行。
+            drag_rows(tui, col1, g1["splitter"] + 1, 1)
+            tui.pump(0.2)
+            g2 = detail_geometry(tui)
+            assert g2["changes"] == g1["changes"] - 5, (
+                f"消息框应缩到 1 行并让 CHANGES 上移 5 行：{g2['changes']} vs "
+                f"{g1['changes']}\n" + "\n".join(g2["rows"])
+            )
+            # 从 1 行向下拖 2 行回到 3 行（与默认内容行数一致）。
+            drag_rows(tui, col1, g2["splitter"] + 1, g2["splitter"] + 3)
+            tui.pump(0.2)
+            g3 = detail_geometry(tui)
+            assert g3["changes"] == changes_before, (
+                f"拖回 3 行后 CHANGES 应回到原位：{g3['changes']} vs "
+                f"{changes_before}\n" + "\n".join(g3["rows"])
+            )
+            assert g3["commits"] == g0["commits"], (
+                "调整 COMMIT 高度不应移动 COMMITS：\n" + "\n".join(g3["rows"])
+            )
+            assert "second body line" in sidebar_text(tui), (
+                "恢复 3 行高度后完整 message 重新可见：\n" + sidebar_text(tui)
+            )
+
+            # 2. 从 CHANGES 点击文件打开单文件 diffview（普通修改、重命名、删除）。
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s2}" in s,
+                f"点击 notes.txt 打开单文件 diff（@ {s2}）",
+            )
+            assert f"notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
+            assert f"commit {s2}" not in tab_bar(tui), tab_bar(tui)
+            assert "+ second" in tui.screen_text(), (
+                "第二提交的单文件 diff 应显示新增的 second 行：\n" + tui.screen_text()
+            )
+
+            click_detail_change(tui, "renamed.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing renamed.txt @ {s2}" in s,
+                f"点击 renamed.txt 打开重命名 diff（@ {s2}）",
+            )
+            assert "diff --git a/old.txt b/renamed.txt" in tui.screen_text(), (
+                "重命名文件的 diff 应保留旧路径与新路径：\n" + tui.screen_text()
+            )
+
+            click_detail_change(tui, "gone.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing gone.txt @ {s2}" in s,
+                f"点击 gone.txt 打开删除 diff（@ {s2}）",
+            )
+            assert "diff --git a/gone.txt b/gone.txt" in tui.screen_text(), tui.screen_text()
+
+            # 3. 键盘路径：点击只读消息区聚焦，Tab 进入 CHANGES，Down+Enter 打开
+            #    第二个文件；随后在只读消息区输入字符和回车不会改消息或提交。
+            lines = tui.screen_text().splitlines()
+            _, _, rows = inner_rows(lines)
+            msg_row = next(
+                (y for y, row in enumerate(rows) if "second body line" in row),
+                None,
+            )
+            assert msg_row is not None, "找不到只读消息正文行：\n" + "\n".join(rows)
+            click_sidebar_at(tui, msg_row, rows[msg_row].find("second body line"))
+            tui.send(b"\t", settle=0.25)
+            tui.send(b"\x1b[B", settle=0.2)
+            tui.send(b"\r", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: f"Showing new.txt @ {s2}" in s,
+                f"键盘 Tab+Down+Enter 打开 new.txt diff（@ {s2}）",
+            )
+            assert "+ brand new" in tui.screen_text(), tui.screen_text()
+
+            click_sidebar_at(tui, msg_row, rows[msg_row].find("second body line"))
+            tui.send(b"ZZZ", settle=0.2)
+            tui.send(b"\r", settle=0.4)
+            assert "ZZZ" not in tui.screen_text(), (
+                "只读 COMMIT 区域不应接收键盘输入：\n" + tui.screen_text()
+            )
+            assert git(ws, "rev-parse", "HEAD").strip() == head_before, (
+                "详情态回车不应触发提交"
+            )
+
+            # 4. COMMITS 键盘 Up/Down + Enter 切换查看的 commit：回到第二个
+            #    commit 后按 Down 选中第一个 commit 再 Enter。
+            click_graph_commit(tui, "second subject")
+            wait_for(tui, lambda s: f"Showing commit {s2}" in s, "重新进入第二提交详情")
+            tui.send(b"\x1b[B", settle=0.25)
+            tui.send(b"\r", settle=0.5)
+            wait_for(tui, lambda s: f"Showing commit {s1}" in s, f"Enter 查看第一提交（{s1}）")
+            _, msg_box, changes_box = detail_parts(tui)
+            assert "first commit" in msg_box, msg_box
+            for name in ("gone.txt", "notes.txt", "old.txt", "plan.txt"):
+                assert name in changes_box, f"第一提交 CHANGES 缺少 {name}：\n{changes_box}"
+            for name in ("new.txt", "renamed.txt", "extra.txt", "untracked.txt"):
+                assert name not in changes_box, changes_box
+            assert f"commit {s1}" not in tab_bar(tui), tab_bar(tui)
+
+            # 5. 点击 COMMIT 标题右侧关闭按钮退出详情，恢复工作区 CHANGES 与输入框。
+            lines = tui.screen_text().splitlines()
+            _, _, rows = inner_rows(lines)
+            close_row = next(
+                (
+                    y
+                    for y, row in enumerate(rows)
+                    if "COMMIT" in row and "COMMITS" not in row and CLOSE in row
+                ),
+                None,
+            )
+            assert close_row is not None, "找不到 COMMIT 关闭按钮：\n" + "\n".join(rows)
+            click_sidebar_at(tui, close_row, rows[close_row].find(CLOSE))
+            wait_for(
+                tui,
+                lambda s: "Showing working changes" in s,
+                "点击关闭按钮退出历史详情",
+            )
+            work = sidebar_text(tui)
+            assert "Message" in work and "✓ Commit" in work, (
+                f"关闭详情后应恢复可编辑提交区：\n{work}"
+            )
+            assert (
+                "plan.txt" in work and "extra.txt" in work and "untracked.txt" in work
+            ), f"关闭详情后应恢复工作区 CHANGES：\n{work}"
+
+            # 6. Esc：第一次退出详情回到工作区，第二次切回 Explorer；重新打开
+            #    Source Control 是工作区视图。
+            click_graph_commit(tui, "third commit")
+            wait_for(tui, lambda s: f"Showing commit {s3}" in s, "点击第三提交进入详情")
+            tui.send(b"\x1b", settle=0.4)
+            wait_for(
+                tui,
+                lambda s: "Showing working changes" in s and "SOURCE CONTROL" in s,
+                "第一次 Esc 退出详情并留在 Source Control",
+            )
+            tui.send(b"\x1b", settle=0.4)
+            wait_for(tui, lambda s: "SOURCE CONTROL" not in s, "第二次 Esc 切回 Explorer")
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            work = sidebar_text(tui)
+            assert "Message" in work and "untracked.txt" in work, (
+                f"重新进入 Source Control 应回到工作区视图：\n{work}"
+            )
+
+            # 7. 比较两个 commit：Ctrl+点击第三行（当前选中第一行）后，CHANGES
+            #    显示两 commit 间改动文件，COMMIT 只读显示两条 message，不再打开
+            #    整对 git diff 标签；点击文件打开该文件的比较 diff。
+            click_graph_commit(tui, "first commit")
+            wait_for(tui, lambda s: f"Showing commit {s1}" in s, "选中第一提交")
+            click_graph_commit(tui, "third commit", ctrl=True)
+            wait_for(
+                tui,
+                lambda s: f"Showing changes {s1}..{s3}" in s,
+                f"Ctrl+点击进入比较详情（{s1}..{s3}）",
+            )
+            assert f"git diff {s1}..{s3}" not in tab_bar(tui), (
+                f"比较两个 commit 不应打开整对 diff 标签：\n{tab_bar(tui)}"
+            )
+            header, msg_box, changes_box = detail_parts(tui)
+            assert s1 in header and s3 in header and CLOSE in header, header
+            assert s1 in msg_box and "first commit" in msg_box, (
+                f"COMMIT 缺少左侧 message：\n{msg_box}"
+            )
+            assert s3 in msg_box and "third commit" in msg_box, (
+                f"COMMIT 缺少右侧 message：\n{msg_box}"
+            )
+            for name in ("gone.txt", "new.txt", "notes.txt", "renamed.txt"):
+                assert name in changes_box, f"比较 CHANGES 缺少 {name}：\n{changes_box}"
+            for name in ("plan.txt", "extra.txt", "untracked.txt"):
+                assert name not in changes_box, (
+                    f"比较 CHANGES 不应出现未改动/工作区文件 {name}：\n{changes_box}"
+                )
+            work = sidebar_text(tui)
+            assert "Message" not in work and "✓ Commit" not in work, work
+            assert graph_row_has_bar(tui, "first commit"), (
+                "Ctrl+点击比较后选中行应保留比较色条：\n" + work
+            )
+            assert graph_row_has_bar(tui, "third commit"), (
+                "Ctrl+点击比较后点击行应有比较色条：\n" + work
+            )
+
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s1}..{s3}" in s,
+                f"点击比较文件打开 diff（@ {s1}..{s3}）",
+            )
+            assert f"notes.txt @ {s1}..{s3}" in tab_bar(tui), tab_bar(tui)
+            assert f"git diff {s1}..{s3}" not in tab_bar(tui), tab_bar(tui)
+            editor_screen = tui.screen_text()
+            assert "+ second" in editor_screen and "+ third" in editor_screen, (
+                f"比较单文件 diff 应显示两提交的新增内容：\n{editor_screen}"
+            )
+
+            click_detail_change(tui, "renamed.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing renamed.txt @ {s1}..{s3}" in s,
+                f"点击比较中的重命名文件打开 diff（@ {s1}..{s3}）",
+            )
+            assert "diff --git a/old.txt b/renamed.txt" in tui.screen_text(), (
+                tui.screen_text()
+            )
+
+            # 退出比较详情，验证工作区恢复。
+            lines = tui.screen_text().splitlines()
+            _, _, rows = inner_rows(lines)
+            msg_row = next(
+                (y for y, row in enumerate(rows) if "first commit" in row and "▾" not in row),
+                None,
+            )
+            assert msg_row is not None, "找不到比较详情消息行：\n" + "\n".join(rows)
+            click_sidebar_at(tui, msg_row, rows[msg_row].find("first commit"))
+            tui.send(b"\x1b", settle=0.4)
+            wait_for(
+                tui,
+                lambda s: "Showing working changes" in s,
+                "Esc 退出比较详情",
+            )
+            work = sidebar_text(tui)
+            assert "Message" in work and "untracked.txt" in work, work
+
+            print("Source Control 历史详情真实 PTY 测试通过！")
+        finally:
+            tui.quit_and_wait()
+
+
+if __name__ == "__main__":
+    run()

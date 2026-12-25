@@ -15,6 +15,7 @@ mod buttons;
 mod change_list;
 mod clicks;
 mod commit_menu;
+mod detail;
 mod empty_state;
 mod key_stops;
 mod message;
@@ -27,6 +28,7 @@ use buttons::*;
 use change_list::*;
 use clicks::*;
 pub use commit_menu::CommitMenuItem;
+pub use detail::{CommitDetail, CommitDetailMessage, CommitDetailMode};
 pub use empty_state::CardButton;
 use message::*;
 pub use message::{MESSAGE_DEFAULT_ROWS, MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
@@ -94,6 +96,27 @@ pub struct SourceControlPanel {
     /// (#1336), to tell an untouched seed from the user's own text.
     seeded_message: Option<String>,
     pub entries: Vec<ChangeEntry>,
+    /// 历史详情态：正在只读查看单个 commit 或两个 commit 的比较。非空时
+    /// COMMIT 区域显示只读 message(s)，CHANGES 区域显示详情文件列表；工作区
+    /// 的 `entries` 与提交草稿仍由后台刷新维护，退出详情后恢复显示。
+    pub detail: Option<CommitDetail>,
+    /// 详情文件列表当前选中的条目索引。
+    pub detail_selected: Option<usize>,
+    /// 详情文件列表顶部可见的文件索引。
+    pub detail_scroll: usize,
+    /// 详情文件列表（CHANGES 区域）是否被用户折叠；折叠后只保留标题和
+    /// 文件数/增删统计，标题贴底停在 COMMITS 上方，与工作区 CHANGES 折叠一致。
+    pub detail_changes_collapsed: bool,
+    /// 详情只读消息区顶部可见的行号。
+    pub detail_message_scroll: usize,
+    /// 详情只读消息区被拖拽后的内容行数（None 时按 message 行数自适应）。
+    /// 与工作区提交框的 `message_rows` 分开，拖拽详情不会改动工作区布局。
+    pub detail_message_rows: Option<u16>,
+    /// 详情 COMMIT 标题行右侧关闭按钮的命中区域。
+    pub detail_close_area: Rect,
+    /// 详情加载请求版本号：每次发起加载或清除详情递增，异步回调按它丢弃
+    /// 过期结果（退出详情、切换仓库后旧消息与文件列表不能重新出现）。
+    detail_request: u64,
     /// The multi-root repositories overview (#161), pushed by the App per
     /// frame from its per-folder git workers. Length below two hides the
     /// section (single-folder panels render exactly as before).
@@ -206,6 +229,14 @@ impl SourceControlPanel {
             status_known: false,
             seeded_message: None,
             entries: Vec::new(),
+            detail: None,
+            detail_selected: None,
+            detail_scroll: 0,
+            detail_changes_collapsed: false,
+            detail_message_scroll: 0,
+            detail_message_rows: None,
+            detail_close_area: Rect::default(),
+            detail_request: 0,
             repositories: Vec::new(),
             repo_row_areas: Vec::new(),
             last_area: Rect::default(),

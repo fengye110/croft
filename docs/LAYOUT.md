@@ -530,8 +530,9 @@ Below the change list, a **COMMITS** section draws the repo-wide commit graph.
 
 * Colour-cycled box-drawing rails trace every branch and merge across local branches and tags.
 * Each row shows its ref badges (HEAD's branch bold, tags gold), subject, and age.
-* Clicking a commit opens its full patch (header, message, diffstat, diff) in a read-only editor tab.
-* 右键 commit 可用 **Compare with Working Tree** 与该 commit 比较当前工作区（含暂存与未暂存的跟踪修改，不含未跟踪文件），或用 **Select for Compare** 设置基准后通过 **Compare with Selected (<基准短 hash>)** 比较两个 commit（成功后保留基准并同时高亮两个 commit）；右键已选为基准的 commit 时菜单显示 **Unselect for Compare**，取消选择并清除高亮；也可先选中一个 commit，再 Ctrl+点击（Cmd+点击）另一个 commit 直接比较。比较结果在只读 side-by-side diff 标签页中显示（`git diff <短 hash>` / `git diff <左短 hash>..<右短 hash>`，相同比较复用标签页），失败在状态栏提示。
+* Clicking a commit (or pressing `Enter` on a picked row) shows its history detail in the Source Control panel: CHANGES lists the changed files (A/M/D/R badges and line counts), COMMIT shows the message read-only, and clicking a file (or `Enter` on it) opens a `<path> @ <short hash>` read-only side-by-side diff. The old whole-patch tab is no longer opened.
+* 详情态与工作区保持相同的布局动作：点击 COMMIT 标题或按 `B` 折叠只读 message 框，拖拽 message 框下方分隔条调整其高度（详情高度独立保存，不改工作区提交框），点击 CHANGES 标题或 `Left`/`Right` 折叠文件列表（折叠后标题贴底停在 COMMITS 上方）。`Esc` 先退出详情回工作区，再按 `Esc` 才切回 Explorer；点击标题右侧 `✕` 或离开 Source Control 也会退出详情。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
+* 右键 commit 可用 **Compare with Working Tree** 与该 commit 比较当前工作区（含暂存与未暂存的跟踪修改，不含未跟踪文件；仍在 `git diff <短 hash>` 标签页中打开，相同比较复用标签页），或用 **Select for Compare** 设置基准后通过 **Compare with Selected (<基准短 hash>)** 比较两个 commit；右键已选为基准的 commit 时菜单显示 **Unselect for Compare**，取消选择并清除高亮；也可先选中一个 commit，再 Ctrl+点击（Cmd+点击）另一个 commit 直接比较。比较两个 commit 进入比较详情：COMMIT 只读显示两条带短 hash 标签的 message，CHANGES 列出两 commit 间的差异文件，点击文件打开 `<路径> @ <左短 hash>..<右短 hash>` 单文件只读 diff；成功后保留基准并同时高亮两个 commit，失败在状态栏提示。
 * 比较完成后参与比较的两个 commit 同时高亮：当前选中行保持主选中样式，比较基准与比较对象用次级底色和左侧色条标记；普通点击或键盘移动只清掉比较对象、保留基准，Unselect for Compare 或切换仓库时清空。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
 * The graph refreshes itself whenever HEAD moves.
 

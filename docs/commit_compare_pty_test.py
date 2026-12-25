@@ -3,19 +3,23 @@
 
 用最新构建的 croft 二进制在真实伪终端里运行，按真实用户操作路径验证：
 
-* 没有选中 commit 时 Ctrl+点击（真实 SGR 鼠标字节）等同普通点击，只打开补丁；
+* 没有选中 commit 时 Ctrl+点击（真实 SGR 鼠标字节）等同普通点击：进入该
+  commit 的只读详情（COMMIT 显示 message、CHANGES 显示改动文件），不打开
+  `commit <hash>` 整份补丁窗口；
 * 右键菜单有 Compare with Working Tree / Select for Compare，且无基准时没有
   Compare with Selected；
-* Compare with Working Tree 打开 `git diff <短 hash>`，包含暂存与未暂存的
-  已跟踪文件修改，不包含未跟踪文件；
+* Compare with Working Tree 保持原行为，打开 `git diff <短 hash>`，包含暂存
+  与未暂存的已跟踪文件修改，不包含未跟踪文件；
 * Select for Compare 设置基准并高亮，不改选中行、不打开补丁；右键该基准
   commit 显示 Unselect for Compare，可取消选择并清除高亮；
-* 右键其他 commit 出现 `Compare with Selected (<基准短 hash>)`，执行后打开
-  `git diff <基准短 hash>..<右键短 hash>`，两个 commit 均高亮，基准保留可
-  继续用于下一次比较；
-* Ctrl+点击另一行立即以当前选中为左、点击行为右打开比较 diff，选中行不变，
+* 右键其他 commit 出现 `Compare with Selected (<基准短 hash>)`，执行后进入
+  两个 commit 的比较详情：COMMIT 只读显示左右两条 message，CHANGES 列出
+  `git diff <基准> <右键>` 改动的文件，不打开整对 diff 标签；点击文件才打开
+  `notes.txt @ <基准短 hash>..<右键短 hash>` 的单文件 diffview，两个 commit
+  均高亮，基准保留可继续用于下一次比较；
+* Ctrl+点击另一行立即以当前选中为左、点击行为右进入比较详情，选中行不变，
   不打开第二行的补丁，选中行成为新的基准，点击行作次级高亮；普通点击
-  （或 Ctrl+点击当前已选中行）清掉比较对象高亮但保留基准；
+  （或 Ctrl+点击当前已选中行）进入单 commit 详情并清掉比较对象高亮但保留基准；
 * Ctrl+点击当前已选中行不发比较，按普通点击处理。
 
 用法（在仓库根目录）：
@@ -127,10 +131,81 @@ def sidebar_row(tui: vt.RealCroftPty, needle: str) -> tuple[int, str]:
     )
 
 
-def row_click_col(tui: vt.RealCroftPty, needle: str) -> tuple[int, str]:
-    y, line = sidebar_row(tui, needle)
-    idx = line.index(needle)
-    return y, idx
+def graph_row(tui: vt.RealCroftPty, summary: str) -> tuple[int, str, int, int]:
+    """返回 COMMITS 图中含 summary 的行：(y, 整行, 侧栏左边界, 侧栏右边界)。
+
+    详情态下 COMMIT 只读消息区也会出现提交标题，因此图行必须从 COMMITS
+    标题之后开始查找。
+    """
+    lines = screen(tui)
+    left, right = sidebar_bounds(lines)
+    header = None
+    for y, line in enumerate(lines):
+        if "COMMITS" in line[left : right + 1]:
+            header = y
+            break
+    assert header is not None, "找不到 COMMITS 标题：\n" + "\n".join(lines)
+    for y in range(header + 1, len(lines)):
+        if summary in lines[y][left : right + 1]:
+            return y, lines[y], left, right
+    raise AssertionError(f"COMMITS 中找不到 {summary!r}：\n" + "\n".join(lines))
+
+
+def graph_click_col(tui: vt.RealCroftPty, needle: str) -> tuple[int, int]:
+    y, line, left, right = graph_row(tui, needle)
+    seg = line[left : right + 1]
+    idx = seg.index(needle)
+    return y, left + idx
+
+
+def sidebar_click_col(tui: vt.RealCroftPty, needle: str) -> tuple[int, int]:
+    """返回侧栏内含 needle 的 (屏幕 y, 全局列)；只在该侧栏区域查找。"""
+    lines = screen(tui)
+    left, right = sidebar_bounds(lines)
+    for y, line in enumerate(lines):
+        seg = line[left : right + 1]
+        idx = seg.find(needle)
+        if idx >= 0:
+            return y, left + idx
+    raise AssertionError(f"侧栏中找不到 {needle!r}：\n" + "\n".join(lines))
+
+
+def detail_parts(tui: vt.RealCroftPty) -> tuple[str, str]:
+    """详情态返回 (COMMIT 只读消息区文本, CHANGES 区域文本)。"""
+    lines = screen(tui)
+    left, right = sidebar_bounds(lines)
+    rows = [line[left + 1 : right] for line in lines]
+    commit_y = next(
+        (y for y, row in enumerate(rows) if "COMMIT" in row and "COMMITS" not in row),
+        None,
+    )
+    assert commit_y is not None, "详情态找不到 COMMIT 标题：\n" + "\n".join(rows)
+    changes_y = next(
+        (
+            y
+            for y in range(commit_y + 1, len(rows))
+            if "CHANGES" in rows[y] and "STAGED" not in rows[y]
+        ),
+        None,
+    )
+    assert changes_y is not None, "详情态找不到 CHANGES 标题：\n" + "\n".join(rows)
+    commits_y = next(
+        (y for y in range(changes_y + 1, len(rows)) if "COMMITS" in rows[y]),
+        len(rows),
+    )
+    return (
+        "\n".join(rows[commit_y + 1 : changes_y]),
+        "\n".join(rows[changes_y:commits_y]),
+    )
+
+
+def tab_bar(tui: vt.RealCroftPty) -> str:
+    return "\n".join(screen(tui)[:2])
+
+
+def click_detail_change(tui: vt.RealCroftPty, path: str) -> None:
+    y, idx = sidebar_click_col(tui, path)
+    left_click(tui, idx + 2, y + 1)
 
 
 def left_click(tui: vt.RealCroftPty, col1: int, row1: int) -> None:
@@ -147,7 +222,7 @@ def ctrl_click(tui: vt.RealCroftPty, col1: int, row1: int) -> None:
 
 
 def click_commit(tui: vt.RealCroftPty, summary: str, ctrl: bool = False) -> None:
-    y, idx = row_click_col(tui, summary)
+    y, idx = graph_click_col(tui, summary)
     col1 = idx + 2
     row1 = y + 1
     if ctrl:
@@ -157,7 +232,7 @@ def click_commit(tui: vt.RealCroftPty, summary: str, ctrl: bool = False) -> None
 
 
 def right_click_commit(tui: vt.RealCroftPty, summary: str) -> None:
-    y, idx = row_click_col(tui, summary)
+    y, idx = graph_click_col(tui, summary)
     right_click(tui, idx + 2, y + 1)
 
 
@@ -177,17 +252,18 @@ def close_menu(tui: vt.RealCroftPty) -> None:
 
 
 def row_bg(tui: vt.RealCroftPty, summary: str) -> str:
-    y, line = sidebar_row(tui, summary)
-    idx = line.index(summary)
+    y, idx = graph_click_col(tui, summary)
     return tui.cell_style(idx, y)[1]
 
 
 def row_bar(tui: vt.RealCroftPty, summary: str) -> tuple[int, int, str, str] | None:
     """返回该行左侧色条 (屏幕列, 屏幕行, fg, bg)；没有色条时返回 None。"""
-    y, line = sidebar_row(tui, summary)
-    idx = line.find(BAR)
-    if idx < 0:
+    y, line, left, right = graph_row(tui, summary)
+    seg = line[left : right + 1]
+    pos = seg.find(BAR)
+    if pos < 0:
         return None
+    idx = left + pos
     fg, bg = tui.cell_style(idx, y)
     return idx, y, fg, bg
 
@@ -218,18 +294,22 @@ def run() -> None:
                 tui.wait_contains(summary, timeout=8.0)
             tui.pump(0.3)
 
-            # 1. 无选中行时 Ctrl+点击第一行：等同普通点击，只打开补丁，
-            #    不打开任何比较标签页。
+            # 1. 无选中行时 Ctrl+点击第一行：等同普通点击，进入该 commit 的
+            #    只读详情，不打开 commit 补丁窗口或比较标签。
             click_commit(tui, "first commit", ctrl=True)
             wait_for(
                 tui,
-                lambda s: f"Opened commit {s1}" in s,
-                f"打开第一个 commit 的补丁（{s1}）",
+                lambda s: f"Showing commit {s1}" in s,
+                f"进入第一个 commit 的详情（{s1}）",
             )
-            scr = tui.screen_text()
-            assert f"commit {s1}" in scr, f"应打开补丁标签 commit {s1}：\n{scr}"
-            assert f"git diff {s1}" not in scr, (
-                f"无选中行时 Ctrl+点击不应打开比较 diff：\n{scr}"
+            msg_box, changes_box = detail_parts(tui)
+            assert "first commit" in msg_box, msg_box
+            assert "notes.txt" in changes_box, changes_box
+            assert f"commit {s1}" not in tab_bar(tui), (
+                f"点击单个 commit 不应打开 commit 补丁标签：\n{tab_bar(tui)}"
+            )
+            assert f"git diff {s1}" not in tab_bar(tui), (
+                f"无选中行时 Ctrl+点击不应打开比较标签：\n{tab_bar(tui)}"
             )
 
             # 2. 右键菜单：无基准时只有 Compare with Working Tree 与
@@ -261,8 +341,8 @@ def run() -> None:
             click_commit(tui, "first commit")  # 先让第一行为主选中行
             wait_for(
                 tui,
-                lambda s: f"Opened commit {s1}" in s,
-                "普通点击第一行打开补丁",
+                lambda s: f"Showing commit {s1}" in s,
+                "普通点击第一行进入详情",
             )
             right_click_commit(tui, "second commit")
             tui.wait_contains("Select for Compare")
@@ -323,17 +403,29 @@ def run() -> None:
                 "重新选择后基准行应恢复色条：\n" + tui.screen_text()
             )
 
-            # 5. 右键第三个 commit：出现 Compare with Selected (S2)，执行后打开
-            #    git diff <S2>..<S3>，两个 commit 都高亮，基准保留可继续比较。
+            # 5. 右键第三个 commit：出现 Compare with Selected (S2)，执行后进入
+            #    两 commit 的比较详情：COMMIT 只读显示两条 message，CHANGES
+            #    列出差异文件，不打开整对 diff 标签；点击文件才打开单文件 diff。
             right_click_commit(tui, "third commit")
             label_cs = f"Compare with Selected ({s2})"
             tui.wait_contains(label_cs)
             click_menu_label(tui, label_cs)
-            label_23 = f"git diff {s2}..{s3}"
             wait_for(
                 tui,
-                lambda s: label_23 in s and f"Showing {label_23}" in s and "third" in s,
-                f"Compare with Selected 打开 {label_23} 并显示 third",
+                lambda s: f"Showing changes {s2}..{s3}" in s,
+                f"Compare with Selected 进入比较详情 {s2}..{s3}",
+            )
+            assert f"git diff {s2}..{s3}" not in tab_bar(tui), (
+                f"比较两个 commit 不应打开整对 diff 标签：\n{tab_bar(tui)}"
+            )
+            msg_box, changes_box = detail_parts(tui)
+            assert s2 in msg_box and s3 in msg_box, (
+                f"比较详情 COMMIT 应显示两条 message 及短 hash：\n{msg_box}"
+            )
+            assert "second commit" in msg_box and "third commit" in msg_box, msg_box
+            assert "notes.txt" in changes_box, changes_box
+            assert "extra.txt" not in changes_box and "untracked.txt" not in changes_box, (
+                changes_box
             )
             scr = tui.screen_text()
             anchor = row_bar(tui, "second commit")
@@ -360,7 +452,19 @@ def run() -> None:
             assert anchor_bg != plain_bg, (
                 f"比较行底色应与普通行区分：anchor={anchor_bg}, plain={plain_bg}\n{scr}"
             )
-            assert "+ third" in scr, f"git diff {s2}..{s3} 右侧应显示新增的 third：\n{scr}"
+            # 点击比较结果中的 notes.txt 才打开单文件 side-by-side diff。
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s2}..{s3}" in s,
+                f"点击比较结果文件打开 notes.txt diff（@ {s2}..{s3}）",
+            )
+            scr = tui.screen_text()
+            assert f"notes.txt @ {s2}..{s3}" in tab_bar(tui), tab_bar(tui)
+            assert f"git diff {s2}..{s3}" not in tab_bar(tui), tab_bar(tui)
+            assert "+ third" in scr, (
+                f"notes.txt 的比较 diff 应显示新增的 third：\n{scr}"
+            )
 
             # 比较完成后基准仍被选中：右键基准显示 Unselect for Compare，
             # 右键其他行仍显示 Compare with Selected (S2)。
@@ -382,8 +486,8 @@ def run() -> None:
             click_commit(tui, "first commit")
             wait_for(
                 tui,
-                lambda s: f"Opened commit {s1}" in s,
-                "普通点击第一行重新打开补丁",
+                lambda s: f"Showing commit {s1}" in s,
+                "普通点击第一行进入详情",
             )
             assert row_bar(tui, "third commit") is None, (
                 "普通点击应清掉比较对象的高亮：\n" + tui.screen_text()
@@ -392,19 +496,21 @@ def run() -> None:
                 "普通点击应保留比较基准的高亮：\n" + tui.screen_text()
             )
 
-            # 7. Ctrl+点击第三行：以选中的第一行为左、第三行为右比较，选中不变，
-            #    不打开第三行的补丁，第一行成为新的基准、第三行作次级高亮。
+            # 7. Ctrl+点击第三行：以选中的第一行为左、第三行为右进入比较详情，
+            #    选中不变，不打开第三行的补丁，第一行成为新的基准、第三行作次级高亮。
             click_commit(tui, "third commit", ctrl=True)
-            label_13 = f"git diff {s1}..{s3}"
             wait_for(
                 tui,
-                lambda s: label_13 in s and f"Showing {label_13}" in s,
-                f"Ctrl+点击打开 {label_13}",
+                lambda s: f"Showing changes {s1}..{s3}" in s,
+                f"Ctrl+点击进入比较详情 {s1}..{s3}",
             )
-            scr = tui.screen_text()
-            assert f"commit {s3}" not in scr, (
-                f"Ctrl+点击不应打开第二个 commit 的补丁：\n{scr}"
+            assert f"commit {s3}" not in tab_bar(tui), (
+                f"Ctrl+点击不应打开第二个 commit 的补丁：\n{tab_bar(tui)}"
             )
+            assert f"git diff {s1}..{s3}" not in tab_bar(tui), tab_bar(tui)
+            msg_box, changes_box = detail_parts(tui)
+            assert s1 in msg_box and s3 in msg_box, msg_box
+            assert "notes.txt" in changes_box, changes_box
             anchor_bar = row_bar(tui, "first commit")
             peer_bar = row_bar(tui, "third commit")
             assert peer_bar is not None, "点击行应为次级高亮"
@@ -422,19 +528,30 @@ def run() -> None:
             assert selected_bg != peer_bg, (
                 f"选中行应保持主高亮，点击行只作次级高亮：selected={selected_bg}, peer={peer_bg}\n{scr}"
             )
+            # 点击比较结果文件，确认 Ctrl+点击同样只打开单文件 diff。
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s1}..{s3}" in s,
+                f"Ctrl+点击比较后点击文件打开 diff（@ {s1}..{s3}）",
+            )
+            diff_scr = tui.screen_text()
+            assert "+ second" in diff_scr and "+ third" in diff_scr, diff_scr
+            assert f"git diff {s1}..{s3}" not in tab_bar(tui), tab_bar(tui)
 
             # 8. Ctrl+点击当前已选中的同一行：不发比较，按普通点击处理，
             #    清掉比较对象（third）高亮，但保留作为基准的 first 高亮。
             click_commit(tui, "first commit", ctrl=True)
             wait_for(
                 tui,
-                lambda s: f"Opened commit {s1}" in s,
-                "Ctrl+点击当前选中行按普通点击打开补丁",
+                lambda s: f"Showing commit {s1}" in s,
+                "Ctrl+点击当前选中行进入单 commit 详情",
             )
             scr = tui.screen_text()
-            assert "Showing git diff" not in scr, (
+            assert "Showing changes" not in scr, (
                 f"Ctrl+点击当前选中行不应发起比较：\n{scr}"
             )
+            assert f"commit {s1}" not in tab_bar(tui), tab_bar(tui)
             assert row_bar(tui, "third commit") is None, (
                 "普通点击语义应清掉旧比较对象：\n" + scr
             )

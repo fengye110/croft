@@ -40,10 +40,17 @@ impl SourceControlPanel {
         rect_hit(self.last_branch_area, x, y)
     }
 
-    /// True when (x, y) lands on the commit composer's section header, so
-    /// the App can fold or unfold the message box and Commit button.
+    /// True when (x, y) lands on the commit section header, so the App can
+    /// fold or unfold the message box and Commit button (or, in history
+    /// detail, the read-only message box).
     pub fn click_commit_header(&self, x: u16, y: u16) -> bool {
         rect_hit(self.commit_header_area, x, y)
+    }
+
+    /// True when (x, y) lands on the close button of the history detail's
+    /// COMMIT header, so the App can return to the working changes.
+    pub fn click_detail_close(&self, x: u16, y: u16) -> bool {
+        rect_hit(self.detail_close_area, x, y)
     }
 
     /// Fold or unfold the commit composer (message box and Commit button).

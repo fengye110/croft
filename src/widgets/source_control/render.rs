@@ -5,10 +5,18 @@ use super::*;
 
 pub(super) fn badge_color(kind: ChangeKind, theme: crate::theme::Theme) -> Color {
     match kind {
-        ChangeKind::StagedAdded => theme.ui(Color::Rgb(0x81, 0xb8, 0x8c)),
-        ChangeKind::StagedModified | ChangeKind::Modified => theme.ui(Color::Rgb(0xeb, 0xcb, 0x8b)),
-        ChangeKind::StagedDeleted | ChangeKind::Deleted => theme.ui(Color::Rgb(0xe7, 0x70, 0x70)),
-        ChangeKind::StagedRenamed => theme.ui(Color::Rgb(0xb4, 0x8e, 0xad)),
+        ChangeKind::StagedAdded | ChangeKind::CommittedAdded => {
+            theme.ui(Color::Rgb(0x81, 0xb8, 0x8c))
+        }
+        ChangeKind::StagedModified | ChangeKind::Modified | ChangeKind::CommittedModified => {
+            theme.ui(Color::Rgb(0xeb, 0xcb, 0x8b))
+        }
+        ChangeKind::StagedDeleted | ChangeKind::Deleted | ChangeKind::CommittedDeleted => {
+            theme.ui(Color::Rgb(0xe7, 0x70, 0x70))
+        }
+        ChangeKind::StagedRenamed | ChangeKind::CommittedRenamed => {
+            theme.ui(Color::Rgb(0xb4, 0x8e, 0xad))
+        }
         ChangeKind::Untracked => theme.ui(Color::Rgb(0x88, 0xc0, 0xd0)),
         ChangeKind::Conflicted => theme.ui(Color::Rgb(0xe7, 0x4c, 0x3c)),
     }
@@ -54,6 +62,7 @@ impl SourceControlPanel {
         self.last_commit_caret_area = Rect::default();
         self.last_list_area = Rect::default();
         self.last_scrollbar = Rect::default();
+        self.detail_close_area = Rect::default();
         self.last_row_actions = None;
         self.header_refresh_btn = Rect::default();
         self.last_branch_area = Rect::default();
@@ -229,6 +238,13 @@ impl SourceControlPanel {
         }
         buf.set_line(inner.x, y, &Line::from(spans), inner.width);
         y += 1;
+
+        // 历史详情态：COMMIT 只读显示 message(s)，CHANGES 显示当前查看的
+        // commit 或比较两端的改动文件；退出详情后恢复工作区提交区与列表。
+        if self.detail.is_some() {
+            self.render_commit_detail(cx, inner, y, buf);
+            return;
+        }
 
         // The commit composer's section header: like CHANGES and COMMITS,
         // its chevron folds the block and a click on the row toggles it.
@@ -887,6 +903,457 @@ impl SourceControlPanel {
                         }
                     }
                 }
+            }
+        }
+        if let Some(metrics) = scrollbar_metrics {
+            scrollbar::render_vertical_on_chrome(buf, metrics, cx.focused, cx.theme);
+        }
+    }
+
+    /// 历史详情态的画法：COMMIT 只读显示 message(s)，CHANGES 显示改动文件。
+    /// 文件行与工作区列表的外观一致，但没有 stage/unstage/discard 动作。
+    pub(super) fn render_commit_detail(
+        &mut self,
+        cx: &ViewCx,
+        inner: Rect,
+        mut y: u16,
+        buf: &mut Buffer,
+    ) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        if inner.width == 0 || y >= inner.y + inner.height {
+            return;
+        }
+        let tones = crate::theme::tones(cx.theme);
+        let accent = if cx.theme.gradient() {
+            crate::gradient::rgb_color(crate::gradient::INNER_ACCENT)
+        } else {
+            cx.theme.ui(Color::Rgb(0x4e, 0x9a, 0xff))
+        };
+
+        // COMMIT 标题：详情态与工作区一样可折叠（点击标题或按 B）；右侧
+        // 始终显示当前短标识与关闭按钮。
+        let commit_open = !self.commit_collapsed;
+        let header_rect = Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: 1,
+        };
+        self.commit_header_area = header_rect;
+        let header_hovered = crate::widgets::hover::contains(header_rect, cx.pointer);
+        crate::widgets::surface::paint_section_header(
+            buf,
+            header_rect,
+            cx.theme,
+            commit_open,
+            COMMIT_SECTION_LABEL,
+            Vec::new(),
+            header_hovered,
+        );
+        if inner.width >= 2 {
+            let close_x = inner.x + inner.width - 1;
+            let close_rect = Rect {
+                x: close_x,
+                y,
+                width: 1,
+                height: 1,
+            };
+            self.detail_close_area = close_rect;
+            let close_hovered = crate::widgets::hover::contains(close_rect, cx.pointer);
+            let close_style = match tones {
+                Some(t) => Style::default().fg(if close_hovered { t.strong() } else { t.muted() }),
+                None => Style::default().fg(if close_hovered {
+                    cx.theme.ui(Color::White)
+                } else {
+                    cx.theme.ui(Color::Rgb(0x9a, 0xa4, 0xb4))
+                }),
+            };
+            buf.set_string(close_x, y, "\u{2715}", close_style);
+            let label = detail.mode.short_label();
+            let label_w = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+            let title_end =
+                inner.x + 2 + unicode_width::UnicodeWidthStr::width(COMMIT_SECTION_LABEL) as u16;
+            let avail = close_x
+                .saturating_sub(1)
+                .saturating_sub(title_end.saturating_add(1));
+            if label_w > 0 && label_w <= avail {
+                let label_x = close_x.saturating_sub(1).saturating_sub(label_w);
+                let label_style = match tones {
+                    Some(t) => Style::default().fg(t.muted()),
+                    None => Style::default().fg(cx.theme.ui(Color::Rgb(0x88, 0xc0, 0xd0))),
+                };
+                buf.set_string(label_x, y, &label, label_style);
+            }
+        }
+        y += 1;
+        if y >= inner.y + inner.height {
+            return;
+        }
+
+        // 只读 message 框：默认高度随消息行数变化（最多 MESSAGE_MAX_ROWS 行），
+        // 也可拖动下方分隔条调整（与工作区提交框共用 message_rows 和分隔条
+        // 拖拽手势）；超出可见行数可用键盘滚动。面板够高时为分隔线和 CHANGES
+        // 标题留空间，避免长 message 把文件列表完全挤掉。
+        if !self.commit_collapsed {
+            let lines = detail.message_lines();
+            let rem = inner.bottom().saturating_sub(y);
+            let message_box_h = if rem >= 3 {
+                let wanted_rows = match self.detail_message_rows {
+                    Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
+                    None => lines.len().clamp(1, MESSAGE_MAX_ROWS) as u16,
+                };
+                let wanted = wanted_rows + 2;
+                // 分隔线 1 行 + CHANGES 标题 1 行（空间足够时再留一行文件）。
+                let reserve = if rem >= 6 {
+                    3
+                } else if rem >= 4 {
+                    2
+                } else {
+                    0
+                };
+                let max_box = rem.saturating_sub(reserve).max(3.min(rem));
+                let box_h = wanted.min(max_box).min(rem).max(3.min(rem));
+                let box_rect = Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: box_h,
+                };
+                self.last_input_area = box_rect;
+                let focused = cx.focused && self.keys == KeyStop::Message;
+                let input_border_style = if focused {
+                    Style::default().fg(accent)
+                } else {
+                    Style::default().fg(cx.theme.ui(Color::Rgb(0x60, 0x68, 0x78)))
+                };
+                let input_block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(input_border_style);
+                match tones {
+                    Some(t) => crate::widgets::surface::paint_field(
+                        buf,
+                        box_rect,
+                        t,
+                        if focused { t.accent() } else { t.rim() },
+                    ),
+                    None => input_block.render(box_rect, buf),
+                }
+                let visible_rows = box_h.saturating_sub(2) as usize;
+                let max_scroll = lines.len().saturating_sub(visible_rows);
+                if self.detail_message_scroll > max_scroll {
+                    self.detail_message_scroll = max_scroll;
+                }
+                let text_x = box_rect.x + 2;
+                let content_y = box_rect.y + 1;
+                let text_max = box_rect.width.saturating_sub(4) as usize;
+                let text_style = Style::default()
+                    .fg(tones.map_or_else(|| cx.theme.ui(Color::White), |t| t.text()));
+                let placeholder_style = Style::default()
+                    .fg(tones
+                        .map_or_else(|| cx.theme.ui(Color::Rgb(0x88, 0x90, 0xa0)), |t| t.muted()))
+                    .add_modifier(Modifier::ITALIC);
+                let label_style = Style::default()
+                    .fg(tones
+                        .map_or_else(|| cx.theme.ui(Color::Rgb(0x88, 0xc0, 0xd0)), |t| t.accent()))
+                    .add_modifier(Modifier::BOLD);
+                for (row, line) in lines
+                    .iter()
+                    .skip(self.detail_message_scroll)
+                    .take(visible_rows)
+                    .enumerate()
+                {
+                    let (text, style) = match line {
+                        super::detail::DetailMessageLine::Label(short) => {
+                            (short.as_str(), label_style)
+                        }
+                        super::detail::DetailMessageLine::Text(text) => (text.as_str(), text_style),
+                        super::detail::DetailMessageLine::Placeholder(text) => {
+                            (*text, placeholder_style)
+                        }
+                        super::detail::DetailMessageLine::Blank => ("", text_style),
+                    };
+                    if text_max > 0 {
+                        buf.set_stringn(text_x, content_y + row as u16, text, text_max, style);
+                    }
+                }
+                box_h
+            } else {
+                0
+            };
+            y += message_box_h;
+            // 只读消息框下的分隔条：与工作区提交框的分隔条一样是拖拽调高
+            // 的抓手，hover 时抬到强调色。
+            if message_box_h > 0 && y < inner.bottom() {
+                let splitter_rect = Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: 1,
+                };
+                self.last_message_splitter = splitter_rect;
+                let splitter_hovered = crate::widgets::hover::contains(splitter_rect, cx.pointer);
+                let (sep_glyph, sep_style) = match tones {
+                    Some(t) => (
+                        "\u{2581}",
+                        Style::default().fg(if splitter_hovered {
+                            t.accent()
+                        } else {
+                            t.hairline()
+                        }),
+                    ),
+                    None => (
+                        "─",
+                        Style::default().fg(if splitter_hovered {
+                            cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
+                        } else {
+                            cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
+                        }),
+                    ),
+                };
+                for x in inner.x..inner.x + inner.width {
+                    buf.set_string(x, y, sep_glyph, sep_style);
+                }
+                y += 1;
+            }
+        }
+
+        // CHANGES 区域：标题固定在顶部，文件行在其下滚动。
+        let list_area = Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: inner.bottom().saturating_sub(y),
+        };
+        self.last_list_area = list_area;
+        if list_area.width == 0 || list_area.height == 0 {
+            return;
+        }
+        let entries = &detail.entries;
+        if entries.is_empty() {
+            buf.set_stringn(
+                list_area.x,
+                list_area.y,
+                "No changes",
+                list_area.width as usize,
+                Style::default().fg(tones.map_or(Color::DarkGray, |t| t.muted())),
+            );
+            return;
+        }
+        let (count, total_add, total_del) =
+            entries
+                .iter()
+                .fold((0usize, 0usize, 0usize), |(count, adds, dels), entry| {
+                    (count + 1, adds + entry.additions, dels + entry.deletions)
+                });
+        let mut tail = vec![
+            Span::raw("  "),
+            Span::styled(
+                format!(" {count} "),
+                match tones {
+                    Some(t) => Style::default().fg(t.muted()).bg(t.keycap_on(t.chrome())),
+                    None => Style::default()
+                        .fg(cx.theme.ui(Color::White))
+                        .bg(cx.theme.ui(Color::Rgb(0x2a, 0x33, 0x42)))
+                        .add_modifier(Modifier::BOLD),
+                },
+            ),
+        ];
+        if total_add > 0 || total_del > 0 {
+            tail.push(Span::raw("  "));
+            if total_add > 0 {
+                tail.push(Span::styled(
+                    format!("+{total_add}"),
+                    Style::default()
+                        .fg(Color::Rgb(
+                            ADDITIONS_RGB.0,
+                            ADDITIONS_RGB.1,
+                            ADDITIONS_RGB.2,
+                        ))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            if total_add > 0 && total_del > 0 {
+                tail.push(Span::raw(" "));
+            }
+            if total_del > 0 {
+                tail.push(Span::styled(
+                    format!("-{total_del}"),
+                    Style::default()
+                        .fg(Color::Rgb(
+                            DELETIONS_RGB.0,
+                            DELETIONS_RGB.1,
+                            DELETIONS_RGB.2,
+                        ))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+        // CHANGES 标题可点击折叠：展开时在列表顶部，折叠后与工作区折叠
+        // section 一样贴底停在 COMMITS 上方，只保留标题、数量和增删统计。
+        let changes_open = !self.detail_changes_collapsed;
+        let changes_y = if changes_open {
+            list_area.y
+        } else {
+            list_area.y + list_area.height - 1
+        };
+        let changes_header = Rect {
+            x: list_area.x,
+            y: changes_y,
+            width: list_area.width,
+            height: 1,
+        };
+        let changes_hovered = crate::widgets::hover::contains(changes_header, cx.pointer);
+        crate::widgets::surface::paint_section_header(
+            buf,
+            changes_header,
+            cx.theme,
+            changes_open,
+            section_label(ChangeSection::Changes),
+            tail,
+            changes_hovered,
+        );
+        if !changes_open {
+            return;
+        }
+        let rows_area = Rect {
+            x: list_area.x,
+            y: list_area.y + 1,
+            width: list_area.width,
+            height: list_area.height.saturating_sub(1),
+        };
+        if rows_area.height == 0 {
+            return;
+        }
+        let viewport = rows_area.height as usize;
+        let max_scroll = entries.len().saturating_sub(viewport);
+        if self.detail_scroll > max_scroll {
+            self.detail_scroll = max_scroll;
+        }
+        let scrollbar_area = Rect {
+            x: list_area.x + list_area.width.saturating_sub(1),
+            y: rows_area.y,
+            width: u16::from(list_area.width > 0),
+            height: rows_area.height,
+        };
+        let scrollbar_metrics = scrollbar::vertical_metrics(
+            scrollbar_area,
+            entries.len(),
+            viewport,
+            self.detail_scroll,
+        );
+        if let Some(metrics) = scrollbar_metrics {
+            self.last_scrollbar = metrics.area;
+        }
+        let row_width = list_area
+            .width
+            .saturating_sub(u16::from(scrollbar_metrics.is_some()));
+        let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
+        let end = (self.detail_scroll + viewport).min(entries.len());
+        for (offset, entry) in entries[self.detail_scroll..end].iter().enumerate() {
+            let idx = self.detail_scroll + offset;
+            let row_y = rows_area.y + offset as u16;
+            let row_rect = Rect {
+                x: list_area.x,
+                y: row_y,
+                width: row_width,
+                height: 1,
+            };
+            let is_selected = self.detail_selected == Some(idx);
+            if let Some(t) = tones
+                && is_selected
+            {
+                crate::widgets::surface::paint_selected_row(
+                    buf,
+                    Rect {
+                        x: self.last_area.x,
+                        width: row_width
+                            .saturating_add(list_area.x.saturating_sub(self.last_area.x)),
+                        ..row_rect
+                    },
+                    t,
+                    t.chrome,
+                    cx.focused && self.keys == KeyStop::List,
+                );
+            }
+            let row_bg = if is_selected {
+                tones.is_none().then_some(selected_bg)
+            } else {
+                crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
+            };
+            if let Some(bg) = row_bg {
+                let row_bg_style = Style::default().bg(bg);
+                for rx in 0..row_rect.width {
+                    buf[(row_rect.x + rx, row_rect.y)]
+                        .set_symbol(" ")
+                        .set_style(row_bg_style);
+                }
+            }
+            let path_str = entry.path.as_str();
+            let is_dir = path_str.ends_with('/');
+            let icon = if is_dir {
+                icons::FOLDER_CLOSED
+            } else {
+                let basename = std::path::Path::new(path_str)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path_str.to_string());
+                let suffix = std::path::Path::new(&basename)
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                icons::for_path(&basename, &suffix)
+            };
+            let badge = entry.kind.badge();
+            let badge_str = badge.to_string();
+            let badge_w: u16 = 1;
+            let row_padding: u16 = 1;
+            let badge_x = row_rect
+                .x
+                .saturating_add(row_rect.width.saturating_sub(badge_w + row_padding));
+            let mut badge_style = Style::default()
+                .fg(badge_color(entry.kind, cx.theme))
+                .add_modifier(Modifier::BOLD);
+            let mut icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
+            let mut path_style = Style::default().fg(cx.theme.ui(Color::White));
+            if let Some(bg) = row_bg {
+                badge_style = badge_style.bg(bg);
+                icon_style = icon_style.bg(bg);
+                path_style = path_style.bg(bg);
+            }
+            if row_rect.width > badge_w + row_padding + 4 {
+                buf.set_string(badge_x, row_y, badge_str.as_str(), badge_style);
+            }
+            let icon_x = row_rect.x + 1;
+            buf.set_string(icon_x, row_y, icon.glyph.to_string(), icon_style);
+            let text_x = icon_x + 2;
+            let text_w = badge_x.saturating_sub(text_x).saturating_sub(1);
+            if let Some(t) = tones
+                && text_w > 0
+            {
+                let trimmed = path_str.trim_end_matches('/');
+                let (dir, name) = match trimmed.rsplit_once('/') {
+                    Some((dir, name)) if !is_dir => (Some(dir), name),
+                    _ => (None, path_str),
+                };
+                let mut spans = vec![Span::styled(name, path_style.fg(t.text()))];
+                if let Some(dir) = dir {
+                    spans.push(Span::styled(format!(" {dir}"), path_style.fg(t.muted())));
+                }
+                buf.set_line(text_x, row_y, &Line::from(spans), text_w);
+            } else if text_w > 0 {
+                let path_para = Paragraph::new(path_str).style(path_style);
+                path_para.render(
+                    Rect {
+                        x: text_x,
+                        y: row_y,
+                        width: text_w,
+                        height: 1,
+                    },
+                    buf,
+                );
             }
         }
         if let Some(metrics) = scrollbar_metrics {

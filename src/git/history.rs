@@ -216,10 +216,15 @@ pub(super) fn path_at_commit(root: &Path, hash: &str, rel_path: &str) -> Option<
 }
 
 /// The whole commit as text — header, message, diffstat, and full patch —
-/// for the Source Control graph's click-to-open view (the tig / lazygit
+/// for the Source Control graph's old click-to-open view (the tig / lazygit
 /// idiom for inspecting a commit in a terminal). Uses `-m --first-parent`
 /// so merge commits show the full patch they brought into the first parent,
 /// matching the diffstat instead of an empty combined diff (#1057).
+///
+/// The graph now shows a commit in the Source Control panel (CHANGES +
+/// read-only COMMIT) instead of opening this whole-patch tab; the function
+/// stays for the recorded git-call tests and remains available to them.
+#[cfg(test)]
 pub fn show_commit(root: &Path, hash: &str) -> Result<String, String> {
     diff_text(
         root,

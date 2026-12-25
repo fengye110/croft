@@ -2984,8 +2984,9 @@ impl App {
                         return;
                     }
                     // COMMITS graph: header toggles collapse; a row opens that
-                    // commit's full patch in a read-only tab. Checked first —
-                    // its rect is carved out of the Source Control strip.
+                    // commit's read-only history detail in this panel (CHANGES
+                    // + COMMIT). Checked first — its rect is carved out of the
+                    // Source Control strip.
                     if rect_contains(self.commit_graph.last_area, m.column, m.row) {
                         // Its top border is the resize grip: dragging it sets
                         // how tall the graph docks at the bottom.
@@ -3037,7 +3038,7 @@ impl App {
                                 .selected_commit()
                                 .map(|c| (c.hash.clone(), c.short_hash.clone()))
                             {
-                                self.open_commit_patch(&hash, &short);
+                                self.open_commit_detail(&hash, &short);
                             }
                         }
                         return;
@@ -3073,6 +3074,10 @@ impl App {
                     }
                     if self.source_control.click_header_refresh(m.column, m.row) {
                         self.refresh_source_control_from_key();
+                        return;
+                    }
+                    if self.source_control.click_detail_close(m.column, m.row) {
+                        self.close_commit_detail();
                         return;
                     }
                     if self.source_control.click_commit_header(m.column, m.row) {

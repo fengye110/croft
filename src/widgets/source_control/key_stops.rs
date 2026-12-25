@@ -15,15 +15,27 @@ impl SourceControlPanel {
             stops.push(KeyStop::Repositories);
         }
         if self.shows_repository() {
-            // A folded commit composer draws no message box, so its stop
-            // leaves the Tab order until it is unfolded.
-            if !self.commit_collapsed {
-                stops.push(KeyStop::Message);
+            if self.detail.is_some() {
+                // 历史详情态：只读消息区与工作区提交框一样可折叠；文件列表
+                // 为空时不进入 Tab 顺序。
+                if !self.commit_collapsed {
+                    stops.push(KeyStop::Message);
+                }
+                if self.detail.as_ref().is_some_and(|d| !d.entries.is_empty()) {
+                    stops.push(KeyStop::List);
+                }
+                stops.push(KeyStop::Commits);
+            } else {
+                // A folded commit composer draws no message box, so its stop
+                // leaves the Tab order until it is unfolded.
+                if !self.commit_collapsed {
+                    stops.push(KeyStop::Message);
+                }
+                if !self.entries.is_empty() {
+                    stops.push(KeyStop::List);
+                }
+                stops.push(KeyStop::Commits);
             }
-            if !self.entries.is_empty() {
-                stops.push(KeyStop::List);
-            }
-            stops.push(KeyStop::Commits);
         } else {
             stops.push(KeyStop::Card);
         }
