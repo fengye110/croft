@@ -1,6 +1,8 @@
 //! History: a file's commits across renames, the commit graph, a branch's commits, a
 //! commit's files and diffs, its message and hover card, and how long ago it was.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// One commit in a file's history, for the Explorer TIMELINE view.
@@ -249,10 +251,336 @@ pub struct GraphCommit {
     pub age_secs: i64,
 }
 
+/// COMMITS 图分支过滤器里的一行：本地分支或远端分支，以及最近提交距今的时间。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphBranch {
+    /// 显示名：本地分支是 `main`，远端分支是 `origin/main`。
+    pub name: String,
+    /// git 的完整引用名（`refs/heads/main` / `refs/remotes/origin/main`），
+    /// 传给 `git log` 作为起点。
+    pub full_ref: String,
+    /// 是否为远端跟踪分支。
+    pub is_remote: bool,
+    /// 该分支最近一次提交距今的秒数，用来从新到旧排序和显示。
+    pub age_secs: i64,
+}
+
+/// COMMITS 图的过滤与显示选项，由分支过滤弹层和设置弹层维护。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitGraphOptions {
+    /// 被用户取消勾选的分支显示名（`GraphBranch::name`）；空表示显示全部。
+    /// 新出现却不在集合里的分支默认选中。
+    pub unselected: BTreeSet<String>,
+    /// 分支过滤弹层底部的 Show Remote Branches 开关。
+    pub show_remote_branches: bool,
+    /// 设置弹层的 Show Stashes。
+    pub show_stashes: bool,
+    /// 设置弹层的 Show Tags。
+    pub show_tags: bool,
+    /// 设置弹层的 Include commits only mentioned by reflogs。
+    pub show_reflogs: bool,
+    /// 设置弹层的 Only follow the first parent of commits。
+    pub first_parent: bool,
+}
+
+impl Default for CommitGraphOptions {
+    fn default() -> Self {
+        Self {
+            unselected: BTreeSet::new(),
+            // 默认显示远端分支，与 VS Code 的 Source Control Graph 和设计图一致。
+            show_remote_branches: true,
+            show_stashes: true,
+            show_tags: true,
+            show_reflogs: false,
+            first_parent: false,
+        }
+    }
+}
+
+impl CommitGraphOptions {
+    /// 当前可见的分支（受 Show Remote Branches 控制）。
+    pub fn visible_branches<'a>(&self, branches: &'a [GraphBranch]) -> Vec<&'a GraphBranch> {
+        branches
+            .iter()
+            .filter(|b| self.show_remote_branches || !b.is_remote)
+            .collect()
+    }
+
+    /// 当前选中的可见分支（不在 `unselected` 中），保持传入的从新到旧顺序。
+    pub fn selected_branches<'a>(&self, branches: &'a [GraphBranch]) -> Vec<&'a GraphBranch> {
+        self.visible_branches(branches)
+            .into_iter()
+            .filter(|b| !self.unselected.contains(&b.name))
+            .collect()
+    }
+
+    /// 是否真的有分支被排除（只看当前可见的分支，已删除的旧名字不影响）。
+    pub fn filter_active(&self, branches: &[GraphBranch]) -> bool {
+        let visible = self.visible_branches(branches).len();
+        let selected = self.selected_branches(branches).len();
+        selected < visible
+    }
+}
+
+/// COMMITS 标题行摘要需要的数据：过滤是否生效，以及过滤生效时选中的分支名
+/// （按分支列表从新到旧的顺序）。未过滤时名字列表为空。
+pub fn graph_filter_state(
+    branches: &[GraphBranch],
+    opts: &CommitGraphOptions,
+) -> (bool, Vec<String>) {
+    let visible = opts.visible_branches(branches).len();
+    let selected = opts.selected_branches(branches);
+    let active = selected.len() < visible;
+    if active {
+        (true, selected.into_iter().map(|b| b.name.clone()).collect())
+    } else {
+        (false, Vec::new())
+    }
+}
+
+/// 列出 COMMITS 图的本地与远端分支：统一按最近提交时间从新到旧排序。
+///
+/// 本地分支显示为 `main`，远端跟踪分支显示为 `origin/main`；`origin/HEAD`
+/// 这类符号引用不列入。读取失败返回空，让弹层显示空列表而不是报错。
+pub fn commit_graph_branches(root: &Path) -> Vec<GraphBranch> {
+    let Some(path_str) = root.to_str() else {
+        return Vec::new();
+    };
+    let output = Git::new()
+        .at(path_str)
+        .without_optional_locks()
+        .args([
+            "for-each-ref",
+            "--format=%(refname)%09%(HEAD)%09%(symref)%09%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+        .into_command()
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let now = current_unix_seconds();
+    let mut branches: Vec<GraphBranch> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let full_ref = parts.next()?.to_string();
+            let _head = parts.next();
+            let symref = parts.next().unwrap_or_default();
+            let date: i64 = parts.next()?.trim().parse().ok()?;
+            if full_ref.is_empty() || !symref.is_empty() || full_ref.ends_with("/HEAD") {
+                return None;
+            }
+            let (name, is_remote) = if let Some(name) = full_ref.strip_prefix("refs/heads/") {
+                (name.to_string(), false)
+            } else if let Some(name) = full_ref.strip_prefix("refs/remotes/") {
+                (name.to_string(), true)
+            } else {
+                return None;
+            };
+            Some(GraphBranch {
+                name,
+                full_ref,
+                is_remote,
+                age_secs: (now - date).max(0),
+            })
+        })
+        .collect();
+    // 从新到旧；同一时间的按名字排序，保证列表顺序可复现。
+    branches.sort_by(|a, b| {
+        a.age_secs
+            .cmp(&b.age_secs)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    branches
+}
+
+/// 读取 stash 条目作为 COMMITS 图顶部的独立节点（不展开它的父提交）。
+/// 每条 stash 的 hash 就是 `stash@{n}` 指向的提交，点击仍可打开详情。
+///
+/// 同时返回应当从普通 log 结果里剔除的 stash 提交哈希集合：stash 自身以及
+/// 它的索引/未跟踪父提交（第一父是基线提交，属于正常历史，必须保留）。这样
+/// 开启 reflogs 时关闭 Show Stashes 不会让 stash 及其内部提交经 `--reflog`
+/// 漏出来，开启时也不会把 index 提交单独画成一行。
+fn graph_stash_commits(root: &Path, now: i64) -> (Vec<GraphCommit>, HashSet<String>) {
+    let Some(path_str) = root.to_str() else {
+        return (Vec::new(), HashSet::new());
+    };
+    let output = Git::new()
+        .at(path_str)
+        .without_optional_locks()
+        .args([
+            "stash",
+            "list",
+            "--format=%H\x1f%h\x1f%gd\x1f%gs\x1f%P\x1f%an\x1f%ct",
+        ])
+        .into_command()
+        .output();
+    let Ok(output) = output else {
+        return (Vec::new(), HashSet::new());
+    };
+    if !output.status.success() {
+        return (Vec::new(), HashSet::new());
+    }
+    let mut entries = Vec::new();
+    let mut hidden = HashSet::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut parts = line.split('\x1f');
+        let (Some(hash), Some(short_hash), Some(stash_name), Some(summary), Some(parents_field), Some(author), Some(ct)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        let Ok(ct) = ct.trim().parse::<i64>() else {
+            continue;
+        };
+        if hash.is_empty() {
+            continue;
+        }
+        hidden.insert(hash.to_string());
+        // 第一父是 stash 的基线提交（正常历史）；其后的索引/未跟踪父提交只
+        // 为 stash 服务，不应单独出现在提交图里。
+        for parent in parents_field.split_whitespace().skip(1) {
+            hidden.insert(parent.to_string());
+        }
+        entries.push(GraphCommit {
+            hash: hash.to_string(),
+            short_hash: short_hash.to_string(),
+            // 独立成行，不把 stash 的 index/untracked 父提交带进正常历史。
+            parents: Vec::new(),
+            refs: vec![stash_name.to_string()],
+            summary: summary.to_string(),
+            author: author.to_string(),
+            age_secs: (now - ct).max(0),
+        });
+    }
+    (entries, hidden)
+}
+
+/// 只保留应当显示的分支装饰：选中的分支、开启时的标签、以及仍指向已选分支的
+/// HEAD。未选中分支的徽标不能继续挂在仍被其他选中分支包含的提交上。
+fn filter_graph_refs(
+    commits: &mut [GraphCommit],
+    kept_branches: &HashSet<String>,
+    show_tags: bool,
+) {
+    for commit in commits {
+        commit.refs.retain(|decoration| {
+            if let Some(name) = decoration.strip_prefix("HEAD -> ") {
+                return kept_branches.contains(name);
+            }
+            if decoration == "HEAD" {
+                return true;
+            }
+            if decoration.starts_with("tag: ") {
+                return show_tags;
+            }
+            kept_branches.contains(decoration.as_str())
+        });
+    }
+}
+
+/// [`commit_graph`] 的分支过滤与显示选项版本。返回已按拓扑序排好的提交和
+/// 最新的本地/远端分支列表（供标题摘要、过滤弹层和后续刷新使用）。
+pub fn commit_graph_with_options(
+    root: &Path,
+    limit: usize,
+    opts: &CommitGraphOptions,
+) -> (Vec<GraphCommit>, Vec<GraphBranch>) {
+    let branches = commit_graph_branches(root);
+    let selected = opts.selected_branches(&branches);
+    let filtering = selected.len() < opts.visible_branches(&branches).len();
+    let mut commits: Vec<GraphCommit> = Vec::new();
+
+    // 只有「全部分支取消选中」且没有标签/reflog 起点时才不跑 log；否则
+    // 不带 rev 的 git log 会默认回退到 HEAD，把未选中的当前分支历史带回来。
+    let has_rev_source = !selected.is_empty() || opts.show_tags || opts.show_reflogs;
+    if has_rev_source {
+        let Some(path_str) = root.to_str() else {
+            return (commits, branches);
+        };
+        let mut args: Vec<String> = vec!["log".to_string()];
+        if opts.first_parent {
+            args.push("--first-parent".to_string());
+        }
+        if opts.show_reflogs {
+            args.push("--reflog".to_string());
+        }
+        if opts.show_tags {
+            args.push("--tags".to_string());
+        }
+        if filtering {
+            for branch in &selected {
+                args.push(branch.full_ref.clone());
+            }
+        } else {
+            // 未过滤时保持原来的全量查询，并带上 HEAD 以覆盖 detached HEAD。
+            args.push("--branches".to_string());
+            if opts.show_remote_branches {
+                args.push("--remotes".to_string());
+            }
+            args.push("HEAD".to_string());
+        }
+        args.push("--topo-order".to_string());
+        args.push(format!("-n{limit}"));
+        args.push("--format=%H\x1f%h\x1f%P\x1f%D\x1f%s\x1f%an\x1f%ct".to_string());
+        let output = Git::new()
+            .at(path_str)
+            .args(args)
+            .into_command()
+            .output();
+        if let Ok(output) = output
+            && output.status.success()
+        {
+            commits = parse_commit_graph(
+                &String::from_utf8_lossy(&output.stdout),
+                current_unix_seconds(),
+            );
+            if opts.first_parent {
+                // 只沿第一父发现提交时，merge 提交也只保留第一父，避免布局为
+                // 永远不会加载的第二父画出一条悬空的侧分支线（图 2 单线效果）。
+                for commit in &mut commits {
+                    commit.parents.truncate(1);
+                }
+            }
+        }
+    }
+
+    // 只留下在当前可见且选中的分支上显示的分支徽标 / 标签。
+    let kept: HashSet<String> = selected.iter().map(|b| b.name.clone()).collect();
+    filter_graph_refs(&mut commits, &kept, opts.show_tags);
+
+    if opts.show_stashes || opts.show_reflogs {
+        let now = current_unix_seconds();
+        let (stashes, stash_hidden) = graph_stash_commits(root, now);
+        if !stash_hidden.is_empty() {
+            commits.retain(|c| !stash_hidden.contains(&c.hash));
+        }
+        if opts.show_stashes && !stashes.is_empty() {
+            let mut combined = stashes;
+            combined.extend(commits);
+            commits = combined;
+        }
+    }
+
+    (commits, branches)
+}
+
 /// The newest `limit` commits across local branches, tags, and HEAD in
 /// topological order (parents never precede children), the input to the
 /// Source Control graph. Empty on any failure — no repo, no commits, no git —
 /// so the panel renders an empty state, never an error.
+#[allow(dead_code)] // 旧的兼容入口；生产路径改用带过滤选项的 `commit_graph_with_options`。
 pub fn commit_graph(root: &Path, limit: usize) -> Vec<GraphCommit> {
     let Some(path_str) = root.to_str() else {
         return Vec::new();
@@ -338,7 +666,13 @@ pub fn branch_history_range(root: &Path, revspec: &str, limit: usize) -> Vec<Gra
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    parse_commit_graph(&String::from_utf8_lossy(&output.stdout), now)
+    let mut commits = parse_commit_graph(&String::from_utf8_lossy(&output.stdout), now);
+    // `--first-parent` 只遍历第一父，但 `%P` 仍会输出 merge 的全部父；只保留
+    // 第一父，避免 `layout_graph` 为永远不会加载的第二父画出悬空侧 lane。
+    for commit in &mut commits {
+        commit.parents.truncate(1);
+    }
+    commits
 }
 
 /// Commit `rev`'s tree under a workspace root, as [`tree_paths`] lists it

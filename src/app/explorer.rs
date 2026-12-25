@@ -890,10 +890,12 @@ impl App {
         };
         if let Some(reply) = settled {
             self.graph_fetch = None;
-            if let Some((root, revspec, rows)) = reply
+            if let Some((root, revspec, rows, branches)) = reply
                 && root == self.active_scm_root
                 && revspec == self.graph_revspec
             {
+                self.commit_graph_branches = branches;
+                self.sync_commit_graph_header();
                 self.commit_graph.set_rows(rows);
                 // COMMITS took the keys before its history landed (#871):
                 // the newest commit is picked now, as Tab would have.

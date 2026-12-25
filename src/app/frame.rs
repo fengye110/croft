@@ -658,6 +658,8 @@ impl App {
             &mut self.outline.last_scrollbar,
             &mut self.commit_graph.last_area,
             &mut self.commit_graph.last_scrollbar,
+            &mut self.commit_graph.filter_area,
+            &mut self.commit_graph.settings_area,
         ] {
             *rect = Rect::default();
         }
@@ -2570,6 +2572,9 @@ impl App {
         if self.has_any_overlay_to_render() {
             self.render_active_overlays(frame, scm_drawn);
         }
+        // COMMITS 标题行过滤摘要/齿轮的悬停提示（悬浮在过滤生效的摘要上时
+        // 显示完整已选分支名，不截断；打开弹层或其它模态层时不显示）。
+        self.render_commit_graph_tooltip(frame);
 
         // Chrome button-hint tooltip. Rendered at the top level against the
         // whole frame (not the editor's `focused_area`) because the controls it
@@ -2852,6 +2857,8 @@ impl App {
             || self.path_picker.is_some()
             || self.command_history_popup.is_some()
             || self.branch_picker.is_some()
+            || self.commit_filter.is_some()
+            || self.commit_settings.is_some()
             || self.settings_editor.is_some()
             || self.input_prompt.is_some()
             || self.list_picker.is_some()
@@ -2875,6 +2882,13 @@ impl App {
         // screen they close, so they never take keys unseen.
         if !scm_drawn || self.scm_menu_layout().is_none() {
             self.close_scm_menus();
+        }
+        if !scm_drawn {
+            let closed_filter = self.commit_filter.take().is_some();
+            let closed_settings = self.commit_settings.take().is_some();
+            if closed_filter || closed_settings {
+                self.overlays.popup_clear.request();
+            }
         }
         self.render_context_menu(frame);
         self.render_prompt(frame);
@@ -2918,6 +2932,8 @@ impl App {
         if caption_over_list_picker {
             self.render_tour_caption(frame);
         }
+        self.render_commit_filter_popup(frame);
+        self.render_commit_settings_popup(frame);
         self.render_shortcuts_modal(frame);
         self.render_connect_dialog(frame);
         // The startup unsupported-terminal nudge renders last so it sits above

@@ -472,6 +472,8 @@ impl App {
             // 多仓库下切换活动仓库时退出上一个仓库的历史详情，并使仍在
             // 进行的详情加载过期，避免新仓库分支下继续显示旧仓库详情。
             self.leave_commit_detail();
+            // 分支勾选属于仓库，换仓库后清掉；四个全局显示选项保留。
+            self.reset_commit_graph_filter();
         }
         self.active_scm_root = active.clone();
         self.default_branch_label = None;
@@ -1790,6 +1792,8 @@ impl App {
                 }
             }
             KeyCode::Char('r' | 'R') => self.refresh_source_control_from_key(),
+            KeyCode::Char('f' | 'F') => self.open_commit_filter_popup(),
+            KeyCode::Char('s' | 'S') => self.open_commit_settings_popup(),
             _ => {}
         }
     }
@@ -1820,6 +1824,7 @@ impl App {
         self.leave_commit_detail();
         self.refresh_git_status_debounced();
         self.commit_graph.clear();
+        self.reset_commit_graph_filter();
         self.refresh_source_control();
     }
 
@@ -1855,17 +1860,548 @@ impl App {
         // The COMMITS section follows the active repo (#149).
         let root = self.active_scm_root.clone();
         let revspec = self.graph_revspec.clone();
+        let options = self.commit_graph_options.clone();
         let job = crate::jobs::Job::spawn("commit-graph", crate::jobs::Start::Now, move || {
-            let commits = match revspec.as_deref() {
-                Some(spec) => crate::git::branch_history_range(&root, spec, 400),
-                None => crate::git::commit_graph(&root, 400),
+            let (commits, branches) = match revspec.as_deref() {
+                Some(spec) => (
+                    crate::git::branch_history_range(&root, spec, 400),
+                    crate::git::commit_graph_branches(&root),
+                ),
+                None => crate::git::commit_graph_with_options(&root, 400, &options),
             };
             let rows = crate::git::layout_graph(commits);
-            (root, revspec, rows)
+            (root, revspec, rows, branches)
         });
         match job {
             Ok(job) => self.graph_fetch = Some(job),
             Err(e) => self.status = format!("Could not start the commit graph: {e}"),
+        }
+    }
+
+    /// 把当前过滤选项和分支列表同步到 COMMITS 标题行（图标激活状态与已选
+    /// 分支名摘要）。
+    pub(super) fn sync_commit_graph_header(&mut self) {
+        let (active, names) = crate::git::graph_filter_state(
+            &self.commit_graph_branches,
+            &self.commit_graph_options,
+        );
+        self.commit_graph.set_filter_state(active, names);
+    }
+
+    /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
+    pub(super) fn reset_commit_graph_filter(&mut self) {
+        let had_popup = self.commit_filter.is_some() || self.commit_settings.is_some();
+        self.commit_graph_options.unselected.clear();
+        self.commit_graph_branches.clear();
+        self.commit_filter = None;
+        self.commit_settings = None;
+        self.sync_commit_graph_header();
+        if had_popup {
+            self.overlays.popup_clear.request();
+            self.overlays.activity.mark_dirty();
+            self.overlays.welcome.mark_dirty();
+            self.overlays.hero.mark_dirty();
+            self.invalidate_editor_image_layouts();
+        }
+    }
+
+    /// 打开 Filter Branches 弹层：重新读取本地/远端分支列表（从新到旧），
+    /// 并和 App 当前的过滤选项一起交给弹层显示。
+    pub(super) fn open_commit_filter_popup(&mut self) {
+        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+            return;
+        }
+        self.close_scm_menus();
+        self.commit_settings = None;
+        // 点击过滤入口（或按 F）时展开被折叠的 COMMITS，让过滤结果和提交图
+        // 一起显示出来。
+        self.commit_graph.collapsed = false;
+        let root = self.scm_root();
+        let branches = crate::git::commit_graph_branches(&root);
+        self.commit_graph_branches = branches.clone();
+        self.sync_commit_graph_header();
+        self.commit_filter =
+            Some(crate::widgets::commit_filter::CommitFilterPopup::new(branches));
+        self.overlays.popup_clear.request();
+        self.overlays.activity.mark_dirty();
+        self.overlays.welcome.mark_dirty();
+        self.overlays.hero.mark_dirty();
+        self.invalidate_editor_image_layouts();
+    }
+
+    pub(super) fn close_commit_filter_popup(&mut self) {
+        if self.commit_filter.take().is_some() {
+            self.overlays.popup_clear.request();
+            self.overlays.activity.mark_dirty();
+            self.overlays.welcome.mark_dirty();
+            self.overlays.hero.mark_dirty();
+            self.invalidate_editor_image_layouts();
+        }
+    }
+
+    /// 打开 COMMITS Settings 弹层（图 2 的四个提交图显示选项）。
+    pub(super) fn open_commit_settings_popup(&mut self) {
+        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+            return;
+        }
+        self.close_scm_menus();
+        self.commit_filter = None;
+        self.commit_settings = Some(crate::widgets::commit_settings::CommitSettingsPopup::new());
+        self.overlays.popup_clear.request();
+        self.overlays.activity.mark_dirty();
+        self.overlays.welcome.mark_dirty();
+        self.overlays.hero.mark_dirty();
+        self.invalidate_editor_image_layouts();
+    }
+
+    pub(super) fn close_commit_settings_popup(&mut self) {
+        if self.commit_settings.take().is_some() {
+            self.overlays.popup_clear.request();
+            self.overlays.activity.mark_dirty();
+            self.overlays.welcome.mark_dirty();
+            self.overlays.hero.mark_dirty();
+            self.invalidate_editor_image_layouts();
+        }
+    }
+
+    /// 切换当前高亮行：首行进入 Show All（逻辑全选，界面只勾 Show All）；
+    /// Show All 模式下选择任意分支会退出该模式并只保留被点击的分支，之后
+    /// 分支行正常切换勾选。状态变化后同步标题并刷新图。
+    fn commit_filter_toggle_current(&mut self) {
+        enum Target {
+            None,
+            ShowAll,
+            OnlyBranch { name: String, all_names: Vec<String> },
+            ToggleBranch(String),
+        }
+        let target = {
+            let Some(popup) = self.commit_filter.as_ref() else {
+                return;
+            };
+            let matches = popup.matched_branches(&self.commit_graph_options);
+            let show_all_checked = popup.show_all_checked(&self.commit_graph_options);
+            if popup.selected == 0 {
+                if show_all_checked {
+                    Target::None
+                } else {
+                    Target::ShowAll
+                }
+            } else {
+                match matches
+                    .get(popup.selected.saturating_sub(1))
+                    .and_then(|&i| popup.branches.get(i))
+                {
+                    Some(branch) => {
+                        if show_all_checked {
+                            Target::OnlyBranch {
+                                name: branch.name.clone(),
+                                all_names: popup
+                                    .branches
+                                    .iter()
+                                    .map(|b| b.name.clone())
+                                    .collect(),
+                            }
+                        } else {
+                            Target::ToggleBranch(branch.name.clone())
+                        }
+                    }
+                    None => Target::None,
+                }
+            }
+        };
+        match target {
+            Target::None => return,
+            Target::ShowAll => self.commit_graph_options.unselected.clear(),
+            Target::OnlyBranch { name, all_names } => {
+                self.commit_graph_options.unselected = all_names
+                    .into_iter()
+                    .filter(|n| n != &name)
+                    .collect();
+            }
+            Target::ToggleBranch(name) => {
+                if !self.commit_graph_options.unselected.remove(&name) {
+                    self.commit_graph_options.unselected.insert(name);
+                }
+            }
+        }
+        self.sync_commit_graph_header();
+        self.refresh_commit_graph();
+    }
+
+    fn commit_filter_toggle_remote(&mut self) {
+        self.commit_graph_options.show_remote_branches =
+            !self.commit_graph_options.show_remote_branches;
+        let opts = self.commit_graph_options.clone();
+        if let Some(popup) = self.commit_filter.as_mut() {
+            popup.clamp_selection(&opts);
+        }
+        self.sync_commit_graph_header();
+        self.refresh_commit_graph();
+    }
+
+    /// Filter Branches 弹层的键盘处理：↑↓/Ctrl+J/K 循环导航，Space 切换勾选
+    /// （首行进入 Show All），Ctrl+R 切换 Show Remote Branches，输入文字过滤
+    /// 分支，Enter/Esc 关闭。
+    pub(super) fn handle_commit_filter_key(&mut self, key: KeyEvent) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) | (KeyCode::Enter, _) => self.close_commit_filter_popup(),
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_selection(-1, &opts);
+                }
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_selection(1, &opts);
+                }
+            }
+            (KeyCode::PageUp, _) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_selection(-10, &opts);
+                }
+            }
+            (KeyCode::PageDown, _) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_selection(10, &opts);
+                }
+            }
+            (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.commit_filter_toggle_remote(),
+            (KeyCode::Char(' '), m)
+                if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
+                self.commit_filter_toggle_current();
+            }
+            (KeyCode::Backspace, _) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut()
+                    && p.pop_char()
+                {
+                    p.reset_after_query_change(&opts);
+                }
+            }
+            (KeyCode::Delete, _) => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut()
+                    && p.delete_char()
+                {
+                    p.reset_after_query_change(&opts);
+                }
+            }
+            (KeyCode::Left, _) => {
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_cursor_left();
+                }
+            }
+            (KeyCode::Right, _) => {
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_cursor_right();
+                }
+            }
+            (KeyCode::Home, _) => {
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_cursor_home();
+                }
+            }
+            (KeyCode::End, _) => {
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_cursor_end();
+                }
+            }
+            (KeyCode::Char(c), m)
+                if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.push_char(c);
+                    p.reset_after_query_change(&opts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Filter Branches 弹层的鼠标处理：点击行切换勾选，点击首行进入 Show All，
+    /// 点击 Show Remote Branches 切换远端开关，点击弹层外关闭。
+    pub(super) fn handle_commit_filter_mouse(&mut self, m: MouseEvent) {
+        let Some(popup) = self.commit_filter.as_ref() else {
+            return;
+        };
+        let inside = crate::widgets::hover::contains(popup.last_rect, Some((m.column, m.row)));
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left)
+            | MouseEventKind::Down(MouseButton::Right)
+                if !inside =>
+            {
+                self.close_commit_filter_popup();
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (remote_hit, show_all_hit, list_row) = {
+                    let Some(popup) = self.commit_filter.as_ref() else {
+                        return;
+                    };
+                    (
+                        crate::widgets::hover::contains(
+                            popup.last_remote,
+                            Some((m.column, m.row)),
+                        ),
+                        crate::widgets::hover::contains(
+                            popup.last_show_all,
+                            Some((m.column, m.row)),
+                        ),
+                        popup.list_row_at(m.column, m.row, &self.commit_graph_options),
+                    )
+                };
+                if remote_hit {
+                    self.commit_filter_toggle_remote();
+                } else if show_all_hit {
+                    if let Some(p) = self.commit_filter.as_mut() {
+                        p.selected = 0;
+                    }
+                    self.commit_filter_toggle_current();
+                } else if let Some(row) = list_row {
+                    let opts = self.commit_graph_options.clone();
+                    if let Some(p) = self.commit_filter.as_mut() {
+                        p.selected = row + 1;
+                        p.clamp_selection(&opts);
+                    }
+                    self.commit_filter_toggle_current();
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let opts = self.commit_graph_options.clone();
+                if let Some(p) = self.commit_filter.as_mut() {
+                    p.move_selection(
+                        if matches!(m.kind, MouseEventKind::ScrollDown) {
+                            1
+                        } else {
+                            -1
+                        },
+                        &opts,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// COMMITS Settings 弹层的键盘处理：↑↓/Ctrl+J/K 循环选择，Space/Enter 切换
+    /// 当前选项并立即刷新图，Esc 关闭。
+    pub(super) fn handle_commit_settings_key(&mut self, key: KeyEvent) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => self.close_commit_settings_popup(),
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+                if let Some(p) = self.commit_settings.as_mut() {
+                    p.move_selection(-1);
+                }
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                if let Some(p) = self.commit_settings.as_mut() {
+                    p.move_selection(1);
+                }
+            }
+            (KeyCode::Char(' '), m)
+                if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
+                self.commit_settings_toggle_current();
+            }
+            (KeyCode::Enter, _) => self.commit_settings_toggle_current(),
+            _ => {}
+        }
+    }
+
+    fn commit_settings_toggle_current(&mut self) {
+        let Some(idx) = self.commit_settings.as_ref().map(|p| p.selected) else {
+            return;
+        };
+        crate::widgets::commit_settings::toggle_setting(&mut self.commit_graph_options, idx);
+        self.refresh_commit_graph();
+    }
+
+    /// COMMITS Settings 弹层的鼠标处理：点击选项行切换，点击外部关闭。
+    pub(super) fn handle_commit_settings_mouse(&mut self, m: MouseEvent) {
+        let Some(popup) = self.commit_settings.as_ref() else {
+            return;
+        };
+        let inside = crate::widgets::hover::contains(popup.last_rect, Some((m.column, m.row)));
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left)
+            | MouseEventKind::Down(MouseButton::Right)
+                if !inside =>
+            {
+                self.close_commit_settings_popup();
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let row = self
+                    .commit_settings
+                    .as_ref()
+                    .and_then(|p| p.row_at(m.column, m.row));
+                if let Some(idx) = row {
+                    if let Some(p) = self.commit_settings.as_mut() {
+                        p.selected = idx;
+                    }
+                    self.commit_settings_toggle_current();
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                if let Some(p) = self.commit_settings.as_mut() {
+                    p.move_selection(
+                        if matches!(m.kind, MouseEventKind::ScrollDown) {
+                            1
+                        } else {
+                            -1
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 计算锚定在 COMMITS 区域旁边、尽量不盖住左侧栏的弹层矩形。
+    /// 侧栏左边时向右展开，侧栏在右边时向左展开，始终裁剪在屏幕内。
+    fn commit_popup_rect(&self, full: Rect, width: u16, height: u16) -> Rect {
+        let anchor = self.commit_graph.last_area;
+        let sidebar = match self.last_sidebar_area {
+            Some(s) if s.width > 0 => s,
+            _ if anchor.width > 0 => anchor,
+            _ => full,
+        };
+        let w = width.min(full.width);
+        let x = if sidebar.right().saturating_add(w) <= full.right() {
+            sidebar.right()
+        } else if sidebar.x >= full.x.saturating_add(w) {
+            sidebar.x.saturating_sub(w)
+        } else {
+            full.x.saturating_add(full.width.saturating_sub(w))
+        };
+        let h = height.min(full.height);
+        let mut y = if anchor.height > 0 { anchor.y } else { full.y };
+        if y.saturating_add(h) > full.bottom() {
+            y = full.bottom().saturating_sub(h);
+        }
+        y = y.max(full.y);
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    pub(super) fn render_commit_filter_popup(&mut self, frame: &mut ratatui::Frame) {
+        let full = frame.area();
+        let matches = match self.commit_filter.as_ref() {
+            Some(p) => p.matched_branches(&self.commit_graph_options).len(),
+            None => return,
+        };
+        // 固定行 10：边框 2 + 摘要 1 + 输入框 3 + Show All 1 + 分隔 1
+        // + Show Remote 1 + 提示 1；列表 3 行起，最多 20 行（受屏幕高度
+        // 约束并留出底部 2 行边距），窗口比原先的 10 行上限更高。
+        const CHROME_ROWS: u16 = 10;
+        const MAX_LIST_ROWS: u16 = 20;
+        let max_by_screen = full.height.saturating_sub(CHROME_ROWS + 2).max(3);
+        let max_list = MAX_LIST_ROWS.min(max_by_screen);
+        let list_rows = u16::try_from(matches)
+            .unwrap_or(u16::MAX)
+            .clamp(3, max_list);
+        let height = CHROME_ROWS.saturating_add(list_rows).min(full.height);
+        let width = 58u16.min(full.width);
+        // Filter Branches 弹层：水平居中于整个终端，垂直 top 对齐。
+        let rect = Rect {
+            x: full.x + full.width.saturating_sub(width) / 2,
+            y: full.y,
+            width,
+            height,
+        };
+        let opts = self.commit_graph_options.clone();
+        if let Some(popup) = self.commit_filter.as_mut() {
+            crate::widgets::commit_filter::render_commit_filter(
+                popup,
+                &opts,
+                rect,
+                frame.buffer_mut(),
+                self.theme,
+                self.pointer_cell,
+            );
+        }
+    }
+
+    pub(super) fn render_commit_settings_popup(&mut self, frame: &mut ratatui::Frame) {
+        let full = frame.area();
+        if self.commit_settings.is_none() {
+            return;
+        }
+        // 宽度夹到屏幕后按实际宽度推导高度，确保图 3 的长说明完整折行显示。
+        let width = crate::widgets::commit_settings::POPUP_WIDTH.min(full.width);
+        let height = crate::widgets::commit_settings::popup_height(width);
+        let rect = self.commit_popup_rect(full, width, height);
+        let opts = self.commit_graph_options.clone();
+        if let Some(popup) = self.commit_settings.as_mut() {
+            crate::widgets::commit_settings::render_commit_settings(
+                popup,
+                &opts,
+                rect,
+                frame.buffer_mut(),
+                self.theme,
+                self.pointer_cell,
+            );
+        }
+    }
+
+    /// 鼠标悬停在过滤摘要或齿轮上时显示 tooltip：过滤生效时展示完整已选
+    /// 分支名（不截断、自动折行），否则给出入口名称与快捷键。
+    pub(super) fn render_commit_graph_tooltip(&mut self, frame: &mut ratatui::Frame) {
+        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+            return;
+        }
+        if self.popup_open()
+            || self.commit_filter.is_some()
+            || self.commit_settings.is_some()
+        {
+            return;
+        }
+        let Some(ptr) = self.pointer_cell else {
+            return;
+        };
+        if self.commit_graph.last_area.width == 0 {
+            return;
+        }
+        let on_filter =
+            crate::widgets::hover::contains(self.commit_graph.filter_area, Some(ptr));
+        let on_gear =
+            crate::widgets::hover::contains(self.commit_graph.settings_area, Some(ptr));
+        let (text, compact) = if on_filter {
+            if self.commit_graph.filter_active() {
+                let names = self.commit_graph.filter_names();
+                if names.is_empty() {
+                    ("(no branches selected)".to_string(), true)
+                } else {
+                    (
+                        crate::widgets::commit_filter::join_branch_names(names),
+                        false,
+                    )
+                }
+            } else {
+                ("Filter Branches (F)".to_string(), true)
+            }
+        } else if on_gear {
+            ("COMMITS Settings (S)".to_string(), true)
+        } else {
+            return;
+        };
+        let mut popup = if compact {
+            crate::widgets::hover_popup::HoverPopup::new_compact(text, ptr)
+        } else {
+            crate::widgets::hover_popup::HoverPopup::new(text, ptr)
+        };
+        popup.theme = self.theme;
+        let area = popup.area_for(frame.area());
+        if area.width > 0 && area.height > 0 {
+            frame.render_widget(&popup, area);
         }
     }
 

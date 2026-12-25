@@ -1341,6 +1341,16 @@ impl App {
             }
             return;
         }
+        // COMMITS 的分支过滤 / 设置弹层（锚定在 COMMITS 标题行的菜单式弹层）
+        // 优先接管鼠标：点击行切换、点击外部关闭，滚轮移动高亮。
+        if self.commit_filter.is_some() {
+            self.handle_commit_filter_mouse(m);
+            return;
+        }
+        if self.commit_settings.is_some() {
+            self.handle_commit_settings_mouse(m);
+            return;
+        }
         // A click on a find bar (in the editor or over a terminal) puts the
         // caret of the row it lands on, before the pane under it sees it.
         if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
@@ -2997,6 +3007,10 @@ impl App {
                         if rect_contains(self.commit_graph.last_scrollbar, m.column, m.row) {
                             self.commit_graph.scroll_to_bar_y(m.row);
                             self.gesture = Some(Gesture::Scrollbar(Bar::CommitGraph));
+                        } else if self.commit_graph.click_filter_button(m.column, m.row) {
+                            self.open_commit_filter_popup();
+                        } else if self.commit_graph.click_settings_button(m.column, m.row) {
+                            self.open_commit_settings_popup();
                         } else if self.commit_graph.hit_header(m.column, m.row) {
                             self.commit_graph.toggle_collapse();
                         } else if let Some(row) = self.commit_graph.row_index_at(m.row) {

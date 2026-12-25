@@ -725,6 +725,7 @@ fn a_graph_refresh_swallowed_by_an_inflight_fetch_refires_when_the_reply_drains(
         std::path::PathBuf::from("/since-left/root"),
         None,
         Vec::new(),
+        Vec::new(),
     )));
     app.refresh_commit_graph();
     // The re-fire is the contract, but the inflight latch is transient: the
@@ -767,6 +768,7 @@ fn a_commit_graph_fetch_whose_thread_crashed_lets_the_next_one_run() {
                 std::path::PathBuf,
                 Option<String>,
                 Vec<crate::git::GraphRow>,
+                Vec<crate::git::GraphBranch>,
             ) { panic!("the fetch crashed (on purpose, in a test)") },
         )
         .unwrap(),
@@ -10431,4 +10433,910 @@ fn source_control_folding_a_long_list_pins_folded_headers_to_bottom() {
         scm_section_header_row(&app, ChangeSection::Untracked),
         Some(list_top)
     );
+}
+
+/// 打开 COMMITS 分支过滤 / 设置弹层用的测试 App：真实仓库、Source Control
+/// 显示、COMMITS 持有键盘，分支缓存与标题状态同步就绪，且不依赖后台刷新
+/// 线程的时序。
+fn commit_filter_app() -> (tempfile::TempDir, App) {
+    let tmp = commit_actions_repo();
+    let mut app = commit_graph_app(tmp.path());
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.commit_graph_branches = crate::git::commit_graph_branches(tmp.path());
+    app.sync_commit_graph_header();
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    draw(&mut app, 110, 44);
+    (tmp, app)
+}
+
+/// 断言一次视图操作触发了 COMMITS 图刷新（job 启动或排队），然后清掉状态
+/// 让下一步可以独立断言。
+fn assert_graph_refreshed_and_clear(app: &mut App, what: &str) {
+    assert!(
+        app.graph_fetch.is_some() || app.graph_refetch_queued,
+        "{what} 应触发 COMMITS 图刷新"
+    );
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+}
+
+#[test]
+fn commit_filter_popup_opens_from_commits_keys_and_routes_input() {
+    let (_tmp, mut app) = commit_filter_app();
+
+    // F 打开过滤弹层，分支列表来自真实仓库；设置弹层保持关闭。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    let (first_branch, last_index) = {
+        let popup = app.commit_filter.as_ref().expect("F 应打开 Filter Branches");
+        assert!(popup.branches.iter().any(|b| b.name == "main"));
+        assert!(popup.branches.iter().any(|b| b.name == "feature"));
+        assert!(app.commit_settings.is_none());
+        assert_eq!(popup.selected, 1, "默认高亮第一个分支");
+        (popup.branches[0].name.clone(), popup.branches.len())
+    };
+    assert_eq!(last_index, 2);
+    assert_eq!(app.commit_graph_branches.len(), 2);
+
+    // 弹层打开后按键进过滤输入框，不穿透到 COMMITS 的快捷键。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().query, "f");
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().query, "fs");
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        0,
+        "无匹配时高亮首行"
+    );
+    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().query, "f");
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().query, "");
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().query, "");
+
+    // ↑↓ 与 Ctrl+K/J 在首行和分支行之间循环（loopback）。
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        last_index,
+        "首行向上回绕到最后一个分支"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        10 % (last_index + 1)
+    );
+    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+
+    // Enter / Esc 都关闭弹层。
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+
+    // S 打开设置弹层；打开时普通键被截获，不穿透到 COMMITS/过滤入口。
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some());
+    assert!(app.commit_filter.is_none());
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none(), "设置弹层打开时 F 不应穿透");
+    assert!(app.commit_settings.is_some());
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some(), "S 不关闭设置弹层");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_settings.is_none());
+
+    // 过滤弹层打开时再打开设置入口不可达（无快捷键）；反之打开设置时
+    // 直接调用 open_commit_filter_popup 会先关掉设置弹层。
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    app.open_commit_filter_popup();
+    assert!(app.commit_filter.is_some());
+    assert!(app.commit_settings.is_none());
+    app.open_commit_settings_popup();
+    assert!(app.commit_settings.is_some());
+    assert!(app.commit_filter.is_none());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_settings.is_none());
+
+    // 新打开的弹层默认是 Show All 模式；Space 在首个分支上退出 Show All，
+    // 只选中该分支，标题摘要也只显示它。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    app.commit_filter.as_mut().unwrap().selected = 1;
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(!app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph_options.unselected.contains(&first_branch));
+    assert_eq!(app.commit_graph_options.unselected.len(), 1);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.commit_graph.filter_names(), &[first_branch]);
+    assert_graph_refreshed_and_clear(&mut app, "Show All 下选择首个分支");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+}
+
+#[test]
+fn commit_filter_toggle_rows_update_selection_header_and_refresh() {
+    let (_tmp, mut app) = commit_filter_app();
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    let branches: Vec<String> = app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .branches
+        .iter()
+        .map(|b| b.name.clone())
+        .collect();
+    let (first, second) = (branches[0].clone(), branches[1].clone());
+
+    // 初始 Show All：只勾 Show All，无摘要（标题只显示图标）。
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+
+    // Show All 模式下在第一个分支按 Space：退出 Show All，只选中该分支；
+    // unselected 是其余所有分支，标题摘要只显示第一个分支。
+    app.commit_filter.as_mut().unwrap().selected = 1;
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(!app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph_options.unselected.contains(&first));
+    assert_eq!(app.commit_graph_options.unselected.len(), 1);
+    assert!(app.commit_graph_options.unselected.contains(&second));
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.commit_graph.filter_names(), &[first.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "Show All 下选择首个分支");
+
+    // 显式模式下在首行按 Space：回到 Show All（清空 unselected）。
+    app.commit_filter.as_mut().unwrap().selected = 0;
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+    assert_graph_refreshed_and_clear(&mut app, "首行恢复 Show All");
+
+    // Show All 已勾选时再按 Space：无变化、不触发刷新。
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+
+    // Show All 下选择第一个分支 -> 只选它；再在同一个分支按 Space 取消它
+    // 进入全不选：filter_active 为真但标题摘要名字为空。
+    app.commit_filter.as_mut().unwrap().selected = 1;
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert_eq!(app.commit_graph.filter_names(), &[first.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "Show All 下只选首个分支");
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.contains(&first));
+    assert!(app.commit_graph_options.unselected.contains(&second));
+    assert!(app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+    assert_graph_refreshed_and_clear(&mut app, "取消最后一个分支");
+
+    // 鼠标点击第二个分支行（当前全不选，显式模式）：只重新选中它。
+    let list_rect = {
+        draw(&mut app, 110, 44);
+        app.commit_filter.as_ref().unwrap().last_list
+    };
+    left_click(&mut app, list_rect.x + 3, list_rect.y + 1);
+    assert_eq!(app.commit_graph.filter_names(), &[second.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标勾选第二个分支");
+
+    // 显式模式下再选第一个分支：所有可见分支重新选满，回到 Show All 状态
+    // （unselected 清空，标题摘要为空）。
+    app.commit_filter.as_mut().unwrap().selected = 1;
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+    assert_graph_refreshed_and_clear(&mut app, "显式勾选剩余分支后回到 Show All");
+
+    // 搜索只匹配第二个分支：Show All 仍勾选；在其上按 Space 退出 Show All
+    // 并只选中该匹配分支，再按 Space 取消它进入全不选。
+    {
+        let popup = app.commit_filter.as_mut().unwrap();
+        popup.query = second.clone();
+        let opts = app.commit_graph_options.clone();
+        popup.reset_after_query_change(&opts);
+        assert!(popup.show_all_checked(&opts));
+        assert_eq!(popup.selected, 1);
+    }
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(!app.commit_graph_options.unselected.contains(&second));
+    assert!(app.commit_graph_options.unselected.contains(&first));
+    assert_eq!(app.commit_graph.filter_names(), &[second.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "搜索匹配下只选第二个分支");
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.contains(&first));
+    assert!(app.commit_graph_options.unselected.contains(&second));
+    assert!(app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+    assert_graph_refreshed_and_clear(&mut app, "搜索匹配下取消第二个分支");
+
+    // 搜索无匹配时首行 Show All 仍可点击：恢复逻辑全选并刷新。
+    {
+        let popup = app.commit_filter.as_mut().unwrap();
+        popup.query = "no-such-branch".to_string();
+        let opts = app.commit_graph_options.clone();
+        popup.reset_after_query_change(&opts);
+        assert_eq!(popup.selected, 0);
+    }
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert_graph_refreshed_and_clear(&mut app, "无匹配时 Show All 恢复全选");
+
+    // 无效分支行（selected 超出匹配范围）不改状态、不刷新。
+    {
+        let popup = app.commit_filter.as_mut().unwrap();
+        popup.query.clear();
+        popup.selected = 99;
+    }
+    let before_unselected = app.commit_graph_options.unselected.clone();
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert_eq!(app.commit_graph_options.unselected, before_unselected);
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+
+    // Ctrl+R 切换 Show Remote Branches：翻转开关、clamp 高亮并刷新图。
+    app.commit_filter
+        .as_mut()
+        .unwrap()
+        .branches
+        .push(crate::git::GraphBranch {
+            name: "origin/remote-only".to_string(),
+            full_ref: "refs/remotes/origin/remote-only".to_string(),
+            is_remote: true,
+            age_secs: 1,
+        });
+    app.commit_graph_options.unselected.clear();
+    {
+        let popup = app.commit_filter.as_mut().unwrap();
+        popup.query.clear();
+        popup.selected = 3;
+    }
+    assert_eq!(
+        app.commit_filter
+            .as_ref()
+            .unwrap()
+            .matched_branches(&app.commit_graph_options)
+            .len(),
+        3
+    );
+    press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert!(!app.commit_graph_options.show_remote_branches);
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        2,
+        "关闭远端后高亮压回本地分支范围"
+    );
+    assert_graph_refreshed_and_clear(&mut app, "Ctrl+R 关闭远端");
+    press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert!(app.commit_graph_options.show_remote_branches);
+    assert_graph_refreshed_and_clear(&mut app, "Ctrl+R 打开远端");
+
+    // 关闭弹层保留勾选状态。
+    let kept = app.commit_graph_options.unselected.clone();
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+    assert_eq!(app.commit_graph_options.unselected, kept);
+}
+
+#[test]
+fn commit_filter_popup_is_centered_top_aligned_and_taller() {
+    let (_tmp, mut app) = commit_filter_app();
+    let branches: Vec<crate::git::GraphBranch> = (0..20)
+        .map(|i| crate::git::GraphBranch {
+            name: format!("branch-{i:02}"),
+            full_ref: format!("refs/heads/branch-{i:02}"),
+            is_remote: false,
+            age_secs: 60 + i as i64 * 60,
+        })
+        .collect();
+    app.commit_filter = Some(crate::widgets::commit_filter::CommitFilterPopup::new(branches));
+
+    // 20 个分支全部显示为 20 行列表（旧上限 10），总高 30；水平居中、顶部对齐。
+    draw(&mut app, 110, 44);
+    let popup = app.commit_filter.as_ref().unwrap();
+    assert_eq!(popup.last_rect.y, 0, "弹层垂直 top 对齐");
+    assert_eq!(popup.last_rect.width, 58);
+    assert_eq!(popup.last_rect.x, (110 - 58) / 2, "弹层水平居中");
+    assert_eq!(popup.last_rect.height, 30, "20 个分支总高 30（列表 20 行）");
+    assert_eq!(popup.last_list.height, 20, "列表显示 20 行，高于旧上限 10");
+
+    // 30 行屏幕：高度受屏幕约束并留出底部 2 行边距 → 列表 18 行、总高 28，
+    // 仍居中、top 对齐。
+    draw(&mut app, 110, 30);
+    let popup = app.commit_filter.as_ref().unwrap();
+    assert_eq!(popup.last_rect.y, 0);
+    assert_eq!(popup.last_rect.x, (110 - 58) / 2);
+    assert_eq!(popup.last_rect.height, 28, "30 行屏幕留 2 行底部边距：10 + 18");
+    assert_eq!(popup.last_list.height, 18);
+
+    // 窄屏（40 列）：宽度夹到屏幕宽度并水平居中，仍 top 对齐。
+    draw(&mut app, 40, 30);
+    let popup = app.commit_filter.as_ref().unwrap();
+    assert_eq!(popup.last_rect.width, 40);
+    assert_eq!(popup.last_rect.x, 0);
+    assert_eq!(popup.last_rect.y, 0);
+    assert_eq!(popup.last_rect.height, 28);
+
+    // 只匹配少量分支时按内容收窄：1 个匹配 → 列表最小 3 行、总高 13，
+    // 仍 top 对齐与居中。
+    if let Some(popup) = app.commit_filter.as_mut() {
+        popup.query = "branch-03".to_string();
+        let opts = app.commit_graph_options.clone();
+        popup.reset_after_query_change(&opts);
+    }
+    draw(&mut app, 110, 44);
+    let popup = app.commit_filter.as_ref().unwrap();
+    assert_eq!(popup.last_rect.height, 13);
+    assert_eq!(popup.last_rect.y, 0);
+    assert_eq!(popup.last_rect.x, (110 - 58) / 2);
+    assert_eq!(popup.last_list.height, 3);
+}
+
+#[test]
+fn commit_settings_popup_toggles_each_setting_and_refreshes() {
+    let (_tmp, mut app) = commit_filter_app();
+    assert_eq!(
+        app.commit_graph_options,
+        crate::git::CommitGraphOptions::default()
+    );
+
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some());
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 0);
+
+    // Show Stashes（默认开）：Space 关闭并刷新。
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(!app.commit_graph_options.show_stashes);
+    assert_graph_refreshed_and_clear(&mut app, "切换 Show Stashes");
+
+    // Ctrl+J 到 Show Tags；Enter 切换并刷新。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!app.commit_graph_options.show_tags);
+    assert_graph_refreshed_and_clear(&mut app, "切换 Show Tags");
+
+    // Down 到 reflogs；Space 打开并刷新。
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 2);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.show_reflogs);
+    assert_graph_refreshed_and_clear(&mut app, "切换 reflogs");
+
+    // Ctrl+J 到 first_parent；Space 打开并刷新。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 3);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.commit_graph_options.first_parent);
+    assert_graph_refreshed_and_clear(&mut app, "切换 first-parent");
+
+    // Ctrl+J 回绕到第一项；Ctrl+K 回绕到最后一项；Up/Down 相邻移动。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 3);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 2);
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 3);
+
+    // Esc 关闭后再按 S 打开：本会话内的四个选项值保留。
+    let saved = app.commit_graph_options.clone();
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_settings.is_none());
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some());
+    assert_eq!(app.commit_graph_options, saved);
+    assert!(!app.commit_graph_options.show_stashes);
+    assert!(!app.commit_graph_options.show_tags);
+    assert!(app.commit_graph_options.show_reflogs);
+    assert!(app.commit_graph_options.first_parent);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+}
+
+#[test]
+fn commit_popups_handle_mouse_clicks_scroll_and_outside_close() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let (_tmp, mut app) = commit_filter_app();
+
+    // --- Filter Branches 弹层 ---
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let branches: Vec<String> = app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .branches
+        .iter()
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(branches.len(), 2);
+    let (first, second) = (branches[0].clone(), branches[1].clone());
+    let (rect, list, summary) = {
+        let p = app.commit_filter.as_ref().unwrap();
+        (p.last_rect, p.last_list, p.last_summary)
+    };
+    assert!(rect.width > 0 && list.height > 0);
+    assert_eq!(rect.y, 0, "过滤弹层垂直 top 对齐");
+    assert_eq!(rect.x, (110 - rect.width) / 2, "过滤弹层水平居中");
+    assert_eq!(rect.width, 58);
+    assert_eq!(rect.height, 13, "2 个分支配最小 3 行列表、总高 13");
+
+    // 点击弹层内部（摘要行）不关闭。
+    left_click(&mut app, summary.x + 2, summary.y);
+    assert!(app.commit_filter.is_some());
+
+    // 滚轮在首行与分支行之间移动高亮。
+    let initial_selected = app.commit_filter.as_ref().unwrap().selected;
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, list.x + 1, list.y));
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        initial_selected + 1
+    );
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, list.x + 1, list.y));
+    assert_eq!(
+        app.commit_filter.as_ref().unwrap().selected,
+        initial_selected
+    );
+
+    // Show All 模式下点击第二行分支：只选中第二个分支，Show All 解除。
+    left_click(&mut app, list.x + 3, list.y + 1);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 2);
+    assert!(!app.commit_graph_options.unselected.contains(&second));
+    assert_eq!(app.commit_graph_options.unselected.len(), 1);
+    assert!(app.commit_graph_options.unselected.contains(&first));
+    assert!(!app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.commit_graph.filter_names(), &[second.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标在 Show All 下选择分支");
+
+    // 显式模式下点击第一行分支：选中它，所有分支都选中 -> 回到 Show All。
+    left_click(&mut app, list.x + 3, list.y);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph.filter_active());
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标显式多选填满回到 Show All");
+
+    // 已处于 Show All 时再点击首行 Show All：无变化、不触发刷新。
+    draw(&mut app, 110, 44);
+    let toggle_row = app.commit_filter.as_ref().unwrap().last_show_all;
+    left_click(&mut app, toggle_row.x + 2, toggle_row.y);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+
+    // 点击第二行分支退出 Show All（只选第二个分支），再点击首行 Show All 恢复全选。
+    draw(&mut app, 110, 44);
+    let list = app.commit_filter.as_ref().unwrap().last_list;
+    left_click(&mut app, list.x + 3, list.y + 1);
+    assert_eq!(app.commit_graph_options.unselected.len(), 1);
+    assert_eq!(app.commit_graph.filter_names(), &[second.clone()]);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标再次只选第二个分支");
+    draw(&mut app, 110, 44);
+    let toggle_row = app.commit_filter.as_ref().unwrap().last_show_all;
+    left_click(&mut app, toggle_row.x + 2, toggle_row.y);
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app
+        .commit_filter
+        .as_ref()
+        .unwrap()
+        .show_all_checked(&app.commit_graph_options));
+    assert!(!app.commit_graph.filter_active());
+    assert_graph_refreshed_and_clear(&mut app, "鼠标点击 Show All 恢复全选");
+
+    // 点击 Show Remote Branches 开关：翻转并刷新；再点恢复。
+    draw(&mut app, 110, 44);
+    let remote_row = app.commit_filter.as_ref().unwrap().last_remote;
+    let before_remote = app.commit_graph_options.show_remote_branches;
+    left_click(&mut app, remote_row.x + 2, remote_row.y);
+    assert_ne!(app.commit_graph_options.show_remote_branches, before_remote);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标点击远端开关 1");
+    left_click(&mut app, remote_row.x + 2, remote_row.y);
+    assert_eq!(app.commit_graph_options.show_remote_branches, before_remote);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标点击远端开关 2");
+
+    // 点击弹层外部（左键）关闭。
+    draw(&mut app, 110, 44);
+    let rect = app.commit_filter.as_ref().unwrap().last_rect;
+    let outside_x = rect.x + rect.width + 2;
+    assert!(outside_x < 110, "外部点击点应在屏幕内：{outside_x}");
+    left_click(&mut app, outside_x, rect.y + 2);
+    assert!(app.commit_filter.is_none(), "点击外部应关闭过滤弹层");
+
+    // --- COMMITS Settings 弹层 ---
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some());
+    draw(&mut app, 110, 44);
+    let (s_rect, s_list) = {
+        let p = app.commit_settings.as_ref().unwrap();
+        (p.last_rect, p.last_list)
+    };
+    assert!(s_rect.width > 0 && s_list.height == 4);
+
+    // 点击第二行（Show Tags）：选中并切换，触发刷新。
+    left_click(&mut app, s_list.x + 2, s_list.y + 1);
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 1);
+    assert!(!app.commit_graph_options.show_tags);
+    assert_graph_refreshed_and_clear(&mut app, "鼠标切换 Show Tags");
+
+    // 点击弹层内非选项行（说明区域）：不关闭、不切换。
+    draw(&mut app, 110, 44);
+    let s_list = app.commit_settings.as_ref().unwrap().last_list;
+    let before_opts = app.commit_graph_options.clone();
+    left_click(&mut app, s_list.x + 2, s_list.y + 6);
+    assert!(app.commit_settings.is_some(), "弹层内非选项区域不关闭");
+    assert_eq!(app.commit_graph_options, before_opts);
+
+    // 滚轮在设置项之间循环移动高亮。
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, s_list.x + 2, s_list.y));
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 2);
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, s_list.x + 2, s_list.y));
+    assert_eq!(app.commit_settings.as_ref().unwrap().selected, 1);
+
+    // 右键点击弹层外部也关闭。
+    let outside_x = s_rect.x + s_rect.width + 2;
+    assert!(outside_x < 110, "外部点击点应在屏幕内：{outside_x}");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        outside_x,
+        s_rect.y + 2,
+    ));
+    assert!(app.commit_settings.is_none(), "右键点击外部应关闭设置弹层");
+}
+
+#[test]
+fn commit_graph_header_buttons_open_popups_before_folding_header() {
+    let (_tmp, mut app) = commit_filter_app();
+
+    // 展开状态点击过滤图标：打开弹层、不折叠、不进入拖拽。
+    draw(&mut app, 110, 44);
+    let filter_area = app.commit_graph.filter_area;
+    assert!(filter_area.width > 1, "过滤热区应覆盖图标到齿轮前整段空白");
+    left_click(&mut app, filter_area.x, filter_area.y);
+    assert!(app.commit_filter.is_some());
+    assert!(app.commit_settings.is_none());
+    assert!(!app.commit_graph.collapsed, "点击过滤入口不应折叠 COMMITS");
+    assert!(app.gesture.is_none(), "点击过滤入口不应开始拖拽");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 未过滤时摘要区是空白占位：点击热区中间的空白也打开过滤弹层，
+    // 而不是触发 COMMITS 折叠。
+    draw(&mut app, 110, 44);
+    let filter_area = app.commit_graph.filter_area;
+    let blank_x = filter_area.x + filter_area.width / 2;
+    assert!(
+        blank_x > filter_area.x && blank_x < app.commit_graph.settings_area.x,
+        "空白占位点击点应在过滤热区内且在齿轮左侧"
+    );
+    left_click(&mut app, blank_x, filter_area.y);
+    assert!(app.commit_filter.is_some(), "点击过滤热区空白应打开过滤弹层");
+    assert!(app.commit_settings.is_none());
+    assert!(!app.commit_graph.collapsed, "点击过滤热区空白不应折叠 COMMITS");
+    assert!(app.gesture.is_none(), "点击过滤热区空白不应开始拖拽");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 展开状态点击齿轮：打开设置弹层、不折叠。
+    draw(&mut app, 110, 44);
+    let settings_area = app.commit_graph.settings_area;
+    left_click(&mut app, settings_area.x, settings_area.y);
+    assert!(app.commit_settings.is_some());
+    assert!(app.commit_filter.is_none());
+    assert!(!app.commit_graph.collapsed, "点击齿轮不应折叠 COMMITS");
+    assert!(app.gesture.is_none(), "点击齿轮不应开始拖拽");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 折叠状态点击过滤热区空白：打开弹层并展开 COMMITS 显示提交图。
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 110, 44);
+    let filter_area = app.commit_graph.filter_area;
+    let blank_x = filter_area.x + filter_area.width / 2;
+    left_click(&mut app, blank_x, filter_area.y);
+    assert!(app.commit_filter.is_some());
+    assert!(
+        !app.commit_graph.collapsed,
+        "折叠状态下点击过滤热区应展开 COMMITS 显示提交"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 折叠状态点击齿轮：保持折叠（不展开）。
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 110, 44);
+    let settings_area = app.commit_graph.settings_area;
+    left_click(&mut app, settings_area.x, settings_area.y);
+    assert!(app.commit_settings.is_some());
+    assert!(app.commit_filter.is_none());
+    assert!(app.commit_graph.collapsed, "折叠状态下点击齿轮不应展开");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 折叠状态点击标题文字（非过滤/齿轮热区）才展开 COMMITS。
+    draw(&mut app, 110, 44);
+    let title_x = app.commit_graph.filter_area.x - 4;
+    let header_y = app.commit_graph.filter_area.y;
+    assert!(!app.commit_graph.click_filter_button(title_x, header_y));
+    assert!(!app.commit_graph.click_settings_button(title_x, header_y));
+    left_click(&mut app, title_x, header_y);
+    assert!(!app.commit_graph.collapsed, "点击标题其它位置展开 COMMITS");
+    assert!(app.commit_filter.is_none());
+    assert!(app.commit_settings.is_none());
+
+    // 展开状态点击同一标题文字仍可折叠 COMMITS。
+    draw(&mut app, 110, 44);
+    let title_x = app.commit_graph.filter_area.x - 4;
+    let header_y = app.commit_graph.filter_area.y;
+    left_click(&mut app, title_x, header_y);
+    assert!(app.commit_graph.collapsed, "点击 ▾ COMMITS 标题折叠 COMMITS");
+}
+
+#[test]
+fn commit_graph_header_tooltip_shows_entry_hints_and_full_branch_names() {
+    let (_tmp, mut app) = commit_filter_app();
+    draw(&mut app, 110, 44);
+    let filter_area = app.commit_graph.filter_area;
+    let settings_area = app.commit_graph.settings_area;
+
+    // 未过滤：悬浮过滤图标提示入口与快捷键，悬浮齿轮提示设置入口。
+    app.pointer_cell = Some((filter_area.x, filter_area.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("Filter Branches (F)"), "got:\n{screen}");
+    app.pointer_cell = Some((settings_area.x, settings_area.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("COMMITS Settings (S)"), "got:\n{screen}");
+    app.pointer_cell = None;
+
+    // 过滤生效：标题行摘要截断；悬浮摘要后 tooltip 显示完整分支名。
+    let full_names = vec![
+        "yaoj/40g-otp".to_string(),
+        "origin/remote-only".to_string(),
+        "main".to_string(),
+    ];
+    app.commit_graph.set_filter_state(true, full_names);
+    let screen = draw_screen(&mut app, 110, 44);
+    let header_row = app.commit_graph.filter_area.y as usize;
+    let header_line = screen.lines().nth(header_row).unwrap_or_default();
+    assert!(
+        header_line.contains('…'),
+        "标题摘要应处于截断状态：{header_line:?}"
+    );
+    assert!(
+        !header_line.contains("origin/remote-only"),
+        "标题摘要应截断完整分支名：{header_line:?}"
+    );
+    let filter_area = app.commit_graph.filter_area;
+    app.pointer_cell = Some((filter_area.x + 1, filter_area.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    let full = "yaoj/40g-otp, origin/remote-only & main";
+    assert!(
+        screen.contains(full),
+        "tooltip 应显示完整分支名 {full:?}：\n{screen}"
+    );
+
+    // 弹层打开时不渲染摘要 tooltip。
+    app.commit_filter = Some(crate::widgets::commit_filter::CommitFilterPopup::new(
+        app.commit_graph_branches.clone(),
+    ));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        !screen.contains(full),
+        "弹层打开时不应渲染摘要 tooltip：\n{screen}"
+    );
+    app.commit_filter = None;
+
+    // 过滤生效但一个分支都没选：tooltip 显示 (no branches selected)。
+    app.commit_graph.set_filter_state(true, Vec::new());
+    let _ = draw_screen(&mut app, 110, 44);
+    let filter_area = app.commit_graph.filter_area;
+    app.pointer_cell = Some((filter_area.x, filter_area.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        screen.contains("(no branches selected)"),
+        "got:\n{screen}"
+    );
+
+    // 指针移开后不显示 tooltip。
+    app.pointer_cell = Some((80, 2));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        !screen.contains("(no branches selected)"),
+        "指针不在入口上不应显示 tooltip：\n{screen}"
+    );
+}
+
+#[test]
+fn graph_reply_installs_branches_and_syncs_commit_filter_header() {
+    let (_tmp, mut app) = commit_filter_app();
+    let branches = app.commit_graph_branches.clone();
+    assert_eq!(branches.len(), 2);
+    app.commit_graph_options
+        .unselected
+        .insert(branches[0].name.clone());
+    app.commit_graph.set_filter_state(false, Vec::new());
+
+    // 匹配当前 root / revspec 的 reply：安装分支并同步标题摘要。
+    app.graph_fetch = Some(crate::jobs::Job::finished((
+        app.active_scm_root.clone(),
+        None,
+        crate::git::layout_graph(Vec::new()),
+        branches.clone(),
+    )));
+    app.sync_explorer_panels();
+    assert_eq!(app.commit_graph_branches, branches);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(
+        app.commit_graph.filter_names(),
+        &[branches[1].name.clone()]
+    );
+
+    // revspec 不匹配的旧 reply 不应覆盖分支缓存与标题摘要。
+    let stale = vec![crate::git::GraphBranch {
+        name: "stale".to_string(),
+        full_ref: "refs/heads/stale".to_string(),
+        is_remote: false,
+        age_secs: 0,
+    }];
+    app.graph_revspec = Some("main..feature".to_string());
+    app.graph_fetch = Some(crate::jobs::Job::finished((
+        app.active_scm_root.clone(),
+        None,
+        crate::git::layout_graph(Vec::new()),
+        stale,
+    )));
+    app.sync_explorer_panels();
+    assert_eq!(
+        app.commit_graph_branches, branches,
+        "stale revspec 不应覆盖分支列表"
+    );
+    assert_eq!(
+        app.commit_graph.filter_names(),
+        &[branches[1].name.clone()]
+    );
+    app.graph_revspec = None;
+}
+
+#[test]
+fn commit_filter_state_resets_off_source_control_and_on_repo_switch() {
+    let (_tmp, mut app) = commit_filter_app();
+    let branches = app.commit_graph_branches.clone();
+    assert_eq!(branches.len(), 2);
+
+    // 改四个显示选项 + 取消分支 + 打开两个弹层。
+    app.commit_graph_options
+        .unselected
+        .insert(branches[0].name.clone());
+    app.commit_graph_options.show_remote_branches = false;
+    app.commit_graph_options.show_stashes = false;
+    app.commit_graph_options.show_tags = false;
+    app.commit_graph_options.show_reflogs = true;
+    app.commit_graph_options.first_parent = true;
+    app.sync_commit_graph_header();
+    app.commit_filter = Some(crate::widgets::commit_filter::CommitFilterPopup::new(
+        branches.clone(),
+    ));
+    app.commit_settings = Some(crate::widgets::commit_settings::CommitSettingsPopup::new());
+    draw(&mut app, 110, 44);
+    assert!(app.commit_graph.filter_active());
+
+    // reset_commit_graph_filter：清掉分支勾选 / 分支缓存 / 弹层，但保留四个
+    // 显示选项。
+    app.reset_commit_graph_filter();
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(app.commit_graph_branches.is_empty());
+    assert!(app.commit_filter.is_none());
+    assert!(app.commit_settings.is_none());
+    assert!(!app.commit_graph.filter_active());
+    assert!(app.commit_graph.filter_names().is_empty());
+    assert!(!app.commit_graph_options.show_remote_branches);
+    assert!(!app.commit_graph_options.show_stashes);
+    assert!(!app.commit_graph_options.show_tags);
+    assert!(app.commit_graph_options.show_reflogs);
+    assert!(app.commit_graph_options.first_parent);
+
+    // 离开 Source Control 绘制时（!scm_drawn）清理仍打开的弹层。
+    app.commit_filter = Some(crate::widgets::commit_filter::CommitFilterPopup::new(
+        Vec::new(),
+    ));
+    app.commit_settings = Some(crate::widgets::commit_settings::CommitSettingsPopup::new());
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.show_tree = true;
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(app.commit_filter.is_none(), "离开 Source Control 后关闭过滤弹层");
+    assert!(app.commit_settings.is_none(), "离开 Source Control 后关闭设置弹层");
+    assert!(
+        !screen.contains("Filter Branches"),
+        "屏幕不应残留过滤弹层：\n{screen}"
+    );
+    assert!(
+        !screen.contains("COMMITS Settings"),
+        "屏幕不应残留设置弹层：\n{screen}"
+    );
+
+    // 不在 Source Control 或隐藏侧栏时，入口方法不打开弹层。
+    app.open_commit_filter_popup();
+    assert!(app.commit_filter.is_none());
+    app.open_commit_settings_popup();
+    assert!(app.commit_settings.is_none());
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.show_tree = false;
+    app.open_commit_filter_popup();
+    assert!(app.commit_filter.is_none());
+    app.open_commit_settings_popup();
+    assert!(app.commit_settings.is_none());
+    app.show_tree = true;
+
+    // 切换活动仓库（seed_active_scm）：清掉旧仓库的分支勾选、缓存与弹层，
+    // 但保留四个显示选项。
+    app.commit_graph_branches = branches.clone();
+    app.commit_graph_options
+        .unselected
+        .insert(branches[0].name.clone());
+    app.sync_commit_graph_header();
+    app.commit_filter = Some(crate::widgets::commit_filter::CommitFilterPopup::new(
+        branches.clone(),
+    ));
+    app.seed_active_scm(std::path::PathBuf::from("/some/other/repo"));
+    assert!(app.commit_graph_options.unselected.is_empty(), "换仓库清空分支勾选");
+    assert!(app.commit_graph_branches.is_empty(), "换仓库清空旧分支缓存");
+    assert!(app.commit_filter.is_none());
+    assert!(!app.commit_graph.filter_active());
+    assert!(!app.commit_graph_options.show_remote_branches, "显示选项保留");
+    assert!(!app.commit_graph_options.show_stashes);
+    assert!(!app.commit_graph_options.show_tags);
+    assert!(app.commit_graph_options.show_reflogs);
+    assert!(app.commit_graph_options.first_parent);
 }

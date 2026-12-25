@@ -1618,6 +1618,14 @@ pub struct App {
     /// The Source Control COMMITS section: the repo-wide commit graph with
     /// lane rails, stacked under the change list. See [`CommitGraphPanel`].
     pub commit_graph: crate::widgets::commit_graph::CommitGraphPanel,
+    /// COMMITS 图的分支过滤与显示选项（图 2/图 3 的开关）。
+    pub commit_graph_options: crate::git::CommitGraphOptions,
+    /// 最近一次读取的本地/远端分支列表（从新到旧），供标题行摘要和过滤弹层使用。
+    pub commit_graph_branches: Vec<crate::git::GraphBranch>,
+    /// 打开的 Filter Branches 分支过滤弹层。
+    pub commit_filter: Option<crate::widgets::commit_filter::CommitFilterPopup>,
+    /// 打开的 COMMITS Settings 设置弹层。
+    pub commit_settings: Option<crate::widgets::commit_settings::CommitSettingsPopup>,
     /// The COMMITS section's fetch in flight, if one is: background `git log
     /// --topo-order` plus the lane layout. Its reply is tagged by the root it
     /// describes, so a stale reply after a Make Root is ignored on drain.
@@ -4189,6 +4197,10 @@ impl App {
             remote,
             source_control,
             commit_graph: crate::widgets::commit_graph::CommitGraphPanel::new(),
+            commit_graph_options: crate::git::CommitGraphOptions::default(),
+            commit_graph_branches: Vec::new(),
+            commit_filter: None,
+            commit_settings: None,
             graph_revspec: None,
             graph_fetch: None,
             graph_refetch_queued: false,

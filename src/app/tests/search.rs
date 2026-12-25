@@ -703,6 +703,7 @@ fn a_history_reply_does_not_replace_the_lane_diff() {
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "a background history refresh",
         )]),
+        Vec::new(),
     )));
     app.sync_explorer_panels();
     assert_eq!(
@@ -718,6 +719,7 @@ fn a_history_reply_does_not_replace_the_lane_diff() {
             "cccccccccccccccccccccccccccccccccccccccc",
             "the refreshed lane diff",
         )]),
+        Vec::new(),
     )));
     app.sync_explorer_panels();
     assert_eq!(

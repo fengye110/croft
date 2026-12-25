@@ -74,6 +74,15 @@ pub struct CommitGraphPanel {
     /// 异步比较回调据此判断请求是否已过期，不再写回高亮。
     compare_epoch: u64,
 
+    /// 分支过滤生效时显示的已选分支名（按分支列表从新到旧排序）；空列表
+    /// 表示没有过滤或一个都没选。
+    filter_names: Vec<String>,
+    /// 是否启用了分支过滤（即使一个分支都没选也为 true）。
+    filter_active: bool,
+    /// 分支过滤入口（蓝底图标与已选摘要）的命中区域。
+    pub filter_area: Rect,
+    /// 齿轮设置按钮的命中区域。
+    pub settings_area: Rect,
     pub last_area: Rect,
     pub last_scrollbar: Rect,
     last_header_row: u16,
@@ -99,6 +108,10 @@ impl CommitGraphPanel {
             compare_anchor: None,
             compare_peer: None,
             compare_epoch: 0,
+            filter_names: Vec::new(),
+            filter_active: false,
+            filter_area: Rect::default(),
+            settings_area: Rect::default(),
             last_area: Rect::default(),
             last_scrollbar: Rect::default(),
             last_header_row: 0,
@@ -262,7 +275,34 @@ impl CommitGraphPanel {
         self.loaded = false;
         self.scroll = 0;
         self.selected = None;
+        self.filter_names.clear();
+        self.filter_active = false;
         self.clear_compare();
+    }
+
+    /// App 在分支过滤/切换仓库后同步标题行状态：`active` 为真时显示已选分支
+    /// 名摘要（即使一个都没选），未过滤时只显示蓝底的分支图标。
+    pub fn set_filter_state(&mut self, active: bool, names: Vec<String>) {
+        self.filter_active = active;
+        self.filter_names = names;
+    }
+
+    pub fn filter_active(&self) -> bool {
+        self.filter_active
+    }
+
+    pub fn filter_names(&self) -> &[String] {
+        &self.filter_names
+    }
+
+    /// 点击是否落在分支过滤入口上（图标或已选分支名摘要）。
+    pub fn click_filter_button(&self, x: u16, y: u16) -> bool {
+        crate::widgets::hover::contains(self.filter_area, Some((x, y)))
+    }
+
+    /// 点击是否落在 COMMITS 标题行的齿轮设置按钮上。
+    pub fn click_settings_button(&self, x: u16, y: u16) -> bool {
+        crate::widgets::hover::contains(self.settings_area, Some((x, y)))
     }
 
     pub fn toggle_collapse(&mut self) {
@@ -354,6 +394,97 @@ fn badge_of(decoration: &str) -> (&str, bool, bool) {
 }
 
 impl CommitGraphPanel {
+    /// 在 COMMITS 标题行上绘制两个入口：紧跟标题的分支过滤图标/已选分支名
+    /// 摘要（过滤生效时蓝底高亮），以及最右侧的齿轮设置按钮。
+    fn paint_header_buttons(&mut self, cx: &ViewCx, row: Rect, buf: &mut Buffer) {
+        self.filter_area = Rect::default();
+        self.settings_area = Rect::default();
+        if row.width < 8 {
+            return;
+        }
+        let right = row.x.saturating_add(row.width);
+        let gear_x = right.saturating_sub(2);
+        if gear_x <= row.x {
+            return;
+        }
+        // “▾ COMMITS” 占 9 列（箭头 1 + 空格 1 + 标签 7），再空一格放图标。
+        let title_w = 2u16 + unicode_width::UnicodeWidthStr::width("COMMITS") as u16;
+        let icon_x = row.x.saturating_add(title_w).saturating_add(1);
+        if icon_x >= gear_x {
+            return;
+        }
+        let gear_rect = Rect {
+            x: gear_x,
+            y: row.y,
+            width: 1,
+            height: 1,
+        };
+        self.settings_area = gear_rect;
+        let gear_hovered = crate::widgets::hover::contains(gear_rect, cx.pointer);
+        crate::widgets::header_pill::render(
+            buf,
+            gear_x,
+            row.y,
+            crate::icons::ACTIVITY_SETTINGS,
+            cx.theme,
+            gear_hovered,
+        );
+
+        let active = self.filter_active;
+        let joined = if active {
+            if self.filter_names.is_empty() {
+                "(none)".to_string()
+            } else {
+                crate::widgets::commit_filter::join_branch_names(&self.filter_names)
+            }
+        } else {
+            String::new()
+        };
+        let summary_x = icon_x.saturating_add(2);
+        let avail = usize::from(gear_x.saturating_sub(1).saturating_sub(summary_x));
+        let summary_text = if active && avail >= 2 {
+            crate::widgets::commit_filter::ellipsize(&joined, avail)
+        } else {
+            String::new()
+        };
+        // 过滤入口热区从图标延伸到齿轮左侧的整段空白：未过滤时摘要区留空
+        // 占位（不显示分支名），但整段空白都可点击/悬浮打开分支过滤，避免
+        // 只有图标一格可点、点到旁边空白就误触 COMMITS 折叠。
+        self.filter_area = Rect {
+            x: icon_x,
+            y: row.y,
+            width: gear_x.saturating_sub(icon_x).max(1),
+            height: 1,
+        };
+        let hovered = crate::widgets::hover::contains(self.filter_area, cx.pointer);
+        if active {
+            // 蓝色方块中的分支节点图标，与图 1 的高亮样式一致。
+            let style = Style::default()
+                .bg(cx.theme.accent())
+                .fg(cx.theme.accent_contrast_fg())
+                .add_modifier(Modifier::BOLD);
+            buf.set_string(icon_x, row.y, "\u{ea96}", style);
+            if !summary_text.is_empty() {
+                buf.set_stringn(
+                    summary_x,
+                    row.y,
+                    &summary_text,
+                    usize::from(avail),
+                    Style::default().fg(cx.theme.accent()),
+                );
+            }
+        } else {
+            crate::widgets::header_pill::render(
+                buf,
+                icon_x,
+                row.y,
+                '\u{ea96}',
+                cx.theme,
+                hovered,
+            );
+        }
+    }
+
     /// Draw the view into `area` with this frame's [`ViewCx`].
     pub fn draw(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
         // A folded COMMITS on a layered-surface theme is a bare header row:
@@ -375,6 +506,8 @@ impl CommitGraphPanel {
         };
         self.last_area = area;
         self.last_scrollbar = Rect::default();
+        self.filter_area = Rect::default();
+        self.settings_area = Rect::default();
         self.visible_rows = 0;
         if inner.height == 0 || inner.width == 0 {
             return;
@@ -406,6 +539,7 @@ impl CommitGraphPanel {
         self.last_header_row = header_y;
         self.last_header_x = inner.x;
         self.last_header_w = inner.width;
+        self.paint_header_buttons(cx, header_row, buf);
 
         if self.collapsed || inner.height < 2 {
             return;
@@ -912,5 +1046,199 @@ mod tests {
         newer.extend((0..40).map(|i| commit(&format!("c{i}"), &[&format!("c{}", i + 1)])));
         p.set_rows(layout_graph(newer));
         assert_eq!(p.scroll, 0, "a new tip resets to the newest commit");
+    }
+
+    fn line_symbols(buf: &Buffer, y: u16, width: u16) -> String {
+        (0..width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    /// COMMITS 标题行：未过滤只有蓝底分支图标，过滤生效时紧跟标题显示按
+    /// 可用宽度截断（以 `…` 结尾、不带数量）的分支名摘要，最右是齿轮设置
+    /// 按钮；命中区域只覆盖各自的按钮。
+    #[test]
+    fn header_filter_summary_settings_button_and_hit_areas() {
+        let theme = crate::theme::Theme::default_theme();
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![commit("a", &[]), commit("b", &[])]));
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 8,
+        };
+        let cx = |pointer| ViewCx {
+            theme,
+            pointer,
+            ..ViewCx::default()
+        };
+
+        let mut buf = Buffer::empty(area);
+        p.draw(&cx(None), area, &mut buf);
+        assert!(!p.filter_active());
+        assert!(p.filter_names().is_empty());
+        assert_eq!(
+            p.filter_area.width,
+            p.settings_area.x - p.filter_area.x,
+            "未过滤时热区从图标延伸到齿轮左侧整段空白"
+        );
+        assert_eq!(p.filter_area.height, 1);
+        assert_eq!(p.settings_area.width, 1);
+        assert_eq!(p.settings_area.height, 1);
+        assert_eq!(
+            p.settings_area.x,
+            p.last_header_x + p.last_header_w - 2,
+            "齿轮贴标题行最右端"
+        );
+        assert!(p.filter_area.x < p.settings_area.x);
+        let icon_x = p.filter_area.x;
+        let icon_y = p.filter_area.y;
+        let inactive_icon = buf[(icon_x, icon_y)].clone();
+        assert_eq!(inactive_icon.symbol(), "\u{ea96}");
+        assert!(p.click_filter_button(icon_x, icon_y));
+        assert!(
+            p.click_filter_button(icon_x + 1, icon_y),
+            "未过滤时图标右侧空白占位也属于过滤热区"
+        );
+        assert!(
+            p.click_filter_button(p.settings_area.x - 1, icon_y),
+            "热区一直延伸到齿轮左侧一格"
+        );
+        assert!(!p.click_filter_button(p.settings_area.x, p.settings_area.y));
+        assert!(p.click_settings_button(p.settings_area.x, p.settings_area.y));
+        assert!(!p.click_settings_button(icon_x, icon_y));
+        let header_line = line_symbols(&buf, icon_y, area.width);
+        assert!(header_line.contains("COMMITS"), "got: {header_line:?}");
+        assert!(!header_line.contains('…'), "未过滤不显示摘要：{header_line:?}");
+        assert!(!header_line.contains("yaoj/40g-otp"));
+        assert_eq!(
+            buf[(icon_x + 1, icon_y)].symbol(),
+            " ",
+            "未过滤时图标后是空白占位"
+        );
+        assert_eq!(
+            buf[(p.settings_area.x - 1, icon_y)].symbol(),
+            " ",
+            "热区靠齿轮一侧保持空白占位"
+        );
+
+        // 过滤生效：蓝底图标 + 截断的分支名摘要（不显示数量）。
+        let names: Vec<String> = [
+            "yaoj/40g-otp",
+            "develop",
+            "s30/develop",
+            "origin/remote-only",
+            "main",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        p.set_filter_state(true, names.clone());
+        assert!(p.filter_active());
+        assert_eq!(p.filter_names(), names.as_slice());
+        let mut filtered = Buffer::empty(area);
+        p.draw(&cx(None), area, &mut filtered);
+        assert_eq!(
+            p.filter_area.width,
+            p.settings_area.x - p.filter_area.x,
+            "过滤生效时热区仍覆盖图标到齿轮前整段"
+        );
+        assert!(
+            p.click_filter_button(p.settings_area.x - 1, p.filter_area.y),
+            "摘要后的空白也能点击打开过滤"
+        );
+        assert!(p.filter_area.width > 1, "过滤时摘要扩大过滤命中区");
+        assert!(
+            p.filter_area.x + p.filter_area.width <= p.settings_area.x,
+            "过滤命中区不能盖住齿轮"
+        );
+        let active_icon = filtered[(p.filter_area.x, p.filter_area.y)].clone();
+        assert_eq!(active_icon.symbol(), "\u{ea96}");
+        assert_ne!(active_icon.bg, inactive_icon.bg, "过滤生效时图标高亮");
+        assert_eq!(active_icon.bg, theme.accent());
+        assert_eq!(active_icon.fg, theme.accent_contrast_fg());
+        let filtered_line = line_symbols(&filtered, p.filter_area.y, area.width);
+        assert!(
+            filtered_line.contains("yaoj/40g-otp,"),
+            "摘要紧贴图标：{filtered_line:?}"
+        );
+        assert!(
+            filtered_line.contains('…'),
+            "超宽摘要应以 … 截断：{filtered_line:?}"
+        );
+        assert!(
+            !filtered_line.contains("3/5") && !filtered_line.contains("/5"),
+            "摘要不显示数量：{filtered_line:?}"
+        );
+        assert!(
+            !filtered_line.contains("origin/remote-only"),
+            "摘要应被截断：{filtered_line:?}"
+        );
+
+        // 过滤生效但一个分支都没选：显示 (none)，仍可点击过滤图标打开弹层。
+        p.set_filter_state(true, Vec::new());
+        let mut empty = Buffer::empty(area);
+        p.draw(&cx(None), area, &mut empty);
+        let empty_line = line_symbols(&empty, p.filter_area.y, area.width);
+        assert!(empty_line.contains("(none)"), "got: {empty_line:?}");
+        assert!(p.click_filter_button(p.filter_area.x, p.filter_area.y));
+
+        // 悬浮未激活图标与齿轮只改变样式，不改变命中区域。
+        p.set_filter_state(false, Vec::new());
+        let mut hovered = Buffer::empty(area);
+        p.draw(&cx(Some((icon_x, icon_y))), area, &mut hovered);
+        assert!(p.click_filter_button(icon_x, icon_y));
+        assert!(p.click_settings_button(p.settings_area.x, p.settings_area.y));
+        assert_ne!(
+            hovered[(icon_x, icon_y)].bg, inactive_icon.bg,
+            "悬浮未激活图标应改变底色"
+        );
+        let gear_x = p.settings_area.x;
+        let gear_plain_bg = buf[(gear_x, icon_y)].bg;
+        let mut hover_gear = Buffer::empty(area);
+        p.draw(&cx(Some((gear_x, icon_y))), area, &mut hover_gear);
+        assert_ne!(
+            hover_gear[(gear_x, icon_y)].bg, gear_plain_bg,
+            "悬浮齿轮应改变底色"
+        );
+
+        // clear() 清空过滤状态。
+        p.set_filter_state(true, names);
+        p.clear();
+        assert!(!p.filter_active());
+        assert!(p.filter_names().is_empty());
+    }
+
+    /// 宽度不足以放下“标题 + 图标 + 齿轮”时，不会画出重叠的命中区域。
+    #[test]
+    fn header_buttons_skip_overlapping_hit_areas_on_narrow_panels() {
+        let theme = crate::theme::Theme::BLACK;
+        for width in [8u16, 10, 12, 14, 16] {
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![commit("a", &[])]));
+            p.set_filter_state(true, vec!["yaoj/40g-otp".to_string()]);
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height: 5,
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(&ViewCx {
+                theme,
+                ..ViewCx::default()
+            }, area, &mut buf);
+            if p.filter_area.width > 0 && p.settings_area.width > 0 {
+                assert!(
+                    p.filter_area.x + p.filter_area.width <= p.settings_area.x,
+                    "width={width}: filter {:?} 不应覆盖 settings {:?}",
+                    p.filter_area,
+                    p.settings_area
+                );
+                assert!(
+                    p.filter_area.x + p.filter_area.width
+                        <= p.last_header_x + p.last_header_w
+                );
+            }
+        }
     }
 }

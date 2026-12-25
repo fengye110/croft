@@ -1057,6 +1057,14 @@ impl App {
             self.handle_branch_picker_key(key);
             return Ok(());
         }
+        if self.commit_filter.is_some() {
+            self.handle_commit_filter_key(key);
+            return Ok(());
+        }
+        if self.commit_settings.is_some() {
+            self.handle_commit_settings_key(key);
+            return Ok(());
+        }
         if self.input_prompt.is_some() {
             self.handle_input_prompt_key(key);
             return Ok(());

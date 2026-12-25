@@ -2704,6 +2704,517 @@ fn commit_graph_of_a_real_merge_lays_out_the_diamond() {
     );
 }
 
+/// 在仓库里创建一个带固定提交时间的提交。`days_ago` 越小越新；基准时间取
+/// 2023 年，确保总是早于测试运行时刻，`age_secs` 排序顺序可复现。
+fn commit_graph_commit_dated(p: &Path, file: &str, msg: &str, days_ago: i64) -> String {
+    std::fs::write(p.join(file), format!("{msg}\n")).unwrap();
+    git_in(p, &["add", "."]);
+    let date = format!("{} +0000", 1_700_000_000_i64 - days_ago * 86_400);
+    let out = test_git_command()
+        .arg("-C")
+        .arg(p)
+        .args(["commit", "-q", "-m", msg])
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git commit {msg}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    git_in(p, &["rev-parse", "HEAD"])
+}
+
+/// 带固定提交时间的 `--no-ff` 合并，保证 merge 提交在 `days_ago` 天前。
+fn commit_graph_merge_dated(p: &Path, branch: &str, msg: &str, days_ago: i64) {
+    let date = format!("{} +0000", 1_700_000_000_i64 - days_ago * 86_400);
+    let out = test_git_command()
+        .arg("-C")
+        .arg(p)
+        .args(["merge", "-q", "--no-ff", "-m", msg, branch])
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git merge {branch}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// 本地与远端分支统一按最近提交从新到旧排序；符号引用 `origin/HEAD`
+/// 不列入；名称与完整引用名正确区分本地/远端。
+#[test]
+fn commit_graph_branches_orders_local_and_remote_newest_first_and_skips_symrefs() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    commit_graph_commit_dated(&root, "main.txt", "MAIN_WORK", 5);
+
+    git_in(&root, &["checkout", "-q", "-b", "develop", &base]);
+    commit_graph_commit_dated(&root, "dev.txt", "DEVELOP_WORK", 2);
+
+    git_in(&root, &["checkout", "-q", "-b", "s30/develop", &base]);
+    commit_graph_commit_dated(&root, "s30.txt", "S30_WORK", 3);
+
+    git_in(&root, &["checkout", "-q", "-b", "remote-tmp", &base]);
+    let remote_sha = commit_graph_commit_dated(&root, "remote.txt", "REMOTE_WORK", 4);
+    git_in(
+        &root,
+        &["update-ref", "refs/remotes/origin/remote-only", &remote_sha],
+    );
+    git_in(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/remote-only",
+        ],
+    );
+    git_in(&root, &["checkout", "-q", "main"]);
+    git_in(&root, &["branch", "-D", "remote-tmp"]);
+
+    let branches = commit_graph_branches(&root);
+    let names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["develop", "s30/develop", "origin/remote-only", "main"],
+        "本地与远端应统一按最近提交从新到旧，origin/HEAD 符号引用应被跳过"
+    );
+    let remote = branches
+        .iter()
+        .find(|b| b.name == "origin/remote-only")
+        .unwrap();
+    assert!(remote.is_remote);
+    assert_eq!(remote.full_ref, "refs/remotes/origin/remote-only");
+    assert!(remote.age_secs > 0);
+    let main = branches.iter().find(|b| b.name == "main").unwrap();
+    assert!(!main.is_remote);
+    assert_eq!(main.full_ref, "refs/heads/main");
+}
+
+/// 分支过滤：未选中分支的独有提交消失；未选中分支挂在共享提交上的装饰
+/// 也不再出现，但指向同一提交的已选中分支装饰保留。
+#[test]
+fn commit_graph_with_options_filters_unselected_branches_and_their_decorations() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    commit_graph_commit_dated(&root, "main.txt", "MAIN_ONLY", 5);
+    // alias 指向 main 的 tip：取消选中 main 后，同一提交仍因 alias 出现，
+    // 但它的 `HEAD -> main` 装饰必须被过滤，只留下 alias。
+    git_in(&root, &["branch", "alias", "main"]);
+    git_in(&root, &["checkout", "-q", "-b", "develop", &base]);
+    commit_graph_commit_dated(&root, "dev.txt", "DEVELOP_ONLY", 2);
+    git_in(&root, &["checkout", "-q", "main"]);
+
+    let default = CommitGraphOptions::default();
+    let (commits, branches) = commit_graph_with_options(&root, 50, &default);
+    assert!(branches.iter().any(|b| b.name == "alias"));
+    let main_commit = commits.iter().find(|c| c.summary == "MAIN_ONLY").unwrap();
+    assert!(
+        main_commit.refs.iter().any(|r| r == "HEAD -> main"),
+        "未过滤时应保留 HEAD -> main：{:?}",
+        main_commit.refs
+    );
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+
+    // 取消选中 main：alias 仍选中，main 的提交仍出现，但 `HEAD -> main` 消失。
+    let mut opts = default.clone();
+    opts.unselected.insert("main".to_string());
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    let main_commit = commits.iter().find(|c| c.summary == "MAIN_ONLY").unwrap();
+    assert!(
+        main_commit.refs.iter().all(|r| r != "HEAD -> main"),
+        "未选中 main 的 HEAD 装饰不应保留：{:?}",
+        main_commit.refs
+    );
+    assert!(
+        main_commit.refs.iter().any(|r| r == "alias"),
+        "已选中 alias 的装饰应保留：{:?}",
+        main_commit.refs
+    );
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+
+    // 再把 alias 也取消选中，只留 develop：main 独有的提交消失。
+    opts.unselected.insert("alias".to_string());
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(!commits.iter().any(|c| c.summary == "MAIN_ONLY"));
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+    let base_commit = commits.iter().find(|c| c.summary == "BASE").unwrap();
+    assert!(
+        base_commit.refs.iter().all(|r| r != "main" && r != "alias"),
+        "未选中分支的装饰不应保留：{:?}",
+        base_commit.refs
+    );
+}
+
+/// Show Tags 控制仅标签可达的提交与标签装饰；所有分支取消选中时不再
+/// 回退到 HEAD，没有可用起点时直接给出空结果。
+#[test]
+fn commit_graph_with_options_show_tags_controls_tag_commits_and_empty_filter() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    commit_graph_commit_dated(&root, "main.txt", "MAIN_ONLY", 5);
+
+    // 仅标签可达的孤立历史，避免它的父提交跟着 tag 一起出现在过滤结果里。
+    git_in(&root, &["checkout", "-q", "--orphan", "tag-tmp"]);
+    git_in(&root, &["rm", "-rfq", "."]);
+    commit_graph_commit_dated(&root, "tag.txt", "TAG_ONLY", 6);
+    git_in(&root, &["tag", "v1.0"]);
+
+    git_in(&root, &["checkout", "-q", "-b", "develop", &base]);
+    commit_graph_commit_dated(&root, "dev.txt", "DEVELOP_ONLY", 2);
+    git_in(&root, &["checkout", "-q", "main"]);
+    git_in(&root, &["branch", "-D", "tag-tmp"]);
+
+    let default = CommitGraphOptions::default();
+    let (commits, _) = commit_graph_with_options(&root, 50, &default);
+    let tag_commit = commits.iter().find(|c| c.summary == "TAG_ONLY").unwrap();
+    assert!(
+        tag_commit.refs.iter().any(|r| r == "tag: v1.0"),
+        "默认应保留标签装饰：{:?}",
+        tag_commit.refs
+    );
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+
+    // Show Tags 关：仅标签可达的提交消失，其标签装饰也不再出现。
+    let mut opts = default.clone();
+    opts.show_tags = false;
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(!commits.iter().any(|c| c.summary == "TAG_ONLY"));
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+
+    // 所有分支都取消选中、Show Tags 仍开：标签可达的提交保留，但未选中的
+    // HEAD（main）历史不能被默认回退带回来。
+    let mut opts = CommitGraphOptions {
+        unselected: ["main", "develop"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        show_tags: true,
+        show_reflogs: false,
+        show_stashes: false,
+        ..default.clone()
+    };
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(commits.iter().any(|c| c.summary == "TAG_ONLY"));
+    assert!(!commits.iter().any(|c| c.summary == "MAIN_ONLY"));
+    assert!(!commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+    assert!(!commits.iter().any(|c| c.summary == "BASE"));
+
+    // 所有分支取消选中且 Show Tags 也关：不跑 git log，结果为空。
+    opts.show_tags = false;
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(
+        commits.is_empty(),
+        "没有起点时不应回退 HEAD：{:?}",
+        commits.iter().map(|c| &c.summary).collect::<Vec<_>>()
+    );
+}
+
+/// Include commits only mentioned by reflogs 与 Show Stashes：reflog-only
+/// 提交由开关控制；stash 作为无父独立节点置顶，且即使在 `--reflog` 里
+/// 再次出现也只保留一行。
+#[test]
+fn commit_graph_with_options_reflogs_and_stashes_are_deduped() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    git_in(&root, &["checkout", "-q", "-b", "develop", &base]);
+    commit_graph_commit_dated(&root, "dev.txt", "DEVELOP_ONLY", 2);
+    git_in(&root, &["checkout", "-q", "main"]);
+    // main 上提交 REFLOG_ONLY 后 reset 回去：只有 reflog 还提到它。
+    commit_graph_commit_dated(&root, "reflog.txt", "REFLOG_ONLY", 5);
+    git_in(&root, &["reset", "--hard", &base]);
+    // stash 一个已暂存改动。
+    std::fs::write(root.join("stash.txt"), "stashed\n").unwrap();
+    git_in(&root, &["add", "stash.txt"]);
+    git_in(&root, &["stash", "push", "-q", "-m", "STASH_MARKER"]);
+    let stash_hash = git_in(&root, &["rev-parse", "stash@{0}"]);
+
+    let default = CommitGraphOptions::default();
+    let (commits, _) = commit_graph_with_options(&root, 50, &default);
+    assert_eq!(
+        commits.first().unwrap().hash,
+        stash_hash,
+        "stash 节点应置顶"
+    );
+    assert_eq!(
+        commits.first().unwrap().refs,
+        vec!["stash@{0}".to_string()]
+    );
+    assert_eq!(
+        commits.first().unwrap().summary,
+        "On main: STASH_MARKER"
+    );
+    assert!(
+        commits.first().unwrap().parents.is_empty(),
+        "stash 作为独立行，不展开它的 index/untracked 父提交"
+    );
+    assert!(
+        !commits.iter().any(|c| c.summary == "REFLOG_ONLY"),
+        "默认不应包含仅 reflog 提及的提交"
+    );
+    assert_eq!(
+        commits.iter().filter(|c| c.hash == stash_hash).count(),
+        1,
+        "stash 提交只出现一次"
+    );
+
+    // 打开 reflogs：REFLOG_ONLY 出现；即使 `--reflog` 也列出 stash 提交，
+    // 它仍只以构造的无父节点出现一次。
+    let mut opts = default.clone();
+    opts.show_reflogs = true;
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(commits.iter().any(|c| c.summary == "REFLOG_ONLY"));
+    assert_eq!(commits.iter().filter(|c| c.hash == stash_hash).count(), 1);
+    assert_eq!(
+        commits
+            .iter()
+            .filter(|c| c.summary == "On main: STASH_MARKER")
+            .count(),
+        1
+    );
+    let stash_row = commits.iter().find(|c| c.hash == stash_hash).unwrap();
+    assert!(stash_row.parents.is_empty());
+
+    // Show Stashes 关：stash 行消失，但 reflogs 仍带来 REFLOG_ONLY。
+    opts.show_stashes = false;
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(!commits.iter().any(|c| c.summary == "On main: STASH_MARKER"));
+    assert!(
+        commits
+            .iter()
+            .all(|c| c.refs.iter().all(|r| !r.starts_with("stash@{"))),
+        "stash 装饰不应残留"
+    );
+    assert!(commits.iter().any(|c| c.summary == "REFLOG_ONLY"));
+
+    // 默认选项关掉 Show Stashes：stash 与 reflog-only 都不出现。
+    let mut opts = default.clone();
+    opts.show_stashes = false;
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    assert!(!commits.iter().any(|c| c.summary == "On main: STASH_MARKER"));
+    assert!(!commits.iter().any(|c| c.summary == "REFLOG_ONLY"));
+}
+
+/// Only follow the first parent 隐藏合并第二父带来的提交；Show Remote
+/// Branches 与远端分支勾选控制远端独有提交和远端装饰。
+#[test]
+fn commit_graph_with_options_first_parent_and_remote_branch_toggles() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    commit_graph_commit_dated(&root, "main.txt", "MAIN_ONLY", 6);
+    git_in(&root, &["checkout", "-q", "-b", "side", "main"]);
+    commit_graph_commit_dated(&root, "side.txt", "SIDE_ONLY", 7);
+    git_in(&root, &["checkout", "-q", "main"]);
+    commit_graph_merge_dated(&root, "side", "MERGE_SIDE", 5);
+    git_in(&root, &["branch", "-D", "side"]);
+
+    // 仅远端分支可达的提交。
+    git_in(&root, &["checkout", "-q", "-b", "remote-tmp", &base]);
+    let remote_sha = commit_graph_commit_dated(&root, "remote.txt", "REMOTE_ONLY", 4);
+    git_in(
+        &root,
+        &["update-ref", "refs/remotes/origin/remote-only", &remote_sha],
+    );
+    git_in(&root, &["checkout", "-q", "main"]);
+    git_in(&root, &["branch", "-D", "remote-tmp"]);
+
+    let default = CommitGraphOptions::default();
+    let (commits, _) = commit_graph_with_options(&root, 50, &default);
+    assert!(commits.iter().any(|c| c.summary == "SIDE_ONLY"));
+    let merge = commits
+        .iter()
+        .find(|c| c.summary == "MERGE_SIDE")
+        .unwrap();
+    assert_eq!(
+        merge.parents.len(),
+        2,
+        "未勾选 first-parent 时 merge 保留两个父（图 1 会画第二父侧线）"
+    );
+    let remote = commits
+        .iter()
+        .find(|c| c.summary == "REMOTE_ONLY")
+        .unwrap();
+    assert!(
+        remote.refs.iter().any(|r| r == "origin/remote-only"),
+        "默认应保留远端分支装饰：{:?}",
+        remote.refs
+    );
+
+    // Only follow the first parent：merge 的第二父（SIDE_ONLY）消失，且 merge
+    // 提交本身也只保留第一父，布局不会再画出悬空的第二父侧线（图 2）。
+    let mut first_parent = default.clone();
+    first_parent.first_parent = true;
+    let (commits, _) = commit_graph_with_options(&root, 50, &first_parent);
+    assert!(
+        commits.iter().all(|c| c.summary != "SIDE_ONLY"),
+        "第二父提交不应出现在 first-parent 视图"
+    );
+    let merge = commits
+        .iter()
+        .find(|c| c.summary == "MERGE_SIDE")
+        .unwrap();
+    assert_eq!(
+        merge.parents.len(),
+        1,
+        "first-parent 下 merge 只保留第一父，避免布局画悬空侧线"
+    );
+    assert!(commits.iter().any(|c| c.summary == "REMOTE_ONLY"));
+
+    // 只选 main 分支并勾选 first-parent：拓扑布局应是单列直线（图 2）。
+    let mut only_main_first_parent = first_parent.clone();
+    only_main_first_parent.show_remote_branches = false;
+    let (commits, _) = commit_graph_with_options(&root, 50, &only_main_first_parent);
+    let rails: Vec<String> = layout_graph(commits)
+        .iter()
+        .map(|r| r.cells.iter().map(|(ch, _)| *ch).collect())
+        .collect();
+    assert_eq!(
+        rails,
+        ["●", "●", "●"],
+        "只选 main + first-parent 时应是单列直线（MERGE_SIDE → MAIN_ONLY → BASE）"
+    );
+
+    // Show Remote Branches 关：远端独有提交与装饰消失，但分支列表仍保留
+    // 远端分支（由弹层自己的开关控制显示）。
+    let mut no_remote = default.clone();
+    no_remote.show_remote_branches = false;
+    let (commits, branches) = commit_graph_with_options(&root, 50, &no_remote);
+    assert!(!commits.iter().any(|c| c.summary == "REMOTE_ONLY"));
+    assert!(
+        commits
+            .iter()
+            .all(|c| c.refs.iter().all(|r| r != "origin/remote-only")),
+        "关闭远端分支后不应残留远端装饰"
+    );
+    assert!(
+        branches
+            .iter()
+            .any(|b| b.name == "origin/remote-only" && b.is_remote),
+        "分支列表仍应包含远端分支，供弹层重新打开"
+    );
+
+    // 远端开关开着但用户取消勾选远端分支：同样不显示远端提交与装饰。
+    let mut unselected_remote = default.clone();
+    unselected_remote
+        .unselected
+        .insert("origin/remote-only".to_string());
+    let (commits, _) = commit_graph_with_options(&root, 50, &unselected_remote);
+    assert!(!commits.iter().any(|c| c.summary == "REMOTE_ONLY"));
+    assert!(commits.iter().any(|c| c.summary == "MERGE_SIDE"));
+}
+
+/// detached HEAD 的裸 `HEAD` 装饰在选中的历史里保留，而未选中的分支名
+/// 装饰照常被过滤。
+#[test]
+fn commit_graph_with_options_keeps_detached_head_but_filters_unselected_branch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    git_in(&root, &["checkout", "-q", "-b", "develop", &base]);
+    commit_graph_commit_dated(&root, "dev.txt", "DEVELOP_ONLY", 5);
+    git_in(&root, &["checkout", "-q", "--detach", &base]);
+
+    let mut opts = CommitGraphOptions::default();
+    opts.unselected.insert("main".to_string());
+    let (commits, _) = commit_graph_with_options(&root, 50, &opts);
+    let base_commit = commits.iter().find(|c| c.summary == "BASE").unwrap();
+    assert!(
+        base_commit.refs.iter().any(|r| r == "HEAD"),
+        "detached HEAD 装饰应保留：{:?}",
+        base_commit.refs
+    );
+    assert!(
+        base_commit.refs.iter().all(|r| r != "main"),
+        "未选中的 main 装饰应被过滤：{:?}",
+        base_commit.refs
+    );
+    assert!(commits.iter().any(|c| c.summary == "DEVELOP_ONLY"));
+}
+
+/// `graph_filter_state` 与 `CommitGraphOptions` 辅助方法：未过滤时名字为空；
+/// 过滤生效时按分支列表（从新到旧）给出选中分支名；已删除的旧名字和关闭
+/// 远端后不可见的远端分支都不算触发过滤。
+#[test]
+fn graph_filter_state_reports_active_and_selected_names_in_order() {
+    fn branch(name: &str, is_remote: bool) -> GraphBranch {
+        GraphBranch {
+            name: name.to_string(),
+            full_ref: if is_remote {
+                format!("refs/remotes/{name}")
+            } else {
+                format!("refs/heads/{name}")
+            },
+            is_remote,
+            age_secs: 0,
+        }
+    }
+    let branches = vec![
+        branch("yaoj/40g-otp", false),
+        branch("develop", false),
+        branch("origin/remote-only", true),
+        branch("main", false),
+    ];
+    let mut opts = CommitGraphOptions::default();
+    assert_eq!(graph_filter_state(&branches, &opts), (false, Vec::new()));
+
+    // 取消选中一个本地分支：过滤生效，names 按传入顺序（即分支列表从新到旧）。
+    opts.unselected.insert("develop".to_string());
+    let (active, names) = graph_filter_state(&branches, &opts);
+    assert!(active);
+    assert_eq!(names, ["yaoj/40g-otp", "origin/remote-only", "main"]);
+
+    // 取消勾选的旧名字（分支已删除）不影响未过滤判定。
+    let mut stale = CommitGraphOptions::default();
+    stale.unselected.insert("deleted-branch".to_string());
+    assert_eq!(graph_filter_state(&branches, &stale), (false, Vec::new()));
+
+    // 关闭 Show Remote Branches：远端不可见，仅取消勾选远端不触发过滤。
+    let mut no_remote = CommitGraphOptions::default();
+    no_remote.show_remote_branches = false;
+    no_remote.unselected.insert("origin/remote-only".to_string());
+    assert_eq!(
+        graph_filter_state(&branches, &no_remote),
+        (false, Vec::new())
+    );
+    assert_eq!(no_remote.visible_branches(&branches).len(), 3);
+    no_remote.unselected.insert("main".to_string());
+    let (active, names) = graph_filter_state(&branches, &no_remote);
+    assert!(active);
+    assert_eq!(names, ["yaoj/40g-otp", "develop"]);
+    assert!(no_remote.filter_active(&branches));
+
+    // 全部取消选中：过滤生效但 names 为空。
+    let all_off = CommitGraphOptions {
+        unselected: [
+            "yaoj/40g-otp",
+            "develop",
+            "origin/remote-only",
+            "main",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+        ..CommitGraphOptions::default()
+    };
+    assert_eq!(graph_filter_state(&branches, &all_off), (true, Vec::new()));
+    assert!(all_off.selected_branches(&branches).is_empty());
+    assert!(all_off.filter_active(&branches));
+}
+
 /// The scrubber's history is the CURRENT BRANCH, and index 0 is HEAD.
 ///
 /// `commit_graph` logs `--branches --tags HEAD` because it draws the
@@ -2748,6 +3259,47 @@ fn branch_history_is_the_current_branch_with_head_first() {
     assert!(
         graph.iter().any(|c| c.summary == "sibling-future"),
         "control: commit_graph should see every branch"
+    );
+}
+
+/// `branch_history_range` 的 `--first-parent` 会使 merge 的第二父不进入结果；
+/// 若仍保留全部 `%P`，`layout_graph` 会为永远不会加载的第二父画出悬空侧
+/// lane。这里断言 merge 只保留第一父且布局是单列直线。
+#[test]
+fn branch_history_range_first_parent_truncates_merge_parents_and_keeps_single_lane() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    commit_graph_commit_dated(&root, "base.txt", "BASE", 10);
+    commit_graph_commit_dated(&root, "main.txt", "MAIN_ONLY", 6);
+    git_in(&root, &["checkout", "-q", "-b", "side", "main"]);
+    commit_graph_commit_dated(&root, "side.txt", "SIDE_ONLY", 7);
+    git_in(&root, &["checkout", "-q", "main"]);
+    commit_graph_merge_dated(&root, "side", "MERGE_SIDE", 5);
+    git_in(&root, &["branch", "-D", "side"]);
+
+    let hist = branch_history_range(&root, "HEAD", 50);
+    assert!(
+        hist.iter().all(|c| c.summary != "SIDE_ONLY"),
+        "first-parent 范围不应包含第二父提交"
+    );
+    let merge = hist
+        .iter()
+        .find(|c| c.summary == "MERGE_SIDE")
+        .expect("merge 提交应在 first-parent 历史中");
+    assert_eq!(
+        merge.parents.len(),
+        1,
+        "first-parent 下 merge 只保留第一父，避免布局画出悬空侧 lane"
+    );
+    let rails: Vec<String> = layout_graph(hist)
+        .iter()
+        .map(|r| r.cells.iter().map(|(ch, _)| *ch).collect())
+        .collect();
+    assert_eq!(
+        rails,
+        ["●", "●", "●"],
+        "branch_history_range 的 first-parent 图布局应是单列直线"
     );
 }
 
