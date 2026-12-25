@@ -1353,6 +1353,11 @@ impl EditorTabs {
         let mut data =
             crate::widgets::diff::DiffData::build_unified_deletion(path.to_path_buf(), head_text);
         data.set_whitespace_mode(self.diff_ws_default);
+        // 与修改文件 diff 对齐：打开即定位到首个（唯一）hunk，这样
+        // next/prev change 到边界时才能按 CHANGES 顺序切到相邻文件。
+        if let Some(row) = data.first_change_row() {
+            data.center_on_row_at_render(row);
+        }
         let mut e = Editor::new();
         e.focused = self.editors[self.active].focused;
         e.preview = false;

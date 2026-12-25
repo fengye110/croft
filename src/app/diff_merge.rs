@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// 当前 diff 是否就是这条 CHANGES 条目打开的单文件差异视图。
+fn diff_matches_change_entry(
+    diff: &crate::widgets::diff::DiffData,
+    entry: &crate::git::ChangeEntry,
+) -> bool {
+    use crate::git::ChangeKind;
+    use crate::widgets::diff::DiffSource;
+    match entry.kind {
+        ChangeKind::Modified | ChangeKind::StagedModified => matches!(
+            &diff.source,
+            DiffSource::HeadVsWorking { rel, .. } if rel == &entry.path
+        ),
+        ChangeKind::Deleted | ChangeKind::StagedDeleted => {
+            matches!(&diff.source, DiffSource::Static)
+                && (diff.left_path == std::path::Path::new(&entry.path)
+                    || diff.right_path == std::path::Path::new(&entry.path))
+        }
+        _ => false,
+    }
+}
+
+/// 当前 diff 是否就是历史详情里这条文件条目打开的只读 diff（标签为
+/// `<路径> @ <mode.short_label()>`）。
+fn diff_matches_detail_entry(
+    diff: &crate::widgets::diff::DiffData,
+    entry: &crate::git::ChangeEntry,
+    mode: &crate::widgets::source_control::CommitDetailMode,
+) -> bool {
+    let label = format!("{} @ {}", entry.path, mode.short_label());
+    diff.left_path == std::path::Path::new(&label)
+}
+
 /// Why Compare with Saved refused a tab with no text buffer (#993).
 pub(super) const COMPARE_SAVED_TEXT_ONLY: &str =
     "Compare with Saved: only text buffers can be compared";
@@ -1907,20 +1939,204 @@ impl App {
         }
     }
 
-    /// Scroll the active diff to the next change hunk (forward=true) or
-    /// the previous one (forward=false), wrapping around the ends so a
-    /// user can keep clicking the same arrow to cycle through every
-    /// hunk. Mirrors the F7 / Shift+F7 key path so click and keybinding
-    /// stay in sync.
+    /// 把活动 diff 滚动到下一个变更 hunk（forward=true）或上一个变更
+    /// hunk（forward=false）。在文件内不回绕：越过最后一个 hunk 后打开
+    /// CHANGES 中下一个差异文件的第一个 hunk，第一个 hunk 之前打开上一
+    /// 个差异文件的最后一个 hunk；没有这样的文件时保持不动。F7 /
+    /// Shift+F7 的键盘路径与鼠标头部箭头共用这里，保持一致。
     pub(super) fn jump_diff_change(&mut self, forward: bool) {
-        let Some(diff) = self.editor.diff.as_mut() else {
+        let moved = match self.editor.diff.as_mut() {
+            Some(diff) => {
+                if forward {
+                    diff.jump_next_change_within()
+                } else {
+                    diff.jump_prev_change_within()
+                }
+            }
+            None => return,
+        };
+        if moved {
+            return;
+        }
+        self.jump_diff_change_to_adjacent_file(forward);
+    }
+
+    /// 当前 diff 到达文件末尾/开头后，切到 CHANGES 列表里下一个/上一个可
+    /// 做 hunk 导航的差异文件：forward 停在它的第一个 hunk，backward 停在
+    /// 它的最后一个 hunk；没有文件（或当前不是 CHANGES 单文件 diff 视图）
+    /// 时不动，不回绕到当前文件另一端。
+    fn jump_diff_change_to_adjacent_file(&mut self, forward: bool) {
+        if self.source_control.detail.is_some() {
+            self.jump_detail_change_to_adjacent_file(forward);
+            return;
+        }
+        let Some(current) = self.current_diff_change_entry() else {
             return;
         };
-        if forward {
-            diff.jump_next_change();
+        let order = self.source_control.logical_entry_order();
+        let Some(pos) = order.iter().position(|&i| i == current) else {
+            return;
+        };
+        let root = self.scm_root();
+        let current_path = self
+            .source_control
+            .entries
+            .get(current)
+            .map(|entry| entry.path.clone());
+        let candidates: Vec<usize> = if forward {
+            order[pos + 1..].to_vec()
         } else {
-            diff.jump_prev_change();
+            order[..pos].iter().rev().copied().collect()
+        };
+        let original_selected = self.source_control.selected_change;
+        let original_status = self.status.clone();
+        for entry_idx in candidates {
+            let Some(entry) = self.source_control.entries.get(entry_idx).cloned() else {
+                continue;
+            };
+            // 同一文件同时有 staged / unstaged 两条时，另一条打开的是同一
+            // 份 diff，不算“下一个差异文件”，跳过它避免原地打转。
+            if current_path.as_deref() == Some(entry.path.as_str()) {
+                continue;
+            }
+            if !self.is_diff_nav_entry(entry_idx, &root) {
+                continue;
+            }
+            self.open_source_control_entry(entry_idx);
+            // 仅当确实打开了目标条目的 diff 视图时才定位 hunk；打开失败
+            // （如非 UTF-8 的删除文件）时恢复选中行与提示，继续找下一条。
+            let opened = self
+                .editor
+                .diff
+                .as_ref()
+                .is_some_and(|diff| diff_matches_change_entry(diff, &entry));
+            if !opened {
+                self.source_control.selected_change = original_selected;
+                self.status = original_status.clone();
+                continue;
+            }
+            let Some(diff) = self.editor.diff.as_mut() else {
+                continue;
+            };
+            let row = if forward {
+                diff.first_change_row()
+            } else {
+                diff.hunk_starts().last().copied()
+            };
+            if let Some(row) = row {
+                diff.jump_to_change_row(row);
+                // 新文件尚未布局过，渲染后把落点居中（jump_to_change_row 已
+                // 设置光标和导航锚点）。
+                diff.center_on_row_at_render(row);
+            }
+            return;
         }
+    }
+
+    /// 历史详情态（单个 commit / 两个 commit 比较）下，当前详情文件 diff
+    /// 到达首/尾 hunk 后切到详情 CHANGES 列表里相邻的文件：列表顺序即
+    /// `detail.entries` 顺序；目标文件在后台读取，成功后停在它的第一个/
+    /// 最后一个 hunk；没有相邻文件时保持不动。
+    fn jump_detail_change_to_adjacent_file(&mut self, forward: bool) {
+        let Some(current) = self.current_detail_diff_entry() else {
+            return;
+        };
+        let target = {
+            let Some(detail) = self.source_control.detail.as_ref() else {
+                return;
+            };
+            let len = detail.entries.len();
+            if forward {
+                (current + 1..len).find(|&idx| self.is_detail_nav_entry(idx))
+            } else {
+                (0..current)
+                    .rev()
+                    .find(|&idx| self.is_detail_nav_entry(idx))
+            }
+        };
+        let Some(entry_idx) = target else {
+            return;
+        };
+        self.open_commit_detail_entry_jump(entry_idx, Some(forward));
+    }
+
+    /// 当前活动 diff 是否是历史详情中某个文件条目打开的只读 diff；是则
+    /// 返回它在详情 CHANGES 里的索引。优先核对列表选中行，回退按标签找。
+    fn current_detail_diff_entry(&self) -> Option<usize> {
+        let detail = self.source_control.detail.as_ref()?;
+        let diff = self.editor.diff.as_ref()?;
+        let matches = |idx: usize| {
+            detail
+                .entries
+                .get(idx)
+                .is_some_and(|entry| diff_matches_detail_entry(diff, entry, &detail.mode))
+        };
+        if let Some(idx) = self.source_control.detail_selected
+            && matches(idx)
+        {
+            return Some(idx);
+        }
+        (0..detail.entries.len()).find(|&idx| matches(idx))
+    }
+
+    /// 历史详情的 CHANGES 条目是否为可打开文件 diff 的提交改动类型。
+    fn is_detail_nav_entry(&self, idx: usize) -> bool {
+        use crate::git::ChangeKind;
+        self.source_control
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.entries.get(idx))
+            .is_some_and(|entry| {
+                matches!(
+                    entry.kind,
+                    ChangeKind::CommittedAdded
+                        | ChangeKind::CommittedModified
+                        | ChangeKind::CommittedDeleted
+                        | ChangeKind::CommittedRenamed
+                )
+            })
+    }
+
+    /// 当前 diff 视图对应的 CHANGES 条目索引（工作区变更列表）；历史
+    /// 详情、全量 git diff 等非 CHANGES 单文件视图返回 None。同一文件
+    /// 同时有 staged/unstaged 两条时优先用列表当前选中行。
+    fn current_diff_change_entry(&self) -> Option<usize> {
+        if self.source_control.detail.is_some() {
+            return None;
+        }
+        let diff = self.editor.diff.as_ref()?;
+        let entries = &self.source_control.entries;
+        if let Some(idx) = self.source_control.selected_change
+            && entries
+                .get(idx)
+                .is_some_and(|entry| diff_matches_change_entry(diff, entry))
+        {
+            return Some(idx);
+        }
+        self.source_control
+            .logical_entry_order()
+            .into_iter()
+            .find(|&idx| {
+                entries
+                    .get(idx)
+                    .is_some_and(|entry| diff_matches_change_entry(diff, entry))
+            })
+    }
+
+    /// CHANGES 条目是否打开可做 hunk 导航的 diff 视图：修改/删除差异
+    /// （子模块条目打开的是文本或没有可删的 HEAD blob，不算）。
+    fn is_diff_nav_entry(&self, idx: usize, root: &std::path::Path) -> bool {
+        use crate::git::ChangeKind;
+        let Some(entry) = self.source_control.entries.get(idx) else {
+            return false;
+        };
+        matches!(
+            entry.kind,
+            ChangeKind::Modified
+                | ChangeKind::StagedModified
+                | ChangeKind::Deleted
+                | ChangeKind::StagedDeleted
+        ) && !crate::git::is_submodule(root, &entry.path)
     }
 
     /// Jump to one hunk start row picked from the diff's right-hand overview

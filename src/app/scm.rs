@@ -2622,6 +2622,12 @@ impl App {
     /// commit 比较用 `git diff <left> <right> -- paths`；重命名同时传旧路径与
     /// 新路径，标签带上短 hash 以区分不同查看对象并复用同一文件的标签。
     pub(super) fn open_commit_detail_entry(&mut self, entry_idx: usize) {
+        self.open_commit_detail_entry_jump(entry_idx, None);
+    }
+
+    /// 历史详情态打开一个文件 diff；`jump` 为 `Some(true/false)` 时在打开
+    /// 成功后定位首个/最后一个 hunk（跨文件 hunk 导航），`None` 保持普通点击。
+    pub(super) fn open_commit_detail_entry_jump(&mut self, entry_idx: usize, jump: Option<bool>) {
         let Some(detail) = self.source_control.detail.as_ref() else {
             return;
         };
@@ -2631,6 +2637,7 @@ impl App {
         let root = detail.root.clone();
         let mode = detail.mode.clone();
         let token = self.source_control.detail_request();
+        let previous_selected = self.source_control.detail_selected;
         self.source_control.detail_selected = Some(entry_idx);
         let path = entry.path;
         let old_path = entry.old_path;
@@ -2662,11 +2669,32 @@ impl App {
                     {
                         Ok(()) => {
                             app.focus_pane(Pane::Editor);
+                            if let Some(forward) = jump {
+                                if let Some(diff) = app.editor.diff.as_mut() {
+                                    let row = if forward {
+                                        diff.first_change_row()
+                                    } else {
+                                        diff.hunk_starts().last().copied()
+                                    };
+                                    if let Some(row) = row {
+                                        diff.jump_to_change_row(row);
+                                        diff.center_on_row_at_render(row);
+                                    }
+                                }
+                            }
                             app.status = format!("Showing {label}");
                         }
-                        Err(e) => app.status = format!("Open diff failed: {e}"),
+                        Err(e) => {
+                            if jump.is_some() {
+                                app.source_control.detail_selected = previous_selected;
+                            }
+                            app.status = format!("Open diff failed: {e}");
+                        }
                     },
                     Err(e) => {
+                        if jump.is_some() {
+                            app.source_control.detail_selected = previous_selected;
+                        }
                         let why = app.git_error_line(&label, &e);
                         app.status = format!("{error_prefix}: {why}");
                     }

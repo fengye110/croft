@@ -2341,16 +2341,16 @@ fn diff_seam_drag_resizes_columns_and_clamps() {
     );
 }
 
-/// Alt+Down / Alt+Up are the diff view's jump chords, independent of Vim:
-/// they hop and wrap with Vim on or off and in Command / Search / pending /
-/// Visual state, dropping that transient state. The retired F7 /
-/// Shift+F7 / Ctrl+Alt+arrows / Ctrl-only arrows do not jump a diff.
+/// Alt+Down / Alt+Up 是 diff 视图独立的 hunk 跳转键：无论 Vim 开关或处于
+/// Command / Search / pending / Visual 状态都能跳转，并丢弃这些临时状态；
+/// 到文件首尾时保持不动（普通两文件 diff 没有 CHANGES 相邻文件可切换）。
+/// 旧的 F7 / Shift+F7 / Ctrl+Alt+方向键 / 仅 Ctrl+方向键不再跳转 hunk。
 #[test]
 fn diff_alt_arrows_jump_in_every_state_and_retired_chords_do_not() {
     let down = || key(KeyCode::Down, KeyModifiers::ALT);
     let up = || key(KeyCode::Up, KeyModifiers::ALT);
 
-    // Vim on: wrapping up/down and the nav anchor.
+    // Vim 开：hunk 间跳转不回绕，并记录导航锚点。
     let (mut app, _tmp, _left, _right) = diff_vim_app();
     app.handle_key(down()).unwrap();
     assert_eq!(cursor(&app), (DiffSide::Right, 3, 0));
@@ -2362,17 +2362,23 @@ fn diff_alt_arrows_jump_in_every_state_and_retired_chords_do_not() {
     app.handle_key(up()).unwrap();
     assert_eq!(
         cursor(&app),
-        (DiffSide::Right, 5, 0),
-        "Up wraps to the last hunk"
+        (DiffSide::Right, 3, 0),
+        "Up at the first hunk stays put"
     );
     app.handle_key(down()).unwrap();
     assert_eq!(
         cursor(&app),
-        (DiffSide::Right, 3, 0),
-        "Down wraps to the first hunk"
+        (DiffSide::Right, 5, 0),
+        "Down after staying at the first hunk goes forward"
+    );
+    app.handle_key(down()).unwrap();
+    assert_eq!(
+        cursor(&app),
+        (DiffSide::Right, 5, 0),
+        "Down at the last hunk stays put"
     );
 
-    // Vim off: the same chords still jump.
+    // Vim 关：相同按键仍能跳转，到首尾同样不动。
     let (mut app, _tmp, _left, _right) = diff_vim_app();
     app.vim.enabled = false;
     app.handle_key(down()).unwrap();
@@ -2381,6 +2387,12 @@ fn diff_alt_arrows_jump_in_every_state_and_retired_chords_do_not() {
     assert_eq!(cursor(&app), (DiffSide::Right, 5, 0));
     app.handle_key(up()).unwrap();
     assert_eq!(cursor(&app), (DiffSide::Right, 3, 0));
+    app.handle_key(up()).unwrap();
+    assert_eq!(
+        cursor(&app),
+        (DiffSide::Right, 3, 0),
+        "Vim off: Up at the first hunk stays put"
+    );
 
     // Command, Search, pending find/operator and Visual mode: the chord is
     // independent of Vim, so it jumps and drops the transient state.
@@ -2414,8 +2426,8 @@ fn diff_alt_arrows_jump_in_every_state_and_retired_chords_do_not() {
         );
     }
 
-    // A pending count is dropped too: Alt+Down jumps one hunk, not two
-    // (from hunk 0 row 3 a count of 2 would wrap 3 -> 5 -> 3).
+    // pending count 也会被丢弃：Alt+Down 只跳一个 hunk 而非两个
+    // （从 hunk 0 的 row 3 起，count 2 会走 3 -> 5）。
     let (mut app, _tmp, _left, _right) = diff_vim_app();
     app.editor
         .diff
@@ -3598,11 +3610,10 @@ fn diff_hunk_navigation_centres_the_active_hunk() {
     }
 }
 
-/// Alt+Down / Alt+Up agree inside a multi-line hunk: forward advances to
-/// the next hunk and backward skips the hunk under the caret (wrapping at
-/// the ends) instead of stopping on its first row. The retired F7 /
-/// Shift+F7 / Ctrl+Alt chords do not jump; Alt works in Visual and clears
-/// it before landing.
+/// 多行 hunk 内部时 Alt+Down / Alt+Up 的语义一致：向下前进到下一个 hunk，
+/// 向上跳过光标所在的整个 hunk，而不是停在它的首行。普通两文件 diff 到
+/// 文件首尾时保持不动，不再回绕。已退役的 F7 / Shift+F7 / Ctrl+Alt 组合
+/// 不再跳转；Alt 在 Visual 下也能用，并先清除 Visual 再落到目标 hunk。
 #[test]
 fn diff_hunk_navigation_from_inside_a_multi_line_hunk_skips_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3661,8 +3672,8 @@ fn diff_hunk_navigation_from_inside_a_multi_line_hunk_skips_it() {
     app.handle_key(chord(KeyCode::Up)).unwrap();
     assert_eq!(
         cursor(&app).1,
-        40,
-        "Alt+Up from inside hunk 0 wraps to hunk 1"
+        21,
+        "Alt+Up at the first hunk stays put instead of wrapping"
     );
     at(&mut app, 41);
     app.handle_key(chord(KeyCode::Up)).unwrap();
@@ -3682,17 +3693,17 @@ fn diff_hunk_navigation_from_inside_a_multi_line_hunk_skips_it() {
     app.handle_key(chord(KeyCode::Down)).unwrap();
     assert_eq!(
         cursor(&app).1,
-        20,
-        "Alt+Down from inside hunk 1 wraps to hunk 0"
+        41,
+        "Alt+Down at the last hunk stays put instead of wrapping"
     );
 
     // Vim Visual-LINE: the diff chord is independent of Vim, so it clears
     // the Visual state and lands the caret on the target hunk.
-    at(&mut app, 21);
+    at(&mut app, 41);
     type_keys(&mut app, "V");
     assert_eq!(app.vim.mode(), VimMode::VisualLine);
     app.handle_key(chord(KeyCode::Up)).unwrap();
-    assert_eq!(cursor(&app).1, 40);
+    assert_eq!(cursor(&app).1, 20);
     assert_eq!(
         app.vim.mode(),
         VimMode::Normal,

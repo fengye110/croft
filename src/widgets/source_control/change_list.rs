@@ -157,6 +157,25 @@ impl SourceControlPanel {
             .collect()
     }
 
+    /// 逻辑列表顺序的条目索引：按作画 section 顺序排列，不受 section 折叠
+    /// 影响。Diff 的跨文件 hunk 导航按它找下一个/上一个差异文件。
+    pub fn logical_entry_order(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.entries.len());
+        for section in [
+            ChangeSection::Conflicts,
+            ChangeSection::Staged,
+            ChangeSection::Changes,
+            ChangeSection::Untracked,
+        ] {
+            for (i, entry) in self.entries.iter().enumerate() {
+                if entry.kind.section() == section {
+                    out.push(i);
+                }
+            }
+        }
+        out
+    }
+
     pub(super) fn select_only(&mut self, idx: usize) {
         self.selected_change = Some(idx);
         self.multi_selection.clear();

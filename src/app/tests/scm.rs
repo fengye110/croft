@@ -342,6 +342,707 @@ fn opening_modified_and_deleted_scm_entries_shows_expected_diffs() {
     );
 }
 
+/// next/previous change 跨 CHANGES 差异文件：文件内逐个 hunk 前进，到达
+/// 当前文件末尾后再 next 切到 CHANGES 下一个差异文件（停在它的第一个
+/// hunk）；到达开头后再 prev 切到上一个差异文件的最后一个 hunk；首尾不动
+/// 且跳过 UNTRACKED 之类的非差异条目。
+#[test]
+fn diff_change_navigation_switches_adjacent_changes_files_and_stops_at_ends() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init(root);
+    let _ = git_succeeds(root, &["config", "user.email", "t@t"]);
+    let _ = git_succeeds(root, &["config", "user.name", "t"]);
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        let text: String = (1..=20).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    std::fs::write(root.join("gone.txt"), "gone1\ngone2\ngone3\n").unwrap();
+    let _ = git_succeeds(root, &["add", "."]);
+    let _ = git_succeeds(root, &["commit", "-q", "-m", "seed"]);
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("{name} line {i:02}")).collect();
+        lines[2] = format!("{name} EDITED 03");
+        lines[14] = format!("{name} EDITED 15");
+        std::fs::write(root.join(name), lines.join("\n") + "\n").unwrap();
+    }
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    std::fs::write(root.join("untracked.txt"), "new file\n").unwrap();
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "gone.txt".into(),
+            kind: ChangeKind::Deleted,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "alpha.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "beta.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "gamma.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "untracked.txt".into(),
+            kind: ChangeKind::Untracked,
+            ..Default::default()
+        },
+    ];
+
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let file = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        match &d.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. } => rel.clone(),
+            crate::widgets::diff::DiffSource::Static => d.left_path.display().to_string(),
+            other => panic!("unexpected diff source {other:?}"),
+        }
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+
+    // 打开 deleted diff（gone.txt）：唯一 hunk 1/1；再 next 进入 alpha 1/2。
+    app.open_source_control_entry(0);
+    assert_eq!(file(&app), "gone.txt");
+    assert_eq!(pos(&app), (1, 1));
+    next(&mut app);
+    assert_eq!(file(&app), "alpha.txt");
+    assert_eq!(pos(&app), (1, 2));
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(1),
+        "跨文件后 CHANGES 选中行应同步"
+    );
+
+    // 文件内 hunk 前进与跨文件：alpha 2/2 → beta 1/2 → beta 2/2 → gamma 1/2
+    // → gamma 2/2。
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("alpha.txt"), (2, 2)));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("beta.txt"), (1, 2)));
+    assert_eq!(app.source_control.selected_change, Some(2));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("beta.txt"), (2, 2)));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gamma.txt"), (1, 2)));
+    assert_eq!(app.source_control.selected_change, Some(3));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gamma.txt"), (2, 2)));
+
+    // 最后一个差异文件末尾再 next：跳过 untracked、不回绕，停在原位。
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gamma.txt"), (2, 2)));
+    assert_eq!(app.source_control.selected_change, Some(3));
+
+    // 反向：gamma 2/2 → 1/2 → beta 2/2（上一文件最后一个 hunk）→ beta 1/2
+    // → alpha 2/2 → alpha 1/2 → gone 1/1（Deleted 上一个差异文件）→ 不动。
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gamma.txt"), (1, 2)));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("beta.txt"), (2, 2)));
+    assert_eq!(app.source_control.selected_change, Some(2));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("beta.txt"), (1, 2)));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("alpha.txt"), (2, 2)));
+    assert_eq!(app.source_control.selected_change, Some(1));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("alpha.txt"), (1, 2)));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gone.txt"), (1, 1)));
+    assert_eq!(app.source_control.selected_change, Some(0));
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("gone.txt"), (1, 1)));
+    assert_eq!(app.source_control.selected_change, Some(0));
+}
+
+/// 非 CHANGES 单文件 diff（如两文件比较）在首/尾 hunk 后不再回绕，也不
+/// 会去切换 CHANGES 文件：停在当前 hunk。
+#[test]
+fn diff_change_navigation_does_not_wrap_outside_changes_files() {
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    let original: Vec<String> = (1..=20).map(|i| format!("line{i}")).collect();
+    let mut changed = original.clone();
+    changed[2] = "CHANGED3".into();
+    changed[14] = "CHANGED15".into();
+    std::fs::write(&left, original.join("\n") + "\n").unwrap();
+    std::fs::write(&right, changed.join("\n") + "\n").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_diff(&left, &right).unwrap();
+    {
+        let d = app.editor.diff.as_mut().expect("diff open");
+        let first = d.first_change_row().expect("first hunk");
+        d.jump_to_change_row(first);
+    }
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+    assert_eq!(pos(&app), (1, 2));
+    next(&mut app);
+    assert_eq!(pos(&app), (2, 2));
+    next(&mut app);
+    assert_eq!(pos(&app), (2, 2), "非 CHANGES diff 末尾不回绕");
+    prev(&mut app);
+    assert_eq!(pos(&app), (1, 2));
+    prev(&mut app);
+    assert_eq!(pos(&app), (1, 2), "非 CHANGES diff 开头不回绕");
+}
+
+/// `logical_entry_order` 按 section 顺序（Conflicts/Staged/Changes/Untracked）
+/// 排列条目，不受 section 折叠影响。
+#[test]
+fn logical_entry_order_sorts_sections_and_ignores_folding() {
+    use crate::git::{ChangeEntry, ChangeKind, ChangeSection};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "u.txt".into(),
+            kind: ChangeKind::Untracked,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "c.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "s.txt".into(),
+            kind: ChangeKind::StagedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "x.txt".into(),
+            kind: ChangeKind::Conflicted,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(app.source_control.logical_entry_order(), vec![3, 2, 1, 0]);
+    app.source_control.collapse_section(ChangeSection::Staged);
+    assert_eq!(
+        app.source_control.logical_entry_order(),
+        vec![3, 2, 1, 0],
+        "section 折叠不影响逻辑顺序"
+    );
+}
+
+/// StagedModified / StagedDeleted 同样参与跨文件导航；StagedAdded 与
+/// Untracked 这类不能做 diff hunk 导航的条目被跳过。
+#[test]
+fn diff_change_navigation_handles_staged_entries_and_skips_non_diff_entries() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    for name in ["staged.txt", "deleted.txt", "plain.txt"] {
+        let text: String = (1..=20).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "seed"]);
+    for name in ["staged.txt", "plain.txt"] {
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("{name} line {i:02}")).collect();
+        lines[2] = format!("{name} EDITED 03");
+        lines[14] = format!("{name} EDITED 15");
+        std::fs::write(root.join(name), lines.join("\n") + "\n").unwrap();
+    }
+    std::fs::remove_file(root.join("deleted.txt")).unwrap();
+    std::fs::write(root.join("untracked.txt"), "new file\n").unwrap();
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "staged.txt".into(),
+            kind: ChangeKind::StagedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "added.txt".into(),
+            kind: ChangeKind::StagedAdded,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "deleted.txt".into(),
+            kind: ChangeKind::StagedDeleted,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "plain.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "untracked.txt".into(),
+            kind: ChangeKind::Untracked,
+            ..Default::default()
+        },
+    ];
+
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let file = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        match &d.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. } => rel.clone(),
+            crate::widgets::diff::DiffSource::Static => d.left_path.display().to_string(),
+            other => panic!("unexpected diff source {other:?}"),
+        }
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+
+    app.open_source_control_entry(0);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("staged.txt"), (1, 2))
+    );
+    next(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("staged.txt"), (2, 2))
+    );
+    // 跨文件时跳过 StagedAdded 的 added.txt，进入 StagedDeleted 的 deleted.txt。
+    next(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("deleted.txt"), (1, 1))
+    );
+    assert_eq!(app.source_control.selected_change, Some(2));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("plain.txt"), (1, 2)));
+    assert_eq!(app.source_control.selected_change, Some(3));
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("plain.txt"), (2, 2)));
+    // 尾部跳过 Untracked，不回绕。
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("plain.txt"), (2, 2)));
+    assert_eq!(app.source_control.selected_change, Some(3));
+
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("plain.txt"), (1, 2)));
+    // 反向跨文件同样跳过 added.txt，回到 deleted.txt 的唯一 hunk。
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("deleted.txt"), (1, 1))
+    );
+    assert_eq!(app.source_control.selected_change, Some(2));
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("staged.txt"), (2, 2))
+    );
+    assert_eq!(app.source_control.selected_change, Some(0));
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("staged.txt"), (1, 2))
+    );
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("staged.txt"), (1, 2))
+    );
+    assert_eq!(app.source_control.selected_change, Some(0));
+}
+
+/// 子模块条目（gitlink）不能做 hunk 导航，跨文件时跳过它；历史详情态下
+/// 打开的非详情文件 diff（此处是工作区 HEAD↔工作区 diff）也不跨文件。
+#[test]
+fn diff_change_navigation_skips_submodules_and_pauses_in_history_detail() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    for name in ["first.txt", "second.txt"] {
+        let text: String = (1..=20).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    // 非 UTF-8 内容：删除后 read_file_at_head 返回 Err，无法打开删除 diff。
+    std::fs::write(root.join("binary.bin"), [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "seed"]);
+    let head = git_ok(root, &["rev-parse", "HEAD"]);
+    std::fs::remove_file(root.join("binary.bin")).unwrap();
+    assert!(crate::git::read_file_at_head(root, "binary.bin").is_err());
+    // 在索引里登记两个 gitlink 条目，is_submodule 通过 160000 识别它们；
+    // 其中 subgone 代表已删除的子模块条目。
+    for name in ["sub", "subgone"] {
+        git_ok(
+            root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},{name}"),
+            ],
+        );
+        assert!(crate::git::is_submodule(root, name));
+    }
+    for name in ["first.txt", "second.txt"] {
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("{name} line {i:02}")).collect();
+        lines[2] = format!("{name} EDITED 03");
+        lines[14] = format!("{name} EDITED 15");
+        std::fs::write(root.join(name), lines.join("\n") + "\n").unwrap();
+    }
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "first.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "sub".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "subgone".into(),
+            kind: ChangeKind::Deleted,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "binary.bin".into(),
+            kind: ChangeKind::Deleted,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "second.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+    ];
+
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let file = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        match &d.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. } => rel.clone(),
+            other => panic!("unexpected diff source {other:?}"),
+        }
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+
+    app.open_source_control_entry(0);
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("first.txt"), (2, 2)));
+    // 跳过子模块 sub / 已删除子模块 subgone / 非 UTF-8 删除文件 binary.bin，
+    // 进入 second.txt 第一个 hunk。
+    next(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("second.txt"), (1, 2))
+    );
+    assert_eq!(app.source_control.selected_change, Some(4));
+    assert!(
+        !app.status.contains("git show HEAD failed"),
+        "跳过无法打开的删除文件后不应残留错误提示：{}",
+        app.status
+    );
+    prev(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("first.txt"), (2, 2)));
+    assert_eq!(app.source_control.selected_change, Some(0));
+    assert!(
+        !app.status.contains("git show HEAD failed"),
+        "反向跳过无法打开的删除文件后不应残留错误提示：{}",
+        app.status
+    );
+
+    // 历史详情态：即使当前位置还有相邻差异文件也不跨过去。
+    app.source_control.detail = Some(crate::widgets::source_control::CommitDetail {
+        root: root.to_path_buf(),
+        mode: crate::widgets::source_control::CommitDetailMode::Single {
+            hash: head.clone(),
+            short: head[..7].to_string(),
+        },
+        messages: Vec::new(),
+        entries: Vec::new(),
+    });
+    next(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("first.txt"), (2, 2)),
+        "非详情文件 diff 在历史详情态下不跨文件"
+    );
+    assert_eq!(app.source_control.selected_change, Some(0));
+}
+
+/// 同一路径同时有 staged 与 unstaged 两条 entry 时，二者打开的是同一份
+/// HEAD↔工作区 diff：跨文件时跳过同路径的另一条，避免画面原地打转。
+#[test]
+fn diff_change_navigation_skips_same_path_duplicate_entries() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    for name in ["shared.txt", "other.txt"] {
+        let text: String = (1..=20).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "seed"]);
+    for name in ["shared.txt", "other.txt"] {
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("{name} line {i:02}")).collect();
+        lines[2] = format!("{name} EDITED 03");
+        lines[14] = format!("{name} EDITED 15");
+        std::fs::write(root.join(name), lines.join("\n") + "\n").unwrap();
+    }
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "shared.txt".into(),
+            kind: ChangeKind::StagedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "shared.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "other.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+    ];
+
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let file = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        match &d.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. } => rel.clone(),
+            other => panic!("unexpected diff source {other:?}"),
+        }
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+
+    app.open_source_control_entry(0);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("shared.txt"), (1, 2))
+    );
+    next(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("shared.txt"), (2, 2))
+    );
+    // 跳过同路径的 Modified shared.txt，直接进入 other.txt 第一个 hunk。
+    next(&mut app);
+    assert_eq!((file(&app), pos(&app)), (String::from("other.txt"), (1, 2)));
+    assert_eq!(app.source_control.selected_change, Some(2));
+
+    // 反向跨文件回到列表里紧邻的 shared.txt（Changes 条目）最后一个 hunk。
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("shared.txt"), (2, 2))
+    );
+    assert_eq!(app.source_control.selected_change, Some(1));
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("shared.txt"), (1, 2))
+    );
+    // 起点再反向：前一条是同路径的 StagedModified shared.txt，跳过并停在原地。
+    prev(&mut app);
+    assert_eq!(
+        (file(&app), pos(&app)),
+        (String::from("shared.txt"), (1, 2))
+    );
+    assert_eq!(app.source_control.selected_change, Some(1));
+}
+
+/// 历史详情态（commit 详情 CHANGES）同样支持 next/prev change 跨文件：
+/// 当前详情 diff 到末尾切到下一个详情文件的首个 hunk，到开头切到上一个
+/// 详情文件的最后一个 hunk；详情首尾不动。
+#[test]
+fn diff_change_navigation_switches_adjacent_history_detail_files() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+    use crate::widgets::source_control::{CommitDetail, CommitDetailMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    for name in ["detail_a.txt", "detail_b.txt"] {
+        let text: String = (1..=20).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "BASE"]);
+    for name in ["detail_a.txt", "detail_b.txt"] {
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("{name} line {i:02}")).collect();
+        lines[2] = format!("{name} EDITED 03");
+        lines[14] = format!("{name} EDITED 15");
+        std::fs::write(root.join(name), lines.join("\n") + "\n").unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "DETAIL"]);
+    let hash = git_ok(root, &["rev-parse", "HEAD"]);
+    let short = hash[..7].to_string();
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.set_detail(CommitDetail {
+        root: root.to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: hash.clone(),
+            short: short.clone(),
+        },
+        messages: Vec::new(),
+        entries: vec![
+            ChangeEntry {
+                path: "detail_a.txt".into(),
+                kind: ChangeKind::CommittedModified,
+                ..Default::default()
+            },
+            ChangeEntry {
+                path: "detail_b.txt".into(),
+                kind: ChangeKind::CommittedModified,
+                ..Default::default()
+            },
+        ],
+    });
+
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    let label = |app: &App| {
+        app.editor
+            .diff
+            .as_ref()
+            .expect("diff open")
+            .left_path
+            .display()
+            .to_string()
+    };
+    let next =
+        |app: &mut App| app.run_command(Command::from_id("next_change").expect("next_change id"));
+    let prev = |app: &mut App| {
+        app.run_command(Command::from_id("previous_change").expect("previous_change id"))
+    };
+
+    // 打开详情第一个文件；普通点击不定位，手动放到最后一个 hunk。
+    app.open_source_control_entry(0);
+    finish_git_view(&mut app, "the first detail file diff");
+    assert_eq!(label(&app), format!("detail_a.txt @ {short}"));
+    assert_eq!(app.source_control.detail_selected, Some(0));
+    let last = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .hunk_starts()
+        .last()
+        .copied()
+        .expect("two hunks");
+    app.editor.diff.as_mut().unwrap().jump_to_change_row(last);
+    assert_eq!(pos(&app), (2, 2));
+
+    // 末尾 next：切到下一个详情文件 detail_b，停在首个 hunk。
+    next(&mut app);
+    finish_git_view(&mut app, "the second detail file diff");
+    assert_eq!(label(&app), format!("detail_b.txt @ {short}"));
+    assert_eq!(pos(&app), (1, 2));
+    assert_eq!(app.source_control.detail_selected, Some(1));
+
+    // 开头 prev：切回详情上一个文件 detail_a，停在最后一个 hunk。
+    prev(&mut app);
+    finish_git_view(&mut app, "the previous detail file diff");
+    assert_eq!(label(&app), format!("detail_a.txt @ {short}"));
+    assert_eq!(pos(&app), (2, 2));
+    assert_eq!(app.source_control.detail_selected, Some(0));
+
+    // 详情最后一个文件的最后一个 hunk 再 next：无相邻文件，不发起加载、
+    // 也不移动。
+    next(&mut app);
+    finish_git_view(&mut app, "the second detail file diff again");
+    assert_eq!(label(&app), format!("detail_b.txt @ {short}"));
+    assert_eq!(pos(&app), (1, 2));
+    next(&mut app);
+    assert_eq!(pos(&app), (2, 2));
+    next(&mut app);
+    assert!(app.git_view_job.is_none(), "详情末尾不应发起新的加载");
+    assert_eq!(pos(&app), (2, 2));
+    assert_eq!(app.source_control.detail_selected, Some(1));
+
+    // 详情首个文件的第一个 hunk 再 prev：无相邻文件，不移动。
+    prev(&mut app);
+    assert_eq!(pos(&app), (1, 2));
+    prev(&mut app);
+    finish_git_view(&mut app, "the first detail file diff again");
+    assert_eq!(label(&app), format!("detail_a.txt @ {short}"));
+    assert_eq!(pos(&app), (2, 2));
+    prev(&mut app);
+    assert_eq!(pos(&app), (1, 2));
+    prev(&mut app);
+    assert!(app.git_view_job.is_none(), "详情开头不应发起新的加载");
+    assert_eq!(pos(&app), (1, 2));
+    assert_eq!(app.source_control.detail_selected, Some(0));
+}
+
 /// Shared ritual for the hunk-staging tests: a real repo whose committed
 /// 20-line file has been edited at line 2 and line 18, so the working
 /// tree carries two well-separated hunks, opened as an SCM diff.

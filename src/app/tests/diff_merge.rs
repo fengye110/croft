@@ -338,11 +338,11 @@ fn compare_anchor_chords_and_unsaved_buffer_diff() {
     assert_eq!(diff.right_lines, ["y"], "closed file reads disk");
 }
 
-/// Opening a modified file from Source Control parks on the first change hunk,
-/// Alt+Down / Alt+Up step between hunks (retired F7 / Shift+F7 do not), and
-/// forward Alt+Down wraps from a bottom-clamped last hunk back to the first.
+/// 从 Source Control 打开修改文件时停在首个变更 hunk，Alt+Down / Alt+Up
+/// 逐个 hunk 跳转（退役的 F7 / Shift+F7 不再跳转），到达最后一个 hunk 后
+/// 再按 Alt+Down 停住不回绕（单文件 CHANGES 没有下一个差异文件）。
 #[test]
-fn source_control_diff_auto_scrolls_and_alt_arrows_cycle_hunks_with_wrap() {
+fn source_control_diff_auto_scrolls_and_alt_arrows_stop_at_ends() {
     let tmp = make_committed_repo();
     let original: String = (0..80).map(|i| format!("line {i}\n")).collect();
     std::fs::write(tmp.path().join("seed.txt"), &original).unwrap();
@@ -413,15 +413,17 @@ fn source_control_diff_auto_scrolls_and_alt_arrows_cycle_hunks_with_wrap() {
         "Alt+Up must walk back (bottom={bottom_scroll}, prev={prev_scroll})"
     );
 
-    // Forward to the bottom hunk again, then forward once more MUST wrap.
+    // Forward to the bottom hunk again, then forward once more stays put:
+    // this single-file CHANGES list has no next diff file and the diff no
+    // longer wraps to the first hunk.
     app.handle_editor_key(key(KeyCode::Down, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
     app.handle_editor_key(key(KeyCode::Down, KeyModifiers::ALT));
     term.draw(|f| app.render(f)).unwrap();
-    let wrapped_scroll = app.editor.diff.as_ref().unwrap().scroll;
+    let end_scroll = app.editor.diff.as_ref().unwrap().scroll;
     assert_eq!(
-        wrapped_scroll, first_scroll,
-        "forward from the last hunk must wrap to the first (saw {wrapped_scroll}, expected {first_scroll})"
+        end_scroll, bottom_scroll,
+        "forward from the last hunk must stay on it (saw {end_scroll}, expected {bottom_scroll})"
     );
 
     // The retired F7 / Shift+F7 no longer jump a diff view.
@@ -433,7 +435,7 @@ fn source_control_diff_auto_scrolls_and_alt_arrows_cycle_hunks_with_wrap() {
         term.draw(|f| app.render(f)).unwrap();
         assert_eq!(
             app.editor.diff.as_ref().unwrap().scroll,
-            first_scroll,
+            bottom_scroll,
             "{retired:?} must not advance a diff hunk"
         );
     }

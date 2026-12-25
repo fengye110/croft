@@ -1471,6 +1471,19 @@ impl DiffData {
         if starts.is_empty() {
             return None;
         }
+        self.prev_change_row_before(current)
+            .or_else(|| starts.last().copied())
+    }
+
+    /// 上一个 hunk 的非回绕版本：已位于第一个 hunk（或它之前）时返回
+    /// `None`，让调用方切换到 CHANGES 的上一个差异文件的最后一个 hunk。
+    /// 位于多行 hunk 内部时与 [`Self::prev_change_row_wrap`] 一样跳过当前
+    /// hunk；该 hunk 是第一个时返回 `None`。
+    fn prev_change_row_before(&self, current: usize) -> Option<usize> {
+        let starts = self.hunk_starts();
+        if starts.is_empty() {
+            return None;
+        }
         let inside = |row: usize| {
             self.display_rows()
                 .get(row)
@@ -1486,12 +1499,7 @@ impl DiffData {
         } else {
             current
         };
-        starts
-            .iter()
-            .rev()
-            .find(|&&s| s < limit)
-            .copied()
-            .or_else(|| starts.last().copied())
+        starts.iter().rev().find(|&&s| s < limit).copied()
     }
 
     /// Park `scroll` two rows above `target` so the change row lands with
@@ -1586,6 +1594,50 @@ impl DiffData {
             self.scroll_to_row_centered(row);
             self.focus_jump_row(row);
         }
+    }
+
+    /// 是否已有真实定位（光标或上一次落点）。都没有时 `jump_anchor` 只是
+    /// 视口中线，不能据此认为已经到文件末尾。
+    fn has_navigation_anchor(&self) -> bool {
+        self.caret_row().is_some() || self.nav_anchor.is_some()
+    }
+
+    /// 在当前文件内跳到下一个 hunk（已定位时不回绕），已到最后一个 hunk
+    /// 时返回 `false`，让调用方继续切换到 CHANGES 的下一个差异文件。
+    /// 尚未定位时（刚打开的非居中 diff）仍落到下一个 hunk 或首个 hunk。
+    pub fn jump_next_change_within(&mut self) -> bool {
+        let anchor = self.jump_anchor();
+        let row = if self.has_navigation_anchor() {
+            self.next_change_row(anchor)
+        } else {
+            self.next_change_row(anchor)
+                .or_else(|| self.first_change_row())
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        self.scroll_to_row_centered(row);
+        self.focus_jump_row(row);
+        true
+    }
+
+    /// 在当前文件内跳到上一个 hunk（已定位时不回绕），已到第一个 hunk
+    /// 时返回 `false`，让调用方切换到上一个差异文件的最后一个 hunk。
+    /// 尚未定位时仍落到上一个 hunk 或末尾 hunk。
+    pub fn jump_prev_change_within(&mut self) -> bool {
+        let anchor = self.jump_anchor();
+        let row = if self.has_navigation_anchor() {
+            self.prev_change_row_before(anchor)
+        } else {
+            self.prev_change_row_before(anchor)
+                .or_else(|| self.hunk_starts().last().copied())
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        self.scroll_to_row_centered(row);
+        self.focus_jump_row(row);
+        true
     }
 
     /// Jump to one specific hunk start row (a click on the diff's right-hand
@@ -2766,6 +2818,68 @@ mod tests {
         );
         assert_eq!(same.next_change_row_wrap(0), None);
         assert_eq!(same.prev_change_row_wrap(0), None);
+    }
+
+    #[test]
+    fn jump_within_stops_at_file_ends_instead_of_wrapping() {
+        // 尚未定位（无 caret、无 nav_anchor）且视口中线落在首个 hunk 之前：
+        // 向上仍按旧行为落到最后一个 hunk，不视为已到文件边界。
+        let mut fresh = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            lines(&["a", "b", "c", "d", "e"]),
+            lines(&["a", "B", "c", "d", "E"]),
+        );
+        fresh.viewport_rows = 1;
+        assert!(fresh.jump_prev_change_within());
+        assert_eq!(fresh.hunk_position_at(fresh.action_row()), (2, 2));
+
+        let mut d = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            lines(&["a", "b", "c", "d", "e"]),
+            lines(&["a", "B", "c", "d", "E"]),
+        );
+        let first = d.first_change_row().expect("first hunk");
+        d.jump_to_change_row(first);
+        assert_eq!(d.hunk_position_at(d.action_row()), (1, 2));
+        assert!(d.jump_next_change_within());
+        assert_eq!(d.hunk_position_at(d.action_row()), (2, 2));
+        assert!(
+            !d.jump_next_change_within(),
+            "已到最后一个 hunk 时应返回 false 而不是回绕"
+        );
+        assert_eq!(d.hunk_position_at(d.action_row()), (2, 2));
+        assert!(d.jump_prev_change_within());
+        assert_eq!(d.hunk_position_at(d.action_row()), (1, 2));
+        assert!(
+            !d.jump_prev_change_within(),
+            "已到第一个 hunk 时应返回 false 而不是回绕"
+        );
+        assert_eq!(d.hunk_position_at(d.action_row()), (1, 2));
+    }
+
+    #[test]
+    fn jump_within_prev_skips_hunk_interior_like_the_wrap_helper() {
+        let mut d = DiffData::build(
+            PathBuf::new(),
+            PathBuf::new(),
+            lines(&["a", "b", "c", "d", "e", "f"]),
+            lines(&["a", "B", "C", "d", "e", "F"]),
+        );
+        // 位于第一个多行 hunk 内部：往前没有其他 hunk，不回绕。
+        d.jump_to_change_row(2);
+        assert_eq!(d.action_row(), 2);
+        assert!(!d.jump_prev_change_within());
+        assert_eq!(d.action_row(), 2);
+        // 从第一个 hunk 内部 next 仍前进到第二个 hunk。
+        assert!(d.jump_next_change_within());
+        assert_eq!(d.hunk_position_at(d.action_row()), (2, 2));
+        // 从第二个 hunk 起点 prev 回到第一个 hunk 起点，再往前不动。
+        assert!(d.jump_prev_change_within());
+        assert_eq!(d.hunk_position_at(d.action_row()), (1, 2));
+        assert!(!d.jump_prev_change_within());
+        assert_eq!(d.hunk_position_at(d.action_row()), (1, 2));
     }
 
     fn git_apply(root: &Path, patch: &str, args: &[&str]) -> Result<(), String> {
