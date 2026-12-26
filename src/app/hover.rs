@@ -36,6 +36,15 @@ impl HoverDwell {
         self.cell
     }
 
+    /// 更新记录的指针坐标但不重新计时或清除已触发状态：同一悬停目标内
+    /// 指针漂移时，后续查询仍能读到最新位置（例如同一标签页内从文件名滑
+    /// 到同一 commit 短号的不同字符上）。
+    pub fn update_cell(&mut self, col: u16, row: u16) {
+        if self.anchor.is_some() {
+            self.cell = Some((col, row));
+        }
+    }
+
     /// True while a dwell timer is running and has not yet fired.
     pub fn is_armed(&self) -> bool {
         self.anchor.is_some() && !self.fired
@@ -122,5 +131,26 @@ mod tests {
         assert_eq!(h.cell(), None);
         h.on_move(t0, 7, 3);
         assert_eq!(h.cell(), Some((7, 3)));
+    }
+
+    #[test]
+    fn hover_dwell_update_cell_keeps_timing_and_fired() {
+        let mut h = HoverDwell::default();
+        let t0 = Instant::now();
+        h.on_move(t0, 7, 3);
+        // 只更新坐标，不重置计时：仍在 t0 起算的 300ms 后到期。
+        h.update_cell(9, 3);
+        assert_eq!(h.cell(), Some((9, 3)));
+        assert!(!h.due(t0 + Duration::from_millis(299), HOVER_DELAY));
+        assert!(h.due(t0 + HOVER_DELAY, HOVER_DELAY));
+        // 已触发后更新坐标不会让它再次触发。
+        h.mark_fired();
+        h.update_cell(11, 3);
+        assert_eq!(h.cell(), Some((11, 3)));
+        assert!(!h.due(t0 + HOVER_DELAY * 2, HOVER_DELAY));
+        // 未 arm 时不会凭空记录坐标。
+        let mut empty = HoverDwell::default();
+        empty.update_cell(4, 5);
+        assert_eq!(empty.cell(), None);
     }
 }

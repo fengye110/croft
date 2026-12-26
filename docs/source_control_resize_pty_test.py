@@ -12,9 +12,10 @@ Ctrl+Shift+S key sequence, and checks:
     them, and a fresh message box is three text rows tall (five rows with
     its edges), not one squeezed line;
   * dragging the divider under the message box (real SGR mouse press, motion
-    and release bytes) grows the message box up to six text rows and shrinks
-    it down to one, the Commit button, CHANGES header and change list moving
-    with it;
+    and release bytes) grows the message box past the old six-row cap into
+    the available list space and shrinks it down to one, the Commit button,
+    CHANGES header and change list moving with it while keeping room for the
+    Commit button and change rows;
   * dragging the top edge of the COMMITS graph resizes COMMITS (the change
     list above it changes height in step), clamps with the Source Control
     strip keeping its minimum height, and clamps at the graph's own two-row
@@ -533,18 +534,24 @@ def run() -> None:
                 + "\n".join(step["inner"])
             )
 
-            # Drag down past the cap: six text rows (8 with edges).
+            # Drag down past the old six-row cap: the box keeps following the
+            # pointer into the free list space (well beyond six text rows),
+            # while the Commit button and CHANGES rows stay visible.
             splitter1 = need(step, "divider") + 1
             drag_rows(tui, col1, splitter1, splitter1 + 10)
             tui.pump(0.15)
             grown = geometry(tui)
-            assert need(grown, "commit") - need(grown, "msg") == 7, (
-                "message box caps at 6 text rows + 2 edges, got "
-                f"{need(grown, 'commit') - need(grown, 'msg')}:\n"
-                + "\n".join(grown["inner"])
+            grown_rows = need(grown, "commit") - need(grown, "msg")
+            assert grown_rows > 7, (
+                "message box should grow beyond the old 6-row cap, got "
+                f"{grown_rows}:\n" + "\n".join(grown["inner"])
             )
             assert need(grown, "msg") == msg, (
                 "message box top stays put when resized:\n" + "\n".join(grown["inner"])
+            )
+            assert need(grown, "commit") < need(grown, "changes"), (
+                "Commit button and CHANGES header stay below the grown box:\n"
+                + "\n".join(grown["inner"])
             )
 
             # Drag up past the top: clamps at one text row, even though the

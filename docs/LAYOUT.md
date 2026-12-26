@@ -496,7 +496,7 @@ A pane whose foreground process is a coding agent (claude, codex, aider, gemini,
 Source Control follows VS Code's git flow.
 
 * Stage, unstage, and discard per file or in bulk.
-* Commit / amend / push / pull / sync.
+* Commit / amend / push / pull / sync. Commits are mouse-only: click the Commit button (or its menu / a Command Palette action); Enter in the message box only inserts a newline and Ctrl+Enter / Cmd+Enter do nothing. The mouse wheel over the message box scrolls long messages without moving the caret.
 * Branches, stashes, and tags.
 * Clicking a change row opens a side-by-side diff against HEAD.
 
@@ -528,12 +528,14 @@ When a merge, rebase, cherry-pick or revert stops on a conflict, or a bisect is 
 
 Below the change list, a **COMMITS** section draws the repo-wide commit graph.
 
+* 展开时 COMMITS 标题下方第一行固定显示 `● working tree`，始终位于所有 commit 之前（空仓库、加载中、分支过滤无匹配、滚动 commit 列表与提交后都保持），不参与 commit 行的滚动；折叠时隐藏。
 * Colour-cycled box-drawing rails trace every branch and merge across local branches and tags.
-* Each row shows its ref badges (HEAD's branch bold, tags gold), subject, and age.
-* Clicking a commit (or pressing `Enter` on a picked row) shows its history detail in the Source Control panel: CHANGES lists the changed files (A/M/D/R badges and line counts), COMMIT shows the message read-only, and clicking a file (or `Enter` on it) opens a read-only side-by-side diff whose left/right titles show `<old file name?> @ <parent short hash> ↔ <file name> @ <short hash>` (the left title is `/dev/null` for a root commit; titles use the file name only so deep paths cannot clip the commit hash). The old whole-patch tab is no longer opened.
-* 详情态与工作区保持相同的布局动作：点击 COMMIT 标题或按 `B` 折叠只读 message 框，拖拽 message 框下方分隔条调整其高度（详情高度独立保存，不改工作区提交框），点击 CHANGES 标题或 `Left`/`Right` 折叠文件列表（折叠后标题贴底停在 COMMITS 上方）。`Esc` 先退出详情回工作区，再按 `Esc` 才切回 Explorer；点击标题右侧 `✕` 或离开 Source Control 也会退出详情。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
-* 右键 commit 可用 **Compare with Working Tree** 与该 commit 比较当前工作区（含暂存与未暂存的跟踪修改，不含未跟踪文件；仍在 `git diff <短 hash>` 标签页中打开，相同比较复用标签页），或用 **Select for Compare** 设置基准后通过 **Compare with Selected (<基准短 hash>)** 比较两个 commit；右键已选为基准的 commit 时菜单显示 **Unselect for Compare**，取消选择并清除高亮；也可先选中一个 commit，再 Ctrl+点击（Cmd+点击）另一个 commit 直接比较。比较两个 commit 进入比较详情：COMMIT 只读显示两条带短 hash 标签的 message，CHANGES 列出两 commit 间的差异文件，点击文件打开左右标题分别为 `<旧文件名?> @ <左短 hash>` 与 `<文件名> @ <右短 hash>` 的单文件只读 diff；成功后保留基准并同时高亮两个 commit，失败在状态栏提示。
-* 比较完成后参与比较的两个 commit 同时高亮：当前选中行保持主选中样式，比较基准与比较对象用次级底色和左侧色条标记；普通点击或键盘移动只清掉比较对象、保留基准，Unselect for Compare 或切换仓库时清空。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
+* Each row shows its ref badges (HEAD's branch bold, tags gold), subject, and right-aligned author, short commit hash and Beijing-time date (`M/D` this year, `YYYY/M/D` otherwise); when the sidebar narrows, columns drop from the right in date → author → hash order so the subject stays readable.
+* 点击 `working tree` 行（或选中它后按 `Enter`）回到工作区视图：CHANGES 显示当前 working tree 相对 HEAD 的改动，COMMIT 恢复为可编辑输入框与 Commit 按钮，可设置 message 并点击 ✓ Commit 提交（Enter 只换行，不提交）；进入 COMMITS 无选中时默认选中该行，`Home` 选它、`End` 选最旧 commit，`Up`/`Down` 可在它与 commit 行之间移动。
+* Clicking a commit (or pressing `Enter` on a picked row) shows its history detail in the Source Control panel: CHANGES lists the changed files (A/M/D/R badges and line counts), COMMIT shows the message read-only and, when expanded, the commit's author and detailed Beijing time `YYYY-MM-DD HH:MM:SS (+08:00)` in the COMMIT heading area (the author sits on the heading and the time wraps to the line below on narrow sidebars; both hide when folded), and clicking a file (or `Enter` on it) opens a read-only side-by-side diff whose left/right titles show `<old file name?> @ <parent short hash> ↔ <file name> @ <short hash>` (the left title is `/dev/null` for a root commit; titles use the file name only so deep paths cannot clip the commit hash). The old whole-patch tab is no longer opened.
+* 详情态与工作区保持相同的布局动作：点击 COMMIT 标题或按 `B` 折叠只读 message 框，拖拽 message 框下方分隔条调整其高度（详情高度独立保存，不改工作区提交框），只读 message 框上的鼠标滚轮滚动消息（首尾 clamp）而 CHANGES 上的滚轮滚动文件列表，点击 CHANGES 标题或 `Left`/`Right` 折叠文件列表（折叠后标题贴底停在 COMMITS 上方）。`Esc` 先退出详情回工作区，再按 `Esc` 才切回 Explorer；点击标题右侧 `✕` 或离开 Source Control 也会退出详情。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
+* 右键 commit 可用 **Compare with Working Tree** 进入该 commit 与 working tree 的比较详情（COMMIT 只读显示该 commit 的 message，CHANGES 列出 `git diff <短 hash>` 的差异文件，含暂存与未暂存的跟踪修改、不含未跟踪文件；点击文件打开左为 commit 版本、右为 working 文件的 diff，右侧工作文件可按 `Enter` 打开编辑保存并随磁盘刷新，也可由 Revert hunk 写回，缺失文件与父目录会递归创建），或用 **Select for Compare** 设置基准后通过 **Compare with Selected (<基准短 hash>)** 比较两个 commit；右键已选为基准的 commit 时菜单显示 **Unselect for Compare**，取消选择并清除高亮；也可先选中一个 commit，再 Ctrl+点击（Cmd+点击）另一个 commit 或固定的 `working tree` 行直接比较。跨越 `working tree` 行的 Ctrl+点击忽略顺序，始终 commit 在左、working tree 在右（commit 作比较基准色条、working tree 作比较对象色条，选中行不变）。比较两个 commit 进入比较详情：COMMIT 只读显示两条带短 hash 标签的 message，CHANGES 列出两 commit 间的差异文件，点击文件打开左右标题分别为 `<旧文件名?> @ <左短 hash>` 与 `<文件名> @ <右短 hash>` 的单文件只读 diff；成功后保留基准并同时高亮两个 commit，失败在状态栏提示。
+* 比较完成后参与比较的两个 commit（或 commit 与 working tree）同时高亮：当前选中行保持主选中样式，比较基准与比较对象用次级底色和左侧色条标记；普通点击或键盘移动只清掉比较对象、保留基准，Unselect for Compare 或切换仓库时清空。详见 [COMMIT_COMPARE.md](COMMIT_COMPARE.md)。
 * The graph refreshes itself whenever HEAD moves.
 
 ## Pull request review

@@ -112,6 +112,7 @@ editor | ctrl+alt+b | status="Secondary side bar shown" +aux
 editor | ctrl+alt+c | status="Copied path: <root>/main.rs" clip="<root>/main.rs"
 editor | ctrl+alt+down | carets=5:8
 editor | ctrl+alt+f | focus=side side=Search search="total" @Query:5 hits=0@0
+editor | ctrl+alt+g | -
 editor | ctrl+alt+l | status="Align Line Last Cursors needs more than one caret"
 editor | ctrl+alt+m | status="Minimap off" -minimap
 editor | ctrl+alt+r | -
@@ -266,7 +267,7 @@ editor | ctrl+shift+l | caret=4:13 sel=4:8-4:13 carets=1:35-1:40,5:7-5:12,6:19-6
 editor | ctrl+shift+m | focus=panel panel=Problems
 editor | ctrl+shift+n | -
 editor | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-editor | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+editor | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 editor | ctrl+shift+pagedown | status="Move: the editor is already the last tab"
 editor | ctrl+shift+pageup | status="Move: the editor is already the first tab"
 editor | ctrl+shift+r | focus=side side=Remote
@@ -409,6 +410,7 @@ selection | ctrl+alt+b | status="Secondary side bar shown" +aux
 selection | ctrl+alt+c | status="Copied path: <root>/main.rs" clip="<root>/main.rs"
 selection | ctrl+alt+down | carets=5:13
 selection | ctrl+alt+f | focus=side side=Search search="total" @Query:5 hits=0@0
+selection | ctrl+alt+g | -
 selection | ctrl+alt+l | status="Align Line Last Cursors needs more than one caret"
 selection | ctrl+alt+m | status="Minimap off" -minimap
 selection | ctrl+alt+r | -
@@ -563,7 +565,7 @@ selection | ctrl+shift+l | carets=1:35-1:40,5:7-5:12,6:19-6:24 status="Selected 
 selection | ctrl+shift+m | focus=panel panel=Problems
 selection | ctrl+shift+n | -
 selection | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-selection | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+selection | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 selection | ctrl+shift+pagedown | status="Move: the editor is already the last tab"
 selection | ctrl+shift+pageup | status="Move: the editor is already the first tab"
 selection | ctrl+shift+r | focus=side side=Remote
@@ -706,6 +708,7 @@ explorer | ctrl+alt+b | status="Secondary side bar shown" +aux
 explorer | ctrl+alt+c | status="Copied 1 item"
 explorer | ctrl+alt+down | -
 explorer | ctrl+alt+f | -
+explorer | ctrl+alt+g | -
 explorer | ctrl+alt+l | -
 explorer | ctrl+alt+m | status="Minimap off" -minimap
 explorer | ctrl+alt+r | -
@@ -860,7 +863,7 @@ explorer | ctrl+shift+l | -
 explorer | ctrl+shift+m | focus=panel panel=Problems
 explorer | ctrl+shift+n | +prompt("New Folder in ." "")
 explorer | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-explorer | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+explorer | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 explorer | ctrl+shift+pagedown | tree=./+,.vscode/,docs/,main.rs > main.rs marked=main.rs
 explorer | ctrl+shift+pageup | tree=./+,.vscode/,docs/,main.rs > . marked=.,.vscode,docs,main.rs
 explorer | ctrl+shift+r | side=Remote
@@ -1002,6 +1005,7 @@ terminal | ctrl+alt+b | status="Secondary side bar shown" +aux
 terminal | ctrl+alt+c | typed=0:"\u{1b}\u{3}"
 terminal | ctrl+alt+down | status="No command marks yet (shell integration needs a zsh prompt)"
 terminal | ctrl+alt+f | status="Find in terminal: type to search, Enter next, Shift+Enter prev, Esc close" +terminal_find
+terminal | ctrl+alt+g | -
 terminal | ctrl+alt+l | typed=0:"\u{1b}\u{c}"
 terminal | ctrl+alt+m | status="Minimap off" -minimap
 terminal | ctrl+alt+r | typed=0:"\u{1b}\u{12}"
@@ -1156,7 +1160,7 @@ terminal | ctrl+shift+l | typed=0:"\u{c}"
 terminal | ctrl+shift+m | panel=Problems
 terminal | ctrl+shift+n | typed=0:"\u{e}"
 terminal | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-terminal | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+terminal | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 terminal | ctrl+shift+pagedown | -
 terminal | ctrl+shift+pageup | -
 terminal | ctrl+shift+r | focus=side side=Remote
@@ -1299,6 +1303,7 @@ search | ctrl+alt+b | status="Secondary side bar shown" +aux
 search | ctrl+alt+c | -
 search | ctrl+alt+down | search="total" @Query:5 hits=4@1
 search | ctrl+alt+f | status="Search: unhandled Ctrl+f"
+search | ctrl+alt+g | -
 search | ctrl+alt+l | status="Search: unhandled Ctrl+l"
 search | ctrl+alt+m | status="Minimap off" -minimap
 search | ctrl+alt+r | status="Search: unhandled Ctrl+r"
@@ -1453,7 +1458,7 @@ search | ctrl+shift+l | status="Search: unhandled Ctrl+L"
 search | ctrl+shift+m | focus=panel panel=Problems search="total" hits=4@0
 search | ctrl+shift+n | status="Search: unhandled Ctrl+N"
 search | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-search | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+search | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 search | ctrl+shift+pagedown | -
 search | ctrl+shift+pageup | -
 search | ctrl+shift+r | side=Remote search="total" hits=4@0
@@ -1596,6 +1601,7 @@ scm | ctrl+alt+b | status="Secondary side bar shown" +aux
 scm | ctrl+alt+c | -
 scm | ctrl+alt+down | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+alt+f | -
+scm | ctrl+alt+g | focus=editor tabs=main.rs,*COMMITS text=0L#811c9dc5 caret=0:0 status="Opened COMMITS in Editor" scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+alt+l | -
 scm | ctrl+alt+m | status="Minimap off" -minimap
 scm | ctrl+alt+r | -
@@ -1631,7 +1637,7 @@ scm | ctrl+d d | scm="Ship itd"@8 +focus StagedModified:docs/notes.md Untracked:
 scm | ctrl+delete | -
 scm | ctrl+e | -
 scm | ctrl+end | -
-scm | ctrl+enter | status="Commit ok; push failed: no remote to publish this branch to" scm=""@0 +focus Untracked:todo.txt git=main,??:todo.txt +commit_feedback("commit ok; push failed: no remote to publish this branch to")
+scm | ctrl+enter | -
 scm | ctrl+f | -
 scm | ctrl+f10 | status="Run to Cursor: no debug session"
 scm | ctrl+f12 | -
@@ -1738,7 +1744,7 @@ scm | ctrl+shift+b | status="No build task detected; pick one"
 scm | ctrl+shift+c | -
 scm | ctrl+shift+d | side=RunDebug scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+shift+e | side=Explorer scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
-scm | ctrl+shift+enter | status="Commit ok; push failed: no remote to publish this branch to" scm=""@0 +focus Untracked:todo.txt git=main,??:todo.txt +commit_feedback("commit ok; push failed: no remote to publish this branch to")
+scm | ctrl+shift+enter | -
 scm | ctrl+shift+f | side=Search search="" @Query:0 hits=0@0 scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+shift+f12 | -
 scm | ctrl+shift+f5 | +input("Program" "" @0)
@@ -1750,7 +1756,7 @@ scm | ctrl+shift+l | -
 scm | ctrl+shift+m | focus=panel panel=Problems scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+shift+n | -
 scm | ctrl+shift+o | status="Go to Symbol: 0 symbols — Esc to close" +go_to_symbol("" @0 > "")
-scm | ctrl+shift+p | status="Command Palette: 440 commands — Esc to close" +palette("" @0 > "Move Line Up")
+scm | ctrl+shift+p | status="Command Palette: 441 commands — Esc to close" +palette("" @0 > "Move Line Up")
 scm | ctrl+shift+pagedown | -
 scm | ctrl+shift+pageup | -
 scm | ctrl+shift+r | side=Remote scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1776,15 +1782,15 @@ scm | delete | -
 scm | down | scm="Ship it"@7 +focus +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
 scm | down enter | focus=editor tabs=main.rs,*notes.md (HEAD) ↔ notes.md text=0L#811c9dc5 caret=0:0 scm="Ship it"@7 +list sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
 scm | end | -
-scm | enter | status="Committed: [main <id>] Ship it" scm=""@0 +focus Untracked:todo.txt git=main,??:todo.txt +commit_feedback("[main <id>] Ship it")
+scm | enter | scm="Ship it\n"@8 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | esc | side=Explorer scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | esc esc | side=Explorer scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | f1 | status="Shortcuts: Esc to close" +shortcuts
 scm | f10 | -
 scm | f11 | -
 scm | f12 | -
-scm | f2 | -
-scm | f3 | -
+scm | f2 | tabs=main.rs,*todo.txt text=1L#5b22cf22 caret=0:0 scm="Ship it"@7 +focus sel=1 multi=1 StagedModified:docs/notes.md Untracked:todo.txt
+scm | f3 | tabs=main.rs,*notes.md (HEAD) ↔ notes.md text=0L#811c9dc5 caret=0:0 scm="Ship it"@7 +focus sel=0 multi=0 StagedModified:docs/notes.md Untracked:todo.txt
 scm | f4 | -
 scm | f5 | +input("Program" "" @0)
 scm | f6 | focus=editor scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
@@ -1893,6 +1899,7 @@ palette | ctrl+alt+b | -
 palette | ctrl+alt+c | -
 palette | ctrl+alt+down | ~palette("" @0 > "Move Line Down")
 palette | ctrl+alt+f | -
+palette | ctrl+alt+g | -
 palette | ctrl+alt+l | -
 palette | ctrl+alt+m | -
 palette | ctrl+alt+r | -
@@ -2193,6 +2200,7 @@ confirm | ctrl+alt+b | -
 confirm | ctrl+alt+c | -
 confirm | ctrl+alt+down | -
 confirm | ctrl+alt+f | -
+confirm | ctrl+alt+g | -
 confirm | ctrl+alt+l | -
 confirm | ctrl+alt+m | -
 confirm | ctrl+alt+r | -

@@ -900,9 +900,9 @@ impl App {
                 // COMMITS took the keys before its history landed (#871):
                 // the newest commit is picked now, as Tab would have.
                 if self.source_control.keys == crate::widgets::source_control::KeyStop::Commits
-                    && self.commit_graph.selected_commit().is_none()
+                    && !self.commit_graph.has_selection()
                 {
-                    self.commit_graph.select(0);
+                    self.commit_graph.select_working_tree();
                 }
                 changed = true;
             }

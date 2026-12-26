@@ -87,6 +87,28 @@ pub fn show_commit_entry_diff(
     diff_text(root, &args)
 }
 
+/// 历史详情中一个文件在给定 commit 与当前 working tree 之间的 diff
+/// （`git diff <commit> -- paths`）。重命名文件同样需要旧路径与新路径一起
+/// 作为 pathspec。
+pub fn diff_against_working_tree_entry(
+    root: &Path,
+    commit: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<String, String> {
+    let mut paths = Vec::with_capacity(2);
+    if let Some(old) = old_path
+        && !old.is_empty()
+        && old != path
+    {
+        paths.push(old);
+    }
+    paths.push(path);
+    let mut args = vec!["--literal-pathspecs", "diff", "-M", commit, "--"];
+    args.extend(paths);
+    diff_text(root, &args)
+}
+
 /// 历史详情中一个文件在两个 commit 之间的 diff（`left` 到 `right`）。
 /// 重命名文件同样需要旧路径与新路径一起作为 pathspec。
 pub fn diff_entry_between(

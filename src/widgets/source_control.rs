@@ -28,7 +28,7 @@ use buttons::*;
 use change_list::*;
 use clicks::*;
 pub use commit_menu::CommitMenuItem;
-pub use detail::{CommitDetail, CommitDetailMessage, CommitDetailMode};
+pub use detail::{CommitDetail, CommitDetailMessage, CommitDetailMeta, CommitDetailMode};
 pub use empty_state::CardButton;
 use message::*;
 pub use message::{MESSAGE_DEFAULT_ROWS, MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
@@ -86,6 +86,10 @@ pub struct SourceControlPanel {
     /// once the message has more lines than the box shows. Recomputed every
     /// render, like `message_scroll`, to keep the caret's line visible.
     pub message_line_scroll: usize,
+    /// 用户用鼠标滚轮把工作区提交消息滚到了其他行：此时渲染保持该滚动
+    /// 位置（不把光标所在行拉回），下一次编辑或光标移动会清除它让光标
+    /// 重新进入视口。
+    pub message_scroll_detached: bool,
     pub status: GitStatus,
     /// Git has answered for the folder shown (#871). Until it has, `status`
     /// is a default that reads as "no repository", so the keys stay with the
@@ -109,8 +113,9 @@ pub struct SourceControlPanel {
     pub detail_changes_collapsed: bool,
     /// 详情只读消息区顶部可见的行号。
     pub detail_message_scroll: usize,
-    /// 详情只读消息区被拖拽后的内容行数（None 时按 message 行数自适应）。
-    /// 与工作区提交框的 `message_rows` 分开，拖拽详情不会改动工作区布局。
+    /// 详情只读消息区被拖拽后的内容行数（None 时按 message 行数自适应，
+    /// 但有可用空间上限）。与工作区提交框的 `message_rows` 分开，拖拽详情
+    /// 不会改动工作区布局。
     pub detail_message_rows: Option<u16>,
     /// 详情 COMMIT 标题行右侧关闭按钮的命中区域。
     pub detail_close_area: Rect,
@@ -129,10 +134,15 @@ pub struct SourceControlPanel {
     pub last_inner: Rect,
     pub last_input_area: Rect,
     /// The commit input's text-row height once the user dragged the divider
-    /// under it, clamped to `MESSAGE_MIN_ROWS..=MESSAGE_MAX_ROWS`. `None`
+    /// under it, clamped to `MESSAGE_MIN_ROWS..=max_message_rows`. `None`
     /// sizes the box to its message: at least `MESSAGE_DEFAULT_ROWS`, one
     /// row per line up to `MESSAGE_MAX_ROWS`.
     pub message_rows: Option<u16>,
+    /// 当前布局下消息框可拖到的最大内容行数（工作区与详情分别在渲染时计算）：
+    /// 工作区为 Commit 按钮、反馈、分隔条和最少列表行留出空间，详情为分隔条、
+    /// CHANGES 标题和至少一行文件留出空间。拖拽用它作为上限，而不受自动
+    /// 增长时的 `MESSAGE_MAX_ROWS` 限制。
+    pub max_message_rows: u16,
     /// Whether the commit composer (message box and Commit button) is
     /// folded to its section header line.
     pub commit_collapsed: bool,
@@ -216,6 +226,14 @@ pub struct SourceControlPanel {
     /// refresh pill). Opens the full Source Control actions menu. Empty in
     /// the no-repo state or when the header row is too narrow.
     pub header_more_btn: Rect,
+    /// 当前帧 COMMITS 是否搬到编辑区显示（此时侧栏不再画 COMMITS，Tab 焦点
+    /// 循环也要跳过这个不在屏幕上的停止点）。由 App 在绘制前设置。
+    pub commits_hidden: bool,
+    /// CHANGES 标题行右侧“上一个文件”的命中区域（F2 同效）。空表示当前帧
+    /// 没有绘制该按钮（列表为空或面板太窄）。
+    pub changes_prev_btn: Rect,
+    /// CHANGES 标题行右侧“下一个文件”的命中区域（F3 同效）。
+    pub changes_next_btn: Rect,
 }
 
 impl SourceControlPanel {
@@ -225,6 +243,7 @@ impl SourceControlPanel {
             message_cursor: 0,
             message_scroll: 0,
             message_line_scroll: 0,
+            message_scroll_detached: false,
             status: GitStatus::default(),
             status_known: false,
             seeded_message: None,
@@ -243,6 +262,7 @@ impl SourceControlPanel {
             last_inner: Rect::default(),
             last_input_area: Rect::default(),
             message_rows: None,
+            max_message_rows: MESSAGE_MIN_ROWS,
             commit_collapsed: false,
             commit_header_area: Rect::default(),
             last_message_splitter: Rect::default(),
@@ -268,6 +288,9 @@ impl SourceControlPanel {
             header_refresh_btn: Rect::default(),
             last_branch_area: Rect::default(),
             header_more_btn: Rect::default(),
+            commits_hidden: false,
+            changes_prev_btn: Rect::default(),
+            changes_next_btn: Rect::default(),
         }
     }
 }

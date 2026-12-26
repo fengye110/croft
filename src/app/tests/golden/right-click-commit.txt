@@ -17,4 +17,6 @@ New File goes in <ws>
   ---
   Compare with Working Tree  =>  CommitAction { action: CompareWithWorkingTree, hash: "<id>", short: "<id>" }
   Select for Compare  =>  CommitAction { action: SelectForCompare, hash: "<id>", short: "<id>" }
+  ---
+  Show Only This Commit's Branch (main)  =>  CommitAction { action: ShowOnlyBranch, hash: "<id>", short: "<id>" }
 keys: Tree

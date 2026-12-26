@@ -1,0 +1,3 @@
+feature: Source Control 中 COMMIT 消息框支持拖动下方分隔条按布局可用空间调整高度（详情只读消息框默认按消息行数展开，不再封顶在 6 行；拖动可超过旧的 6 行上限，并在空间允许时为分隔条、CHANGES 标题与至少一行文件留出空间，较矮时依次收缩）；鼠标悬浮只读消息框时 tips 显示完整消息的所有行，不因框高或滚动截断。diff 标题栏与编辑器标签栏中 commit 短号的悬浮 tips 将提交人与北京时间合并显示在第一行 `Author: <author>  Date: YYYY-MM-DD HH:MM:SS (+08:00)`，完整 commit 消息在其后，不再把发送者和时间放在消息末尾。
+fix: Source Control 的 COMMIT 消息框支持鼠标滚轮滚动消息本身：指针在工作区输入框或历史详情只读消息框上时滚动该消息（不移动光标、不修改文本，滚轮位置保持到下一次编辑或光标移动，首尾 clamp），不再误触发 CHANGES 列表滚动；CHANGES 与 COMMITS 区域的滚轮行为保持不变。
+feature: Source Control 的提交消息不再通过键盘快捷键提交：Enter、Shift+Enter、Alt+Enter 只插入换行，Ctrl+Enter 与 Cmd+Enter 不提交也不推送，只能通过鼠标点击 Commit 按钮（或其下拉菜单 / 命令面板的显式提交动作）提交，避免误操作。

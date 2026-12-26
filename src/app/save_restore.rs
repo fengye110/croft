@@ -2133,11 +2133,14 @@ impl App {
         self.record_closed_tab_at(idx);
         if self.editor.close_tab(idx) {
             self.sync_open_file_poll_mtime();
-            self.status = String::from("Closed tab");
             self.poke_cursor();
             // Closing the focused group's last tab while split closes the
             // group: collapse back to the surviving column.
             self.collapse_split_if_empty();
+            // 关闭后活动标签可能变成 COMMITS（例如关闭文本标签回到 COMMITS
+            // 标签）：清掉文本标签遗留的查找栏与编辑器临态，再写关闭状态。
+            self.settle_text_editor_transients_for_graph();
+            self.status = String::from("Closed tab");
             // A tab closed without saving takes its text out of the
             // hot-exit backup now (#862 review), not at a later tick: a
             // crash in between would bring back what was discarded.

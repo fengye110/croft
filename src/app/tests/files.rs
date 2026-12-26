@@ -1470,7 +1470,7 @@ fn save_all_before_scm_commit_and_stash_writes_dirty_tab() {
     // Save All & Commit.
     {
         let (tmp, mut app) = scm_with_unsaved_tab();
-        app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        app.commit_source_control();
         app.handle_key(key(KeyCode::Char('s'), KeyModifiers::NONE))
             .unwrap();
         wait_for_git_net(&mut app);

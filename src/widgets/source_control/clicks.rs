@@ -64,6 +64,18 @@ impl SourceControlPanel {
         rect_hit(self.header_refresh_btn, x, y)
     }
 
+    /// True when (x, y) lands on the CHANGES header's `↑` previous-file
+    /// arrow (F2 does the same from the keyboard).
+    pub fn click_changes_prev(&self, x: u16, y: u16) -> bool {
+        rect_hit(self.changes_prev_btn, x, y)
+    }
+
+    /// True when (x, y) lands on the CHANGES header's `↓` next-file arrow
+    /// (F3 does the same from the keyboard).
+    pub fn click_changes_next(&self, x: u16, y: u16) -> bool {
+        rect_hit(self.changes_next_btn, x, y)
+    }
+
     pub fn click_button(&self, x: u16, y: u16) -> bool {
         rect_hit(self.last_button_area, x, y)
     }

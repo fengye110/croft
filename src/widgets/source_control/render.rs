@@ -67,6 +67,8 @@ impl SourceControlPanel {
         self.header_refresh_btn = Rect::default();
         self.last_branch_area = Rect::default();
         self.header_more_btn = Rect::default();
+        self.changes_prev_btn = Rect::default();
+        self.changes_next_btn = Rect::default();
         // Frame-truth (#103): a zero-sized frame must not leave last
         // frame's repository rows clickable.
         self.repo_row_areas.clear();
@@ -271,8 +273,9 @@ impl SourceControlPanel {
 
         if !self.commit_collapsed {
             // Rows y..y+3: commit-message input, a rounded box one row per
-            // message line (at least `message_rows`, up to MESSAGE_MAX_ROWS,
-            // then it scrolls).
+            // message line (unpinned: at least `MESSAGE_DEFAULT_ROWS`, up to
+            // MESSAGE_MAX_ROWS, then it scrolls; dragged: `message_rows` up
+            // to the layout's `max_message_rows`, which may exceed that cap).
             if y + 3 > inner.y + inner.height {
                 return;
             }
@@ -291,17 +294,22 @@ impl SourceControlPanel {
             let feedback_rows = if self.commit_feedback.is_some() { 2 } else { 0 };
             let below = button_h + feedback_rows + 1 + list_reserve;
             let left = inner.y + inner.height - y;
+            // 拖拽上限由实际可用空间决定（不只是自动增长的 MESSAGE_MAX_ROWS），
+            // 下方仍为 Commit 按钮、反馈、分隔条和最少列表行留出空间。
+            let max_box = left.saturating_sub(below).max(3).min(left);
+            let max_rows = max_box.saturating_sub(2).max(MESSAGE_MIN_ROWS);
+            self.max_message_rows = max_rows;
             let shown_rows = match self.message_rows {
-                Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
-                None => (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16).max(MESSAGE_DEFAULT_ROWS),
+                Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, max_rows),
+                None => (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16)
+                    .max(MESSAGE_DEFAULT_ROWS)
+                    .min(max_rows),
             };
             let input_box = Rect {
                 x: inner.x,
                 y,
                 width: inner.width,
-                height: (shown_rows + 2)
-                    .min(left.saturating_sub(below).max(3))
-                    .min(left),
+                height: (shown_rows + 2).min(max_box).min(left),
             };
             self.last_input_area = input_box;
             let input_border_style = if cx.focused && self.keys == KeyStop::Message {
@@ -342,6 +350,7 @@ impl SourceControlPanel {
                 if self.message.is_empty() {
                     self.message_scroll = 0;
                     self.message_line_scroll = 0;
+                    self.message_scroll_detached = false;
                     if let Some(t) = tones {
                         // Croft Loch: "Message" in the muted ink, and the keys
                         // as a faint hint at the field's right edge, as long a
@@ -366,18 +375,18 @@ impl SourceControlPanel {
                         }
                     } else {
                         buf.set_stringn(
-                        text_x,
-                        content_y,
-                        "Message (Enter = commit, \u{21e7}Enter = new line, \u{2303}Enter = push)",
-                        text_max,
-                        Style::default()
-                            .fg(Color::Rgb(
-                                INPUT_PROMPT_RGB.0,
-                                INPUT_PROMPT_RGB.1,
-                                INPUT_PROMPT_RGB.2,
-                            ))
-                            .add_modifier(Modifier::ITALIC),
-                    );
+                            text_x,
+                            content_y,
+                            "Message (Enter = new line)",
+                            text_max,
+                            Style::default()
+                                .fg(Color::Rgb(
+                                    INPUT_PROMPT_RGB.0,
+                                    INPUT_PROMPT_RGB.1,
+                                    INPUT_PROMPT_RGB.2,
+                                ))
+                                .add_modifier(Modifier::ITALIC),
+                        );
                     }
                 } else {
                     // Horizontal scroll: keep the caret inside the box so a
@@ -393,10 +402,17 @@ impl SourceControlPanel {
                         self.message_scroll = cursor - text_max;
                     }
                     let rows = input_inner.height as usize;
-                    if line < self.message_line_scroll {
-                        self.message_line_scroll = line;
-                    } else if line >= self.message_line_scroll + rows {
-                        self.message_line_scroll = line + 1 - rows;
+                    let max_scroll = line_count.saturating_sub(rows);
+                    if self.message_scroll_detached {
+                        // 鼠标滚轮滚动后保持用户滚到的位置，不把光标行拉回。
+                        self.message_line_scroll = self.message_line_scroll.min(max_scroll);
+                    } else {
+                        if line < self.message_line_scroll {
+                            self.message_line_scroll = line;
+                        } else if line >= self.message_line_scroll + rows {
+                            self.message_line_scroll = line + 1 - rows;
+                        }
+                        self.message_line_scroll = self.message_line_scroll.min(max_scroll);
                     }
                     for (row, text) in self
                         .message
@@ -690,7 +706,20 @@ impl SourceControlPanel {
                             ));
                         }
                     }
-                    buf.set_line(list_area.x, row_y, &Line::from(header_spans), row_width);
+                    // CHANGES 标题行右侧留出 `↑ ↓` 切换文件按钮的位置：
+                    // 标题、计数与增删统计不得画进按钮区域。
+                    let changes_arrows = section == ChangeSection::Changes && row_width >= 12;
+                    let header_w = if changes_arrows {
+                        row_width.saturating_sub(5)
+                    } else {
+                        row_width
+                    };
+                    buf.set_line(list_area.x, row_y, &Line::from(header_spans), header_w);
+                    if changes_arrows {
+                        let (prev, next) = paint_changes_file_arrows(buf, cx, header_rect);
+                        self.changes_prev_btn = prev;
+                        self.changes_next_btn = next;
+                    }
                 }
                 ListLine::Entry(entry_idx) => {
                     let entry = &self.entries[entry_idx];
@@ -924,6 +953,10 @@ impl SourceControlPanel {
             Vec::new(),
             header_hovered,
         );
+        // 默认窄侧栏放不下“提交人 + 完整北京时间”与短标识、关闭按钮同在
+        // 标题行：空间足够时全部放标题行，否则标题行显示提交人，完整北京
+        // 时间换到紧邻的下一行（折叠时不显示元信息，保持标题贴底行为）。
+        let mut wrapped_meta: Option<String> = None;
         if inner.width >= 2 {
             let close_x = inner.x + inner.width - 1;
             let close_rect = Rect {
@@ -950,34 +983,89 @@ impl SourceControlPanel {
             let avail = close_x
                 .saturating_sub(1)
                 .saturating_sub(title_end.saturating_add(1));
-            if label_w > 0 && label_w <= avail {
+            let label_style = match tones {
+                Some(t) => Style::default().fg(t.muted()),
+                None => Style::default().fg(cx.theme.ui(Color::Rgb(0x88, 0xc0, 0xd0))),
+            };
+            let label_x = if label_w > 0 && label_w <= avail {
                 let label_x = close_x.saturating_sub(1).saturating_sub(label_w);
-                let label_style = match tones {
-                    Some(t) => Style::default().fg(t.muted()),
-                    None => Style::default().fg(cx.theme.ui(Color::Rgb(0x88, 0xc0, 0xd0))),
-                };
                 buf.set_string(label_x, y, &label, label_style);
+                Some(label_x)
+            } else {
+                None
+            };
+            // 历史详情标题在 COMMIT 与右侧短标识之间显示提交人与详细北京
+            // 时间。宽度足够时作者在左、时间靠右同排；否则标题行显示作者
+            // （过长则截断），完整时间留给下一行，短标识与关闭按钮始终保留。
+            if let Some(meta) = detail.meta.as_ref() {
+                if !self.commit_collapsed {
+                    let meta_start = title_end.saturating_add(1);
+                    let meta_limit =
+                        label_x.map_or(close_x.saturating_sub(1), |x| x.saturating_sub(1));
+                    let meta_avail = meta_limit.saturating_sub(meta_start);
+                    // 切换详情时旧标题的提交人/时间长度可能更长，先清掉元
+                    // 信息区的旧符号（保留 hover/close 区域）。
+                    for x in meta_start..meta_limit {
+                        buf[(x, y)].set_symbol(" ");
+                    }
+                    let when = crate::git::commit_datetime_label(meta.timestamp);
+                    let time_w = unicode_width::UnicodeWidthStr::width(when.as_str()) as u16;
+                    let author = meta.author.trim();
+                    let author_w = unicode_width::UnicodeWidthStr::width(author) as u16;
+                    if !author.is_empty()
+                        && meta_avail >= author_w.saturating_add(2).saturating_add(time_w)
+                    {
+                        let time_x = meta_limit.saturating_sub(time_w);
+                        buf.set_string(meta_start, y, author, label_style);
+                        buf.set_string(time_x, y, &when, label_style);
+                    } else {
+                        if !author.is_empty() && meta_avail > 0 {
+                            let shown = crate::widgets::commit_filter::ellipsize(
+                                author,
+                                usize::from(meta_avail),
+                            );
+                            buf.set_string(meta_start, y, &shown, label_style);
+                        }
+                        wrapped_meta = Some(when);
+                    }
+                }
             }
         }
         y += 1;
         if y >= inner.y + inner.height {
             return;
         }
+        if let Some(when) = wrapped_meta {
+            if !self.commit_collapsed && inner.width > 1 {
+                let avail = inner.width.saturating_sub(1);
+                let shown = crate::widgets::commit_filter::ellipsize(&when, usize::from(avail));
+                let style = match tones {
+                    Some(t) => Style::default().fg(t.muted()),
+                    None => Style::default().fg(cx.theme.ui(Color::Rgb(0x88, 0xc0, 0xd0))),
+                };
+                // 详情加载完成前该行可能是消息框顶线的位置，先清掉整行旧
+                // 符号，避免上一帧残留字符出现在时间行。
+                for x in inner.x..inner.x + inner.width {
+                    buf[(x, y)].set_symbol(" ");
+                }
+                buf.set_string(inner.x + 1, y, &shown, style);
+                y += 1;
+                if y >= inner.y + inner.height {
+                    return;
+                }
+            }
+        }
 
-        // 只读 message 框：默认高度随消息行数变化（最多 MESSAGE_MAX_ROWS 行），
-        // 也可拖动下方分隔条调整（使用独立的 `detail_message_rows`，与工作区
-        // 提交框共用同一种分隔条拖拽手势，互不影响高度）；超出可见行数可用
-        // 键盘滚动。面板够高时为分隔线和 CHANGES 标题留空间，避免长 message
-        // 把文件列表完全挤掉。
+        // 只读 message 框：默认高度随消息行数展开（不再封顶在 MESSAGE_MAX_ROWS，
+        // 直到为分隔线和 CHANGES 留出空间为止），也可拖动下方分隔条调整（使用
+        // 独立的 `detail_message_rows`，与工作区提交框共用同一种分隔条拖拽
+        // 手势，互不影响高度）；超出可见行数可用键盘滚动、悬浮查看完整消息。
+        // 面板够高时为分隔线和 CHANGES 标题/至少一行文件留空间，避免长
+        // message 把文件列表完全挤掉。
         if !self.commit_collapsed {
             let lines = detail.message_lines();
             let rem = inner.bottom().saturating_sub(y);
             let message_box_h = if rem >= 3 {
-                let wanted_rows = match self.detail_message_rows {
-                    Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
-                    None => lines.len().clamp(1, MESSAGE_MAX_ROWS) as u16,
-                };
-                let wanted = wanted_rows + 2;
                 // 分隔线 1 行 + CHANGES 标题 1 行（空间足够时再留一行文件）。
                 let reserve = if rem >= 6 {
                     3
@@ -986,7 +1074,14 @@ impl SourceControlPanel {
                 } else {
                     0
                 };
-                let max_box = rem.saturating_sub(reserve).max(3.min(rem));
+                let max_box = rem.saturating_sub(reserve).max(3.min(rem)).min(rem);
+                let max_rows = max_box.saturating_sub(2).max(MESSAGE_MIN_ROWS);
+                self.max_message_rows = max_rows;
+                let wanted_rows = match self.detail_message_rows {
+                    Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, max_rows),
+                    None => lines.len().clamp(1, max_rows as usize) as u16,
+                };
+                let wanted = wanted_rows + 2;
                 let box_h = wanted.min(max_box).min(rem).max(3.min(rem));
                 let box_rect = Rect {
                     x: inner.x,
@@ -1150,15 +1245,29 @@ impl SourceControlPanel {
             height: 1,
         };
         let changes_hovered = crate::widgets::hover::contains(changes_header, cx.pointer);
+        let changes_arrows = changes_header.width >= 12;
+        let header_body = if changes_arrows {
+            Rect {
+                width: changes_header.width.saturating_sub(5),
+                ..changes_header
+            }
+        } else {
+            changes_header
+        };
         crate::widgets::surface::paint_section_header(
             buf,
-            changes_header,
+            header_body,
             cx.theme,
             changes_open,
             section_label(ChangeSection::Changes),
             tail,
             changes_hovered,
         );
+        if changes_arrows {
+            let (prev, next) = paint_changes_file_arrows(buf, cx, changes_header);
+            self.changes_prev_btn = prev;
+            self.changes_next_btn = next;
+        }
         if !changes_open {
             return;
         }
@@ -1338,7 +1447,9 @@ impl SourceControlPanel {
         if !(folds && self.commit_collapsed) {
             let line_count = self.message.split('\n').count();
             let shown_rows = match self.message_rows {
-                Some(rows) => rows.clamp(MESSAGE_MIN_ROWS, MESSAGE_MAX_ROWS as u16),
+                // 拖拽后的高度可以超过自动增长上限（实时布局再按
+                // `max_message_rows` clamp），自然高度按拖拽行数计算。
+                Some(rows) => rows.max(MESSAGE_MIN_ROWS),
                 None => (line_count.clamp(1, MESSAGE_MAX_ROWS) as u16).max(MESSAGE_DEFAULT_ROWS),
             };
             rows = rows.saturating_add(shown_rows + 2); // message field
@@ -1449,4 +1560,42 @@ fn paint_message_splitter(
         buf.set_string(x, y, sep_glyph, sep_style);
     }
     splitter_rect
+}
+
+/// 在 CHANGES 标题行右侧绘制 `↑ ↓` 切换文件按钮（与 diff 标题栏的变更
+/// 导航箭头同形），返回 `(prev, next)` 命中矩形。行宽不足 12 列时不画，
+/// 两个矩形都为空。
+fn paint_changes_file_arrows(buf: &mut Buffer, cx: &ViewCx, row: Rect) -> (Rect, Rect) {
+    if row.width < 12 || row.height == 0 {
+        return (Rect::default(), Rect::default());
+    }
+    let next_x = row.right().saturating_sub(2);
+    let prev_x = next_x.saturating_sub(2);
+    let prev = Rect {
+        x: prev_x,
+        y: row.y,
+        width: 1,
+        height: 1,
+    };
+    let next = Rect {
+        x: next_x,
+        y: row.y,
+        width: 1,
+        height: 1,
+    };
+    let tones = crate::theme::tones(cx.theme);
+    let style_for = |rect: Rect| {
+        let hovered = crate::widgets::hover::contains(rect, cx.pointer);
+        match tones {
+            Some(t) => Style::default().fg(if hovered { t.strong() } else { t.muted() }),
+            None => Style::default().fg(if hovered {
+                cx.theme.ui(Color::White)
+            } else {
+                cx.theme.ui(Color::Rgb(0xb0, 0xb8, 0xc8))
+            }),
+        }
+    };
+    buf.set_string(prev_x, row.y, "\u{2191}", style_for(prev));
+    buf.set_string(next_x, row.y, "\u{2193}", style_for(next));
+    (prev, next)
 }

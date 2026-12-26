@@ -2217,6 +2217,11 @@ impl App {
     }
 
     pub(super) fn render_editor_find(&mut self, frame: &mut ratatui::Frame) {
+        // COMMITS 非文本视图不显示文本编辑器查找栏（进入/切到 COMMITS 时
+        // 也会关闭它；这里兜底防止任何路径上的残留覆盖图）。
+        if self.editor.commit_graph_view {
+            return;
+        }
         let theme = self.theme;
         let Some(state) = self.editor_find.as_mut() else {
             return;

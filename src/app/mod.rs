@@ -1261,13 +1261,11 @@ struct ContextMenu {
     /// The breadcrumb whose picker this is (#1608): Left / Right step to
     /// the neighbouring crumb's picker.
     crumb: Option<usize>,
-    /// The first top-level row on screen: a menu taller than the terminal
-    /// (a big folder's breadcrumb picker) scrolls to keep the highlight in
-    /// view. Kept by `scroll_for`.
+    /// 顶层菜单当前显示的第一条视觉行（多行折行项也按视觉行累计）：
+    /// 菜单比终端高时滚动以保持高亮项完整可见，由 `scroll_for` 维护。
     scroll: std::cell::Cell<usize>,
-    /// The first child row on screen inside the open submenu, driven by the
-    /// wheel (`wheel_active`) and kept in range by
-    /// render_context_menu.
+    /// 打开的子菜单当前显示的第一条视觉行，由滚轮（`wheel_active`）
+    /// 驱动并由 render_context_menu 保持在范围内。
     submenu_scroll: std::cell::Cell<usize>,
     /// How the menu is drawn and where it opens.
     look: MenuLook,
@@ -1416,6 +1414,16 @@ struct PendingDiscard {
     rel_path: String,
     untracked: bool,
     staged: bool,
+}
+
+/// diff 标题栏“在 working tree 打开文件”目标缺失时的创建确认：确认后在
+/// `root` 下递归创建缺失父目录并创建 0 字节文件，再打开该文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingDiffOpenCreate {
+    /// 允许创建文件的工作区/仓库根，用于路径安全校验。
+    root: PathBuf,
+    /// working tree 中不存在的目标文件路径（绝对路径）。
+    path: PathBuf,
 }
 
 /// A save refused because the file's encoding cannot hold the buffer
@@ -1624,6 +1632,8 @@ pub struct App {
     pub commit_graph_branches: Vec<crate::git::GraphBranch>,
     /// 打开的 Filter Branches 分支过滤弹层。
     pub commit_filter: Option<crate::widgets::commit_filter::CommitFilterPopup>,
+    /// 打开的按 commit 号或 commit message 查找 COMMITS 弹层。
+    pub commit_find: Option<crate::widgets::commit_find::CommitFindPopup>,
     /// 打开的 COMMITS Settings 设置弹层。
     pub commit_settings: Option<crate::widgets::commit_settings::CommitSettingsPopup>,
     /// 打开的 COMMITS j/k 分支跳转弹层（merge/分叉节点多分支选择）。
@@ -2501,6 +2511,9 @@ pub struct App {
     /// tracked discard runs `git checkout HEAD -- <path>`). Both paths
     /// destroy uncommitted work, so the modal must always run first.
     pending_discard: Option<PendingDiscard>,
+    /// diff 标题栏 “打开 working tree 文件” 点击后发现目标缺失、等待用户确认
+    /// 是否递归创建父目录和 0 字节文件。确认后自动创建并打开该文件。
+    pending_diff_open_create: Option<PendingDiffOpenCreate>,
     /// A commit or stash asked for while tabs under the repository held
     /// unsaved edits (#1438). The write records the files on disk, so the
     /// modal asks first: save them all, go ahead without them, or cancel.
@@ -4202,6 +4215,7 @@ impl App {
             commit_graph_options: crate::git::CommitGraphOptions::default(),
             commit_graph_branches: Vec::new(),
             commit_filter: None,
+            commit_find: None,
             commit_settings: None,
             commit_branch_popup: None,
             graph_revspec: None,
@@ -4528,6 +4542,7 @@ impl App {
             view_drain_budget: std::time::Duration::from_millis(20),
             pending_local_open: None,
             pending_discard: None,
+            pending_diff_open_create: None,
             pending_unsaved_scm: None,
             remote_tag_root: None,
             scm_unsaved_cleared: false,

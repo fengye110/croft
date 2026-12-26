@@ -952,6 +952,9 @@ impl App {
             self.sync_open_file_poll_mtime();
             self.poke_cursor();
             self.collapse_split_if_empty();
+            // 关闭后活动标签可能变成 COMMITS：清掉文本标签遗留的查找栏与
+            // 编辑器临态。
+            self.settle_text_editor_transients_for_graph();
         }
         self.status = format!("{label}: moved into a new window");
     }
@@ -1258,6 +1261,9 @@ impl App {
         if !doomed.is_empty() {
             self.editor_layout.prune_inactive_at(&doomed);
         }
+        // 符号标签消失后若活动标签变成 COMMITS，清理文本查找栏与编辑器临态，
+        // 再写回符号变更的提示。
+        self.settle_text_editor_transients_for_graph();
         if let Some(note) = notes.pop() {
             self.status = note;
         }
@@ -1794,6 +1800,7 @@ impl App {
         if !doomed.is_empty() {
             self.editor_layout.prune_inactive_at(&doomed);
         }
+        self.settle_text_editor_transients_for_graph();
     }
 
     /// Close the tabs showing a file under `dir` in every group, except
@@ -1817,6 +1824,7 @@ impl App {
             self.editor_layout.prune_inactive_at(&doomed);
         }
         self.sync_open_file_poll_mtime();
+        self.settle_text_editor_transients_for_graph();
     }
 
     /// Tab context "Close Others" and View: Close Other Editors in Group
@@ -1827,10 +1835,20 @@ impl App {
         let unsaved = self.record_closed_tabs_where(|i, _| i != keep_idx);
         let removed = self.editor.close_others(keep_idx);
         if removed == 0 && unsaved == 0 {
+            // `close_others` 即使没有关闭任何标签也会把 active 切到
+            // `keep_idx`（例如其它标签都是固定的）；保留页若变成 COMMITS，
+            // 同样要同步 mtime/光标并清理文本标签遗留的查找栏与 Vim 临态。
+            self.sync_open_file_poll_mtime();
+            self.settle_text_editor_transients_for_graph();
             self.status = String::from("No other tabs to close");
+            self.poke_cursor();
+            self.return_focus_for_closed_edit_waits();
             return;
         }
         self.sync_open_file_poll_mtime();
+        // 保留的标签可能是 COMMITS：关闭其他文本标签后清理文本查找栏与
+        // 编辑器临态，再写回关闭状态提示。
+        self.settle_text_editor_transients_for_graph();
         let closed = if removed == 1 {
             String::from("Closed 1 other tab")
         } else {
@@ -1853,6 +1871,9 @@ impl App {
             return;
         }
         self.sync_open_file_poll_mtime();
+        // 活动标签可能落到右侧保留的 COMMITS：清理文本查找栏与编辑器临态，
+        // 再写回关闭状态提示。
+        self.settle_text_editor_transients_for_graph();
         let closed = if removed == 1 {
             String::from("Closed 1 tab to the right")
         } else {
@@ -1946,6 +1967,9 @@ impl App {
             self.sync_focus_flags();
         }
         self.sync_open_file_poll_mtime();
+        // 全量关闭后可能保留 COMMITS 标签（固定标签）或折叠到另一组的
+        // COMMITS：清理文本查找栏与编辑器临态，再写回关闭状态提示。
+        self.settle_text_editor_transients_for_graph();
         let closed = if removed == 1 {
             String::from("Closed 1 tab")
         } else {
@@ -1969,13 +1993,17 @@ impl App {
             return;
         }
         self.sync_open_file_poll_mtime();
-        self.status = if removed == 1 {
+        let closed = if removed == 1 {
             String::from("Closed 1 saved tab")
         } else {
             format!("Closed {removed} saved tabs")
         };
         self.poke_cursor();
         self.collapse_split_if_empty();
+        // 关闭/折叠后活动标签可能是 COMMITS：清理文本查找栏与编辑器临态，
+        // 再写回关闭状态提示。
+        self.settle_text_editor_transients_for_graph();
+        self.status = closed;
         self.return_focus_for_closed_edit_waits();
     }
 

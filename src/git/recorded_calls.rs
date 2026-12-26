@@ -277,6 +277,8 @@ fn child_records_every_git_call() {
     s.step("tree_paths");
     let _ = commit_message(&repo, &second);
     s.step("commit_message");
+    let _ = commit_message_with_meta(&repo, &second);
+    s.step("commit_message_with_meta");
     let _ = commit_card(&repo, &second);
     s.step("commit_card");
     let _ = blame(&repo, "a.txt");

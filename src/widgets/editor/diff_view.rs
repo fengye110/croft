@@ -608,6 +608,59 @@ pub(super) fn paint_diff_filler(buf: &mut Buffer, x0: u16, x1: u16, y: u16, inks
 /// A file label in a diff header split into the file's name and the
 /// qualifier after it (`main.rs (HEAD)` is `main.rs` and ` (HEAD)`), which
 /// a `surfaces` header mutes.
+/// 把 `text` 中已知 commit 短 hash 的字符范围换算为自 `text_x` 起的屏幕格
+/// 范围并记入 `diff.commit_hover_regions`，超过 `max_x` 的部分裁掉。匹配
+/// 要求短 hash 前后不是 ASCII 字母数字，避免把文件名中碰巧相同的片段当成
+/// commit 号。
+fn record_commit_hover_regions(
+    diff: &mut crate::widgets::diff::DiffData,
+    text: &str,
+    text_x: u16,
+    max_x: u16,
+    y: u16,
+) {
+    if diff.commit_infos.is_empty() || max_x <= text_x {
+        return;
+    }
+    for info in &diff.commit_infos {
+        let short = info.short.as_str();
+        if short.is_empty() {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(rel) = text[from..].find(short) {
+            let start = from + rel;
+            let end = start + short.len();
+            let before_ok = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let after_ok = text[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if before_ok && after_ok {
+                let start_cell = unicode_width::UnicodeWidthStr::width(&text[..start]) as u16;
+                let width = unicode_width::UnicodeWidthStr::width(short) as u16;
+                let x = text_x.saturating_add(start_cell);
+                let right = x.saturating_add(width).min(max_x);
+                if right > x {
+                    diff.commit_hover_regions.push((
+                        info.short.clone(),
+                        Rect {
+                            x,
+                            y,
+                            width: right - x,
+                            height: 1,
+                        },
+                    ));
+                }
+            }
+            from = end.max(start + 1);
+        }
+    }
+}
+
 pub(super) fn split_diff_label(label: &str) -> (&str, &str) {
     if let Some(i) = label.rfind(" (")
         && label.ends_with(')')
@@ -651,13 +704,14 @@ pub(super) fn diff_header_notes(diff: &crate::widgets::diff::DiffData) -> Vec<St
 /// strong ink, the other in body text), a qualifier like `(HEAD)` muted,
 /// `↔` faint on the seam between them, and the notes muted after; on a pane
 /// too narrow for two columns, or a diff with one side, they run on from
-/// the left. The text stops short of the `↶ ↷` history and `↑ ↓` nav
-/// buttons, which are muted at rest (history glyphs faint with nothing to
-/// undo/redo), and strong on a faint chip under the pointer. `show_compare`
-/// adds the two working-tree compare icons left of the history pair when the
-/// pane is wide enough. Returns the buttons' hit rects in `(prev, next, undo,
-/// redo, compare_left, compare_right)` order, the same cells the boxed header
-/// gives them.
+/// the left. The text stops short of the `↗` open-file, `◧ ◨` compare,
+/// `↶ ↷` history and `↑ ↓` nav buttons, which are muted at rest (history
+/// glyphs faint with nothing to undo/redo), and strong on a faint chip under
+/// the pointer. `show_compare` adds the two working-tree compare icons left
+/// of the history pair when the pane is wide enough; `show_open` adds the
+/// working-tree open-file icon left of them. Returns the buttons' hit rects
+/// in `(prev, next, undo, redo, compare_left, compare_right, open_file)`
+/// order, the same cells the boxed header gives them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_surface_diff_header(
     buf: &mut Buffer,
@@ -670,7 +724,8 @@ pub(super) fn paint_surface_diff_header(
     pointer: Option<(u16, u16)>,
     history_ready: (bool, bool),
     show_compare: bool,
-) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+    show_open: bool,
+) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
     let y = inner.y;
     let chrome = t.chrome();
     buf.set_style(
@@ -680,10 +735,12 @@ pub(super) fn paint_surface_diff_header(
     for x in inner.x..inner.right() {
         buf[(x, y)].set_symbol(" ");
     }
-    let (prev, next, undo, redo, compare_left, compare_right) =
-        paint_diff_header_buttons(inner, chrome, buf, history_ready, show_compare);
+    let (prev, next, undo, redo, compare_left, compare_right, open_file) =
+        paint_diff_header_buttons(inner, chrome, buf, history_ready, show_compare, show_open);
     // The header's text stops a cell before the leftmost button strip.
-    let text_end = if compare_left.width > 0 {
+    let text_end = if open_file.width > 0 {
+        open_file.x.saturating_sub(2)
+    } else if compare_left.width > 0 {
         compare_left.x.saturating_sub(2)
     } else if undo.width > 0 {
         undo.x.saturating_sub(2)
@@ -718,6 +775,7 @@ pub(super) fn paint_surface_diff_header(
             buf.set_line(x, y, &Line::from(spans), end - x);
         }
     };
+    let mut swap = Rect::default();
     match (right, columns) {
         (Some(right), Some((l_text_x, seam_x, r_text_x))) => {
             put(buf, l_text_x, seam_x, label(left, false));
@@ -727,6 +785,14 @@ pub(super) fn paint_surface_diff_header(
                 seam_x.saturating_add(1),
                 vec![Span::styled("\u{2194}", ink(t.faint()))],
             );
+            if seam_x < text_end {
+                swap = Rect {
+                    x: seam_x,
+                    y,
+                    width: 1,
+                    height: 1,
+                };
+            }
             let mut spans = label(right, true);
             spans.extend(tail);
             // When the right column starts past the arrow strip, `put`
@@ -734,6 +800,17 @@ pub(super) fn paint_surface_diff_header(
             put(buf, r_text_x, text_end, spans);
         }
         (Some(right), None) => {
+            let swap_x = (inner.x + 1)
+                .saturating_add(unicode_width::UnicodeWidthStr::width(left) as u16)
+                .saturating_add(2);
+            if swap_x < text_end {
+                swap = Rect {
+                    x: swap_x,
+                    y,
+                    width: 1,
+                    height: 1,
+                };
+            }
             let mut spans = label(left, false);
             spans.push(Span::styled("  \u{2194}  ", ink(t.faint())));
             spans.extend(label(right, true));
@@ -747,6 +824,7 @@ pub(super) fn paint_surface_diff_header(
         }
     }
     for (button, ready) in [
+        (open_file, true),
         (compare_left, true),
         (compare_right, true),
         (prev, true),
@@ -769,7 +847,21 @@ pub(super) fn paint_surface_diff_header(
         cell.set_style(style);
         cell.modifier.remove(Modifier::BOLD);
     }
-    (prev, next, undo, redo, compare_left, compare_right)
+    // 中间 `↔` 可点击交换左右：hover 时与标题按钮一样高亮。
+    if swap.width > 0 && pointer == Some((swap.x, swap.y)) {
+        let cell = &mut buf[(swap.x, swap.y)];
+        cell.set_style(Style::default().fg(t.strong()).bg(t.hover_on(t.chrome)));
+    }
+    (
+        prev,
+        next,
+        undo,
+        redo,
+        compare_left,
+        compare_right,
+        open_file,
+        swap,
+    )
 }
 
 /// One hint in the surface diff footer: its full `(keys, words)` form,
@@ -1153,9 +1245,11 @@ fn diff_ruler_color(
 }
 
 /// `render_diff` 的命中区域返回值：`(prev, next, undo, redo, compare_left,
-/// compare_right)` 六个标题栏按钮矩形，后接缝隙 `→` / `←` 按钮与右侧
-/// 概览标尺标记的 `(rect, hunk row)` 列表。
+/// compare_right, open_file)` 七个标题栏按钮矩形，后接缝隙 `→` / `←` 按钮与
+/// 右侧概览标尺标记的 `(rect, hunk row)` 列表。
 pub(super) type DiffRenderHits = (
+    Rect,
+    Rect,
     Rect,
     Rect,
     Rect,
@@ -1168,7 +1262,7 @@ pub(super) type DiffRenderHits = (
 );
 
 /// Returns the hit-test rects of the header buttons in `(prev, next, undo,
-/// redo, compare_left, compare_right)` order, plus the seam's `→`
+/// redo, compare_left, compare_right, open_file)` order, plus the seam's `→`
 /// revert-block buttons and `←` overwrite-left buttons as `(rect, hunk row)`
 /// pairs for the visible hunks, plus the right-hand overview ruler's hunk
 /// markers as `(rect, hunk row)` pairs. A rect is `Rect::default()` when the
@@ -1193,6 +1287,8 @@ pub(super) fn render_diff(
     overview_ruler: bool,
 ) -> DiffRenderHits {
     use crate::diff::DiffRow;
+    // 每帧重新计算标题栏中 commit 短号的屏幕命中区域（悬停 tips 用）。
+    diff.commit_hover_regions.clear();
     // Background fill so the diff sits on a clean canvas (see [`canvas_bg`]).
     let bg_style = Style::default().bg(bg);
     for y in inner.y..inner.y + inner.height {
@@ -1209,6 +1305,8 @@ pub(super) fn render_diff(
             Rect::default(),
             Rect::default(),
             Rect::default(),
+            Rect::default(),
+            Rect::default(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1218,7 +1316,7 @@ pub(super) fn render_diff(
     // takes its colours when `poll_highlights` lands them.
     diff.colour_syntax(Some(HIGHLIGHT_INLINE_BUDGET));
     if diff.unified {
-        let (prev, next, undo, redo, compare_left, compare_right) =
+        let (prev, next, undo, redo, compare_left, compare_right, open_file, swap_button) =
             render_unified_deletion(diff, inner, buf, bg, theme, pointer, history_ready);
         return (
             prev,
@@ -1227,6 +1325,8 @@ pub(super) fn render_diff(
             redo,
             compare_left,
             compare_right,
+            open_file,
+            swap_button,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1277,6 +1377,8 @@ pub(super) fn render_diff(
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
     let show_compare = diff.shows_working_compare_buttons();
+    let show_open = diff.shows_working_open_button();
+    let columns = (half >= 8).then_some((l_text_x, seam_x, r_text_x));
 
     let (
         prev_arrow,
@@ -1285,8 +1387,9 @@ pub(super) fn render_diff(
         redo_button,
         compare_left_button,
         compare_right_button,
+        open_file_button,
+        swap_button,
     ) = if let Some(t) = tones {
-        let columns = (half >= 8).then_some((l_text_x, seam_x, r_text_x));
         paint_surface_diff_header(
             buf,
             inner,
@@ -1298,6 +1401,7 @@ pub(super) fn render_diff(
             pointer,
             history_ready,
             show_compare,
+            show_open,
         )
     } else {
         let header = match (&right_name, diff.bytes_differ_but_lines_equal) {
@@ -1341,8 +1445,96 @@ pub(super) fn render_diff(
             buf[(x, inner.y)].set_symbol(" ");
         }
         buf.set_string(inner.x, inner.y, &header, head_style);
-        paint_diff_header_buttons(inner, head_bg, buf, history_ready, show_compare)
+        let buttons =
+            paint_diff_header_buttons(inner, head_bg, buf, history_ready, show_compare, show_open);
+        let text_end = if buttons.6.width > 0 {
+            buttons.6.x.saturating_sub(2)
+        } else if buttons.4.width > 0 {
+            buttons.4.x.saturating_sub(2)
+        } else if buttons.2.width > 0 {
+            buttons.2.x.saturating_sub(2)
+        } else if buttons.0.width > 0 {
+            buttons.0.x.saturating_sub(2)
+        } else {
+            inner.right()
+        };
+        let swap_x = inner
+            .x
+            .saturating_add(7)
+            .saturating_add(unicode_width::UnicodeWidthStr::width(left_name.as_str()) as u16)
+            .saturating_add(2);
+        let swap = if right_name.is_some() && swap_x < text_end {
+            Rect {
+                x: swap_x,
+                y: inner.y,
+                width: 1,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
+        (
+            buttons.0, buttons.1, buttons.2, buttons.3, buttons.4, buttons.5, buttons.6, swap,
+        )
     };
+
+    // 记录标题行里 commit 短号的屏幕命中区域：鼠标悬停时显示 commit 消息、
+    // 提交人与北京时间 tips。命中区域与标题实际绘制位置和截断边界一致。
+    if !diff.commit_infos.is_empty() {
+        let header_text_end = if open_file_button.width > 0 {
+            open_file_button.x.saturating_sub(2)
+        } else if compare_left_button.width > 0 {
+            compare_left_button.x.saturating_sub(2)
+        } else if undo_button.width > 0 {
+            undo_button.x.saturating_sub(2)
+        } else if prev_arrow.width > 0 {
+            prev_arrow.x.saturating_sub(2)
+        } else {
+            inner.right()
+        };
+        let gap = unicode_width::UnicodeWidthStr::width("  \u{2194}  ") as u16;
+        let left_w = unicode_width::UnicodeWidthStr::width(left_name.as_str()) as u16;
+        match (tones.is_some(), columns) {
+            (true, Some((l_text_x, seam_x, r_text_x))) => {
+                record_commit_hover_regions(
+                    diff,
+                    &left_name,
+                    l_text_x,
+                    seam_x.min(header_text_end),
+                    inner.y,
+                );
+                if let Some(right) = right_name.as_deref() {
+                    record_commit_hover_regions(diff, right, r_text_x, header_text_end, inner.y);
+                }
+            }
+            (true, None) => {
+                let left_x = inner.x + 1;
+                record_commit_hover_regions(diff, &left_name, left_x, header_text_end, inner.y);
+                if let Some(right) = right_name.as_deref() {
+                    record_commit_hover_regions(
+                        diff,
+                        right,
+                        left_x.saturating_add(left_w).saturating_add(gap),
+                        header_text_end,
+                        inner.y,
+                    );
+                }
+            }
+            (false, _) => {
+                let left_x = inner.x + 7;
+                record_commit_hover_regions(diff, &left_name, left_x, header_text_end, inner.y);
+                if let Some(right) = right_name.as_deref() {
+                    record_commit_hover_regions(
+                        diff,
+                        right,
+                        left_x.saturating_add(left_w).saturating_add(gap),
+                        header_text_end,
+                        inner.y,
+                    );
+                }
+            }
+        }
+    }
 
     let body_top = inner.y + 1;
     let body_height = inner.height.saturating_sub(2);
@@ -1355,6 +1547,8 @@ pub(super) fn render_diff(
             redo_button,
             compare_left_button,
             compare_right_button,
+            open_file_button,
+            swap_button,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1368,6 +1562,8 @@ pub(super) fn render_diff(
             redo_button,
             compare_left_button,
             compare_right_button,
+            open_file_button,
+            swap_button,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1745,11 +1941,12 @@ pub(super) fn render_diff(
     // acts on that hunk's recorded row immediately (no confirm dialog).
     let mut revert_buttons = Vec::new();
     let mut overwrite_left_buttons = Vec::new();
-    let can_revert = (diff.left_is_git_head
-        || matches!(
-            diff.source,
-            crate::widgets::diff::DiffSource::WorkingCompare { .. }
-        ))
+    let can_revert = !diff.swapped
+        && (diff.left_is_git_head
+            || matches!(
+                diff.source,
+                crate::widgets::diff::DiffSource::WorkingCompare { .. }
+            ))
         && !diff.right_is_unsaved
         && diff.text_encoding == encoding_rs::UTF_8;
     let can_overwrite_left = diff.left_is_real_file
@@ -1884,6 +2081,8 @@ pub(super) fn render_diff(
             redo_button,
             compare_left_button,
             compare_right_button,
+            open_file_button,
+            swap_button,
             revert_buttons,
             overwrite_left_buttons,
             ruler_marks,
@@ -1926,6 +2125,8 @@ pub(super) fn render_diff(
         redo_button,
         compare_left_button,
         compare_right_button,
+        open_file_button,
+        swap_button,
         revert_buttons,
         overwrite_left_buttons,
         ruler_marks,
@@ -2112,22 +2313,26 @@ pub(super) fn char_at_cell_from(text: &str, skip: usize, cell: usize) -> usize {
     i.max(skip) + cell.saturating_sub(at)
 }
 
-/// Paint the diff header's right-hand button strip: optional `◧ ◨` working
-/// compare icons, `↶ ↷` undo/redo hunk edits, then `↑ ↓` previous/next change.
-/// Returns `(prev, next, undo, redo, compare_left, compare_right)` hit-test
-/// rects (empty when the pane is too narrow). The arrow positions are unchanged
-/// from the earlier two-glyph strip; a pane at least 15 cells wide also gets
-/// the undo/redo pair on their left, and when `show_compare` is set a pane at
-/// least 19 cells wide gets the two compare icons left of history. When the
-/// pane is 11–14 cells wide only the arrows are painted; narrower panes get
-/// none. `history_ready` dims `↶` / `↷` when their stack is empty.
+/// Paint the diff header's right-hand button strip: optional `↗` working-tree
+/// open-file icon, optional `◧ ◨` working compare icons, `↶ ↷` undo/redo hunk
+/// edits, then `↑ ↓` previous/next change. Returns `(prev, next, undo, redo,
+/// compare_left, compare_right, open_file)` hit-test rects (empty when the pane
+/// is too narrow). The arrow positions are unchanged from the earlier two-glyph
+/// strip; a pane at least 15 cells wide also gets the undo/redo pair on their
+/// left, when `show_compare` is set a pane at least 19 cells wide gets the two
+/// compare icons left of history, and `show_open` adds the open-file icon left
+/// of them at 21 cells (or left of history at 17 when no compare pair is
+/// shown). When the pane is 11–14 cells wide only the arrows are painted;
+/// narrower panes get none. `history_ready` dims `↶` / `↷` when their stack is
+/// empty.
 pub(super) fn paint_diff_header_buttons(
     inner: Rect,
     head_bg: Color,
     buf: &mut Buffer,
     history_ready: (bool, bool),
     show_compare: bool,
-) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+    show_open: bool,
+) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
     let y = inner.y;
     let strip_right = inner.x + inner.width;
     let rect = |x: u16| Rect {
@@ -2140,9 +2345,9 @@ pub(super) fn paint_diff_header_buttons(
         .fg(Color::White)
         .bg(head_bg)
         .add_modifier(Modifier::BOLD);
-    // Reserve the full strip " ◧ ◨ ↶ ↷ ↑  ↓  " when the compare icons are
-    // shown, " ↶ ↷ ↑  ↓  " otherwise, always keeping a usable title margin;
-    // fall back to the original 7-cell arrow strip on narrower panes.
+    // Reserve the full strip " ↗ ◧ ◨ ↶ ↷ ↑  ↓  " when every icon is shown,
+    // " ↶ ↷ ↑  ↓  " otherwise, always keeping a usable title margin; fall
+    // back to the original 7-cell arrow strip on narrower panes.
     if inner.width >= 15 {
         let prev_x = strip_right - 6;
         let next_x = strip_right - 3;
@@ -2162,31 +2367,39 @@ pub(super) fn paint_diff_header_buttons(
         buf.set_string(redo_x, y, "\u{21b7}", history_style(history_ready.1));
         buf.set_string(prev_x, y, "\u{2191}", arrow_style);
         buf.set_string(next_x, y, "\u{2193}", arrow_style);
+        let mut compare_left = Rect::default();
+        let mut compare_right = Rect::default();
+        let mut open_file = Rect::default();
         if show_compare && inner.width >= 19 {
             let compare_right_x = undo_x - 2;
             let compare_left_x = compare_right_x - 2;
             buf.set_string(compare_left_x, y, "\u{25e7}", arrow_style);
             buf.set_string(compare_right_x, y, "\u{25e8}", arrow_style);
-            return (
-                rect(prev_x),
-                rect(next_x),
-                rect(undo_x),
-                rect(redo_x),
-                rect(compare_left_x),
-                rect(compare_right_x),
-            );
+            compare_left = rect(compare_left_x);
+            compare_right = rect(compare_right_x);
+            if show_open && inner.width >= 21 {
+                let open_x = compare_left_x - 2;
+                buf.set_string(open_x, y, "\u{2197}", arrow_style);
+                open_file = rect(open_x);
+            }
+        } else if show_open && inner.width >= 17 {
+            let open_x = undo_x - 2;
+            buf.set_string(open_x, y, "\u{2197}", arrow_style);
+            open_file = rect(open_x);
         }
         return (
             rect(prev_x),
             rect(next_x),
             rect(undo_x),
             rect(redo_x),
-            Rect::default(),
-            Rect::default(),
+            compare_left,
+            compare_right,
+            open_file,
         );
     }
     if inner.width < 11 {
         return (
+            Rect::default(),
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -2202,6 +2415,7 @@ pub(super) fn paint_diff_header_buttons(
     (
         rect(prev_x),
         rect(next_x),
+        Rect::default(),
         Rect::default(),
         Rect::default(),
         Rect::default(),
@@ -2223,8 +2437,9 @@ pub(super) fn render_unified_deletion(
     theme: crate::theme::Theme,
     pointer: Option<(u16, u16)>,
     history_ready: (bool, bool),
-) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
+) -> (Rect, Rect, Rect, Rect, Rect, Rect, Rect, Rect) {
     use crate::diff::DiffRow;
+    diff.commit_hover_regions.clear();
     let name = diff
         .left_path
         .file_name()
@@ -2233,6 +2448,7 @@ pub(super) fn render_unified_deletion(
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
     let show_compare = diff.shows_working_compare_buttons();
+    let show_open = diff.shows_working_open_button();
     let (
         prev_arrow,
         next_arrow,
@@ -2240,6 +2456,8 @@ pub(super) fn render_unified_deletion(
         redo_button,
         compare_left_button,
         compare_right_button,
+        open_file_button,
+        swap_button,
     ) = if let Some(t) = tones {
         let note = [String::from("deleted (HEAD \u{2192} /dev/null)")];
         paint_surface_diff_header(
@@ -2253,6 +2471,7 @@ pub(super) fn render_unified_deletion(
             pointer,
             history_ready,
             show_compare,
+            show_open,
         )
     } else {
         let header = format!(" diff: {name}  \u{2022} deleted (HEAD \u{2192} /dev/null) ");
@@ -2265,12 +2484,23 @@ pub(super) fn render_unified_deletion(
             buf[(x, inner.y)].set_symbol(" ");
         }
         buf.set_string(inner.x, inner.y, &header, head_style);
-        paint_diff_header_buttons(
+        let buttons = paint_diff_header_buttons(
             inner,
             theme.ui(Color::Rgb(0x6b, 0x1f, 0x1f)),
             buf,
             history_ready,
             show_compare,
+            show_open,
+        );
+        (
+            buttons.0,
+            buttons.1,
+            buttons.2,
+            buttons.3,
+            buttons.4,
+            buttons.5,
+            buttons.6,
+            Rect::default(),
         )
     };
 
@@ -2286,6 +2516,8 @@ pub(super) fn render_unified_deletion(
             redo_button,
             compare_left_button,
             compare_right_button,
+            open_file_button,
+            swap_button,
         );
     }
     let gutter = geo.left_gutter;
@@ -2447,6 +2679,8 @@ pub(super) fn render_unified_deletion(
             redo_button,
             compare_left_button,
             compare_right_button,
+            open_file_button,
+            swap_button,
         );
     }
     let status = format!(
@@ -2472,6 +2706,8 @@ pub(super) fn render_unified_deletion(
         redo_button,
         compare_left_button,
         compare_right_button,
+        open_file_button,
+        swap_button,
     )
 }
 

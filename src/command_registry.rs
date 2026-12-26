@@ -2495,6 +2495,12 @@ commands! {
         title: "Git: Refresh",
         hint: "R in Source Control",
     }
+    /// 把 COMMITS 提交图作为编辑器标签页打开（同侧栏 COMMITS 标题行的 `↗`）。
+    GitOpenCommitsInEditor {
+        id: "git_open_commits_in_editor",
+        title: "Git: Open COMMITS in Editor",
+        hint: "Cmd+Opt+G",
+    }
     /// The no-repository card's button (#871); `Enter` on it in Source
     /// Control.
     GitInitializeRepository {

@@ -2,7 +2,7 @@
 //! drawing, `dispatch_menu_action`, and the status-bar click menus.
 
 use super::*;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Return the macOS-style keyboard shortcut hint to display on the right
 /// side of a context-menu row, when one exists. Mirrors the bindings in
@@ -262,37 +262,6 @@ pub(super) fn context_menu_shortcut_hint(macos: bool) -> std::borrow::Cow<'stati
     crate::widgets::command_palette::glyph_hint_for_platform("⌥M", macos)
 }
 
-/// Display width (in cells) a menu entry needs: its label plus the right-aligned
-/// shortcut hint (items) or the `▸` submenu indicator. Dividers need none.
-/// `keycaps` measures the hint as a `surfaces` theme draws it, each key in
-/// a chip one cell of padding wider on each side.
-pub(super) fn menu_entry_width(
-    entry: &MenuEntry,
-    keymap: &crate::keymap::Keymap,
-    keycaps: bool,
-) -> usize {
-    match entry {
-        MenuEntry::Item { label, action } => {
-            let shortcut = menu_hint(action, keymap)
-                .map(|s| {
-                    let chips = if keycaps {
-                        s.split(' ')
-                            .map(|chord| crate::widgets::surface::chord_keys(chord).len())
-                            .sum::<usize>()
-                    } else {
-                        0
-                    };
-                    s.chars().count() + 2 * chips + 2
-                })
-                .unwrap_or(0);
-            UnicodeWidthStr::width(label.as_str()) + shortcut
-        }
-        MenuEntry::Submenu { label, .. } => UnicodeWidthStr::width(label.as_str()) + 2,
-        MenuEntry::Header(label) => UnicodeWidthStr::width(label.as_str()),
-        MenuEntry::Separator => 0,
-    }
-}
-
 /// One row of a context menu: a clickable action, a parent that opens a nested
 /// submenu, or a divider. Most menus are a flat list of `Item`s; the editor tab
 /// menu uses a `Submenu` ("Split & Move") whose children include `Separator`s.
@@ -342,6 +311,195 @@ impl MenuEntry {
 impl From<(String, MenuAction)> for MenuEntry {
     fn from((label, action): (String, MenuAction)) -> Self {
         Self::Item { label, action }
+    }
+}
+
+/// 菜单项文本区的最大宽度（单元格）：超过时折成多行，带一串分支名或长
+/// 路径的菜单项不再把菜单撑满整个终端；终端更窄时还会按可用宽度收敛。
+const MENU_LABEL_MAX_WIDTH: usize = 48;
+
+/// 菜单右侧提示（快捷键或 `▸`）的显示宽度，不含与标签之间的间隔。
+fn menu_trail_width(trail: &str, keycaps: bool) -> usize {
+    let chips = if keycaps {
+        trail
+            .split(' ')
+            .map(|chord| crate::widgets::surface::chord_keys(chord).len())
+            .sum::<usize>()
+    } else {
+        0
+    };
+    trail.chars().count() + 2 * chips
+}
+
+/// 按显示宽度把菜单标签折成多行：优先在空格处断行，单个词比整行还宽时
+/// 按字符宽度硬切。返回的行至少一行（空标签是一行空串）。
+fn wrap_menu_label(label: &str, max_width: usize) -> Vec<String> {
+    let max_width = max_width.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut line_width = 0usize;
+    for word in label.split_whitespace() {
+        let word_width = UnicodeWidthStr::width(word);
+        if line_width > 0 {
+            if line_width + 1 + word_width <= max_width {
+                line.push(' ');
+                line.push_str(word);
+                line_width += 1 + word_width;
+                continue;
+            }
+            lines.push(std::mem::take(&mut line));
+            line_width = 0;
+        }
+        if word_width <= max_width {
+            line.push_str(word);
+            line_width = word_width;
+            continue;
+        }
+        // 单个词比整行还宽：按字符宽度硬切。
+        for ch in word.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if line_width > 0 && line_width + w > max_width {
+                lines.push(std::mem::take(&mut line));
+                line_width = 0;
+            }
+            line.push(ch);
+            line_width += w;
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// 一个菜单层级的视觉行映射：折行后每个条目占至少一行。
+#[derive(Clone, Debug, Default)]
+pub(super) struct MenuRows {
+    starts: Vec<usize>,
+    heights: Vec<usize>,
+    total: usize,
+}
+
+impl MenuRows {
+    /// 每个条目只占一行的映射（SCM 自有菜单等不折行的菜单沿用单行滚动）。
+    pub(super) fn single_line(count: usize) -> Self {
+        Self::from_heights(vec![1; count])
+    }
+
+    fn from_heights(heights: Vec<usize>) -> Self {
+        let heights: Vec<usize> = heights.into_iter().map(|h| h.max(1)).collect();
+        let mut starts = Vec::with_capacity(heights.len());
+        let mut total = 0;
+        for &height in &heights {
+            starts.push(total);
+            total += height;
+        }
+        Self {
+            starts,
+            heights,
+            total,
+        }
+    }
+
+    pub(super) fn total(&self) -> usize {
+        self.total
+    }
+
+    /// 条目 `index` 的起始视觉行（0 基）。
+    pub(super) fn start(&self, index: usize) -> usize {
+        self.starts.get(index).copied().unwrap_or(self.total)
+    }
+
+    /// 条目 `index` 占用的视觉行数（至少 1）。
+    pub(super) fn height(&self, index: usize) -> usize {
+        self.heights.get(index).copied().unwrap_or(1)
+    }
+
+    /// 条目 `index` 结束后的第一个视觉行。
+    pub(super) fn end(&self, index: usize) -> usize {
+        self.start(index) + self.height(index)
+    }
+
+    /// 视觉行 `line`（0 基）上显示的是哪个条目。
+    pub(super) fn entry_at(&self, line: usize) -> Option<usize> {
+        if line >= self.total {
+            return None;
+        }
+        self.starts.iter().rposition(|&start| start <= line)
+    }
+}
+
+/// 一个菜单层级折行后的绘制布局。
+#[derive(Clone, Debug, Default)]
+pub(super) struct MenuLayout {
+    /// 每个条目的文本行（分隔符为空）。
+    lines: Vec<Vec<String>>,
+    /// 每个条目首行右侧的提示（快捷键或 `▸`）。
+    trails: Vec<Option<String>>,
+    /// 各条目的视觉行位置。
+    pub(super) rows: MenuRows,
+    /// 折行后的最宽内容宽度（含提示与 2 格间隔，不含边框与左右留白）。
+    pub(super) widest: usize,
+}
+
+/// 按最大内容宽度给菜单层级折行：普通项和子菜单项超过上限时折成多行，
+/// 右侧提示留在首行并占用自己的宽度。
+fn menu_layout(
+    entries: &[MenuEntry],
+    keymap: &crate::keymap::Keymap,
+    keycaps: bool,
+    max_width: usize,
+) -> MenuLayout {
+    let max_width = max_width.max(1);
+    let mut lines = Vec::with_capacity(entries.len());
+    let mut trails = Vec::with_capacity(entries.len());
+    let mut heights = Vec::with_capacity(entries.len());
+    let mut widest = 0usize;
+    for entry in entries {
+        let (text, trail) = match entry {
+            MenuEntry::Separator => (Vec::new(), None),
+            MenuEntry::Header(label) => (wrap_menu_label(label, max_width), None),
+            MenuEntry::Item { label, action } => {
+                let hint = menu_hint(action, keymap);
+                let hint_width = hint
+                    .as_deref()
+                    .map(|hint| menu_trail_width(hint, keycaps))
+                    .unwrap_or(0);
+                let gap = if hint.is_some() { 2 } else { 0 };
+                let label_width = max_width.saturating_sub(hint_width + gap).max(1);
+                (wrap_menu_label(label, label_width), hint)
+            }
+            MenuEntry::Submenu { label, .. } => (
+                wrap_menu_label(label, max_width.saturating_sub(2).max(1)),
+                Some(String::from("\u{25b8}")),
+            ),
+        };
+        let mut widest_here = 0usize;
+        for (i, line) in text.iter().enumerate() {
+            let mut width = UnicodeWidthStr::width(line.as_str());
+            if i == 0 {
+                match entry {
+                    MenuEntry::Item { .. } => {
+                        if let Some(trail) = &trail {
+                            width += 2 + menu_trail_width(trail, keycaps);
+                        }
+                    }
+                    MenuEntry::Submenu { .. } => width += 2,
+                    MenuEntry::Header(_) | MenuEntry::Separator => {}
+                }
+            }
+            widest_here = widest_here.max(width);
+        }
+        widest = widest.max(widest_here);
+        heights.push(text.len().max(1));
+        lines.push(text);
+        trails.push(trail);
+    }
+    MenuLayout {
+        lines,
+        trails,
+        rows: MenuRows::from_heights(heights),
+        widest,
     }
 }
 
@@ -429,15 +587,14 @@ impl ContextMenu {
     /// Scroll the open submenu's panel by `notches` rows (positive = down),
     /// clamped so its last page is not scrolled past. The submenu paints from
     /// its own top offset, so it pans independently of the parent panel.
-    pub(super) fn scroll_submenu(&mut self, notches: i32, visible: usize) -> bool {
+    pub(super) fn scroll_submenu(&mut self, notches: i32, visible: usize, rows: &MenuRows) -> bool {
         let Some(parent) = self.open_submenu else {
             return false;
         };
-        let len = match self.items.get(parent) {
-            Some(MenuEntry::Submenu { items, .. }) => items.len(),
-            _ => return false,
-        };
-        let max = len.saturating_sub(visible.max(1));
+        if !matches!(self.items.get(parent), Some(MenuEntry::Submenu { .. })) {
+            return false;
+        }
+        let max = rows.total().saturating_sub(visible.max(1));
         let cur = self.submenu_scroll.get().min(max);
         let next = if notches >= 0 {
             cur.saturating_add(notches.unsigned_abs() as usize)
@@ -452,25 +609,19 @@ impl ContextMenu {
         true
     }
 
-    /// Keep the submenu's view offset in range and the highlighted child on
-    /// screen, given the rows the panel can paint. Mirrors
-    /// `scroll_for` for the top-level panel.
-    pub(super) fn submenu_scroll_for(&self, visible: usize) -> usize {
+    /// 让子菜单的滚动偏移保持在范围内，并保证高亮子项完整可见；`rows`
+    /// 是子菜单折行后的视觉行映射（多行选择项占多行）。
+    pub(super) fn submenu_scroll_for(&self, visible: usize, rows: &MenuRows) -> usize {
         let mut top = self.submenu_scroll.get();
         if visible > 0 {
-            if self.submenu_selected < top {
-                top = self.submenu_selected;
-            } else if self.submenu_selected >= top + visible {
-                top = self.submenu_selected + 1 - visible;
+            let sel_start = rows.start(self.submenu_selected);
+            let sel_end = rows.end(self.submenu_selected);
+            if sel_start < top {
+                top = sel_start;
+            } else if sel_end > top + visible {
+                top = sel_end.saturating_sub(visible).min(sel_start);
             }
-            let len = self
-                .open_submenu
-                .and_then(|p| match self.items.get(p) {
-                    Some(MenuEntry::Submenu { items, .. }) => Some(items.len()),
-                    _ => None,
-                })
-                .unwrap_or(0);
-            top = top.min(len.saturating_sub(visible));
+            top = top.min(rows.total().saturating_sub(visible));
         }
         self.submenu_scroll.set(top);
         top
@@ -484,7 +635,7 @@ impl ContextMenu {
     /// or nothing selectable below), the view offset itself moves — so a
     /// clipped panel still pans instead of swallowing the notch. visible is
     /// the row count the caller can paint at the active level.
-    pub(super) fn wheel_active(&mut self, notches: i32, visible: usize) {
+    pub(super) fn wheel_active(&mut self, notches: i32, visible: usize, rows: &MenuRows) {
         if notches == 0 {
             return;
         }
@@ -495,9 +646,9 @@ impl ContextMenu {
                 continue;
             }
             if self.open_submenu.is_some() {
-                self.scroll_submenu(if down { 1 } else { -1 }, visible);
+                self.scroll_submenu(if down { 1 } else { -1 }, visible, rows);
             } else {
-                let max = self.items.len().saturating_sub(visible.max(1));
+                let max = rows.total().saturating_sub(visible.max(1));
                 let cur = self.scroll.get().min(max);
                 let next = if down {
                     cur.saturating_add(1)
@@ -515,7 +666,7 @@ impl ContextMenu {
     /// VS Code's menus — skipping non-selectable rows, and the panel offset
     /// follows it via scroll_for / submenu_scroll_for. A page of a level
     /// that fits entirely just puts the cursor on the first / last entry.
-    pub(super) fn page_active(&mut self, pages: i32, visible: usize) {
+    pub(super) fn page_active(&mut self, pages: i32, visible: usize, rows: &MenuRows) {
         if pages == 0 {
             return;
         }
@@ -558,20 +709,19 @@ impl ContextMenu {
         // Keep the view offset in step with the highlight so the panel pages
         // with it rather than leaving the cursor off screen.
         if self.open_submenu.is_some() {
-            self.submenu_scroll_for(visible);
+            self.submenu_scroll_for(visible, rows);
         } else {
-            self.scroll_for(visible);
+            self.scroll_for(visible, rows);
         }
     }
 
-    /// Page the active level from the viewport top (Ctrl+F / Ctrl+B): move
-    /// the highlight to the first selectable entry at `scroll ± visible`,
-    /// keeping that entry (with a section header directly above it) at the
-    /// top of the panel. Stops at either end, or when the whole level fits.
-    pub(super) fn page_viewport(&mut self, down: bool, visible: usize) -> bool {
+    /// 从当前视口顶部往后/前翻一页（Ctrl+F / Ctrl+B）：把高亮移到
+    /// `scroll ± visible` 之后的首个可选项，并让该项（以及紧邻上方的
+    /// 分组标题）落在面板顶部。按视觉行计算，多行菜单项也能正确翻页。
+    pub(super) fn page_viewport(&mut self, down: bool, visible: usize, rows: &MenuRows) -> bool {
         let entries = self.level_entries();
-        let n = entries.len();
-        if n == 0 {
+        let total = rows.total();
+        if total == 0 {
             return false;
         }
         let step = visible.max(1);
@@ -580,7 +730,7 @@ impl ContextMenu {
         } else {
             self.scroll.get()
         };
-        let max_top = n.saturating_sub(step);
+        let max_top = total.saturating_sub(step);
         let target = if down {
             if current_top >= max_top {
                 return false;
@@ -592,33 +742,41 @@ impl ContextMenu {
             }
             current_top.saturating_sub(step)
         };
-        let rows: Vec<crate::widgets::picker_rows::PageRow> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| match entry {
-                MenuEntry::Header(_) => crate::widgets::picker_rows::PageRow::Header,
-                MenuEntry::Separator => crate::widgets::picker_rows::PageRow::Other,
-                _ if entry.is_selectable() => crate::widgets::picker_rows::PageRow::Selectable(i),
-                _ => crate::widgets::picker_rows::PageRow::Other,
-            })
-            .collect();
-        let Some((mut top, mut idx)) = crate::widgets::picker_rows::page_start_row(&rows, target)
-        else {
+
+        // 从目标视觉行起找首个可选项，连同它紧邻上方的分组标题作为
+        // 新窗口顶部。
+        let page_at = |from: usize| -> Option<(usize, usize)> {
+            for (i, entry) in entries.iter().enumerate() {
+                if rows.end(i) <= from || !entry.is_selectable() {
+                    continue;
+                }
+                let top = if i > 0 && matches!(entries[i - 1], MenuEntry::Header(_)) {
+                    rows.start(i - 1)
+                } else {
+                    rows.start(i)
+                };
+                return Some((top, i));
+            }
+            None
+        };
+        let Some((mut top, mut idx)) = page_at(target) else {
             return false;
         };
-        // At the final window, keeping a header directly above the target
-        // would start the page one row above `max_top` and the next Ctrl+F
-        // would land there again. Start at `target` instead and select the
-        // first selectable entry from there, so the last row is reachable.
+        // 到达最后一页时，若保留上方的分组标题会让窗口停在原处或无法
+        // 继续向后翻，就改为从目标行所在的条目直接开始（与原先按条目
+        // 分页的处理一致），保证最后一页可达。
         if down && (top <= current_top || (target == max_top && top < target)) {
-            let Some(sel) = rows[target..].iter().find_map(|row| match row {
-                crate::widgets::picker_rows::PageRow::Selectable(i) => Some(*i),
-                _ => None,
+            let Some(entry_idx) = entries.iter().enumerate().find_map(|(i, entry)| {
+                (rows.end(i) > target && entry.is_selectable()).then_some(i)
             }) else {
                 return false;
             };
-            top = target;
-            idx = sel;
+            let entry_top = rows.start(entry_idx);
+            if entry_top <= current_top {
+                return false;
+            }
+            top = entry_top.min(max_top);
+            idx = entry_idx;
         }
         self.set_level_selected(idx);
         if self.open_submenu.is_some() {
@@ -632,7 +790,7 @@ impl ContextMenu {
     /// Jump the active level's highlight to its first / last selectable row
     /// (Home / End), skipping headers and dividers. The panel offset follows
     /// through scroll_for / submenu_scroll_for.
-    pub(super) fn jump_active(&mut self, to_end: bool, visible: usize) {
+    pub(super) fn jump_active(&mut self, to_end: bool, visible: usize, rows: &MenuRows) {
         let n = self.level_entries().len();
         if n == 0 {
             return;
@@ -649,23 +807,25 @@ impl ContextMenu {
         };
         self.set_level_selected(idx);
         if self.open_submenu.is_some() {
-            self.submenu_scroll_for(visible);
+            self.submenu_scroll_for(visible, rows);
         } else {
-            self.scroll_for(visible);
+            self.scroll_for(visible, rows);
         }
     }
 
-    /// The first top-level row shown when visible rows fit: the previous
-    /// offset, moved only as far as keeps selected on screen.
-    pub(super) fn scroll_for(&self, visible: usize) -> usize {
+    /// 顶层菜单面板显示的起始视觉行：尽量保留原偏移，只移动到让当前
+    /// 选中条目完整可见；多行菜单项会按 `rows` 的高度占多行。
+    pub(super) fn scroll_for(&self, visible: usize, rows: &MenuRows) -> usize {
         let mut top = self.scroll.get();
         if visible > 0 {
-            if self.selected < top {
-                top = self.selected;
-            } else if self.selected >= top + visible {
-                top = self.selected + 1 - visible;
+            let sel_start = rows.start(self.selected);
+            let sel_end = rows.end(self.selected);
+            if sel_start < top {
+                top = sel_start;
+            } else if sel_end > top + visible {
+                top = sel_end.saturating_sub(visible).min(sel_start);
             }
-            top = top.min(self.items.len().saturating_sub(visible));
+            top = top.min(rows.total().saturating_sub(visible));
         }
         self.scroll.set(top);
         top
@@ -783,6 +943,45 @@ impl ContextMenu {
 }
 
 impl App {
+    /// 当前上下文菜单内容区允许的最大文本宽度：终端更窄时随可用宽度收敛。
+    fn menu_content_max_width(&self) -> usize {
+        let available = (self.last_frame_area.width as usize)
+            .saturating_sub(4)
+            .max(1);
+        available.min(MENU_LABEL_MAX_WIDTH)
+    }
+
+    /// 按当前按键提示与主题给一个菜单层级排出折行布局。
+    fn menu_layout_of(&self, entries: &[MenuEntry]) -> MenuLayout {
+        menu_layout(
+            entries,
+            &self.keymap,
+            self.theme.surfaces().is_some(),
+            self.menu_content_max_width(),
+        )
+    }
+
+    /// 当前活动菜单层级（子菜单打开时是子菜单，否则顶层）的视觉行映射，
+    /// 供滚轮翻页等按键使用。
+    pub(super) fn active_menu_rows(&self) -> MenuRows {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return MenuRows::default();
+        };
+        let entries = if let Some(parent) = menu.open_submenu {
+            match menu.items.get(parent) {
+                Some(MenuEntry::Submenu { items, .. }) => items.as_slice(),
+                _ => menu.items.as_slice(),
+            }
+        } else {
+            menu.items.as_slice()
+        };
+        if menu.look == MenuLook::Panel {
+            self.menu_layout_of(entries).rows
+        } else {
+            MenuRows::single_line(entries.len())
+        }
+    }
+
     pub(super) fn render_context_menu(&self, frame: &mut ratatui::Frame) {
         let Some(menu) = &self.context_menu else {
             return;
@@ -800,15 +999,33 @@ impl App {
         };
         let grad = self.popup_gradient();
         // The top-level panel; the open submenu's parent row stays highlighted.
-        let top = menu.scroll_for(clipped.height.saturating_sub(2) as usize);
+        let layout = self.menu_layout_of(&menu.items);
+        let top = menu.scroll_for(clipped.height.saturating_sub(2) as usize, &layout.rows);
         let tones = crate::theme::tones(self.theme);
         if let Some(t) = tones {
             // The keyboard is in the submenu while one is open, so its
             // parent row keeps an unfocused band without the accent bar.
             let focused = menu.open_submenu.is_none();
-            self.render_menu_card(frame, clipped, &menu.items, menu.selected, top, focused, t);
+            self.render_menu_card(
+                frame,
+                clipped,
+                &menu.items,
+                &layout,
+                menu.selected,
+                top,
+                focused,
+                t,
+            );
         } else {
-            self.render_menu_panel(frame, clipped, &menu.items, menu.selected, top, grad);
+            self.render_menu_panel(
+                frame,
+                clipped,
+                &menu.items,
+                &layout,
+                menu.selected,
+                top,
+                grad,
+            );
         }
         // A right-click menu names the chord that reopens it on its bottom
         // edge, right-aligned like the rows' shortcut hints.
@@ -840,15 +1057,18 @@ impl App {
             && let Some(MenuEntry::Submenu { items, .. }) =
                 menu.open_submenu.and_then(|p| menu.items.get(p))
         {
-            let sub_top = menu.submenu_scroll_for(menu.submenu_visible(sub_rect.height));
+            let sub_layout = self.menu_layout_of(items);
+            let sub_top =
+                menu.submenu_scroll_for(menu.submenu_visible(sub_rect.height), &sub_layout.rows);
             if let Some(t) = tones {
                 let sel = menu.submenu_selected;
-                self.render_menu_card(frame, sub_rect, items, sel, sub_top, true, t);
+                self.render_menu_card(frame, sub_rect, items, &sub_layout, sel, sub_top, true, t);
             } else {
                 self.render_menu_panel(
                     frame,
                     sub_rect,
                     items,
+                    &sub_layout,
                     menu.submenu_selected,
                     sub_top,
                     grad,
@@ -904,13 +1124,14 @@ impl App {
     /// row as the band with the accent bar on the card's edge (a plain band
     /// while `focused` is false), section headers muted, separators a rule
     /// across the whole card, and shortcuts as keycaps against the right
-    /// edge (`menu_entry_width` sizes the panel for them).
+    /// edge. A folded item paints every line of its block in the same band.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_menu_card(
         &self,
         frame: &mut ratatui::Frame,
         rect: Rect,
         entries: &[MenuEntry],
+        layout: &MenuLayout,
         selected: usize,
         top: usize,
         focused: bool,
@@ -935,61 +1156,81 @@ impl App {
             width: rect.width - 2,
             height: rect.height - 2,
         };
-        for (i, entry) in entries.iter().enumerate().skip(top) {
-            if (i - top) as u16 >= inner.height {
+        let visible_end = top + inner.height as usize;
+        for (i, entry) in entries.iter().enumerate() {
+            let entry_start = layout.rows.start(i);
+            if entry_start >= visible_end {
                 break;
             }
-            let y = inner.y + (i - top) as u16;
-            let (label, hint) = match entry {
-                MenuEntry::Separator => {
+            if layout.rows.end(i) <= top {
+                continue;
+            }
+            let text_lines = layout.lines.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            if let MenuEntry::Separator = entry {
+                if entry_start >= top {
                     // Edge to edge, so the rule meets the rim on both sides.
+                    let y = inner.y + (entry_start - top) as u16;
                     let rule = "\u{2500}".repeat(rect.width as usize);
                     buf.set_string(rect.x, y, &rule, Style::default().fg(t.rim()));
-                    continue;
                 }
-                MenuEntry::Header(label) => {
+                continue;
+            }
+            if matches!(entry, MenuEntry::Header(_)) {
+                for (offset, line) in text_lines.iter().enumerate() {
+                    let visual = entry_start + offset;
+                    if visual < top || visual >= visible_end {
+                        continue;
+                    }
+                    let y = inner.y + (visual - top) as u16;
                     buf.set_stringn(
                         inner.x,
                         y,
-                        format!(" {label}"),
+                        format!(" {line}"),
                         inner.width as usize,
                         Style::default().fg(t.muted()),
                     );
+                }
+                continue;
+            }
+            let is_sel = i == selected;
+            let mut row_bg = t.raised();
+            for (offset, line) in text_lines.iter().enumerate() {
+                let visual = entry_start + offset;
+                if visual < top || visual >= visible_end {
                     continue;
                 }
-                MenuEntry::Item { label, action } => {
-                    (label.as_str(), menu_hint(action, &self.keymap))
+                let y = inner.y + (visual - top) as u16;
+                if is_sel {
+                    let band = Rect::new(rect.x, y, rect.width - 1, 1);
+                    surface::paint_selected_row(buf, band, t, t.raised, focused);
+                    row_bg = buf[(rect.x + 1, y)].bg;
                 }
-                MenuEntry::Submenu { label, .. } => (label.as_str(), None),
-            };
-            let is_sel = i == selected;
-            let row_bg = if is_sel {
-                let band = Rect::new(rect.x, y, rect.width - 1, 1);
-                surface::paint_selected_row(buf, band, t, t.raised, focused);
-                buf[(rect.x + 1, y)].bg
-            } else {
-                t.raised()
-            };
-            let ink = if is_sel { t.strong() } else { t.text() };
-            buf.set_stringn(
-                inner.x,
-                y,
-                format!(" {label}"),
-                inner.width as usize,
-                Style::default().fg(ink),
-            );
-            let trail: Vec<ratatui::text::Span> = match (entry, hint) {
-                (MenuEntry::Submenu { .. }, _) => vec![ratatui::text::Span::styled(
-                    "\u{25b8}",
-                    Style::default().fg(if is_sel { t.text() } else { t.muted() }),
-                )],
-                (_, Some(hint)) => surface::keycap_spans(&hint, t, row_bg, is_sel),
-                (_, None) => Vec::new(),
-            };
-            let trail_w: u16 = trail.iter().map(|s| s.width() as u16).sum();
-            if trail_w > 0 && trail_w + 2 <= inner.width {
-                let x = inner.right() - trail_w - 1;
-                buf.set_line(x, y, &ratatui::text::Line::from(trail), trail_w);
+                let ink = if is_sel { t.strong() } else { t.text() };
+                buf.set_stringn(
+                    inner.x,
+                    y,
+                    format!(" {line}"),
+                    inner.width as usize,
+                    Style::default().fg(ink),
+                );
+            }
+            if entry_start >= top {
+                // 提示只画在条目的首行右侧。
+                let first_y = inner.y + (entry_start - top) as u16;
+                let trail: Vec<ratatui::text::Span> =
+                    match (entry, layout.trails.get(i).and_then(Option::as_deref)) {
+                        (MenuEntry::Submenu { .. }, _) => vec![ratatui::text::Span::styled(
+                            "\u{25b8}",
+                            Style::default().fg(if is_sel { t.text() } else { t.muted() }),
+                        )],
+                        (_, Some(hint)) => surface::keycap_spans(hint, t, row_bg, is_sel),
+                        (_, None) => Vec::new(),
+                    };
+                let trail_w: u16 = trail.iter().map(|s| s.width() as u16).sum();
+                if trail_w > 0 && trail_w + 2 <= inner.width {
+                    let x = inner.right() - trail_w - 1;
+                    buf.set_line(x, first_y, &ratatui::text::Line::from(trail), trail_w);
+                }
             }
         }
     }
@@ -997,12 +1238,13 @@ impl App {
     /// Paint one bordered menu panel of `entries` into `rect`, from entry
     /// `top` on, highlighting row `selected`. Items show a right-aligned shortcut hint, submenu parents a
     /// `▸`, and separators a divider rule. Shared by the main menu and the
-    /// floating submenu.
+    /// floating submenu. A folded item paints each visual line of its block.
     pub(super) fn render_menu_panel(
         &self,
         frame: &mut ratatui::Frame,
         rect: Rect,
         entries: &[MenuEntry],
+        layout: &MenuLayout,
         selected: usize,
         top: usize,
         grad: bool,
@@ -1035,37 +1277,47 @@ impl App {
             width: rect.width.saturating_sub(2),
             height: rect.height.saturating_sub(2),
         };
-        for (i, entry) in entries.iter().enumerate().skip(top) {
-            if (i - top) as u16 >= inner.height {
+        let visible_end = top + inner.height as usize;
+        for (i, entry) in entries.iter().enumerate() {
+            let entry_start = layout.rows.start(i);
+            if entry_start >= visible_end {
                 break;
             }
-            let row = Rect {
-                x: inner.x,
-                y: inner.y + (i - top) as u16,
-                width: inner.width,
-                height: 1,
-            };
-            if let MenuEntry::Separator = entry {
-                let rule = "\u{2500}".repeat(inner.width as usize);
-                frame.buffer_mut().set_string(
-                    inner.x,
-                    row.y,
-                    &rule,
-                    Style::default().fg(self.theme.ui(Color::Rgb(0x45, 0x45, 0x45))),
-                );
+            if layout.rows.end(i) <= top {
                 continue;
             }
-            if let MenuEntry::Header(label) = entry {
-                // Dimmed, non-selectable section label (VS Code's group titles
-                // like "Side Bar Position").
-                frame.buffer_mut().set_string(
-                    inner.x,
-                    row.y,
-                    format!(" {label}"),
-                    Style::default()
-                        .fg(self.theme.ui(Color::Rgb(0x7a, 0x82, 0x90)))
-                        .add_modifier(Modifier::BOLD),
-                );
+            let text_lines = layout.lines.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            if let MenuEntry::Separator = entry {
+                if entry_start >= top {
+                    let y = inner.y + (entry_start - top) as u16;
+                    let rule = "\u{2500}".repeat(inner.width as usize);
+                    frame.buffer_mut().set_string(
+                        inner.x,
+                        y,
+                        &rule,
+                        Style::default().fg(self.theme.ui(Color::Rgb(0x45, 0x45, 0x45))),
+                    );
+                }
+                continue;
+            }
+            if matches!(entry, MenuEntry::Header(_)) {
+                for (offset, label) in text_lines.iter().enumerate() {
+                    let visual = entry_start + offset;
+                    if visual < top || visual >= visible_end {
+                        continue;
+                    }
+                    let y = inner.y + (visual - top) as u16;
+                    // Dimmed, non-selectable section label (VS Code's group titles
+                    // like "Side Bar Position").
+                    frame.buffer_mut().set_string(
+                        inner.x,
+                        y,
+                        format!(" {label}"),
+                        Style::default()
+                            .fg(self.theme.ui(Color::Rgb(0x7a, 0x82, 0x90)))
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
                 continue;
             }
             let is_sel = i == selected;
@@ -1074,32 +1326,37 @@ impl App {
             } else {
                 Style::default().fg(self.theme.ui(Color::White))
             };
-            let (label, right_hint) = match entry {
-                MenuEntry::Item { label, action } => {
-                    (label.as_str(), menu_hint(action, &self.keymap))
+            for (offset, label) in text_lines.iter().enumerate() {
+                let visual = entry_start + offset;
+                if visual < top || visual >= visible_end {
+                    continue;
                 }
-                // A submenu parent shows the ▸ where a shortcut would sit.
-                MenuEntry::Submenu { label, .. } => {
-                    (label.as_str(), Some(String::from("\u{25b8}")))
-                }
-                MenuEntry::Separator | MenuEntry::Header(_) => {
-                    unreachable!("handled above")
-                }
-            };
-            let line = ratatui::text::Line::from(format!(" {label}"));
-            frame.render_widget(ratatui::widgets::Paragraph::new(line).style(row_style), row);
-            if let Some(hint) = right_hint {
-                let hint_w = hint.chars().count() as u16;
-                if hint_w + 2 <= inner.width {
-                    let hint_x = inner.x + inner.width - hint_w - 1;
-                    let hint_style = if is_sel {
-                        Style::default().fg(sel_fg).bg(sel_bg)
-                    } else {
-                        Style::default().fg(self.theme.ui(Color::Rgb(0x9d, 0xa5, 0xb4)))
-                    };
-                    frame
-                        .buffer_mut()
-                        .set_string(hint_x, row.y, &hint, hint_style);
+                let row = Rect {
+                    x: inner.x,
+                    y: inner.y + (visual - top) as u16,
+                    width: inner.width,
+                    height: 1,
+                };
+                let line = ratatui::text::Line::from(format!(" {label}"));
+                frame.render_widget(ratatui::widgets::Paragraph::new(line).style(row_style), row);
+            }
+            if entry_start >= top {
+                // A submenu parent shows the ▸ where a shortcut would sit;
+                // the hint is painted on the item's first visual line.
+                if let Some(hint) = layout.trails.get(i).and_then(Option::as_deref) {
+                    let first_y = inner.y + (entry_start - top) as u16;
+                    let hint_w = hint.chars().count() as u16;
+                    if hint_w + 2 <= inner.width {
+                        let hint_x = inner.x + inner.width - hint_w - 1;
+                        let hint_style = if is_sel {
+                            Style::default().fg(sel_fg).bg(sel_bg)
+                        } else {
+                            Style::default().fg(self.theme.ui(Color::Rgb(0x9d, 0xa5, 0xb4)))
+                        };
+                        frame
+                            .buffer_mut()
+                            .set_string(hint_x, first_y, hint, hint_style);
+                    }
                 }
             }
         }
@@ -1127,22 +1384,19 @@ impl App {
         if menu.look != MenuLook::Panel {
             return self.scm_menu_layout().map(|l| l.top.rect);
         }
-        // `menu_entry_width` measures labels in terminal cells (not bytes
-        // or chars), so wide CJK glyphs size the menu to what they paint.
-        // Width must also fit the shortcut hint on the right side, with
-        // at least 2 cells of gap between label and shortcut.
-        let widest = menu
-            .items
-            .iter()
-            .map(|e| menu_entry_width(e, &self.keymap, self.theme.surfaces().is_some()))
-            .max()
-            .unwrap_or(0);
+        // `menu_layout_of` 按终端宽度给标签折行（并按显示格子数度量宽
+        // 字符），取折行后最宽的一行作为内容宽；右侧快捷键提示也在首行
+        // 预留了 2 格间隔。
+        let layout = self.menu_layout_of(&menu.items);
         let area = self.last_frame_area;
         // Never past the frame: a long menu on a short terminal (or any menu
         // under 18 columns) built a rect outside the buffer, which panics.
         let fit = |v: u16, max: u16| if max > 0 { v.min(max) } else { v };
-        let width = fit((widest + 4).max(18) as u16, area.width);
-        let height = fit((menu.items.len() + 2) as u16, area.height);
+        let width = fit((layout.widest + 4).max(18) as u16, area.width);
+        let height = fit(
+            (layout.rows.total() + 2).min(u16::MAX as usize) as u16,
+            area.height,
+        );
         // Clamp identically to `render_context_menu` so hit-testing maps
         // clicks to the same row the user actually sees. Without this, a
         // menu that has to shift up to fit (right-click low on screen)
@@ -1178,23 +1432,23 @@ impl App {
             return None;
         };
         let main = self.menu_rect()?;
-        let widest = items
-            .iter()
-            .map(|e| menu_entry_width(e, &self.keymap, self.theme.surfaces().is_some()))
-            .max()
-            .unwrap_or(0);
+        let layout = self.menu_layout_of(items);
         let area = self.last_frame_area;
         let fit = |v: u16, max: u16| if max > 0 { v.min(max) } else { v };
-        let width = fit((widest + 4).max(18) as u16, area.width);
-        let height = fit((items.len() + 2) as u16, area.height);
+        let width = fit((layout.widest + 4).max(18) as u16, area.width);
+        let height = fit(
+            (layout.rows.total() + 2).min(u16::MAX as usize) as u16,
+            area.height,
+        );
         // Float right of the main panel; flip left if it would overflow.
         let mut x = main.x + main.width;
         if area.width > 0 && x + width > area.width {
             x = main.x.saturating_sub(width);
         }
         // Align the submenu's top border so its first row sits on the parent row.
-        let shown = parent.saturating_sub(menu.scroll.get());
-        let y = (main.y + 1 + shown as u16).saturating_sub(1);
+        let top_rows = self.menu_layout_of(&menu.items).rows;
+        let shown = top_rows.start(parent).saturating_sub(menu.scroll.get());
+        let y = (main.y + 1 + shown.min(u16::MAX as usize) as u16).saturating_sub(1);
         let y = if area.height > 0 {
             y.min(area.height.saturating_sub(height))
         } else {
@@ -1245,11 +1499,11 @@ impl App {
             return None;
         }
         // Items live inside the 1-cell border.
-        let inner_y = y.checked_sub(r.y + 1)?;
+        let inner_y = y.checked_sub(r.y + 1)? as usize;
         let menu = self.context_menu.as_ref()?;
-        let top = menu.scroll_for(r.height.saturating_sub(2) as usize);
-        let idx = top + inner_y as usize;
-        (idx < menu.items.len()).then_some(idx)
+        let layout = self.menu_layout_of(&menu.items);
+        let top = menu.scroll_for(r.height.saturating_sub(2) as usize, &layout.rows);
+        layout.rows.entry_at(top + inner_y)
     }
 
     /// If (x, y) hits a row of the open submenu panel, return that child index.
@@ -1273,9 +1527,9 @@ impl App {
         };
         // The panel may be scrolled: the visible row maps to an entry offset
         // by the same view offset the renderer painted from.
-        let top = menu.submenu_scroll_for(menu.submenu_visible(r.height));
-        let idx = top + inner_y as usize;
-        (idx < items.len()).then_some(idx)
+        let layout = self.menu_layout_of(items);
+        let top = menu.submenu_scroll_for(menu.submenu_visible(r.height), &layout.rows);
+        layout.rows.entry_at(top + inner_y as usize)
     }
 
     pub(super) fn handle_menu_key(&mut self, key: KeyEvent) {
@@ -1355,16 +1609,18 @@ impl App {
                     return;
                 }
                 KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
+                    let rows = self.active_menu_rows();
                     let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
-                        menu.page_viewport(true, visible);
+                        menu.page_viewport(true, visible, &rows);
                     }
                     return;
                 }
                 KeyCode::Char('b') if key.modifiers == KeyModifiers::CONTROL => {
+                    let rows = self.active_menu_rows();
                     let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
-                        menu.page_viewport(false, visible);
+                        menu.page_viewport(false, visible, &rows);
                     }
                     return;
                 }
@@ -1395,18 +1651,20 @@ impl App {
             }
             KeyCode::Home | KeyCode::End => {
                 let to_end = key.code == KeyCode::End;
+                let rows = self.active_menu_rows();
                 let visible = self.menu_visible_rows();
                 if let Some(menu) = self.context_menu.as_mut() {
-                    menu.jump_active(to_end, visible);
+                    menu.jump_active(to_end, visible, &rows);
                 }
             }
             KeyCode::PageUp | KeyCode::PageDown => {
                 // Page through the active level (the open submenu when the
                 // cursor is in it, else the top-level panel).
                 let down = key.code == KeyCode::PageDown;
+                let rows = self.active_menu_rows();
                 let visible = self.menu_visible_rows();
                 if let Some(menu) = self.context_menu.as_mut() {
-                    menu.page_active(if down { 1 } else { -1 }, visible);
+                    menu.page_active(if down { 1 } else { -1 }, visible, &rows);
                 }
             }
             KeyCode::Left | KeyCode::Right

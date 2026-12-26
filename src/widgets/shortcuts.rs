@@ -202,6 +202,11 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 handler: "is_source_control_jump_key",
             },
             ShortcutEntry {
+                keys: "Cmd/Ctrl+Alt+G",
+                description: "Open COMMITS in the editor as a tab (Git: Open COMMITS in Editor); also the ↗ icon in the COMMITS header",
+                handler: "is_open_commits_in_editor_key",
+            },
+            ShortcutEntry {
                 keys: "Cmd/Ctrl+Shift+D",
                 description: "Jump to Run and Debug",
                 handler: "is_run_debug_jump_key",
@@ -1443,7 +1448,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Enter",
-                description: "Commit the staged changes",
+                description: "Start a new line in the commit message (commits are mouse-only: click ✓ Commit, or use the menu / Command Palette action)",
                 handler: "",
             },
             ShortcutEntry {

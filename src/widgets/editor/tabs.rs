@@ -89,6 +89,11 @@ impl EditorTabs {
     /// focused one instead of scrolling a buffer that isn't on screen.
     pub fn wheel_scroll_active(&mut self, notches: i32) {
         let ed = self.active_editor_mut();
+        if ed.commit_graph_view {
+            // COMMITS 的滚动由 App 的共享提交图状态管理，背景分栏的滚轮
+            // 不落到这个空文本缓冲区上。
+            return;
+        }
         if let Some(diff) = ed.diff.as_mut() {
             if notches >= 0 {
                 diff.scroll_down_by(notches.unsigned_abs() as usize);
@@ -624,6 +629,74 @@ impl EditorTabs {
         for (i, &(x, w)) in self.tab_screen_ranges.iter().enumerate() {
             if col >= x && col < x.saturating_add(w) {
                 return Some(i);
+            }
+        }
+        None
+    }
+
+    /// 鼠标落在 tab `idx` 标签文本中的 commit 短号上时，返回该 diff tab
+    /// 里对应的 commit 元数据（悬停 tips 用）。`tones` 表示当前是否使用
+    /// surfaces 主题（其 tab 标签前多一个 2 格图标位）。
+    pub fn commit_hover_info_at(
+        &self,
+        idx: usize,
+        col: u16,
+        row: u16,
+        tones: bool,
+    ) -> Option<crate::widgets::diff::DiffCommitInfo> {
+        if row != self.tab_strip_y {
+            return None;
+        }
+        let &(start, width) = self.tab_screen_ranges.get(idx)?;
+        if width == 0 || col < start || col >= start.saturating_add(width) {
+            return None;
+        }
+        let ed = self.editors.get(idx)?;
+        let diff = ed.diff.as_ref()?;
+        if diff.commit_infos.is_empty() {
+            return None;
+        }
+        let icon_w: u16 = if tones { 2 } else { 0 };
+        let label_x = start.saturating_add(1).saturating_add(icon_w);
+        if col < label_x {
+            return None;
+        }
+        let cell = col - label_x;
+        // 与渲染一致的显示标签：surfaces 主题下 dirty 点移到关闭位，标签
+        // 本身去掉 `● ` 前缀。
+        let mut label = tab_label(ed);
+        if tones
+            && ed.dirty
+            && !ed.pinned
+            && let Some(rest) = label.strip_prefix("\u{25cf} ")
+        {
+            label = rest.to_string();
+        }
+        for info in &diff.commit_infos {
+            let short = info.short.as_str();
+            if short.is_empty() {
+                continue;
+            }
+            let mut from = 0;
+            while let Some(rel) = label[from..].find(short) {
+                let start = from + rel;
+                let end = start + short.len();
+                let before_ok = label[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+                let after_ok = label[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+                if before_ok && after_ok {
+                    let start_cell = unicode_width::UnicodeWidthStr::width(&label[..start]) as u16;
+                    let width = unicode_width::UnicodeWidthStr::width(short) as u16;
+                    if cell >= start_cell && cell < start_cell.saturating_add(width) {
+                        return Some(info.clone());
+                    }
+                }
+                from = end.max(start + 1);
             }
         }
         None
@@ -1294,11 +1367,13 @@ impl EditorTabs {
         Ok(())
     }
 
-    /// 打开“所选侧内容 ↔ working 目录同路径文件”的 diff 视图。左侧文本固定为
-    /// 调用方读好的版本内容，右侧是 `right_path`（可在外部变化后刷新，也可
-    /// 由左侧 hunk 写回）。新视图不继承原 diff 的显式比较来源：标题栏图标
-    /// 始终按当前显示的两栏推导（左 = 当前左栏快照，右 = current working 文件）。
-    /// `guard_root` 是允许创建/写回 working 文件的仓库/工作区根。
+    /// 打开“历史/commit 版本内容 ↔ working 目录同路径文件”的 diff 视图。
+    /// 左侧文本固定为调用方读好的版本内容，右侧是 `right_path`（可在外部
+    /// 变化后刷新，也可由左侧 hunk 写回）。新视图不继承原 diff 的显式比较
+    /// 来源：标题栏图标始终按当前显示的两栏推导（左 = 当前左栏快照，右 =
+    /// current working 文件）；Compare with Working Tree 详情会在打开后显式
+    /// 设置 `working_compare` 与左右标题。`guard_root` 是允许创建/写回
+    /// working 文件的仓库/工作区根。
     pub fn open_working_compare_tab(
         &mut self,
         left_label: PathBuf,
@@ -1483,6 +1558,28 @@ impl EditorTabs {
         self.editors[self.active].focused = false;
         self.active = pos;
         Ok(())
+    }
+
+    /// 在编辑器区打开 COMMITS 提交图标签页（像打开文件一样）。同组已有
+    /// COMMITS 标签页时直接选中复用，否则在活动标签页右侧新建一个。
+    pub fn open_commit_graph(&mut self) {
+        if let Some(idx) = self.editors.iter().position(|e| e.commit_graph_view) {
+            self.select(idx);
+            return;
+        }
+        let mut e = Editor::new();
+        e.focused = self.editors[self.active].focused;
+        e.preview = false;
+        e.path = Some(PathBuf::from("COMMITS"));
+        e.commit_graph_view = true;
+        if self.is_blank_initial() {
+            self.replace_tab(self.active, e);
+            return;
+        }
+        let pos = self.active + 1;
+        self.editors.insert(pos, e);
+        self.editors[self.active].focused = false;
+        self.active = pos;
     }
 
     /// Show a fleet run's results in the `Fleet` tab (#363), replacing the

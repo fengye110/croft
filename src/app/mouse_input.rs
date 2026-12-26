@@ -58,7 +58,165 @@ impl App {
         self.search_result_hint_at(col, row)
             .map(Into::into)
             .or_else(|| self.problem_row_hint_at(col, row).map(Into::into))
+            .or_else(|| {
+                self.source_control_message_hint_at(col, row)
+                    .map(Into::into)
+            })
+            .or_else(|| self.diff_commit_hover_hint_at(col, row).map(Into::into))
             .or_else(|| self.ui_tooltip_at(col, row).map(Into::into))
+    }
+
+    /// 历史详情只读 COMMIT 消息框的悬浮全文：框因高度或滚动只显示一部分时，
+    /// 悬停在框上显示完整消息（所有行，不截断）。
+    pub(super) fn source_control_message_hint_at(&self, col: u16, row: u16) -> Option<String> {
+        if !(self.show_tree
+            && self.sidebar_view == SidebarView::SourceControl
+            && rect_contains(self.source_control.last_input_area, col, row))
+        {
+            return None;
+        }
+        self.source_control.detail_message_hover_text()
+    }
+
+    /// 处理 COMMITS 图内部的鼠标左键点击：标题按钮、滚动条、working tree
+    /// 行与 commit 行。侧栏和编辑器标签页共用同一套行为；侧栏调用方在
+    /// 这里之外先处理可拖拽的顶边缩放。
+    fn handle_commit_graph_click(&mut self, m: MouseEvent) {
+        if !rect_contains(self.commit_graph.last_area, m.column, m.row) {
+            return;
+        }
+        let sidebar_keys = !self.commit_graph_in_editor();
+        if rect_contains(self.commit_graph.last_scrollbar, m.column, m.row) {
+            self.commit_graph.scroll_to_bar_y(m.row);
+            self.gesture = Some(Gesture::Scrollbar(Bar::CommitGraph));
+        } else if self.commit_graph.click_open_editor_button(m.column, m.row) {
+            self.open_commit_graph_in_editor();
+        } else if self.commit_graph.click_filter_button(m.column, m.row) {
+            self.open_commit_filter_popup();
+        } else if self.commit_graph.click_find_button(m.column, m.row) {
+            self.open_commit_find_popup();
+        } else if self.commit_graph.click_settings_button(m.column, m.row) {
+            self.open_commit_settings_popup();
+        } else if self.commit_graph.hit_header(m.column, m.row) {
+            self.commit_graph.toggle_collapse();
+        } else if self.commit_graph.working_tree_at(m.row) {
+            // 点击固定的 working tree 行：回到工作区视图（可编辑 COMMIT 并
+            // 提交）；Ctrl/Cmd+点击与当前选中的 commit 比较（commit 左、
+            // working tree 右）。
+            if sidebar_keys {
+                self.source_control.keys = KeyStop::Commits;
+            }
+            let compare_mod = m.modifiers.contains(KeyModifiers::CONTROL)
+                || m.modifiers.contains(KeyModifiers::SUPER);
+            if compare_mod
+                && let Some((hash, short)) = self
+                    .commit_graph
+                    .selected_commit()
+                    .map(|c| (c.hash.clone(), c.short_hash.clone()))
+            {
+                self.compare_commit_with_working_tree(&hash, &short);
+                return;
+            }
+            self.commit_graph.select_working_tree();
+            self.close_commit_detail();
+        } else if let Some(row) = self.commit_graph.row_index_at(m.row) {
+            // 点击的 commit 被选中；在侧栏时 COMMITS 同时接过按键（像点击
+            // change 行一样，#871），在编辑区时键盘焦点本来就是编辑器。
+            if sidebar_keys {
+                self.source_control.keys = KeyStop::Commits;
+            }
+            // Ctrl+点击 / Cmd+点击：与当前选中的 commit 比较，保持选中不变、
+            // 不打开点击行的补丁。
+            let compare_mod = m.modifiers.contains(KeyModifiers::CONTROL)
+                || m.modifiers.contains(KeyModifiers::SUPER);
+            if compare_mod {
+                let clicked = self
+                    .commit_graph
+                    .commit_at(m.row)
+                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
+                let selected = self
+                    .commit_graph
+                    .selected_commit()
+                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
+                if let Some((clicked_hash, clicked_short)) = clicked {
+                    if let Some((selected_hash, selected_short)) = selected {
+                        if clicked_hash != selected_hash {
+                            self.open_commit_diff_between(
+                                &selected_hash,
+                                &selected_short,
+                                &clicked_hash,
+                                &clicked_short,
+                            );
+                            return;
+                        }
+                    } else if self.commit_graph.selected_working_tree() {
+                        // 选中 working tree 时 Ctrl+点击 commit：仍按 commit 左、
+                        // working tree 右比较。
+                        self.compare_commit_with_working_tree(&clicked_hash, &clicked_short);
+                        return;
+                    }
+                }
+            }
+            self.commit_graph.select(row);
+            if let Some((hash, short)) = self
+                .commit_graph
+                .selected_commit()
+                .map(|c| (c.hash.clone(), c.short_hash.clone()))
+            {
+                self.open_commit_detail(&hash, &short);
+            }
+        }
+    }
+
+    /// Source Control 内的鼠标滚轮：指针在 COMMIT 消息框（工作区提交输入
+    /// 或历史详情只读消息）上时滚动消息本身；在 COMMITS 图上滚动提交图；
+    /// 其余位置滚动 CHANGES 列表。
+    fn wheel_source_control_at(&mut self, col: u16, row: u16, down: bool) {
+        const ROWS: usize = 3;
+        if rect_contains(self.source_control.last_input_area, col, row) {
+            let delta = if down {
+                ROWS as isize
+            } else {
+                -(ROWS as isize)
+            };
+            if self.source_control.detail.is_some() {
+                self.source_control.scroll_detail_message(delta);
+            } else {
+                self.source_control.scroll_message_by_wheel(delta);
+            }
+        } else if rect_contains(self.commit_graph.last_area, col, row) {
+            if down {
+                self.commit_graph.scroll_down(ROWS);
+            } else {
+                self.commit_graph.scroll_up(ROWS);
+            }
+        } else if down {
+            self.source_control.scroll_down(ROWS);
+        } else {
+            self.source_control.scroll_up(ROWS);
+        }
+    }
+
+    /// 收起 chrome tooltip；详情切换/退出时旧的 COMMIT 消息提示不应继续
+    /// 描述新的内容。
+    pub(super) fn clear_ui_tooltip(&mut self) {
+        self.ui_tooltip = None;
+        self.ui_hover.clear();
+        self.ui_tooltip_label = None;
+    }
+
+    /// diff 标题栏中 commit 短号悬停 tips：显示该提交的完整消息、提交人
+    /// 与北京时间（`+08:00`）。标题栏每帧记录短号的屏幕命中区域。
+    pub(super) fn diff_commit_hover_hint_at(&self, col: u16, row: u16) -> Option<String> {
+        let diff = self.editor.diff.as_ref()?;
+        let short = diff
+            .commit_hover_regions
+            .iter()
+            .find_map(|(short, rect)| rect_contains(*rect, col, row).then_some(short))?;
+        diff.commit_infos
+            .iter()
+            .find(|info| &info.short == short)
+            .map(|info| info.hover_tip())
     }
 
     /// Full message, source/code, and location for the PROBLEMS diagnostic row
@@ -121,6 +279,12 @@ impl App {
         // seam's hunk buttons (`→` revert, `←` overwrite-left) name the Alt
         // chord that does the same action.
         if self.editor.diff.is_some() {
+            if rect_contains(self.editor.diff_swap_button, col, row) {
+                return Some("Swap left and right");
+            }
+            if rect_contains(self.editor.diff_open_file_button, col, row) {
+                return Some("Open file in working tree");
+            }
             if rect_contains(self.editor.diff_compare_left_button, col, row) {
                 return Some("Compare left file with working tree");
             }
@@ -220,6 +384,12 @@ impl App {
                 if rect_contains(self.source_control.header_refresh_btn, col, row) {
                     return Some("Refresh");
                 }
+                if rect_contains(self.source_control.changes_prev_btn, col, row) {
+                    return Some("Previous file in CHANGES (F2)");
+                }
+                if rect_contains(self.source_control.changes_next_btn, col, row) {
+                    return Some("Next file in CHANGES (F3)");
+                }
             }
             SidebarView::RunDebug => {}
             SidebarView::Extensions => {
@@ -302,6 +472,7 @@ impl App {
             let anchor_label: Option<std::borrow::Cow<'static, str>> = self
                 .search_result_hint_at(ac, ar)
                 .or_else(|| self.problem_row_hint_at(ac, ar))
+                .or_else(|| self.source_control_message_hint_at(ac, ar))
                 .map(Into::into);
             if anchor_label == self.ui_tooltip_label {
                 return false;
@@ -312,7 +483,8 @@ impl App {
         }
         let row_hint = self
             .search_result_hint_at(col, row)
-            .or_else(|| self.problem_row_hint_at(col, row));
+            .or_else(|| self.problem_row_hint_at(col, row))
+            .or_else(|| self.source_control_message_hint_at(col, row));
         let on_row = row_hint.is_some();
         let label = row_hint
             .map(Into::into)
@@ -347,10 +519,13 @@ impl App {
         let Some((col, row)) = self.ui_hover.cell() else {
             return false;
         };
-        self.ui_tooltip = Some(crate::widgets::hover_popup::HoverPopup::new_compact(
-            label.to_string(),
-            (col, row),
-        ));
+        // 多行内容（如 commit 消息 + 提交人 + 时间）使用普通 hover 弹层，
+        // 单行按钮提示仍用紧凑小气泡。
+        self.ui_tooltip = Some(if label.contains('\n') {
+            crate::widgets::hover_popup::HoverPopup::new(label.to_string(), (col, row))
+        } else {
+            crate::widgets::hover_popup::HoverPopup::new_compact(label.to_string(), (col, row))
+        });
         true
     }
 
@@ -430,20 +605,41 @@ impl App {
                 self.ui_tooltip_label = None;
             }
         }
-        // Editor tab strip: dwell over a tab to surface its full path. The
-        // dwell only restarts when the pointer crosses into a *different*
-        // tab, so the tooltip keeps showing while the pointer drifts a few
-        // cells within the same tab (matches the LSP "same word" rule).
+        // Editor tab strip: dwell over a tab to surface its full path or a
+        // commit short hash's tips. The dwell only restarts when the pointer
+        // enters another tab or crosses between different hover targets
+        // (file name/icon vs a commit short hash, or two different short
+        // hashes), so the tooltip stays put while drifting within the same
+        // target (matches the LSP "same word" rule). 同一 tab 内移动仍要更新
+        // 当前指针坐标供 poll_tab_hover 查询，否则从文件名滑到短号时会拿
+        // 进入 tab 时的旧坐标、且 fired 后永远不会显示短号 tips。
         if let Some(idx) = self.editor.tab_at(col, row) {
             self.hover.dwell.clear();
             self.hover.popup = None;
             self.hover.word = None;
             self.hover.diagnostic = None;
             self.hover.request_id = None;
+            let now = std::time::Instant::now();
             if self.tab_hover_idx != Some(idx) {
-                self.tab_hover.on_move(std::time::Instant::now(), col, row);
+                self.tab_hover.on_move(now, col, row);
                 self.tab_hover_idx = Some(idx);
                 self.tab_tooltip = None;
+            } else if self.tab_hover.cell() != Some((col, row)) {
+                let tones = crate::theme::tones(self.theme).is_some();
+                let hint_short = |app: &Self, c: u16, r: u16| {
+                    app.editor
+                        .commit_hover_info_at(idx, c, r, tones)
+                        .map(|info| info.short)
+                };
+                let prev = self.tab_hover.cell();
+                let prev_short = prev.and_then(|(pc, pr)| hint_short(self, pc, pr));
+                let cur_short = hint_short(self, col, row);
+                if prev_short != cur_short {
+                    self.tab_hover.on_move(now, col, row);
+                    self.tab_tooltip = None;
+                } else {
+                    self.tab_hover.update_cell(col, row);
+                }
             }
             return;
         }
@@ -663,6 +859,16 @@ impl App {
         let Some((col, row)) = self.tab_hover.cell() else {
             return false;
         };
+        // diff 标签标题里的 commit 短号：悬停显示该提交的消息、提交人与
+        // 北京时间，优先于完整路径提示。
+        let tones = crate::theme::tones(self.theme).is_some();
+        if let Some(info) = self.editor.commit_hover_info_at(idx, col, row, tones) {
+            self.tab_tooltip = Some(crate::widgets::hover_popup::HoverPopup::new(
+                info.hover_tip(),
+                (col, row),
+            ));
+            return true;
+        }
         let Some(path) = self.editor.tab_full_path(idx) else {
             return false;
         };
@@ -1353,6 +1559,10 @@ impl App {
             self.handle_commit_filter_mouse(m);
             return;
         }
+        if self.commit_find.is_some() {
+            self.handle_commit_find_mouse(m);
+            return;
+        }
         if self.commit_settings.is_some() {
             self.handle_commit_settings_mouse(m);
             return;
@@ -1768,9 +1978,10 @@ impl App {
                     {
                         menu.close_submenu();
                     }
+                    let rows = self.active_menu_rows();
                     let visible = self.menu_visible_rows();
                     if let Some(menu) = self.context_menu.as_mut() {
-                        menu.wheel_active(if down { 3 } else { -3 }, visible);
+                        menu.wheel_active(if down { 3 } else { -3 }, visible, &rows);
                     }
                     return;
                 }
@@ -1816,6 +2027,7 @@ impl App {
         // graph's wheel-scroll and click handlers (all gated on `in_tree`)
         // are unreachable (Codeberg #41).
         let in_commit_graph = self.sidebar_view == SidebarView::SourceControl
+            && !self.editor.commit_graph_view
             && rect_contains(self.commit_graph.last_area, m.column, m.row);
         let in_tree = self.show_tree
             && (rect_contains(active_sidebar_area, m.column, m.row) || in_commit_graph);
@@ -2322,7 +2534,15 @@ impl App {
                 // (H) Go to Definition rides CTRL, matching the terminal pane's
                 // file/URL clicks. SGR mouse reporting carries no super bit, so
                 // ALT is left to the editor's Alt+click multi-cursor below.
-                if in_editor && m.modifiers.contains(KeyModifiers::CONTROL) {
+                // COMMITS 编辑器标签页里无 Shift 的 Ctrl+点击是“比较两个 commit”
+                // （handle_commit_graph_click），文本编辑器的定义跳转 / 书签
+                // 分支不能先把它吞掉；Ctrl+Shift+点击仍是导航后退（nav_back，
+                // 文档里的编辑器 Go Back 鼠标手势），在 COMMITS 中也保留。
+                if in_editor
+                    && m.modifiers.contains(KeyModifiers::CONTROL)
+                    && (m.modifiers.contains(KeyModifiers::SHIFT)
+                        || !self.editor.commit_graph_view)
+                {
                     if m.modifiers.contains(KeyModifiers::SHIFT) {
                         self.nav_back();
                     } else if let Some(line0) = self.editor.gutter_line_at(m.column, m.row) {
@@ -3014,57 +3234,7 @@ impl App {
                             self.gesture = Some(Gesture::Splitter(SplitterDrag::ScmCommits));
                             return;
                         }
-                        if rect_contains(self.commit_graph.last_scrollbar, m.column, m.row) {
-                            self.commit_graph.scroll_to_bar_y(m.row);
-                            self.gesture = Some(Gesture::Scrollbar(Bar::CommitGraph));
-                        } else if self.commit_graph.click_filter_button(m.column, m.row) {
-                            self.open_commit_filter_popup();
-                        } else if self.commit_graph.click_settings_button(m.column, m.row) {
-                            self.open_commit_settings_popup();
-                        } else if self.commit_graph.hit_header(m.column, m.row) {
-                            self.commit_graph.toggle_collapse();
-                        } else if let Some(row) = self.commit_graph.row_index_at(m.row) {
-                            // The clicked commit is picked and COMMITS takes
-                            // the keys, as a click on a change row does for
-                            // the change list (#871).
-                            self.source_control.keys = KeyStop::Commits;
-                            // Ctrl+点击 / Cmd+点击：与当前选中的 commit 比较，
-                            // 保持选中不变、不打开点击行的补丁。
-                            let compare_mod = m.modifiers.contains(KeyModifiers::CONTROL)
-                                || m.modifiers.contains(KeyModifiers::SUPER);
-                            if compare_mod {
-                                let clicked = self
-                                    .commit_graph
-                                    .commit_at(m.row)
-                                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
-                                let selected = self
-                                    .commit_graph
-                                    .selected_commit()
-                                    .map(|c| (c.hash.clone(), c.short_hash.clone()));
-                                if let (
-                                    Some((clicked_hash, clicked_short)),
-                                    Some((selected_hash, selected_short)),
-                                ) = (clicked, selected)
-                                    && clicked_hash != selected_hash
-                                {
-                                    self.open_commit_diff_between(
-                                        &selected_hash,
-                                        &selected_short,
-                                        &clicked_hash,
-                                        &clicked_short,
-                                    );
-                                    return;
-                                }
-                            }
-                            self.commit_graph.select(row);
-                            if let Some((hash, short)) = self
-                                .commit_graph
-                                .selected_commit()
-                                .map(|c| (c.hash.clone(), c.short_hash.clone()))
-                            {
-                                self.open_commit_detail(&hash, &short);
-                            }
-                        }
+                        self.handle_commit_graph_click(m);
                         return;
                     }
                     // The change list's scrollbar jumps on a press and
@@ -3102,6 +3272,14 @@ impl App {
                     }
                     if self.source_control.click_detail_close(m.column, m.row) {
                         self.close_commit_detail();
+                        return;
+                    }
+                    if self.source_control.click_changes_prev(m.column, m.row) {
+                        self.step_source_control_change_file(false);
+                        return;
+                    }
+                    if self.source_control.click_changes_next(m.column, m.row) {
+                        self.step_source_control_change_file(true);
                         return;
                     }
                     if self.source_control.click_commit_header(m.column, m.row) {
@@ -3521,8 +3699,11 @@ impl App {
                     } else if let Some(idx) = self.editor.tab_at(m.column, m.row) {
                         self.focus_pane(Pane::Editor);
                         if self.editor.active_index() != idx {
-                            self.editor.select(idx);
-                            self.sync_open_file_poll_mtime();
+                            self.activate_editor_tab(idx);
+                        } else {
+                            // 点到当前 COMMITS 标签时同样清掉残留在图上的
+                            // 文本查找栏与补全/参数提示。
+                            self.settle_text_editor_transients_for_graph();
                         }
                         // A drag from here reorders the tab (#1565).
                         self.gesture = Some(Gesture::EditorTab(idx));
@@ -3530,6 +3711,15 @@ impl App {
                     }
                 } else if in_editor {
                     self.focus_pane(Pane::Editor);
+                    // COMMITS 编辑器标签页：点击标题按钮、滚动条、working tree
+                    // 行、commit 行都交给共享的提交图逻辑，其余空白区域也吞掉，
+                    // 不能落到文本定位逻辑。
+                    if self.editor.commit_graph_view {
+                        self.terminal_mut().clear_selection();
+                        self.handle_commit_graph_click(m);
+                        self.poke_cursor();
+                        return;
+                    }
                     // A click on a pinned sticky-scroll header jumps to that
                     // scope instead of moving the caret into the covered line.
                     if let Some(line) = self.editor.sticky_line_at(m.column, m.row) {
@@ -3662,6 +3852,14 @@ impl App {
                     // click on the ‹ / › glyph jumps to prev/next change
                     // instead of anchoring a selection at the header row.
                     if self.editor.diff.is_some() {
+                        if rect_contains(self.editor.diff_swap_button, m.column, m.row) {
+                            self.swap_diff_sides();
+                            return;
+                        }
+                        if rect_contains(self.editor.diff_open_file_button, m.column, m.row) {
+                            self.open_diff_working_file();
+                            return;
+                        }
                         if rect_contains(self.editor.diff_compare_left_button, m.column, m.row) {
                             self.compare_diff_side_with_working(
                                 crate::widgets::diff::DiffSide::Left,
@@ -4124,11 +4322,7 @@ impl App {
                         SidebarView::Explorer => self.tree.scroll_down(3),
                         SidebarView::Remote => self.remote.scroll_down(3),
                         SidebarView::SourceControl => {
-                            if rect_contains(self.commit_graph.last_area, m.column, m.row) {
-                                self.commit_graph.scroll_down(3);
-                            } else {
-                                self.source_control.scroll_down(3);
-                            }
+                            self.wheel_source_control_at(m.column, m.row, true);
                         }
                         SidebarView::Search => self.search.scroll_down(3),
                         SidebarView::RunDebug => {}
@@ -4137,7 +4331,9 @@ impl App {
                         SidebarView::CodeQL => self.codeql.scroll_down(3),
                     }
                 } else if in_editor {
-                    if let Some(diff) = self.editor.diff.as_mut() {
+                    if self.editor.commit_graph_view {
+                        self.commit_graph.scroll_down(3);
+                    } else if let Some(diff) = self.editor.diff.as_mut() {
                         diff.scroll_down_by(3);
                     } else if self.editor.pdf_page().is_some() {
                         self.wheel_pdf_page(1);
@@ -4200,11 +4396,7 @@ impl App {
                         SidebarView::Explorer => self.tree.scroll_up(3),
                         SidebarView::Remote => self.remote.scroll_up(3),
                         SidebarView::SourceControl => {
-                            if rect_contains(self.commit_graph.last_area, m.column, m.row) {
-                                self.commit_graph.scroll_up(3);
-                            } else {
-                                self.source_control.scroll_up(3);
-                            }
+                            self.wheel_source_control_at(m.column, m.row, false);
                         }
                         SidebarView::Search => self.search.scroll_up(3),
                         SidebarView::RunDebug => {}
@@ -4213,7 +4405,9 @@ impl App {
                         SidebarView::CodeQL => self.codeql.scroll_up(3),
                     }
                 } else if in_editor {
-                    if let Some(diff) = self.editor.diff.as_mut() {
+                    if self.editor.commit_graph_view {
+                        self.commit_graph.scroll_up(3);
+                    } else if let Some(diff) = self.editor.diff.as_mut() {
                         diff.scroll_up_by(3);
                     } else if self.editor.pdf_page().is_some() {
                         self.wheel_pdf_page(-1);
@@ -4250,14 +4444,18 @@ impl App {
                 }
             }
             MouseEventKind::ScrollLeft if in_editor => {
-                if let Some(diff) = self.editor.diff.as_mut() {
+                if self.editor.commit_graph_view {
+                    // COMMITS 无横向滚动。
+                } else if let Some(diff) = self.editor.diff.as_mut() {
                     diff.scroll_left_by(4);
                 } else {
                     self.editor.scroll_left_by(4);
                 }
             }
             MouseEventKind::ScrollRight if in_editor => {
-                if let Some(diff) = self.editor.diff.as_mut() {
+                if self.editor.commit_graph_view {
+                    // COMMITS 无横向滚动。
+                } else if let Some(diff) = self.editor.diff.as_mut() {
                     diff.scroll_right_by(4);
                 } else {
                     self.editor.scroll_right_by(4);

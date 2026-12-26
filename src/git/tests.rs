@@ -876,6 +876,8 @@ fn parse_commit_graph_file_history_and_humanize_age() {
     assert_eq!(c.parents, ["b".repeat(40), "c".repeat(40)]);
     assert_eq!(c.refs, ["HEAD -> main", "tag: v1.0", "origin/main"]);
     assert_eq!(c.summary, "feat: merge");
+    assert_eq!(c.author, "vitali87");
+    assert_eq!(c.timestamp, 1000);
     assert_eq!(c.age_secs, 3600);
 
     let root_line = format!(
@@ -885,6 +887,7 @@ fn parse_commit_graph_file_history_and_humanize_age() {
     let root_commits = parse_commit_graph(&root_line, 1);
     assert!(root_commits[0].parents.is_empty());
     assert!(root_commits[0].refs.is_empty());
+    assert_eq!(root_commits[0].timestamp, 1);
 
     let hist_out = "abc123\x1ffix: thing\x1fvitali87\x1f9996\n\
                     def456\x1ffeat: thing\x1falice\x1f7600";
@@ -910,6 +913,58 @@ fn parse_commit_graph_file_history_and_humanize_age() {
     ] {
         assert_eq!(humanize_age(secs), expected, "{secs}s");
     }
+}
+
+/// COMMITS 行日期与历史详情时间统一按北京时间（UTC+8）显示：当年 `M/D`，
+/// 非当年 `YYYY/M/D`；详情详细时间沿用 `YYYY-MM-DD HH:MM:SS (+08:00)`。
+/// 覆盖 UTC 跨日/跨年边界与闰日。
+#[test]
+fn beijing_commit_dates_and_detail_time_labels() {
+    // 2025-08-23 06:30:00 UTC = 北京时间 2025-08-23 14:30:00。
+    let ts = 1_755_930_600;
+    // 北京时间 2026-01-01 08:00，作为“当年”基准。
+    let now_2026 = 1_767_225_600;
+
+    assert_eq!(commit_date_label(ts, ts), "8/23");
+    assert_eq!(commit_date_label(ts, now_2026), "2025/8/23");
+    assert_eq!(
+        commit_datetime_label(ts),
+        "2025-08-23 14:30:00 (+08:00)"
+    );
+
+    // 2025-12-31 16:30 UTC = 北京时间 2026-01-01 00:30：跨年但同一时刻。
+    let new_year_cn = 1_767_198_600;
+    assert_eq!(
+        commit_datetime_label(new_year_cn),
+        "2026-01-01 00:30:00 (+08:00)"
+    );
+    assert_eq!(commit_date_label(new_year_cn, new_year_cn), "1/1");
+    // 同一提交在“当年仍是 2025”的 now 下显示完整年月日。
+    assert_eq!(commit_date_label(new_year_cn, new_year_cn - 3600), "2026/1/1");
+    // 2025-12-31 15:30 UTC = 北京时间 2025-12-31 23:30。
+    let before_new_year_cn = 1_767_195_000;
+    assert_eq!(
+        commit_datetime_label(before_new_year_cn),
+        "2025-12-31 23:30:00 (+08:00)"
+    );
+    assert_eq!(
+        commit_date_label(before_new_year_cn, new_year_cn),
+        "2025/12/31"
+    );
+
+    // 闰日 2024-02-29 00:00 UTC = 北京时间 2024-02-29 08:00。
+    assert_eq!(
+        commit_datetime_label(1_709_164_800),
+        "2024-02-29 08:00:00 (+08:00)"
+    );
+    assert_eq!(
+        commit_date_label(1_709_164_800, now_2026),
+        "2024/2/29"
+    );
+
+    // Unix 纪元：UTC 1970-01-01 00:00 已是北京时间当天 08:00。
+    assert_eq!(commit_datetime_label(0), "1970-01-01 08:00:00 (+08:00)");
+    assert_eq!(commit_date_label(0, 0), "1/1");
 }
 
 /// `parse_blame` emits one entry per line, flags the all-zero uncommitted
@@ -2337,6 +2392,81 @@ fn diff_against_commit_and_between_commits_match_git() {
     assert!(diff_between_commits(p, &second, "no-such-commit").is_err());
 }
 
+/// `changes_against_working_tree` 与 `diff_against_working_tree_entry`：
+/// 比较 commit 与 working tree（含暂存与未暂存修改、重命名/删除/新增，未
+/// 跟踪文件不包含），单文件 diff 按 pathspec 限定并支持重命名旧/新路径。
+#[test]
+fn changes_against_working_tree_match_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    init_empty_repo(p);
+    std::fs::write(p.join("edit.txt"), "one\n").unwrap();
+    std::fs::write(p.join("old-name.txt"), "rename body\n").unwrap();
+    std::fs::write(p.join("gone.txt"), "gone\n").unwrap();
+    git_in(p, &["add", "."]);
+    git_in(p, &["commit", "-qm", "first"]);
+    let first = git_in(p, &["rev-parse", "HEAD"]);
+    std::fs::write(p.join("edit.txt"), "one\ntwo\n").unwrap();
+    git_in(p, &["commit", "-qam", "second"]);
+    let second = git_in(p, &["rev-parse", "HEAD"]);
+
+    // working tree：暂存新增 staged.txt、未暂存修改 edit.txt、删除 gone.txt、
+    // 重命名 old-name.txt -> new-name.txt；untracked.txt 不参与。
+    std::fs::write(p.join("staged.txt"), "staged\n").unwrap();
+    git_in(p, &["add", "staged.txt"]);
+    std::fs::write(p.join("edit.txt"), "one\nTWO\n").unwrap();
+    std::fs::remove_file(p.join("gone.txt")).unwrap();
+    std::fs::remove_file(p.join("old-name.txt")).unwrap();
+    std::fs::write(p.join("new-name.txt"), "rename body\n").unwrap();
+    // 重命名后的新路径需被跟踪（如 git mv）才会出现在 commit↔working 比较中。
+    git_in(p, &["add", "new-name.txt"]);
+    std::fs::write(p.join("untracked.txt"), "UNTRACKED\n").unwrap();
+
+    let changes = changes_against_working_tree(p, &second).unwrap();
+    assert!(
+        changes.iter().all(|e| e.path != "untracked.txt"),
+        "{changes:?}"
+    );
+    let find = |path: &str| changes.iter().find(|e| e.path == path).unwrap();
+    assert_eq!(find("edit.txt").kind, ChangeKind::CommittedModified);
+    assert_eq!(
+        (find("edit.txt").additions, find("edit.txt").deletions),
+        (1, 1)
+    );
+    assert_eq!(find("staged.txt").kind, ChangeKind::CommittedAdded);
+    assert_eq!(find("gone.txt").kind, ChangeKind::CommittedDeleted);
+    let renamed = find("new-name.txt");
+    assert_eq!(renamed.kind, ChangeKind::CommittedRenamed);
+    assert_eq!(renamed.old_path.as_deref(), Some("old-name.txt"));
+    // 第一提交视角同样按 commit 到 working tree 计算。
+    assert!(
+        changes_against_working_tree(p, &first)
+            .unwrap()
+            .iter()
+            .any(|e| e.path == "new-name.txt")
+    );
+
+    let edit_diff = diff_against_working_tree_entry(p, &second, "edit.txt", None).unwrap();
+    assert!(
+        edit_diff.contains("diff --git a/edit.txt b/edit.txt"),
+        "{edit_diff}"
+    );
+    assert!(edit_diff.contains("+TWO"), "{edit_diff}");
+    let renamed_diff =
+        diff_against_working_tree_entry(p, &second, "new-name.txt", Some("old-name.txt")).unwrap();
+    assert!(
+        renamed_diff.contains("rename from old-name.txt"),
+        "{renamed_diff}"
+    );
+    assert!(
+        renamed_diff.contains("rename to new-name.txt"),
+        "{renamed_diff}"
+    );
+
+    assert!(changes_against_working_tree(p, "no-such-commit").is_err());
+    assert!(diff_against_working_tree_entry(p, "no-such-commit", "edit.txt", None).is_err());
+}
+
 /// 历史详情的数据来源：`commit_changes` 按第一父提交列出单个 commit 的
 /// 新增/修改/删除/重命名（merge commit 显示带入第一父的改动，根 commit
 /// 正常），`changes_between_commits` 给出两 commit 的方向性差异；重命名
@@ -2352,6 +2482,12 @@ fn commit_detail_changes_and_between_commits_match_git() {
     git_in(p, &["add", "."]);
     git_in(p, &["commit", "-qm", "root"]);
     let root = git_in(p, &["rev-parse", "HEAD"]);
+
+    // 详情元信息：一次 git 调用同时取 author、提交时间与完整 message。
+    let (message, author, timestamp) = commit_message_with_meta(p, &root).unwrap();
+    assert_eq!(message, "root");
+    assert_eq!(author, "a");
+    assert!(timestamp > 0 && timestamp <= current_unix_seconds());
 
     let root_changes = commit_changes(p, &root).unwrap();
     assert_eq!(
@@ -2794,6 +2930,75 @@ fn commit_graph_branches_orders_local_and_remote_newest_first_and_skips_symrefs(
     let main = branches.iter().find(|b| b.name == "main").unwrap();
     assert!(!main.is_remote);
     assert_eq!(main.full_ref, "refs/heads/main");
+}
+
+/// 列出当前指向指定提交的本地与远端分支：同一提交上的多个分支（如
+/// `main` 与本地/远端跟踪分支）全部返回、符号引用排除；历史中间提交、
+/// 仅 tag 可达或不存在的提交返回空。
+#[test]
+fn commit_graph_branches_at_lists_only_branches_pointing_at_commit() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 12);
+    // 仅 tag 可达：临时分支提交后打 tag 再删除分支。
+    git_in(&root, &["checkout", "-q", "-b", "tagtmp", &base]);
+    let tag_only = commit_graph_commit_dated(&root, "tag.txt", "TAG1", 11);
+    git_in(&root, &["tag", "v-tag1", &tag_only]);
+    git_in(&root, &["checkout", "-q", "main"]);
+    git_in(&root, &["branch", "-D", "tagtmp"]);
+    let main1 = commit_graph_commit_dated(&root, "main.txt", "MAIN1", 6);
+    git_in(&root, &["branch", "release", &main1]);
+    git_in(&root, &["checkout", "-q", "-b", "side", &base]);
+    let side = commit_graph_commit_dated(&root, "side.txt", "SIDE", 5);
+    git_in(&root, &["checkout", "-q", "main"]);
+    commit_graph_merge_dated(&root, "side", "MERGE", 4);
+    let merge = git_in(&root, &["rev-parse", "HEAD"]);
+    git_in(&root, &["checkout", "-q", "side"]);
+    let side_tip = commit_graph_commit_dated(&root, "side-tip.txt", "STIP", 2);
+    git_in(&root, &["checkout", "-q", "-b", "other", &base]);
+    let other = commit_graph_commit_dated(&root, "other.txt", "OTHER", 8);
+    git_in(&root, &["checkout", "-q", "-b", "remtmp", &base]);
+    let remote_only = commit_graph_commit_dated(&root, "remote.txt", "REM", 7);
+    git_in(&root, &["update-ref", "refs/remotes/o/main", &merge]);
+    git_in(
+        &root,
+        &["update-ref", "refs/remotes/o/remote", &remote_only],
+    );
+    git_in(
+        &root,
+        &["symbolic-ref", "refs/remotes/o/HEAD", "refs/remotes/o/main"],
+    );
+    git_in(&root, &["checkout", "-q", "main"]);
+    git_in(&root, &["branch", "-D", "remtmp"]);
+
+    let at = |hash: &str| commit_graph_branches_at(&root, hash);
+    assert!(
+        at(&base).is_empty(),
+        "共同祖先 BASE 没有分支指向它，不应列出包含它的后代分支"
+    );
+    assert_eq!(
+        at(&main1),
+        ["release"],
+        "只有 release 指向 MAIN1；main/o/main 已前进到 MERGE，不应列出"
+    );
+    assert!(
+        at(&side).is_empty(),
+        "SIDE 已被 merge 进 main，side 分支也已前进到 STIP，没有分支指向它"
+    );
+    assert_eq!(at(&side_tip), ["side"]);
+    assert_eq!(at(&other), ["other"]);
+    assert_eq!(
+        at(&merge),
+        ["main", "o/main"],
+        "同一提交上的本地与远端分支都返回，排除 o/HEAD 符号引用"
+    );
+    assert_eq!(at(&remote_only), ["o/remote"]);
+    assert!(at(&tag_only).is_empty(), "仅 tag 可达的提交没有分支指向");
+    assert!(
+        at("0000000000000000000000000000000000000000").is_empty(),
+        "不存在的提交返回空"
+    );
 }
 
 /// 分支过滤：未选中分支的独有提交消失；未选中分支挂在共享提交上的装饰

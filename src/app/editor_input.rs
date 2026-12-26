@@ -233,6 +233,29 @@ impl App {
             text.chars().for_each(|c| picker.push_char(c));
             return true;
         }
+        if self.commit_filter.is_some() {
+            let opts = self.commit_graph_options.clone();
+            if let Some(picker) = self.commit_filter.as_mut() {
+                text.chars().for_each(|c| picker.push_char(c));
+                if !text.is_empty() {
+                    picker.reset_after_query_change(&opts);
+                }
+            }
+            return true;
+        }
+        if self.commit_branch_popup.is_some() {
+            return true;
+        }
+        if self.commit_find.is_some() {
+            let changed = self
+                .commit_find
+                .as_mut()
+                .is_some_and(|popup| popup.push_str(&text));
+            if changed {
+                self.commit_find_query_changed();
+            }
+            return true;
+        }
         if let Some(picker) = self.list_picker.as_mut() {
             text.chars().for_each(|c| picker.push_char(c));
             return true;
@@ -268,12 +291,13 @@ impl App {
         // takes every key while it is open and has no field (Codex).
         self.pending_local_open.is_some()
             || self.pending_discard.is_some()
+            || self.pending_diff_open_create.is_some()
             || self.context_menu.is_some()
     }
 
     /// Clear transient modal editing state (pending remaps, Insert/Replace
     /// recording, Visual Block carets, incsearch preview, `:s///c` prompt).
-    fn vim_clear_transient_state(&mut self, clear_selection: bool) {
+    pub(super) fn vim_clear_transient_state(&mut self, clear_selection: bool) {
         self.vim_remap.clear_pending();
         self.vim_remap_editor = None;
         self.vim_pane_window = false;
@@ -395,6 +419,33 @@ impl App {
     }
 
     pub(super) fn handle_editor_key(&mut self, key: KeyEvent) {
+        // Alt+J / Alt+K 在所有编辑器标签页（包括 COMMITS 视图和文本查找栏
+        // 打开时）统一切换标签，放在最前面只判断一次：不能被查找栏当查询
+        // 字符，也不能由 COMMITS 分支各自重复处理。菜单/弹层打开时顶层路由
+        // 已先消费这两个键。
+        if is_next_tab_key(key) {
+            self.switch_editor_tab(true);
+            return;
+        }
+        if is_prev_tab_key(key) {
+            self.switch_editor_tab(false);
+            return;
+        }
+        // COMMITS 编辑器标签页：保留关闭标签页的通用键，其余按键全部交给
+        // COMMITS 自己的键盘处理（方向键、j/k、F/S/R、Ctrl+F 等），不能落到
+        // 文本编辑器快捷键或 Vim 状态机。Vim 模式下 `Ctrl+w` 是窗口前缀
+        // （用于分栏/窗格导航），此时用 `Alt+w` 关闭标签；Vim 关闭或不在
+        // 窗口前缀状态时 `Ctrl+w` / `Cmd+w` 同样关标签。此分支排在查找栏
+        // 之前：进入 COMMITS 时会清理文本查找栏，这里再兜底避免任何残留状态
+        // 吞掉图的按键。
+        if self.editor.commit_graph_view {
+            if is_close_tab_key(key) {
+                self.request_close_tab(self.editor.active_index());
+                return;
+            }
+            self.handle_commit_graph_key(key);
+            return;
+        }
         // Inline find bar (Cmd+F / Ctrl+F) eats every key while open.
         if self.editor_find.is_some() {
             self.handle_editor_find_key(key);
@@ -435,14 +486,6 @@ impl App {
             if early && self.vim_feed_editor_key(key) {
                 return;
             }
-        }
-        // Alt+J / Alt+K step to the next / previous open editor tab, unless
-        // a right-click menu is open: the top-level router gives every key
-        // to the menu's own navigation first. Like Alt+W, this sits above
-        // the read-only view guards so every tab type switches.
-        if is_next_tab_key(key) || is_prev_tab_key(key) {
-            self.switch_editor_tab(is_next_tab_key(key));
-            return;
         }
         // The diff view routes every key through its own handler, including
         // the retired F7 / Shift+F7 (swallowed there) and its Alt+arrow
@@ -1471,6 +1514,10 @@ impl App {
         }
         // Non-text editor tabs keep their own navigation: dispatch to the
         // same handler their PageUp/PageDown key uses.
+        if self.editor.commit_graph_view {
+            self.handle_commit_graph_key(key);
+            return;
+        }
         if self.editor.markdown_preview.is_some() {
             let page = self.editor.text_rows().max(1) as i32;
             let delta = match cmd {
@@ -3977,8 +4024,7 @@ impl App {
                 if let Some(path) = loc.path.as_deref() {
                     let from_loc = self.current_nav_loc();
                     if let Some(idx) = self.editor.find_tab_with_path(path) {
-                        self.editor.select(idx);
-                        self.sync_open_file_poll_mtime();
+                        self.activate_editor_tab(idx);
                         self.focus_pane(Pane::Editor);
                     } else if let Err(e) = self.editor.open_pinned(path) {
                         self.status = format!("Open failed: {e}");
@@ -6095,11 +6141,39 @@ impl App {
 
     /// Select tab `idx` in the focused editor group, refresh the open-file
     /// poll baseline and report `Tab N` in the status line.
-    fn select_editor_tab(&mut self, idx: usize) -> bool {
+    /// 切到 `idx` 之前，如果目标是 COMMITS 非文本视图且不是当前标签，先按
+    /// 离开文本标签的规则清掉 Vim Insert / Replace / Visual / command 临态
+    /// （发 Esc），避免文本标签的 Vim 状态带到提交图。目标已是活动标签或
+    /// 文本标签时不动。
+    pub(super) fn prepare_select_editor_tab(&mut self, idx: usize) {
+        let target_is_graph = self
+            .editor
+            .editors
+            .get(idx)
+            .is_some_and(|ed| ed.commit_graph_view);
+        if target_is_graph && self.editor.active_index() != idx {
+            self.leave_editor_tab(true);
+        }
+    }
+
+    /// 选中 `idx` 标签并按统一顺序完成切换：先准备（离开文本标签时清 Vim
+    /// 临态），选中后清掉 COMMITS 成为活动页时残留的文本查找栏/补全等临态，
+    /// 再同步打开文件的轮询基线。不写状态栏；`select_editor_tab` 在此之上
+    /// 加 `Tab N` 文案。
+    pub(super) fn activate_editor_tab(&mut self, idx: usize) -> bool {
+        self.prepare_select_editor_tab(idx);
         if !self.editor.select(idx) {
             return false;
         }
+        self.settle_text_editor_transients_for_graph();
         self.sync_open_file_poll_mtime();
+        true
+    }
+
+    fn select_editor_tab(&mut self, idx: usize) -> bool {
+        if !self.activate_editor_tab(idx) {
+            return false;
+        }
         self.status = format!("Tab {}", idx + 1);
         true
     }
@@ -6142,7 +6216,7 @@ impl App {
     /// Replace / Visual / command state (via its Esc) so the `.` record, undo
     /// group and command line stay on the file they were typed in. With no
     /// other tab to switch to, leave the Vim mode as it is.
-    fn leave_editor_tab(&mut self, switching: bool) {
+    pub(super) fn leave_editor_tab(&mut self, switching: bool) {
         self.dismiss_completion_popup();
         self.dismiss_signature_help();
         if self.editor.snippet_active() {
@@ -6154,6 +6228,24 @@ impl App {
         {
             let _ = self.vim_feed_editor_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         }
+    }
+
+    /// 活动编辑器标签切到 COMMITS 非文本视图后，清掉文本标签可能遗留的
+    /// 查找栏、补全/参数提示与片段会话：否则查找栏会盖在 COMMITS 图上，
+    /// 且 `handle_editor_key` 会先把按键交给查找栏而不是提交图。
+    pub(super) fn settle_text_editor_transients_for_graph(&mut self) {
+        if !self.editor.commit_graph_view {
+            return;
+        }
+        self.close_editor_find();
+        self.dismiss_completion_popup();
+        self.dismiss_signature_help();
+        if self.editor.snippet_active() {
+            self.editor.cancel_snippet();
+        }
+        // COMMITS 是非文本视图：无条件归一化 Vim 状态（Vim 已关闭时也清掉
+        // 可能残留的 `:s///c` 确认等临态），覆盖切换与关闭标签的所有入口。
+        self.vim_normalize_for_current_view();
     }
 
     /// `Alt+J` / `Alt+K`: switch to the next / previous open editor tab in
@@ -6375,8 +6467,7 @@ impl App {
         };
         self.vim_alternate_path = self.editor.path.clone();
         if let Some(idx) = self.editor.find_tab_with_path(&path) {
-            self.editor.select(idx);
-            self.sync_open_file_poll_mtime();
+            self.activate_editor_tab(idx);
             self.focus_pane(Pane::Editor);
             return;
         }

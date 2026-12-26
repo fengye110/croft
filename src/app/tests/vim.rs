@@ -181,163 +181,155 @@ fn vim_normal_motions_and_unmapped_keys() {
 /// character (`len - 1`, or `0` on an empty line), `$` keeps a sticky
 /// end-of-line goal across `j`/`k`, and operators preserve inclusive `$`
 /// (`d$`/`c$`/`y$`) and exclusive `0`/`^` (`$d0`, `$d^`).
+/// 在单独栈帧里构造 `vim_app`：把这个多场景测试里每个 `vim_app` 的
+/// `App` 栈槽移出测试函数帧，否则 debug 构建下多份 `App` 会超过测试线程
+/// 的 2 MiB 栈上限。
+fn with_vim_app(content: &str, check: impl FnOnce(&mut App)) {
+    let (mut app, _t) = vim_app(content);
+    check(&mut app);
+}
+
 #[test]
 fn vim_normal_mode_eol_clamp_and_sticky_dollar() {
     let fixture =
         "def compute_total(items, tax_rate=0.2):\n    total = sum(items)\n    return total\n";
 
     // `$` and `50l` land on the last char (`:` at col 38), never col 39.
-    {
-        let (mut app, _t) = vim_app(fixture);
-        type_char(&mut app, '$');
+    with_vim_app(fixture, |app| {
+        type_char(app, '$');
         assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 38));
-        type_char(&mut app, '0');
-        type_keys(&mut app, "50l");
+        type_char(app, '0');
+        type_keys(app, "50l");
         assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 38));
-    }
+    });
 
     // `$x` deletes `:` and clamps onto `)`; a second `x` deletes `)`.
-    {
-        let (mut app, _t) = vim_app(fixture);
-        type_keys(&mut app, "$x");
+    with_vim_app(fixture, |app| {
+        type_keys(app, "$x");
         assert_eq!(
             app.editor.lines[0],
             "def compute_total(items, tax_rate=0.2)"
         );
         assert_eq!(app.editor.cursor_col, 37);
-        type_char(&mut app, 'x');
+        type_char(app, 'x');
         assert_eq!(app.editor.lines[0], "def compute_total(items, tax_rate=0.2");
         assert_eq!(app.editor.cursor_col, 36);
-    }
+    });
 
     // `j$d0` keeps `)`, `j$d^` keeps `    )` (0 and ^ are exclusive).
-    {
-        let (mut app, _t) = vim_app(fixture);
-        type_keys(&mut app, "j$d0");
+    with_vim_app(fixture, |app| {
+        type_keys(app, "j$d0");
         assert_eq!(app.editor.lines[1], ")");
-    }
-    {
-        let (mut app, _t) = vim_app(fixture);
-        type_keys(&mut app, "j$d^");
+    });
+    with_vim_app(fixture, |app| {
+        type_keys(app, "j$d^");
         assert_eq!(app.editor.lines[1], "    )");
-    }
+    });
 
     // `j$bdw` deletes `items` and keeps `)` without joining line 3.
-    {
-        let (mut app, _t) = vim_app(fixture);
-        type_keys(&mut app, "j$bdw");
+    with_vim_app(fixture, |app| {
+        type_keys(app, "j$bdw");
         assert_eq!(app.editor.lines[1], "    total = sum()");
         assert_eq!(app.editor.lines[2], "    return total");
-    }
+    });
 
     // `2G$k` and `$` across shorter/empty lines preserve sticky EOL.
-    {
-        let (mut app, _t) = vim_app(
-            "def compute_total(items, tax_rate=0.2):\n    total = sum(items)\n\nshort\na longer bottom line!!",
-        );
-        type_keys(&mut app, "2G$k");
-        assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 38));
-        type_keys(&mut app, "jjjj");
-        assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 21));
-        type_keys(&mut app, "kj");
-        assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 21));
-        // A horizontal motion clears the sticky EOL goal.
-        type_keys(&mut app, "khj");
-        assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 3));
-    }
+    with_vim_app(
+        "def compute_total(items, tax_rate=0.2):\n    total = sum(items)\n\nshort\na longer bottom line!!",
+        |app| {
+            type_keys(app, "2G$k");
+            assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (0, 38));
+            type_keys(app, "jjjj");
+            assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 21));
+            type_keys(app, "kj");
+            assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 21));
+            // A horizontal motion clears the sticky EOL goal.
+            type_keys(app, "khj");
+            assert_eq!((app.editor.cursor_row, app.editor.cursor_col), (4, 3));
+        },
+    );
 
     // `d$`, `c$`, `dl` on the last char, and `v$d` stay inclusive/complete.
-    {
-        let (mut app, _t) = vim_app("hello world");
-        type_keys(&mut app, "wd$");
+    with_vim_app("hello world", |app| {
+        type_keys(app, "wd$");
         assert_eq!(app.editor.lines, vec!["hello "]);
         assert_eq!(app.editor.cursor_col, 5);
-    }
-    {
-        let (mut app, _t) = vim_app("hello world");
-        type_keys(&mut app, "wc$rust");
+    });
+    with_vim_app("hello world", |app| {
+        type_keys(app, "wc$rust");
         app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(app.editor.lines, vec!["hello rust"]);
         assert_eq!(app.editor.cursor_col, 9);
-    }
-    {
-        let (mut app, _t) = vim_app("abc");
-        type_keys(&mut app, "$dl");
+    });
+    with_vim_app("abc", |app| {
+        type_keys(app, "$dl");
         assert_eq!(app.editor.lines, vec!["ab"]);
         assert_eq!(app.editor.cursor_col, 1);
-    }
-    {
-        let (mut app, _t) = vim_app("hello");
-        type_keys(&mut app, "0v$");
+    });
+    with_vim_app("hello", |app| {
+        type_keys(app, "0v$");
         assert_eq!(app.editor.cursor_col, 4, "cursor lands on 'o', not past it");
         assert_eq!(
             app.editor.selection_text(),
             "hello",
             "0v$ highlights the entire line inclusively"
         );
-        type_char(&mut app, 'd');
+        type_char(app, 'd');
         assert_eq!(app.editor.lines, vec![""]);
         assert_eq!(app.editor.cursor_col, 0);
-    }
-    {
-        let (mut app, _t) = vim_app("hello");
-        type_keys(&mut app, "$v0");
+    });
+    with_vim_app("hello", |app| {
+        type_keys(app, "$v0");
         assert_eq!(app.editor.cursor_col, 0);
         assert_eq!(
             app.editor.selection_text(),
             "hello",
             "$v0 highlights the entire line inclusively"
         );
-    }
-    {
-        let (mut app, _t) = vim_app("abc");
-        type_keys(&mut app, "v$d");
+    });
+    with_vim_app("abc", |app| {
+        type_keys(app, "v$d");
         assert_eq!(app.editor.lines, vec![""]);
         assert_eq!(app.editor.cursor_col, 0);
-    }
+    });
 
     // Multi-code-point trailing grapheme clusters (`cafe\u{0301}`, emoji with
     // skin tone) are never split by Normal-mode EOL clamping, `$`, `i`/`a`,
     // `x`, `d$`, `dl`, or `v$d` (#1041).
-    {
-        let (mut app, _t) = vim_app("cafe\u{0301}");
+    with_vim_app("cafe\u{0301}", |app| {
         app.toggle_vim_mode();
         app.editor.cursor_col = app.editor.lines[0].chars().count();
         app.toggle_vim_mode();
         assert_eq!(app.editor.cursor_col, 3);
-        type_keys(&mut app, "iX");
+        type_keys(app, "iX");
         app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(app.editor.lines[0], "cafXe\u{0301}");
-    }
-    {
-        let (mut app, _t) = vim_app("cafe\u{0301}");
-        type_keys(&mut app, "$aX");
+    });
+    with_vim_app("cafe\u{0301}", |app| {
+        type_keys(app, "$aX");
         app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(app.editor.lines[0], "cafe\u{0301}X");
-    }
-    {
-        let (mut app, _t) = vim_app("cafe\u{0301}");
-        type_keys(&mut app, "$x");
+    });
+    with_vim_app("cafe\u{0301}", |app| {
+        type_keys(app, "$x");
         assert_eq!(app.editor.lines[0], "caf");
         assert_eq!(app.editor.cursor_col, 2);
-    }
-    {
-        let (mut app, _t) = vim_app("a\u{1f44d}\u{1f3fd}");
-        type_keys(&mut app, "$");
+    });
+    with_vim_app("a\u{1f44d}\u{1f3fd}", |app| {
+        type_keys(app, "$");
         assert_eq!(app.editor.cursor_col, 1);
-        type_keys(&mut app, "d$");
+        type_keys(app, "d$");
         assert_eq!(app.editor.lines[0], "a");
         assert_eq!(app.editor.cursor_col, 0);
-    }
-    {
-        let (mut app, _t) = vim_app("cafe\u{0301}");
-        type_keys(&mut app, "v$d");
+    });
+    with_vim_app("cafe\u{0301}", |app| {
+        type_keys(app, "v$d");
         assert_eq!(app.editor.lines[0], "");
         assert_eq!(app.editor.cursor_col, 0);
-    }
+    });
 }
 
 /// #1041 review: `p` after `$` puts the text after the whole last cluster,
@@ -3345,6 +3337,7 @@ fn vim_ctrl_w_arms_window_prefix_in_history_detail_message() {
             short: "1111111".into(),
             text: "alpha beta".into(),
         }],
+        meta: None,
         entries: Vec::new(),
     });
     app.source_control.message = String::from("draft keep");

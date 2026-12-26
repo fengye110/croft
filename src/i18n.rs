@@ -370,6 +370,8 @@ pub const TRANSLATABLE: &[&str] = &[
     "Select for Compare",
     "Show Definition",
     "Show Incoming Calls",
+    "Show Only This Commit's Branch",
+    "Show Only This Commit's Branch ({})",
     "Show Outgoing Calls",
     "Side",
     "Soft (keep changes staged)",

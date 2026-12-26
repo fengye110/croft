@@ -1061,6 +1061,10 @@ impl App {
             self.handle_commit_filter_key(key);
             return Ok(());
         }
+        if self.commit_find.is_some() {
+            self.handle_commit_find_key(key);
+            return Ok(());
+        }
         if self.commit_settings.is_some() {
             self.handle_commit_settings_key(key);
             return Ok(());
@@ -1659,6 +1663,20 @@ impl App {
             }
             return Ok(());
         }
+        // diff 打开 working 文件发现目标缺失时的创建确认：Y/Enter 递归创建
+        // 父目录和空文件并打开，N/Esc 取消且不触碰磁盘。
+        if self.pending_diff_open_create.is_some() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                    self.confirm_pending_diff_open_create();
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.cancel_pending_diff_open_create();
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         // Modal layer: open context menu eats keyboard navigation.
         if self.context_menu.is_some() {
             self.handle_menu_key(key);
@@ -1678,6 +1696,20 @@ impl App {
         {
             let forward = !key.modifiers.contains(KeyModifiers::ALT);
             self.step_search_hit(forward);
+            return Ok(());
+        }
+        // F2 / F3 while the Source Control side bar is open with CHANGES
+        // files: open the previous / next file from any pane without moving
+        // focus, so the user keeps stepping. Empty lists let F2/F3 fall
+        // through to their old per-pane meanings.
+        if matches!(key.code, KeyCode::F(2) | KeyCode::F(3))
+            && key.modifiers.is_empty()
+            && self.show_tree
+            && self.sidebar_view == SidebarView::SourceControl
+            && self.source_control_has_change_files()
+        {
+            let forward = key.code == KeyCode::F(3);
+            self.step_source_control_change_file(forward);
             return Ok(());
         }
         // Cmd+E toggles native modal (vim) editing. Global (above the focus
@@ -1775,6 +1807,10 @@ impl App {
         // alone saves), so it fires even while the editor is focused.
         if is_source_control_jump_key(key) {
             self.set_sidebar_view(SidebarView::SourceControl);
+            return Ok(());
+        }
+        if is_open_commits_in_editor_key(key) {
+            self.open_commit_graph_in_editor();
             return Ok(());
         }
         if is_explorer_jump_key(key) {
@@ -2659,6 +2695,24 @@ pub(super) fn is_source_control_jump_key(key: KeyEvent) -> bool {
     is_cmd_shift_letter(key, 's')
 }
 
+/// `Ctrl+Alt+G`（Linux/kitty，或传统终端的 Meta+Ctrl+G）/ `Cmd+Opt+G`
+/// （macOS）：把 COMMITS 作为编辑器标签页打开，同侧栏 COMMITS 标题行的 `↗`。
+/// Shift 不参与该组合，避免与未来 Ctrl+Alt+Shift 系列冲突。
+pub(super) fn is_open_commits_in_editor_key(key: KeyEvent) -> bool {
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+    if !c.eq_ignore_ascii_case(&'g') {
+        return false;
+    }
+    if key.modifiers.contains(KeyModifiers::SHIFT)
+        || !key.modifiers.contains(KeyModifiers::ALT)
+    {
+        return false;
+    }
+    key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::SUPER)
+}
+
 /// `Ctrl/Cmd+Shift+D`: jump to the Run and Debug sidebar view from any pane.
 /// Matches VS Code's "View: Show Run and Debug" command. iTerm2 binds the
 /// same chord to "Split Horizontally with Same Profile" — `setup-iterm2`
@@ -3383,6 +3437,7 @@ impl App {
             && self.prompt.is_none()
             && self.pending_local_open.is_none()
             && self.pending_discard.is_none()
+            && self.pending_diff_open_create.is_none()
             && self.context_menu.is_none()
             && self.scrub.view.is_none()
             && self.completion.popup.is_none()
@@ -3406,6 +3461,7 @@ impl App {
             && self.editor.sarif.is_none()
             && self.editor.log.is_none()
             && self.editor.image.is_none()
+            && !self.editor.commit_graph_view
     }
 
     /// Whether Vim owns a read-only diff view: navigation, Visual selection,
@@ -3450,6 +3506,7 @@ impl App {
         self.prompt.is_some()
             || self.pending_local_open.is_some()
             || self.pending_discard.is_some()
+            || self.pending_diff_open_create.is_some()
             || self.context_menu.is_some()
     }
 

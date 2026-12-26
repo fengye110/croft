@@ -12435,6 +12435,65 @@ fn diff_tabs_open_replace_or_insert_labels_and_full_path_tooltips() {
     );
 }
 
+/// COMMITS 编辑器标签页：像打开文件一样替换空白初始标签或插在活动标签
+/// 右侧；再次打开时复用并选中已有 COMMITS 标签，不重复新建；标签只标记
+/// `commit_graph_view`，算作非文本视图（不可保存/编辑）。
+#[test]
+fn open_commit_graph_replaces_blank_tab_and_reuses_existing_tab() {
+    // 空白初始标签：COMMITS 直接替换它，而不是留下空的 untitled 标签。
+    let mut blank = EditorTabs::new();
+    assert!(blank.is_blank_initial());
+    blank.open_commit_graph();
+    assert_eq!(blank.tab_count(), 1, "空白初始标签被 COMMITS 替换");
+    assert_eq!(blank.active_index(), 0);
+    assert!(
+        blank.commit_graph_view,
+        "Deref 到活动标签应看到 commit_graph_view"
+    );
+    assert_eq!(blank.path.as_deref(), Some(Path::new("COMMITS")));
+    assert!(!blank.preview, "COMMITS 标签是固定标签而非预览");
+    assert!(blank.has_non_text_view(), "COMMITS 是非文本视图");
+    assert_eq!(tab_label(&blank.editors[0]), "COMMITS");
+
+    // 再次打开：复用已有标签，不新建。
+    blank.open_commit_graph();
+    assert_eq!(blank.tab_count(), 1, "重复打开复用已有 COMMITS 标签");
+    assert_eq!(blank.active_index(), 0);
+
+    // 活动标签是文件：COMMITS 插在活动标签右侧，切到别的标签后再次打开
+    // 仍会选中已有 COMMITS 标签。
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "one\n").unwrap();
+    let mut tabs = EditorTabs::new();
+    tabs.open_pinned(&notes).unwrap();
+    assert_eq!(tabs.tab_count(), 1, "打开文件替换空白初始标签");
+    let notes_idx = tabs.active_index();
+    tabs.open_commit_graph();
+    assert_eq!(tabs.tab_count(), 2, "已有文件时新建 COMMITS 标签");
+    let commits_idx = tabs.active_index();
+    assert_eq!(commits_idx, notes_idx + 1, "插在活动标签右侧");
+    assert!(tabs.editors[commits_idx].commit_graph_view);
+    assert!(!tabs.editors[notes_idx].commit_graph_view);
+    assert_eq!(tab_label(&tabs.editors[commits_idx]), "COMMITS");
+    assert_eq!(
+        tabs.editors[commits_idx].focused, tabs.editors[notes_idx].focused,
+        "新标签继承焦点状态"
+    );
+
+    tabs.select(notes_idx);
+    tabs.open_commit_graph();
+    assert_eq!(tabs.tab_count(), 2, "复用不新增标签");
+    assert_eq!(
+        tabs.active_index(),
+        commits_idx,
+        "重新选中现有 COMMITS 标签"
+    );
+
+    // COMMITS 标签在非自身文件变化时不会被打开文件逻辑当成普通路径文件。
+    assert!(tabs.editors[commits_idx].has_non_text_view());
+}
+
 /// Commit 详情单文件 diff 的左右标题同时画在标题栏两栏上，而不是只显示
 /// 单侧路径。
 #[test]
@@ -12505,6 +12564,14 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
         "a wide header paints the ↶ ↷ history buttons left of ↑ ↓"
     );
     assert!(
+        ed.diff_open_file_button.width > 0,
+        "a wide header paints the ↗ open-working-file icon"
+    );
+    assert_eq!(
+        buf[(ed.diff_open_file_button.x, ed.diff_open_file_button.y)].symbol(),
+        "\u{2197}"
+    );
+    assert!(
         ed.diff_compare_left_button.width > 0 && ed.diff_compare_right_button.width > 0,
         "a wide TwoFiles header paints the ◧ ◨ working compare icons"
     );
@@ -12537,6 +12604,7 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
         "\u{21b7}"
     );
     assert_eq!(ed.diff_prev_arrow.y, ed.diff_next_arrow.y);
+    assert!(ed.diff_open_file_button.x < ed.diff_compare_left_button.x);
     assert!(ed.diff_compare_left_button.x < ed.diff_compare_right_button.x);
     assert!(ed.diff_compare_right_button.x < ed.diff_undo_button.x);
     assert!(ed.diff_undo_button.x < ed.diff_redo_button.x);
@@ -12568,6 +12636,7 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
     plain.diff_redo_button = Rect::new(28, 0, 1, 1);
     plain.diff_compare_left_button = Rect::new(22, 0, 1, 1);
     plain.diff_compare_right_button = Rect::new(24, 0, 1, 1);
+    plain.diff_open_file_button = Rect::new(20, 0, 1, 1);
     plain.diff_revert_buttons = vec![(Rect::new(34, 2, 1, 1), 1)];
     plain.diff_overwrite_left_buttons = vec![(Rect::new(36, 2, 1, 1), 1)];
     plain.diff_ruler_marks = vec![(Rect::new(37, 2, 1, 1), 0)];
@@ -12580,9 +12649,11 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
             plain.diff_undo_button,
             plain.diff_redo_button,
             plain.diff_compare_left_button,
-            plain.diff_compare_right_button
+            plain.diff_compare_right_button,
+            plain.diff_open_file_button
         ),
         (
+            Rect::default(),
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -12647,7 +12718,7 @@ fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
     t.editors[i].pointer = None;
 
     // Direct strip painting at the width thresholds.
-    let paint = |w: u16, show_compare: bool| {
+    let paint = |w: u16, show_compare: bool, show_open: bool| {
         let area = Rect::new(0, 0, w, 1);
         let mut b = Buffer::empty(area);
         let rects = super::diff_view::paint_diff_header_buttons(
@@ -12656,38 +12727,45 @@ fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
             &mut b,
             (true, true),
             show_compare,
+            show_open,
         );
         let text: String = (0..w).map(|x| b[(x, 0)].symbol()).collect();
         (rects, text)
     };
-    let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(15, false);
+    let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+        paint(15, false, false);
     assert!(prev.width > 0 && next.width > 0);
     assert!(undo.width > 0 && redo.width > 0);
     assert!(compare_left.width == 0 && compare_right.width == 0);
+    assert!(open_file.width == 0);
     assert_eq!(text.matches('\u{21b6}').count(), 1);
     assert_eq!(text.matches('\u{21b7}').count(), 1);
     assert_eq!(text.matches('\u{2191}').count(), 1);
     assert_eq!(text.matches('\u{2193}').count(), 1);
     for w in [14, 11] {
-        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, false);
+        let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+            paint(w, false, false);
         assert!(prev.width > 0 && next.width > 0, "w={w}");
         assert!(
             undo.width == 0 && redo.width == 0,
             "w={w}: the history pair hides before the arrows"
         );
         assert!(compare_left.width == 0 && compare_right.width == 0, "w={w}");
+        assert!(open_file.width == 0, "w={w}");
         assert!(!text.contains('\u{21b6}') && !text.contains('\u{21b7}'), "w={w}");
         assert!(text.contains('\u{2191}') && text.contains('\u{2193}'), "w={w}");
     }
     for w in [10, 8] {
-        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, false);
+        let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+            paint(w, false, false);
         assert!(
             prev.width == 0
                 && next.width == 0
                 && undo.width == 0
                 && redo.width == 0
                 && compare_left.width == 0
-                && compare_right.width == 0,
+                && compare_right.width == 0
+                && open_file.width == 0,
             "w={w}: too narrow for any header button"
         );
         assert!(!text.contains('\u{2191}') && !text.contains('\u{2193}'), "w={w}");
@@ -12695,25 +12773,60 @@ fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
 
     // Working compare pair: shown with history/arrows only when requested and
     // the pane is wide enough for both icons plus the title margin.
-    let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(19, true);
+    let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+        paint(19, true, false);
     assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
     assert!(compare_left.width > 0 && compare_right.width > 0);
+    assert!(open_file.width == 0);
     assert_eq!(text.matches('\u{25e7}').count(), 1);
     assert_eq!(text.matches('\u{25e8}').count(), 1);
     assert!(compare_left.x < compare_right.x && compare_right.x < undo.x);
     for w in [18, 15] {
-        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, true);
+        let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+            paint(w, true, false);
         assert!(prev.width > 0 && next.width > 0, "w={w}");
         assert!(undo.width > 0 && redo.width > 0, "w={w}");
         assert!(
             compare_left.width == 0 && compare_right.width == 0,
             "w={w}: compare pair hides before the history/arrow strip"
         );
+        assert!(open_file.width == 0, "w={w}");
         assert!(
             !text.contains('\u{25e7}') && !text.contains('\u{25e8}'),
             "w={w}"
         );
     }
+
+    // Open-file icon: sits left of the compare pair at 21 cells (both shown),
+    // hides at 20/19 while the compare pair still stays; with no compare pair
+    // it sits left of history at 17 cells and hides at 16.
+    let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+        paint(21, true, true);
+    assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
+    assert!(compare_left.width > 0 && compare_right.width > 0);
+    assert!(open_file.width > 0);
+    assert_eq!(text.matches('\u{2197}').count(), 1);
+    assert!(open_file.x < compare_left.x && compare_left.x < compare_right.x);
+    for w in [20, 19] {
+        let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+            paint(w, true, true);
+        assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
+        assert!(compare_left.width > 0 && compare_right.width > 0, "w={w}");
+        assert!(open_file.width == 0, "w={w}: open icon hides before compare");
+        assert!(!text.contains('\u{2197}'), "w={w}");
+    }
+    let ((prev, next, undo, redo, compare_left, compare_right, open_file), text) =
+        paint(17, false, true);
+    assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
+    assert!(compare_left.width == 0 && compare_right.width == 0);
+    assert!(open_file.width > 0);
+    assert_eq!(text.matches('\u{2197}').count(), 1);
+    assert!(open_file.x < undo.x);
+    let ((prev, next, undo, redo, _compare_left, _compare_right, open_file), text) =
+        paint(16, false, true);
+    assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
+    assert!(open_file.width == 0, "w=16: open icon hides before history");
+    assert!(!text.contains('\u{2197}'));
 }
 
 /// Seam revert-block buttons: one `→` on the first visible row of each
@@ -13032,11 +13145,14 @@ fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
     let redo = ed.diff_redo_button;
     let compare_left = ed.diff_compare_left_button;
     let compare_right = ed.diff_compare_right_button;
+    let open_file = ed.diff_open_file_button;
     assert!(undo.width > 0 && redo.width > 0, "wide pane paints ↶ ↷");
     assert!(
         compare_left.width > 0 && compare_right.width > 0,
         "wide pane paints ◧ ◨"
     );
+    assert!(open_file.width > 0, "wide pane paints ↗");
+    assert_eq!(buf[(open_file.x, open_file.y)].symbol(), "\u{2197}");
     assert_eq!(buf[(compare_left.x, compare_left.y)].symbol(), "\u{25e7}");
     assert_eq!(buf[(compare_right.x, compare_right.y)].symbol(), "\u{25e8}");
     assert_eq!(buf[(undo.x, undo.y)].symbol(), "\u{21b6}");
@@ -13049,7 +13165,12 @@ fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
         !max_header.contains("a_very_long_right_file_name.txt"),
         "the narrow right column's label is truncated or omitted, not run into the arrows: {max_header:?}"
     );
-    for x in compare_left.x.saturating_sub(2)..compare_left.x {
+    assert_eq!(
+        buf[(compare_left.x - 1, inner.y)].symbol(),
+        " ",
+        "the compare pair keeps its clearance from the open-file icon"
+    );
+    for x in open_file.x.saturating_sub(2)..open_file.x {
         assert_eq!(
             buf[(x, inner.y)].symbol(),
             " ",
@@ -22175,4 +22296,166 @@ fn diff_footer_shows_hunk_position_and_alt_overwrite_hints() {
     assert!(text.contains("right\u{2192}left"), "{text:?}");
     assert!(!text.contains("F7"), "{text:?}");
     assert!(text.trim_end().ends_with(": 2/5"), "{text:?}");
+}
+
+/// diff 标题栏中间的 `↔` 可点击交换：渲染后记录命中矩形、hover 高亮，
+/// 并在 `diff.commit_hover_regions` 中记录左右 commit 短号的屏幕区域。
+#[test]
+fn diff_header_swap_button_hover_and_commit_hover_regions() {
+    use crate::widgets::diff::DiffCommitInfo;
+    let mut t = EditorTabs::new();
+    t.open_git_diff_side_by_side(
+        Path::new("notes.txt @ abc1234"),
+        "diff --git a/notes.txt b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )
+    .unwrap();
+    let idx = t.active_index();
+    t.editors[idx].theme = crate::theme::Theme::LOCH;
+    {
+        let diff = t.editors[idx].diff.as_mut().unwrap();
+        diff.left_title = Some(String::from("notes.txt @ 0001111"));
+        diff.right_title = Some(String::from("notes.txt @ abc1234"));
+        diff.commit_infos = vec![
+            DiffCommitInfo {
+                short: String::from("0001111"),
+                message: String::from("old commit"),
+                author: String::from("Alice"),
+                timestamp: 0,
+            },
+            DiffCommitInfo {
+                short: String::from("abc1234"),
+                message: String::from("new commit"),
+                author: String::from("Bob"),
+                timestamp: 60,
+            },
+        ];
+    }
+    let area = Rect::new(0, 0, 100, 10);
+    let mut buf = Buffer::empty(area);
+    (&mut t.editors[idx]).render(area, &mut buf);
+    let ed = &t.editors[idx];
+    let swap = ed.diff_swap_button;
+    assert_eq!((swap.width, swap.height), (1, 1), "宽标题栏绘制可点击的 ↔");
+    assert_eq!(buf[(swap.x, swap.y)].symbol(), "\u{2194}");
+    let regions = &ed.diff.as_ref().unwrap().commit_hover_regions;
+    let region = |short: &str| {
+        regions
+            .iter()
+            .find(|(s, _)| s == short)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少短号 {short} 的悬停区域：{regions:?}"))
+    };
+    let left = region("0001111");
+    let right = region("abc1234");
+    assert_eq!(
+        row_text(&buf, left.y, left.x, left.x + left.width),
+        "0001111"
+    );
+    assert_eq!(
+        row_text(&buf, right.y, right.x, right.x + right.width),
+        "abc1234"
+    );
+    assert!(
+        left.x < swap.x && swap.x < right.x,
+        "左侧短号在 ↔ 左边、右侧短号在右边：{left:?} {swap:?} {right:?}"
+    );
+
+    // hover 时 ↔ 使用与标题按钮相同的高亮样式。
+    t.editors[idx].pointer = Some((swap.x, swap.y));
+    let mut buf = Buffer::empty(area);
+    (&mut t.editors[idx]).render(area, &mut buf);
+    let tones = crate::theme::tones(crate::theme::Theme::LOCH).expect("LOCH has tones");
+    assert_eq!(buf[(swap.x, swap.y)].fg, tones.strong());
+    assert_eq!(buf[(swap.x, swap.y)].bg, tones.hover_on(tones.chrome));
+
+    // 非 diff 的普通文件渲染清空 ↔ 命中矩形与 commit 悬停区域。
+    let tmp = NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), "plain\n").unwrap();
+    t.editors[idx].pointer = None;
+    t.open_pinned(tmp.path()).unwrap();
+    let idx = t.active_index();
+    let mut buf = Buffer::empty(area);
+    (&mut t.editors[idx]).render(area, &mut buf);
+    assert!(t.editors[idx].diff_swap_button.width == 0);
+}
+
+/// 编辑器标签栏中的 diff 标题短号悬停：左右短号分别映射到各自 commit
+/// 元数据，非短号/错行/字母数字边界内不匹配。
+#[test]
+fn tab_strip_commit_hover_maps_short_hash_cells_to_commit_info() {
+    use crate::widgets::diff::DiffCommitInfo;
+    let mut t = EditorTabs::new();
+    t.open_git_diff_side_by_side(
+        Path::new("notes.txt @ 2222222"),
+        "diff --git a/notes.txt b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )
+    .unwrap();
+    let idx = t.active_index();
+    let theme = crate::theme::Theme::default();
+    t.editors[idx].theme = theme;
+    let old = DiffCommitInfo {
+        short: String::from("1111111"),
+        message: String::from("old commit"),
+        author: String::from("Alice"),
+        timestamp: 0,
+    };
+    let new = DiffCommitInfo {
+        short: String::from("2222222"),
+        message: String::from("new commit"),
+        author: String::from("Bob"),
+        timestamp: 60,
+    };
+    {
+        let diff = t.editors[idx].diff.as_mut().unwrap();
+        diff.left_title = Some(String::from("notes.txt @ 1111111"));
+        diff.right_title = Some(String::from("notes.txt @ 2222222"));
+        diff.commit_infos = vec![old.clone(), new.clone()];
+    }
+    let area = Rect::new(0, 0, 120, 12);
+    let mut buf = Buffer::empty(area);
+    (&mut t).render(area, &mut buf);
+    let tones = crate::theme::tones(theme).is_some();
+    let y = t.tab_strip_y_for_test();
+    let text_start = cell_of(&buf, area.width, "notes.txt @ 1111111");
+    let label = "notes.txt @ 1111111 \u{2194} notes.txt @ 2222222";
+    let cells_to = |short: &str| {
+        unicode_width::UnicodeWidthStr::width(&label[..label.find(short).unwrap()]) as u16
+    };
+    let left_x = text_start + cells_to("1111111");
+    let right_x = text_start + cells_to("2222222");
+    assert_eq!(
+        t.commit_hover_info_at(idx, left_x, y, tones),
+        Some(old.clone()),
+        "左侧短号命中左侧 commit"
+    );
+    assert_eq!(
+        t.commit_hover_info_at(idx, right_x + 6, y, tones),
+        Some(new.clone()),
+        "右侧短号末尾单元格命中右侧 commit"
+    );
+    assert_eq!(
+        t.commit_hover_info_at(idx, text_start, y, tones),
+        None,
+        "文件名文字不是短号"
+    );
+    assert_eq!(t.commit_hover_info_at(idx, left_x, y + 1, tones), None);
+    assert_eq!(t.commit_hover_info_at(idx, 0, y, tones), None);
+
+    // 短号出现在更长的字母数字串内部时不算边界匹配。
+    t.editors[idx].diff.as_mut().unwrap().commit_infos = vec![DiffCommitInfo {
+        short: String::from("1111"),
+        ..old.clone()
+    }];
+    assert_eq!(t.commit_hover_info_at(idx, left_x, y, tones), None);
+
+    // 没有 commit 元数据的普通标签页不命中。
+    let tmp = NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), "plain\n").unwrap();
+    t.open_pinned(tmp.path()).unwrap();
+    let plain = t.active_index();
+    let mut buf = Buffer::empty(area);
+    (&mut t).render(area, &mut buf);
+    let (plain_x, plain_w) = t.tab_screen_x(plain).unwrap();
+    assert!(plain_w > 2, "普通标签页已渲染");
+    assert_eq!(t.commit_hover_info_at(plain, plain_x + 2, y, tones), None);
 }

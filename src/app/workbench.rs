@@ -2369,10 +2369,14 @@ impl App {
                 press_row,
                 start_rows,
             } => {
-                use crate::widgets::source_control::{MESSAGE_MAX_ROWS, MESSAGE_MIN_ROWS};
+                use crate::widgets::source_control::MESSAGE_MIN_ROWS;
                 let delta = i32::from(row) - i32::from(*press_row);
                 let rows = i32::from(*start_rows) + delta;
-                let rows = rows.clamp(i32::from(MESSAGE_MIN_ROWS), MESSAGE_MAX_ROWS as i32) as u16;
+                // 上限取渲染时算出的当前布局可用最大行数（详情不再限制在
+                // MESSAGE_MAX_ROWS，可利用下方空余空间；工作区仍为 Commit
+                // 按钮、反馈与最少列表行留位）。
+                let max = self.source_control.max_message_rows.max(MESSAGE_MIN_ROWS);
+                let rows = rows.clamp(i32::from(MESSAGE_MIN_ROWS), i32::from(max)) as u16;
                 if self.source_control.detail.is_some() {
                     self.source_control.detail_message_rows = Some(rows);
                 } else {

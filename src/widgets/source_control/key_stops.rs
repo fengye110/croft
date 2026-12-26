@@ -24,7 +24,9 @@ impl SourceControlPanel {
                 if self.detail.as_ref().is_some_and(|d| !d.entries.is_empty()) {
                     stops.push(KeyStop::List);
                 }
-                stops.push(KeyStop::Commits);
+                if !self.commits_hidden {
+                    stops.push(KeyStop::Commits);
+                }
             } else {
                 // A folded commit composer draws no message box, so its stop
                 // leaves the Tab order until it is unfolded.
@@ -34,7 +36,14 @@ impl SourceControlPanel {
                 if !self.entries.is_empty() {
                     stops.push(KeyStop::List);
                 }
-                stops.push(KeyStop::Commits);
+                if !self.commits_hidden {
+                    stops.push(KeyStop::Commits);
+                }
+            }
+            if stops.is_empty() {
+                // COMMITS 搬到编辑器且其余区域都折叠或为空时，保留一个回退
+                // 停止点，Tab 循环不会在空列表上取模。
+                stops.push(KeyStop::Message);
             }
         } else {
             stops.push(KeyStop::Card);
@@ -60,8 +69,10 @@ impl SourceControlPanel {
                 KeyStop::Message
             } else if stops.contains(&KeyStop::List) {
                 KeyStop::List
-            } else {
+            } else if stops.contains(&KeyStop::Commits) {
                 KeyStop::Commits
+            } else {
+                KeyStop::Message
             };
         }
         self.repo_cursor = self

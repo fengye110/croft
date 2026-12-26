@@ -5,6 +5,9 @@
 
 * COMMITS 中有焦点时按 `j` 沿当前提交所在分支去较旧的父提交；按 `k` 去较新
   的子提交；只有一个目标时直接选中，不弹窗；
+* j/k 单候选跳转以及分支弹窗确认跳转后，立即像鼠标点击 commit 行一样加载
+  目标提交详情：无需按 Enter，CHANGES 与 COMMIT 立即更新为该提交的文件与
+  message；没有候选、取消弹窗或点击外部关闭弹窗时不打开新详情；
 * 当前提交是 merge 节点（较早方向存在多个父提交）时按 `j` 弹出分支选择
   窗口：标题为“选择要前往的分支（Merge 节点）”，副标题显示较早方向与按图谱
   从左到右排列的分支数量，第 1 个分支标“主父提交”；`j`/`k`、方向键与内部
@@ -39,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vim_pty_test as vt  # noqa: E402
+import commit_detail_pty_test as cd  # noqa: E402
 
 CTRL_SHIFT_S = b"\x1b[115;6u"
 ESC = b"\x1b"
@@ -245,7 +249,51 @@ def wait_popup_gone(tui: vt.RealCroftPty, what: str) -> None:
     wait_for(tui, lambda s: not screen_has_compact(s, "选择要前往的分支"), what)
 
 
+def wait_detail_content(
+    tui: vt.RealCroftPty,
+    short: str,
+    message: str,
+    changes_path: str,
+    what: str,
+) -> None:
+    """等待目标提交详情出现并验证 COMMIT 消息与 CHANGES 已更新（无需 Enter）。"""
+    wait_for(tui, lambda s: f"Showing commit {short}" in s, what)
+    _header, msg_box, changes = cd.detail_parts(tui)
+    assert message in msg_box, (
+        f"{what}：COMMIT 只读消息应已更新为 {message!r}，实际：\n{msg_box}"
+    )
+    assert changes_path in changes, (
+        f"{what}：CHANGES 应已更新并列出 {changes_path!r}，实际：\n{changes}"
+    )
+
+
+def leave_detail(tui: vt.RealCroftPty, short: str, what: str) -> None:
+    tui.send(ESC, settle=0.3)
+    wait_for(
+        tui,
+        lambda s: f"Showing commit {short}" not in s,
+        f"{what} 后 Esc 退出详情",
+    )
+    tui.pump(0.1)
+
+
+def verify_nav_updates_detail(
+    tui: vt.RealCroftPty,
+    short: str,
+    message: str,
+    changes_path: str,
+    what: str,
+) -> None:
+    """j/k（或弹窗确认）跳转后无需 Enter 即进入目标详情并立即更新 CHANGES/COMMIT。"""
+    wait_detail_content(tui, short, message, changes_path, what)
+    leave_detail(tui, short, what)
+
+
 def verify_enter_detail(tui: vt.RealCroftPty, short: str, what: str) -> None:
+    """未发生跳转（无候选/取消/点击外部关闭）时不应自动打开详情，仍可按 Enter 查看。"""
+    assert f"Showing commit {short}" not in tui.screen_text(), (
+        f"{what}：未发生 j/k 跳转时不应自动打开详情\n" + tui.screen_text()
+    )
     tui.send(b"\r", settle=0.4)
     wait_for(tui, lambda s: f"Showing commit {short}" in s, what)
     tui.send(ESC, settle=0.3)
@@ -466,14 +514,26 @@ def run() -> None:
             assert not screen_has_compact(tui.screen_text(), "选择要前往的分支"), (
                 "单父提交按 j 不应弹窗：\n" + tui.screen_text()
             )
-            verify_enter_detail(tui, shas["MBASE"], "j 直接跳到 MAIN_BASE")
+            verify_nav_updates_detail(
+                tui,
+                shas["MBASE"],
+                "MBASE",
+                "f.txt",
+                "j 直接跳到 MAIN_BASE 并立即更新详情",
+            )
 
             focus_commit(tui, "FEAT", shas["FEAT"])
             tui.send(b"k", settle=0.35)
             assert not screen_has_compact(tui.screen_text(), "选择要前往的分支"), (
                 "单子提交按 k 不应弹窗：\n" + tui.screen_text()
             )
-            verify_enter_detail(tui, shas["MERGE"], "k 直接跳到 MERGE_FEATURE")
+            verify_nav_updates_detail(
+                tui,
+                shas["MERGE"],
+                "MERGE",
+                "feature.txt",
+                "k 直接跳到 MERGE_FEATURE 并立即更新详情",
+            )
 
             # 2. 边界：merge 是最新提交，k 不动；根提交边界在第 6 节与居中
             #    一起验证。
@@ -580,7 +640,13 @@ def run() -> None:
             tui.send(b"j", settle=0.2)
             tui.send(b"\r", settle=0.4)
             wait_popup_gone(tui, "Enter 确认后关闭分支弹窗")
-            verify_enter_detail(tui, shas["FEAT"], "merge 候选第 2 项跳到 FEATURE_A")
+            verify_nav_updates_detail(
+                tui,
+                shas["FEAT"],
+                "FEAT",
+                "feature.txt",
+                "merge 候选第 2 项跳到 FEATURE_A 并立即更新详情",
+            )
 
             # 4. 分叉节点（k，较新方向）：MAIN_BASE 的两个子提交是 MAIN_TIP 与
             #    FEATURE_A，按图谱从左到右排列，且没有主父提交标签。
@@ -631,8 +697,12 @@ def run() -> None:
             click_cell(tui, card_cx, second_card_row, settle=0.3)
             click_cell(tui, confirm_x + 5, bottom_row, settle=0.4)
             wait_popup_gone(tui, "点击确认跳转关闭弹窗")
-            verify_enter_detail(
-                tui, shas["FEAT"], "点击确认跳转跳到 FEATURE_A"
+            verify_nav_updates_detail(
+                tui,
+                shas["FEAT"],
+                "FEAT",
+                "feature.txt",
+                "点击确认跳转跳到 FEATURE_A 并立即更新详情",
             )
 
             # 重开弹窗后点击弹窗外部关闭。
@@ -702,13 +772,34 @@ def run() -> None:
             assert "OLD29" in compact(row_old29), (
                 f"COMMON 按 j 应选中 OLD29，实际选中行：{row_old29!r}"
             )
+            wait_detail_content(
+                tui,
+                shas["OLD29"],
+                "OLD29",
+                "f.txt",
+                "COMMON 按 j 立即更新 OLD29 详情（无需 Enter）",
+            )
             for _ in range(3):  # OLD28 → OLD27 → OLD26
                 tui.send(b"j", settle=0.12)
+            wait_detail_content(
+                tui,
+                shas["OLD26"],
+                "OLD26",
+                "f.txt",
+                "连续 j 导航到 OLD26 立即更新详情",
+            )
             tui.pump(0.25)
             assert_selected_commit_centered(tui, "OLD26", "j 导航到 OLD26")
 
             for _ in range(26):  # OLD25 → … → OLD00
                 tui.send(b"j", settle=0.08)
+            wait_detail_content(
+                tui,
+                shas["OLD00"],
+                "OLD00",
+                "f.txt",
+                "连续 j 导航到根 OLD00 立即更新详情",
+            )
             tui.pump(0.3)
             assert not screen_has_compact(tui.screen_text(), "选择要前往的分支"), (
                 "线性父提交按 j 不应弹窗：\n" + tui.screen_text()
@@ -749,11 +840,13 @@ def run() -> None:
                 + tui.screen_text()
             )
 
-            # 根提交再按 j 保持不动、不弹窗，仍在窗口居中位置。
+            # 根提交再按 j 保持不动、不弹窗，仍在窗口居中位置，详情仍是 OLD00。
             tui.send(b"j", settle=0.35)
             assert not screen_has_compact(tui.screen_text(), "选择要前往的分支")
             assert_selected_commit_centered(tui, "OLD00", "根提交按 j 保持不动")
-            verify_enter_detail(tui, shas["OLD00"], "根提交按 j 保持不动")
+            assert f"Showing commit {shas['OLD00']}" in tui.screen_text(), (
+                "根提交按 j 无候选时详情应保持为 OLD00：\n" + tui.screen_text()
+            )
 
             # 普通选择（方向键 ↓）退出居留白、回到末尾贴底；此时向下滚轮
             # 不应再滚出尾部空白。

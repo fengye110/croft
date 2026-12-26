@@ -1,0 +1,1 @@
+feature: Source Control 的 COMMITS 图中用 j / k 做分支导航（含 merge / 分叉节点分支选择弹窗确认）跳转到目标提交后，立即像鼠标点击 commit 行一样打开该提交的历史详情，CHANGES 与 COMMIT 自动更新，无需再按 Enter；无候选或取消弹窗不打开新详情。用 ↑ / ↓、PageUp / PageDown、Home / End 移动 COMMITS 选中行时同样立即更新 CHANGES 与 COMMIT（选中 commit 立即打开详情，选中 working tree 行立即关闭详情回到工作区），无需再按 Enter。

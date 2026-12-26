@@ -1164,6 +1164,10 @@ pub struct Editor {
     pub pr_review: Option<crate::widgets::pr_review::PrReviewView>,
     /// A fleet run's results as tiles (#363).
     pub fleet: Option<crate::widgets::fleet::FleetView>,
+    /// COMMITS 提交图视图：在编辑区标签页中展示 Source Control 的 COMMITS
+    /// 面板。真正的内容由 `App` 用共享的 `commit_graph` 状态覆盖绘制在
+    /// 本标签页的内容区；这里只标记这个标签页是 COMMITS 视图。
+    pub commit_graph_view: bool,
     /// SARIF results viewer (#577): every result of a `.sarif` log, grouped
     /// and filterable; Enter opens a result's location. Read-only; "Reopen
     /// as Text" shows the JSON.
@@ -1217,6 +1221,14 @@ pub struct Editor {
     /// Hit-test rect for the `◨` compare-right-with-working button painted in
     /// the diff header. Mirror of `diff_compare_left_button`.
     pub diff_compare_right_button: Rect,
+    /// Hit-test rect for the `↗` open-working-tree-file button painted in the
+    /// diff header, left of the compare pair. Empty when the tab isn't a diff,
+    /// the diff has no working-tree file path, or the header is too narrow.
+    pub diff_open_file_button: Rect,
+    /// Hit-test rect for the `↔` swap-sides glyph between the two diff header
+    /// titles. Clicking it swaps the left and right sides of the diff. Empty
+    /// for single-sided diffs and when the glyph could not be painted.
+    pub diff_swap_button: Rect,
     /// Whether the active diff's undo / redo stacks hold an entry, set each
     /// frame from `App`'s diff edit history. The header paints the `↶`/`↷`
     /// glyphs dim while empty.
@@ -1504,6 +1516,7 @@ impl Editor {
             archive: None,
             pr_review: None,
             fleet: None,
+            commit_graph_view: false,
             sarif: None,
             merge: None,
             merge_edit_row: 0,
@@ -1517,6 +1530,8 @@ impl Editor {
             diff_redo_button: Rect::default(),
             diff_compare_left_button: Rect::default(),
             diff_compare_right_button: Rect::default(),
+            diff_open_file_button: Rect::default(),
+            diff_swap_button: Rect::default(),
             diff_history_ready: (false, false),
             diff_revert_buttons: Vec::new(),
             diff_overwrite_left_buttons: Vec::new(),

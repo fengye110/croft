@@ -723,6 +723,12 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
 
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
+    // croft patch: xterm modifyOtherKeys sequences `CSI 27;<modifier>;<key>~`
+    // (e.g. Ctrl+Enter = `CSI 27;5;13~`, Alt+Enter = `CSI 27;3;13~`) used to
+    // fail the table below and the modified key vanished.
+    if let Some(event) = parse_xterm_modify_other_key_code(s) {
+        return Ok(Some(InternalEvent::Event(event)));
+    }
     // croft: some terminals/SSH clients encode Shift+F7 as the unmodified
     // `CSI 31~`, which the table below would decode as bare F14 (an encoding
     // shared with `CSI 26~` and `CSI 29~`). Map only the exact `CSI 31~`
@@ -770,6 +776,36 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
     ));
 
     Ok(Some(InternalEvent::Event(input_event)))
+}
+
+/// croft patch: decode an xterm modifyOtherKeys sequence
+/// `27;<modifier>;<key>~` into the named functional key.
+fn parse_xterm_modify_other_key_code(s: &str) -> Option<Event> {
+    let mut fields = s.split(';');
+    if fields.next()? != "27" {
+        return None;
+    }
+    let modifier_mask = fields.next()?.parse::<u8>().ok()?;
+    let keycode = fields.next()?.parse::<u32>().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let keycode = match keycode {
+        8 | 127 => KeyCode::Backspace,
+        9 => KeyCode::Tab,
+        13 => KeyCode::Enter,
+        27 => KeyCode::Esc,
+        // 可打印 ASCII（例如 Ctrl+Alt+G 记为 `CSI 27;7;103~`）同样按字符解码，
+        // 否则 xterm modifyOtherKeys 模式下的修饰字母快捷键会被丢弃。
+        code if (0x20..=0x7e).contains(&code) => KeyCode::Char(char::from_u32(code)?),
+        _ => return None,
+    };
+    Some(Event::Key(KeyEvent::new_with_kind_and_state(
+        keycode,
+        parse_modifiers(modifier_mask),
+        KeyEventKind::Press,
+        parse_modifiers_to_state(modifier_mask),
+    )))
 }
 
 pub(crate) fn parse_csi_rxvt_mouse(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
@@ -1263,6 +1299,98 @@ mod tests {
             Some(InternalEvent::Event(Event::Key(KeyEvent::new(
                 KeyCode::Delete,
                 KeyModifiers::SHIFT
+            )))),
+        );
+    }
+
+    /// croft patch: xterm modifyOtherKeys `CSI 27;<modifier>;<key>~`
+    /// sequences reach the app as the modified key instead of being dropped.
+    #[test]
+    fn test_xterm_modify_other_keys_sequences() {
+        for (seq, code, modifiers) in [
+            (
+                b"\x1B[27;3;13~".as_slice(),
+                KeyCode::Enter,
+                KeyModifiers::ALT,
+            ),
+            (
+                b"\x1B[27;5;13~".as_slice(),
+                KeyCode::Enter,
+                KeyModifiers::CONTROL,
+            ),
+            (
+                b"\x1B[27;6;13~".as_slice(),
+                KeyCode::Enter,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+            (
+                b"\x1B[27;9;13~".as_slice(),
+                KeyCode::Enter,
+                KeyModifiers::SUPER,
+            ),
+            (
+                b"\x1B[27;2;9~".as_slice(),
+                KeyCode::Tab,
+                KeyModifiers::SHIFT,
+            ),
+            (
+                b"\x1B[27;5;127~".as_slice(),
+                KeyCode::Backspace,
+                KeyModifiers::CONTROL,
+            ),
+            (
+                b"\x1B[27;3;27~".as_slice(),
+                KeyCode::Esc,
+                KeyModifiers::ALT,
+            ),
+            (
+                b"\x1B[27;7;103~".as_slice(),
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ),
+            (
+                b"\x1B[27;3;71~".as_slice(),
+                KeyCode::Char('G'),
+                KeyModifiers::ALT,
+            ),
+        ] {
+            let Some(InternalEvent::Event(Event::Key(key))) = parse_event(seq, false).unwrap()
+            else {
+                panic!("expected a key event for {seq:?}");
+            };
+            assert_eq!(key.code, code, "{seq:?}");
+            assert_eq!(key.modifiers, modifiers, "{seq:?}");
+            assert_eq!(key.kind, KeyEventKind::Press, "{seq:?}");
+        }
+
+        // Byte-at-a-time delivery waits for the terminating `~`, then emits
+        // the same Alt+Enter event.
+        let seq = b"\x1B[27;3;13~";
+        for len in 1..seq.len() {
+            assert_eq!(parse_event(&seq[..len], true).unwrap(), None, "{len}");
+        }
+        assert_eq!(
+            parse_event(seq, false).unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::ALT
+            )))),
+        );
+
+        // Meta ESC + Enter is also Alt+Enter, and a normal key typed after a
+        // modifyOtherKeys sequence is still an ordinary key.
+        assert_eq!(
+            parse_event(b"\x1B\r", false).unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::ALT
+            )))),
+        );
+        assert_eq!(
+            parse_event(b"z", false).unwrap(),
+            Some(InternalEvent::Event(Event::Key(KeyEvent::new(
+                KeyCode::Char('z'),
+                KeyModifiers::NONE
             )))),
         );
     }

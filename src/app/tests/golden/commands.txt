@@ -429,95 +429,96 @@
 426 | GitUnstageChanges | git_unstage_changes | Git: Unstage Changes |  | U in Source Control | U in Source Control |
 427 | GitDiscardChanges | git_discard_changes | Git: Discard Changes |  | D in Source Control | D in Source Control |
 428 | GitRefresh | git_refresh | Git: Refresh |  | R in Source Control | R in Source Control |
-429 | GitInitializeRepository | git_initialize_repository | Git: Initialize Repository |  | Enter in Source Control | Enter in Source Control |
-430 | ToggleTerminalSuggestions | toggle_terminal_suggestions | Terminal: Toggle Command Suggestions |  |  |  | skips-the-shell
-431 | ToggleScreenReader | toggle_screen_reader | Accessibility: Toggle Screen Reader Mode |  |  |  |
-432 | OpenKeyboardShortcuts | open_keyboard_shortcuts | Preferences: Open Keyboard Shortcuts |  | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
-433 | SwitchProfile | switch_profile | Profiles: Switch Profile |  |  |  |
-434 | ToggleInlineSuggestions | toggle_inline_suggestions | Editor: Toggle Inline Suggestions |  | Cmd+K Shift+G | Ctrl+K Shift+G |
-435 | StepOver | step_over | Debug: Step Over |  | F10 | F10 |
-436 | ShowContextMenu | show_context_menu | View: Show Context Menu |  | Alt+M | Alt+M |
-437 | ContinueDebugging | continue | Debug: Continue |  | F5 | F5 |
-438 | StepInto | step_into | Debug: Step Into |  | F11 | F11 |
-439 | StepOut | step_out | Debug: Step Out |  | Shift+F11 | Shift+F11 |
-440 | StepIntoTarget | step_into_target | Debug: Step Into Target |  |  |  |
-441 | ToggleRaisedExceptions | toggle_raised_exceptions | Debug: Toggle Break on Raised Exceptions |  | Alt+F9 | Alt+F9 |
-442 | AttachPythonProcess | attach_python_process | Debug: Attach to Python Process |  | Ctrl+F5 | Ctrl+F5 |
-443 | RunTask | run_task | Tasks: Run Task |  |  |  |
-444 | RunBuildTask | run_build_task | Tasks: Run Build Task |  | Cmd+Shift+B | Ctrl+Shift+B |
-445 | RerunLastTask | rerun_last_task | Tasks: Rerun Last Task |  |  |  |
-446 | ColorTheme | color_theme | Preferences: Color Theme |  | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
-447 | KeyboardShortcuts | keyboard_shortcuts | Help: Keyboard Shortcuts Reference |  | F1 | F1 |
-448 | UpdateCroft | update_croft | Help: Update croft (Relaunch or Rebuild) |  | Cmd+Shift+F9 | Ctrl+Shift+F9 |
-449 | Update | update | Update |  |  |  |
-450 | OpenSettings | open_settings | Preferences: Open Settings |  |  |  |
-451 | OpenSettingsEditor | open_settings_editor | Preferences: Open Settings (UI) |  |  |  |
-452 | OpenSettingsJson | open_settings_json | Preferences: Open Settings (JSON) |  |  |  |
-453 | OpenWorkspaceSettingsJson | open_workspace_settings_json | Preferences: Open Workspace Settings (JSON) |  |  |  |
-454 | OpenWorkspaceSettingsLocalJson | open_workspace_settings_local_json | Preferences: Open Workspace Settings — Local (JSON) |  |  |  |
-455 | OpenUserMenu | open_user_menu | User Menu: Open |  | Cmd+K Shift+J | Ctrl+K Shift+J |
-456 | OpenUserMenuJson | open_user_menu_json | Preferences: Open User Menu (JSON) |  |  |  |
-457 | OpenKeybindingsJson | open_keybindings_json | Preferences: Open Keyboard Shortcuts (JSON) |  |  |  |
-458 | ConfigureSnippets | configure_snippets | Preferences: Configure User Snippets |  |  |  |
-459 | OpenTriggersJson | open_triggers_json | Preferences: Open Terminal Triggers (JSON) |  |  |  |
-460 | OpenAgentsJson | open_agents_json | Preferences: Open Agent Lanes (JSON) |  |  |  |
-461 | OpenMatchersJson | open_matchers_json | Preferences: Open Problem Matchers (JSON) |  |  |  |
-462 | ToggleTerminalTimestamps | toggle_terminal_timestamps | Terminal: Toggle Timestamps |  |  |  | skips-the-shell
-463 | ToggleLogHighlight | toggle_log_highlight | Log: Toggle Highlighting (tailspin) |  |  |  |
-464 | CollapseTerminalPane | collapse_terminal_pane | Terminal: Collapse Pane |  | Cmd+K [ | Ctrl+K [ | skips-the-shell
-465 | RestoreTerminalPanes | restore_terminal_panes | Terminal: Restore All Collapsed Panes |  | Cmd+K ] | Ctrl+K ] | skips-the-shell
-466 | ToggleSecretRedaction | toggle_secret_redaction | Terminal: Toggle Secret Redaction |  |  |  | skips-the-shell
-467 | RevealRedactedSecrets | reveal_redacted_secrets | Terminal: Reveal Redacted Secrets for 10s |  |  |  | skips-the-shell
-468 | SearchFromTerminal | search_from_terminal | Terminal: Search & Replace from Last grep/rg |  |  |  | skips-the-shell
-469 | SessionParticipants | session_participants | Session: Participants |  | Cmd+K A | Ctrl+K A |
-470 | SessionDetach | session_detach | Session: Detach |  | Cmd+K Shift+Q | Ctrl+K Shift+Q |
-471 | CollabCancelStream | collab_cancel_stream | Collab: Cancel AI Stream |  | Cmd+K X | Ctrl+K X |
-472 | AskNavigator | navigator_ask | Navigator: Ask About Line or Selection |  | Cmd+K Q | Ctrl+K Q |
-473 | AskNavigatorAboutCapture | captures_ask_navigator | Captures: Ask Navigator About This Line |  |  |  |
-474 | OpenWorkspaceOnSshHost | remote_open_workspace_on_ssh_host | Remote: Open Workspace on This Pane's Host |  |  |  |
-475 | ScrubHistory | scm_scrub_history | Source Control: Scrub History |  |  |  |
-476 | DebugInstallDelve | debug_install_delve | Debug: Install Go Debugger (delve) |  |  |  |
-477 | RemoteSyncConfigNow | remote_sync_config_now | Remote: Sync Config Now |  |  |  |
-478 | DropToLocal | drop_to_local | Remote: Drop to Local |  | Cmd+K L | Ctrl+K L |
-479 | StopAutoApprove | agents_stop_auto_approve | Agents: Stop Auto-Approving |  |  |  |
-480 | ScrubOpenHere | scm_scrub_open_here | Source Control: Open Scrubbed File Here |  |  |  |
-481 | ScrubDiffToWorkingTree | scm_scrub_diff_working_tree | Source Control: Diff Scrubbed File to Working Tree |  |  |  |
-482 | FleetRun | terminal_fleet_run | Terminal: Fleet Run |  |  |  | skips-the-shell
-483 | OpenAsSymbolTab | editor_open_symbol_tab | Editor: Open Symbol as Its Own Tab |  | Cmd+K Shift+V | Ctrl+K Shift+V |
-484 | LoadReviewThreads | review_load_threads | Review: Load PR Comments for This File |  |  |  |
-485 | ReviewAddComment | review_add_comment | Review: Add Comment on This Line |  |  |  |
-486 | ReviewSubmit | review_submit | Review: Submit Review |  |  |  |
-487 | ReviewToggleResolved | review_toggle_resolved | Review: Resolve or Unresolve Thread |  |  |  |
-488 | ReviewDiscardPending | review_discard_pending | Review: Discard Pending Comments |  |  |  |
-489 | ExportCommentsToPr | scm_export_comments_to_pr | Source Control: Export Comments to Pull Request |  |  |  |
-490 | NoteAdd | note_add | Notes: Add Note on This Line |  | Cmd+K N | Ctrl+K N |
-491 | NoteDelete | note_delete | Notes: Delete Note |  |  |  |
-492 | ToggleSessionRecording | session_toggle_recording | Session: Record Terminal as Asciicast |  |  |  |
-493 | NewWorktreeLane | agent_new_worktree_lane | Agent: New Worktree Lane |  | Cmd+K Shift+L | Ctrl+K Shift+L |
-494 | ReviewPullRequest | review_pull_request | Source Control: Review Pull Request |  |  |  |
-495 | CloseWorktreeLane | agent_close_worktree_lane | Agent: Close Worktree Lane |  |  |  |
-496 | DiffWorktreeLane | agent_diff_worktree_lane | Agent: Diff Lane Against Its Base |  |  |  |
-497 | MarkAgentLaneReviewed | agents_mark_reviewed | Agents: Mark Changed Files Reviewed |  |  |  |
-498 | ShowAgentLane | agents_show_lane | Agents: Show Changed Files |  |  |  |
-499 | OpenAgentLaneSection | agents_open_lane | Agents: Open Agent Lane |  |  |  |
-500 | MarkAgentFileReviewed | agents_mark_file_reviewed | Agents: Mark This File Reviewed |  |  |  |
-501 | DiffAgentFileSinceReview | agents_diff_since_review | Agents: Diff This File Since Review |  |  |  |
-502 | PickAgentLaneFile | agents_pick_changed_file | Agents: Review a Changed File… |  |  |  |
-503 | FixProblemWithNavigator | problems_fix_navigator | Problems: Fix With Navigator |  |  |  |
-504 | SendHttpRequest | http_send_request | HTTP: Send Request Under Caret |  | Cmd+Enter | Ctrl+Enter |
-505 | CopyHttpRequestAsCurl | http_copy_curl | HTTP: Copy Request as curl |  |  |  |
-506 | SwitchHttpEnvironment | http_switch_environment | HTTP: Switch Environment |  |  |  |
-507 | YieldToNavigator | navigator_yield | Navigator: Yield the Turn |  | Cmd+K Y | Ctrl+K Y |
-508 | ToggleNavigator | navigator_toggle | Navigator: Activate or Deactivate |  |  |  |
-509 | ChooseNavigatorModel | navigator_choose_model | Navigator: Choose Model |  |  |  |
-510 | ClearNavigatorNotes | navigator_clear_notes | Navigator: Clear Comments |  |  |  |
-511 | NewNavigatorConversation | navigator_new_conversation | Navigator: New Conversation |  |  |  |
-512 | ShowNavigatorThinking | navigator_show_thinking | Navigator: Show Thinking |  |  |  |
-513 | ToggleProactiveNavigator | navigator_toggle_proactive | Navigator: Toggle Proactive Comments |  |  |  |
-514 | NextComment | navigator_next_comment | Navigator: Next Comment |  | F4 | F4 |
-515 | IgnoreComment | navigator_ignore_comment | Navigator: Ignore Comment |  | Shift+F4 | Shift+F4 |
-516 | CompareActiveFileWithSaved | compare_active_file_with_saved | File: Compare Active File with Saved |  | Cmd+K Cmd+D | Ctrl+K Ctrl+D |
-517 | CompareActiveFileWithClipboard | compare_active_file_with_clipboard | File: Compare Active File with Clipboard |  | Cmd+K Cmd+C | Ctrl+K Ctrl+C |
+429 | GitOpenCommitsInEditor | git_open_commits_in_editor | Git: Open COMMITS in Editor |  | Cmd+Opt+G | Ctrl+Alt+G |
+430 | GitInitializeRepository | git_initialize_repository | Git: Initialize Repository |  | Enter in Source Control | Enter in Source Control |
+431 | ToggleTerminalSuggestions | toggle_terminal_suggestions | Terminal: Toggle Command Suggestions |  |  |  | skips-the-shell
+432 | ToggleScreenReader | toggle_screen_reader | Accessibility: Toggle Screen Reader Mode |  |  |  |
+433 | OpenKeyboardShortcuts | open_keyboard_shortcuts | Preferences: Open Keyboard Shortcuts |  | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
+434 | SwitchProfile | switch_profile | Profiles: Switch Profile |  |  |  |
+435 | ToggleInlineSuggestions | toggle_inline_suggestions | Editor: Toggle Inline Suggestions |  | Cmd+K Shift+G | Ctrl+K Shift+G |
+436 | StepOver | step_over | Debug: Step Over |  | F10 | F10 |
+437 | ShowContextMenu | show_context_menu | View: Show Context Menu |  | Alt+M | Alt+M |
+438 | ContinueDebugging | continue | Debug: Continue |  | F5 | F5 |
+439 | StepInto | step_into | Debug: Step Into |  | F11 | F11 |
+440 | StepOut | step_out | Debug: Step Out |  | Shift+F11 | Shift+F11 |
+441 | StepIntoTarget | step_into_target | Debug: Step Into Target |  |  |  |
+442 | ToggleRaisedExceptions | toggle_raised_exceptions | Debug: Toggle Break on Raised Exceptions |  | Alt+F9 | Alt+F9 |
+443 | AttachPythonProcess | attach_python_process | Debug: Attach to Python Process |  | Ctrl+F5 | Ctrl+F5 |
+444 | RunTask | run_task | Tasks: Run Task |  |  |  |
+445 | RunBuildTask | run_build_task | Tasks: Run Build Task |  | Cmd+Shift+B | Ctrl+Shift+B |
+446 | RerunLastTask | rerun_last_task | Tasks: Rerun Last Task |  |  |  |
+447 | ColorTheme | color_theme | Preferences: Color Theme |  | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
+448 | KeyboardShortcuts | keyboard_shortcuts | Help: Keyboard Shortcuts Reference |  | F1 | F1 |
+449 | UpdateCroft | update_croft | Help: Update croft (Relaunch or Rebuild) |  | Cmd+Shift+F9 | Ctrl+Shift+F9 |
+450 | Update | update | Update |  |  |  |
+451 | OpenSettings | open_settings | Preferences: Open Settings |  |  |  |
+452 | OpenSettingsEditor | open_settings_editor | Preferences: Open Settings (UI) |  |  |  |
+453 | OpenSettingsJson | open_settings_json | Preferences: Open Settings (JSON) |  |  |  |
+454 | OpenWorkspaceSettingsJson | open_workspace_settings_json | Preferences: Open Workspace Settings (JSON) |  |  |  |
+455 | OpenWorkspaceSettingsLocalJson | open_workspace_settings_local_json | Preferences: Open Workspace Settings — Local (JSON) |  |  |  |
+456 | OpenUserMenu | open_user_menu | User Menu: Open |  | Cmd+K Shift+J | Ctrl+K Shift+J |
+457 | OpenUserMenuJson | open_user_menu_json | Preferences: Open User Menu (JSON) |  |  |  |
+458 | OpenKeybindingsJson | open_keybindings_json | Preferences: Open Keyboard Shortcuts (JSON) |  |  |  |
+459 | ConfigureSnippets | configure_snippets | Preferences: Configure User Snippets |  |  |  |
+460 | OpenTriggersJson | open_triggers_json | Preferences: Open Terminal Triggers (JSON) |  |  |  |
+461 | OpenAgentsJson | open_agents_json | Preferences: Open Agent Lanes (JSON) |  |  |  |
+462 | OpenMatchersJson | open_matchers_json | Preferences: Open Problem Matchers (JSON) |  |  |  |
+463 | ToggleTerminalTimestamps | toggle_terminal_timestamps | Terminal: Toggle Timestamps |  |  |  | skips-the-shell
+464 | ToggleLogHighlight | toggle_log_highlight | Log: Toggle Highlighting (tailspin) |  |  |  |
+465 | CollapseTerminalPane | collapse_terminal_pane | Terminal: Collapse Pane |  | Cmd+K [ | Ctrl+K [ | skips-the-shell
+466 | RestoreTerminalPanes | restore_terminal_panes | Terminal: Restore All Collapsed Panes |  | Cmd+K ] | Ctrl+K ] | skips-the-shell
+467 | ToggleSecretRedaction | toggle_secret_redaction | Terminal: Toggle Secret Redaction |  |  |  | skips-the-shell
+468 | RevealRedactedSecrets | reveal_redacted_secrets | Terminal: Reveal Redacted Secrets for 10s |  |  |  | skips-the-shell
+469 | SearchFromTerminal | search_from_terminal | Terminal: Search & Replace from Last grep/rg |  |  |  | skips-the-shell
+470 | SessionParticipants | session_participants | Session: Participants |  | Cmd+K A | Ctrl+K A |
+471 | SessionDetach | session_detach | Session: Detach |  | Cmd+K Shift+Q | Ctrl+K Shift+Q |
+472 | CollabCancelStream | collab_cancel_stream | Collab: Cancel AI Stream |  | Cmd+K X | Ctrl+K X |
+473 | AskNavigator | navigator_ask | Navigator: Ask About Line or Selection |  | Cmd+K Q | Ctrl+K Q |
+474 | AskNavigatorAboutCapture | captures_ask_navigator | Captures: Ask Navigator About This Line |  |  |  |
+475 | OpenWorkspaceOnSshHost | remote_open_workspace_on_ssh_host | Remote: Open Workspace on This Pane's Host |  |  |  |
+476 | ScrubHistory | scm_scrub_history | Source Control: Scrub History |  |  |  |
+477 | DebugInstallDelve | debug_install_delve | Debug: Install Go Debugger (delve) |  |  |  |
+478 | RemoteSyncConfigNow | remote_sync_config_now | Remote: Sync Config Now |  |  |  |
+479 | DropToLocal | drop_to_local | Remote: Drop to Local |  | Cmd+K L | Ctrl+K L |
+480 | StopAutoApprove | agents_stop_auto_approve | Agents: Stop Auto-Approving |  |  |  |
+481 | ScrubOpenHere | scm_scrub_open_here | Source Control: Open Scrubbed File Here |  |  |  |
+482 | ScrubDiffToWorkingTree | scm_scrub_diff_working_tree | Source Control: Diff Scrubbed File to Working Tree |  |  |  |
+483 | FleetRun | terminal_fleet_run | Terminal: Fleet Run |  |  |  | skips-the-shell
+484 | OpenAsSymbolTab | editor_open_symbol_tab | Editor: Open Symbol as Its Own Tab |  | Cmd+K Shift+V | Ctrl+K Shift+V |
+485 | LoadReviewThreads | review_load_threads | Review: Load PR Comments for This File |  |  |  |
+486 | ReviewAddComment | review_add_comment | Review: Add Comment on This Line |  |  |  |
+487 | ReviewSubmit | review_submit | Review: Submit Review |  |  |  |
+488 | ReviewToggleResolved | review_toggle_resolved | Review: Resolve or Unresolve Thread |  |  |  |
+489 | ReviewDiscardPending | review_discard_pending | Review: Discard Pending Comments |  |  |  |
+490 | ExportCommentsToPr | scm_export_comments_to_pr | Source Control: Export Comments to Pull Request |  |  |  |
+491 | NoteAdd | note_add | Notes: Add Note on This Line |  | Cmd+K N | Ctrl+K N |
+492 | NoteDelete | note_delete | Notes: Delete Note |  |  |  |
+493 | ToggleSessionRecording | session_toggle_recording | Session: Record Terminal as Asciicast |  |  |  |
+494 | NewWorktreeLane | agent_new_worktree_lane | Agent: New Worktree Lane |  | Cmd+K Shift+L | Ctrl+K Shift+L |
+495 | ReviewPullRequest | review_pull_request | Source Control: Review Pull Request |  |  |  |
+496 | CloseWorktreeLane | agent_close_worktree_lane | Agent: Close Worktree Lane |  |  |  |
+497 | DiffWorktreeLane | agent_diff_worktree_lane | Agent: Diff Lane Against Its Base |  |  |  |
+498 | MarkAgentLaneReviewed | agents_mark_reviewed | Agents: Mark Changed Files Reviewed |  |  |  |
+499 | ShowAgentLane | agents_show_lane | Agents: Show Changed Files |  |  |  |
+500 | OpenAgentLaneSection | agents_open_lane | Agents: Open Agent Lane |  |  |  |
+501 | MarkAgentFileReviewed | agents_mark_file_reviewed | Agents: Mark This File Reviewed |  |  |  |
+502 | DiffAgentFileSinceReview | agents_diff_since_review | Agents: Diff This File Since Review |  |  |  |
+503 | PickAgentLaneFile | agents_pick_changed_file | Agents: Review a Changed File… |  |  |  |
+504 | FixProblemWithNavigator | problems_fix_navigator | Problems: Fix With Navigator |  |  |  |
+505 | SendHttpRequest | http_send_request | HTTP: Send Request Under Caret |  | Cmd+Enter | Ctrl+Enter |
+506 | CopyHttpRequestAsCurl | http_copy_curl | HTTP: Copy Request as curl |  |  |  |
+507 | SwitchHttpEnvironment | http_switch_environment | HTTP: Switch Environment |  |  |  |
+508 | YieldToNavigator | navigator_yield | Navigator: Yield the Turn |  | Cmd+K Y | Ctrl+K Y |
+509 | ToggleNavigator | navigator_toggle | Navigator: Activate or Deactivate |  |  |  |
+510 | ChooseNavigatorModel | navigator_choose_model | Navigator: Choose Model |  |  |  |
+511 | ClearNavigatorNotes | navigator_clear_notes | Navigator: Clear Comments |  |  |  |
+512 | NewNavigatorConversation | navigator_new_conversation | Navigator: New Conversation |  |  |  |
+513 | ShowNavigatorThinking | navigator_show_thinking | Navigator: Show Thinking |  |  |  |
+514 | ToggleProactiveNavigator | navigator_toggle_proactive | Navigator: Toggle Proactive Comments |  |  |  |
+515 | NextComment | navigator_next_comment | Navigator: Next Comment |  | F4 | F4 |
+516 | IgnoreComment | navigator_ignore_comment | Navigator: Ignore Comment |  | Shift+F4 | Shift+F4 |
+517 | CompareActiveFileWithSaved | compare_active_file_with_saved | File: Compare Active File with Saved |  | Cmd+K Cmd+D | Ctrl+K Ctrl+D |
+518 | CompareActiveFileWithClipboard | compare_active_file_with_clipboard | File: Compare Active File with Clipboard |  | Cmd+K Cmd+C | Ctrl+K Ctrl+C |
 # Customize Layout, in the popup's order
 layout | CustomizeLayout
 layout | ToggleActivityBar

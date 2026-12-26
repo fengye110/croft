@@ -176,6 +176,29 @@ impl SourceControlPanel {
         out
     }
 
+    /// 选中 `idx` 并滚动到可见区域：工作区列表同时更新多选，历史详情
+    /// 列表更新 `detail_selected`。供 F2/F3 与 CHANGES 标题箭头切换文件
+    /// 时使用；越界索引被忽略。
+    pub fn select_change_reveal(&mut self, idx: usize) {
+        if self.detail.is_some() {
+            let len = self
+                .detail
+                .as_ref()
+                .map_or(0, |detail| detail.entries.len());
+            if idx >= len {
+                return;
+            }
+            self.detail_selected = Some(idx);
+            self.detail_reveal_selected();
+            return;
+        }
+        if idx >= self.entries.len() {
+            return;
+        }
+        self.select_only(idx);
+        self.reveal_selected();
+    }
+
     pub(super) fn select_only(&mut self, idx: usize) {
         self.selected_change = Some(idx);
         self.multi_selection.clear();

@@ -166,6 +166,9 @@ git -C <repo> ls-tree -r -t -z HEAD
 ## commit_message
 git -C <repo> log -1 --format=%B c59cbc2d25b7cff77ef7bcd3426317cfc363251d
     in croft's folder | env GIT_OPTIONAL_LOCKS=0 | stdin nowhere | stdout pipe | stderr pipe | croft's session
+## commit_message_with_meta
+git -C <repo> log -1 --no-show-signature --format=%an%x1f%ct%x1f%B c59cbc2d25b7cff77ef7bcd3426317cfc363251d
+    in croft's folder | env GIT_OPTIONAL_LOCKS=0 | stdin nowhere | stdout pipe | stderr pipe | croft's session
 ## commit_card
 git -C <repo> log -1 --no-show-signature '--format=%an <%ae>%n%ad (%ar)%ncommit %h%n%n%B' c59cbc2d25b7cff77ef7bcd3426317cfc363251d
     in croft's folder | env GIT_OPTIONAL_LOCKS=0 | stdin nowhere | stdout pipe | stderr pipe | croft's session

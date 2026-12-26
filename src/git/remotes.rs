@@ -3,10 +3,11 @@
 
 use super::*;
 
-/// Push the current branch to its upstream. Used by Commit & Push
-/// (Cmd+Enter in the SC message box). Returns the trimmed stdout/stderr
-/// summary verbatim so the panel can surface the host's full message —
-/// `git push` typically reports the ref update on stderr even on success.
+/// Push the current branch to its upstream. Used by Commit & Push (the
+/// Commit button's menu and the Command Palette / Source Control actions).
+/// Returns the trimmed stdout/stderr summary verbatim so the panel can
+/// surface the host's full message — `git push` typically reports the ref
+/// update on stderr even on success.
 pub fn push_current_branch(root: &Path) -> Result<String, String> {
     let path_str = root
         .to_str()

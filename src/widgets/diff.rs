@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::diff::{DIFF_DEADLINE, DiffRow, build_diff_rows_within};
 use crate::find::{line_matches, line_matches_with_zero_width};
 use crate::search::SearchOpts;
+use ratatui::layout::Rect;
 
 /// Max selected-text length that still drives occurrence highlighting,
 /// matching VS Code's default `editor.selectionHighlightMaxLength`. Kept in
@@ -83,8 +84,9 @@ pub enum DiffSource {
     FixedLeft { left_text: String },
     /// Two real files (`left_path`, `right_path`), both re-read from disk.
     TwoFiles,
-    /// 从标题栏的比较图标打开的视图：左侧是固定的历史/快照文本，右侧是
-    /// working 目录中的同一个文件。只有右侧会随磁盘变化重建；右侧可以
+    /// 左侧固定的历史/commit 文本 ↔ 右侧 working 目录中的同一个文件：由
+    /// 标题栏比较图标打开的视图，或 Compare with Working Tree 详情中点击
+    /// CHANGES 文件打开的单文件 diff。只有右侧会随磁盘变化重建；右侧可以
     /// 由左侧 hunk 写回。`root` 是打开时确定的仓库/工作区根，用于校验
     /// 缺失 working 文件的创建与写回不得经由符号链接越出根目录。
     WorkingCompare { left_text: String, root: PathBuf },
@@ -128,6 +130,39 @@ pub struct DiffCompareSide {
 pub struct DiffWorkingCompare {
     pub left: DiffCompareSide,
     pub right: DiffCompareSide,
+}
+
+/// diff 标签页/标题栏中显示的 commit 短号对应的提交元数据，悬停时以多行
+/// tips 展示提交信息：第一行是提交人与北京时间，之后是 commit 消息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffCommitInfo {
+    /// 标签/标题中显示的短 hash。
+    pub short: String,
+    /// 完整提交消息（`git log %B`，已去除首尾空白）。
+    pub message: String,
+    /// 提交人（`%an`）。
+    pub author: String,
+    /// 提交时间（Unix 秒）。
+    pub timestamp: i64,
+}
+
+impl DiffCommitInfo {
+    /// 悬停 tips 的文本：第一行提交人与北京时间（`+08:00`），其后是 commit
+    /// 消息（不截断）。
+    pub fn hover_tip(&self) -> String {
+        let mut lines = vec![format!(
+            "Author: {}  Date: {}",
+            self.author.trim(),
+            crate::git::commit_datetime_label(self.timestamp)
+        )];
+        let message = self.message.trim();
+        if message.is_empty() {
+            lines.push(String::from("(no message)"));
+        } else {
+            lines.extend(message.lines().map(str::to_string));
+        }
+        lines.join("\n")
+    }
 }
 
 /// Which `git diff` a [`DiffSource::GitCommand`] view shows.
@@ -271,6 +306,14 @@ pub struct DiffData {
     /// （`TwoFiles`/`HeadVsWorking`/`FixedLeft`/`WorkingCompare` 可推导，
     /// `Static`/`GitCommand` 无图标）。
     pub working_compare: Option<DiffWorkingCompare>,
+    /// 用户是否点击标题栏 `↔` 交换过左右顺序（相对 `source` 的原始方向）。
+    pub swapped: bool,
+    /// 标题/标签中出现的 commit 短号对应的提交元数据，悬停显示消息、作者与
+    /// 北京时间。空列表时不提供 commit 悬停 tips。
+    pub commit_infos: Vec<DiffCommitInfo>,
+    /// 最近一帧 diff 标题栏中 commit 短号的屏幕命中区域 `(short, rect)`，
+    /// 每帧刷新；鼠标悬停其一时显示对应 commit 的 tips。
+    pub commit_hover_regions: Vec<(String, Rect)>,
     /// 标签页/diff 标题栏优先显示的左右名称（例如 commit 详情单文件 patch
     /// 的 `file @ parent` 与 `file @ commit`）。`None` 时按左右路径文件名
     /// 显示；左右路径本身仍保留给跳转和条目匹配使用。
@@ -397,6 +440,10 @@ impl DiffData {
         if self.working_compare.is_some() {
             return true;
         }
+        // 交换后（非两文件对比）：原来源方向不再描述当前左右，无法比较。
+        if self.swapped && !matches!(self.source, DiffSource::TwoFiles) {
+            return false;
+        }
         match &self.source {
             DiffSource::TwoFiles => {
                 let path = match side {
@@ -423,6 +470,27 @@ impl DiffData {
             && self.can_compare_with_working(DiffSide::Right)
     }
 
+    /// 当前 diff 可用于“在 working tree 打开文件”的候选 working 路径。
+    /// 右侧优先（通常是当前/新路径），左侧兜底；去重并排除空路径与
+    /// `/dev/null`。为空时标题栏不显示打开文件图标。
+    pub fn working_open_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for side in [DiffSide::Right, DiffSide::Left] {
+            if let Some(item) = self.working_compare_side(side)
+                && is_compare_file_path(&item.working_path)
+                && !paths.contains(&item.working_path)
+            {
+                paths.push(item.working_path);
+            }
+        }
+        paths
+    }
+
+    /// 标题栏是否显示“在 working tree 打开当前比较文件”的图标。
+    pub fn shows_working_open_button(&self) -> bool {
+        !self.working_open_paths().is_empty()
+    }
+
     /// 指定侧与 working 目录同路径文件比较所需的来源与路径；不可用时
     /// 返回 `None`。
     pub fn working_compare_side(&self, side: DiffSide) -> Option<DiffCompareSide> {
@@ -431,6 +499,9 @@ impl DiffData {
                 DiffSide::Left => compare.left.clone(),
                 DiffSide::Right => compare.right.clone(),
             });
+        }
+        if self.swapped && !matches!(self.source, DiffSource::TwoFiles) {
+            return None;
         }
         let file_side = |path: &Path| {
             is_compare_file_path(path).then(|| DiffCompareSide {
@@ -470,6 +541,58 @@ impl DiffData {
             }
             DiffSource::Static | DiffSource::GitCommand { .. } => None,
         }
+    }
+
+    /// 交换 diff 的左右两侧（标题栏中间 `↔` 点击）：交换文本、路径、标题、
+    /// 行尾事实与比较来源，重建 diff 行与显示分类，清除与旧行列绑定的选择、
+    /// 光标与查找结果。`swapped` 记录交换状态，刷新时保持当前方向；非两文件
+    /// 对比在交换后关闭方向敏感的写回（需交换回来）。
+    pub fn swap_sides(&mut self) {
+        let left_side = self.working_compare_side(DiffSide::Left);
+        let right_side = self.working_compare_side(DiffSide::Right);
+        let two_files = matches!(self.source, DiffSource::TwoFiles);
+        std::mem::swap(&mut self.left_path, &mut self.right_path);
+        std::mem::swap(&mut self.left_title, &mut self.right_title);
+        std::mem::swap(&mut self.left_lines, &mut self.right_lines);
+        std::mem::swap(&mut self.left_crlf, &mut self.right_crlf);
+        std::mem::swap(&mut self.left_no_final_nl, &mut self.right_no_final_nl);
+        std::mem::swap(&mut self.left_stamp, &mut self.right_stamp);
+        let (rows, coarse) =
+            build_diff_rows_within(&self.left_lines, &self.right_lines, DIFF_DEADLINE);
+        self.rows = rows;
+        self.coarse = coarse;
+        self.display_rows = Self::normalised_rows(
+            &self.rows,
+            &self.left_lines,
+            &self.right_lines,
+            self.ws_mode,
+        );
+        // 两文件对比交换后仍是左右两个真实文件，双向 hunk 覆盖照旧可用；
+        // 其余来源交换后新左侧不再是可写的原角色（右为历史版本/合成标签），
+        // 关闭左写回并阻止按旧方向操作磁盘。
+        self.left_is_real_file = two_files && self.left_is_real_file;
+        self.right_is_unsaved = false;
+        self.group_by_seat = false;
+        self.seats = crate::provenance::Provenance::new();
+        // 显式保存交换后的可比较来源，供标题栏图标、打开 working 文件与
+        // 与 working 目录比较使用；原本不是两侧都可比较的视图保持不可比较。
+        self.working_compare = match (left_side, right_side) {
+            (Some(left), Some(right)) => Some(DiffWorkingCompare {
+                left: right,
+                right: left,
+            }),
+            _ => None,
+        };
+        self.selection = None;
+        self.cursor = None;
+        self.nav_anchor = None;
+        self.center_target = None;
+        self.find.active = None;
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(1));
+        self.syntax = Default::default();
+        self.commit_hover_regions.clear();
+        self.swapped = !self.swapped;
+        self.stamp_sides();
     }
 
     pub fn build(
@@ -532,6 +655,9 @@ impl DiffData {
         Self {
             source: DiffSource::Static,
             working_compare: None,
+            swapped: false,
+            commit_infos: Vec::new(),
+            commit_hover_regions: Vec::new(),
             left_title: None,
             right_title: None,
             seats: crate::provenance::Provenance::new(),
@@ -582,6 +708,9 @@ impl DiffData {
         Self {
             source: DiffSource::Static,
             working_compare: None,
+            swapped: false,
+            commit_infos: Vec::new(),
+            commit_hover_regions: Vec::new(),
             left_title: None,
             right_title: None,
             seats: crate::provenance::Provenance::new(),
@@ -651,6 +780,9 @@ impl DiffData {
             return Self {
                 source: DiffSource::Static,
                 working_compare: None,
+                swapped: false,
+                commit_infos: Vec::new(),
+                commit_hover_regions: Vec::new(),
                 left_title: None,
                 right_title: None,
                 seats: crate::provenance::Provenance::new(),
@@ -790,6 +922,9 @@ impl DiffData {
         Self {
             source: DiffSource::Static,
             working_compare: None,
+            swapped: false,
+            commit_infos: Vec::new(),
+            commit_hover_regions: Vec::new(),
             left_title: None,
             right_title: None,
             seats: crate::provenance::Provenance::new(),
@@ -1447,6 +1582,26 @@ impl DiffData {
 
     pub fn jump_target(&self, row_idx: usize, root: &Path) -> Option<DiffJump> {
         let row = *self.rows.get(row_idx)?;
+        // 交换后工作文件在左（右为合成标签）：按住工作文件的左行号跳转。
+        if self.swapped
+            && matches!(
+                self.source,
+                DiffSource::HeadVsWorking { .. }
+                    | DiffSource::FixedLeft { .. }
+                    | DiffSource::WorkingCompare { .. }
+            )
+        {
+            let (path, line0) = match row {
+                DiffRow::Equal { left, .. }
+                | DiffRow::Removed { left }
+                | DiffRow::Replaced { left, .. } => (self.left_path.clone(), left),
+                DiffRow::Added { .. } => return None,
+            };
+            return Some(DiffJump {
+                path,
+                line: line0 + 1,
+            });
+        }
         if !self.right_path.as_os_str().is_empty() {
             let (path, line0) = match row {
                 DiffRow::Equal { right, .. }
@@ -1863,8 +2018,9 @@ impl DiffData {
     pub fn colour_syntax(&mut self, wait: Option<std::time::Duration>) {
         let (left_path, right_path) = (&self.left_path, &self.right_path);
         let left_is_label = !self.left_is_real_file;
-        let right_is_label =
-            right_path.as_os_str().is_empty() || right_path == Path::new("/dev/null");
+        let right_is_label = right_path.as_os_str().is_empty()
+            || right_path == Path::new("/dev/null")
+            || (self.swapped && !matches!(self.source, DiffSource::TwoFiles));
         let langs = || {
             let left = crate::highlight::lang_for_path(left_path);
             let right = crate::highlight::lang_for_path(right_path);
@@ -1995,7 +2151,9 @@ impl DiffData {
         };
         self.left_is_git_head = old.left_is_git_head;
         self.left_is_real_file = old.left_is_real_file;
+        self.swapped = old.swapped;
         self.working_compare = old.working_compare.clone();
+        self.commit_infos = old.commit_infos.clone();
         self.left_title = old.left_title.clone();
         self.right_title = old.right_title.clone();
         // The lens survives, its MAP does not (#349): the map is keyed on
@@ -2030,6 +2188,14 @@ impl DiffData {
             self.source,
             DiffSource::Static | DiffSource::GitCommand { .. }
         );
+        if self.swapped && !matches!(self.source, DiffSource::TwoFiles) {
+            // 交换后工作文件在左、合成标签在右：只给左文件打 stamp。
+            self.left_stamp = right_is_file
+                .then(|| Self::stamp_of(&self.left_path))
+                .flatten();
+            self.right_stamp = None;
+            return;
+        }
         self.right_stamp = right_is_file
             .then(|| Self::stamp_of(&self.right_path))
             .flatten();
@@ -2056,6 +2222,9 @@ impl DiffData {
                 None => false,
             }
         };
+        if self.swapped && !matches!(self.source, DiffSource::TwoFiles) {
+            return right_is_file && moved(self.left_stamp, &self.left_path);
+        }
         (right_is_file && moved(self.right_stamp, &self.right_path))
             || (self.left_is_real_file && moved(self.left_stamp, &self.left_path))
     }
@@ -3894,6 +4063,132 @@ mod tests {
         assert_eq!(fresh.working_compare, Some(pair));
     }
 
+    /// 标题栏“在 working tree 打开文件”图标的候选路径：右侧优先、左侧兜底，
+    /// 去重并排除空路径与 `/dev/null`；Static / GitCommand 无目标时隐藏图标。
+    #[test]
+    fn working_open_paths_are_right_first_deduped_and_hidden_without_targets() {
+        let build = || {
+            DiffData::build(
+                PathBuf::from("l"),
+                PathBuf::from("r"),
+                vec![String::from("a")],
+                vec![String::from("b")],
+            )
+        };
+
+        // Static 且无显式来源：不显示打开文件图标。
+        let mut d = build();
+        assert!(d.working_open_paths().is_empty());
+        assert!(!d.shows_working_open_button());
+
+        // TwoFiles：右侧优先，其次左侧；只有一侧可用时仍显示。
+        d.source = DiffSource::TwoFiles;
+        assert_eq!(
+            d.working_open_paths(),
+            vec![PathBuf::from("r"), PathBuf::from("l")]
+        );
+        assert!(d.shows_working_open_button());
+        d.right_path = PathBuf::from("/dev/null");
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("l")]);
+        assert!(d.shows_working_open_button());
+        d.left_path = PathBuf::new();
+        assert!(d.working_open_paths().is_empty());
+        assert!(!d.shows_working_open_button());
+
+        // HeadVsWorking：右为 working 文件，左为同路径的 HEAD 版本；同路径去重。
+        let mut d = build();
+        d.right_path = PathBuf::from("/repo/a.txt");
+        d.source = DiffSource::HeadVsWorking {
+            root: PathBuf::from("/repo"),
+            rel: String::from("a.txt"),
+        };
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("/repo/a.txt")]);
+        // 左右路径不同时右侧在前。
+        d.right_path = PathBuf::from("/repo/other.txt");
+        assert_eq!(
+            d.working_open_paths(),
+            vec![
+                PathBuf::from("/repo/other.txt"),
+                PathBuf::from("/repo/a.txt")
+            ]
+        );
+
+        // FixedLeft / WorkingCompare：只有右侧工作路径。
+        let mut d = build();
+        d.right_path = PathBuf::from("/repo/a.txt");
+        d.source = DiffSource::FixedLeft {
+            left_text: String::from("snapshot"),
+        };
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("/repo/a.txt")]);
+        d.source = DiffSource::WorkingCompare {
+            left_text: String::from("left"),
+            root: PathBuf::from("/repo"),
+        };
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("/repo/a.txt")]);
+        d.right_path = PathBuf::from("/dev/null");
+        assert!(d.working_open_paths().is_empty());
+
+        // GitCommand：多文件 patch 文本，无单一文件目标。
+        d.source = DiffSource::GitCommand {
+            root: PathBuf::from("/repo"),
+            kind: GitDiffKind::Staged,
+        };
+        assert!(d.working_open_paths().is_empty());
+
+        // 显式来源对（如历史详情单文件 diff）：右新路径优先、左旧路径兜底，
+        // 即使底层 DiffSource 是 Static / GitCommand 也提供打开目标。
+        let mut d = build();
+        d.source = DiffSource::Static;
+        d.working_compare = Some(DiffWorkingCompare {
+            left: DiffCompareSide {
+                label: PathBuf::from("old.txt @ p"),
+                working_path: PathBuf::from("/repo/old.txt"),
+                source: DiffSideSource::Empty,
+            },
+            right: DiffCompareSide {
+                label: PathBuf::from("new.txt @ h"),
+                working_path: PathBuf::from("/repo/new.txt"),
+                source: DiffSideSource::Empty,
+            },
+        });
+        assert_eq!(
+            d.working_open_paths(),
+            vec![
+                PathBuf::from("/repo/new.txt"),
+                PathBuf::from("/repo/old.txt")
+            ]
+        );
+        assert!(d.shows_working_open_button());
+        // 两侧同路径时去重为一个。
+        d.working_compare = Some(DiffWorkingCompare {
+            left: DiffCompareSide {
+                label: PathBuf::from("a @ p"),
+                working_path: PathBuf::from("/repo/a"),
+                source: DiffSideSource::Empty,
+            },
+            right: DiffCompareSide {
+                label: PathBuf::from("a @ h"),
+                working_path: PathBuf::from("/repo/a"),
+                source: DiffSideSource::Empty,
+            },
+        });
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("/repo/a")]);
+        // 右侧为 `/dev/null` 时回退到左侧。
+        d.working_compare = Some(DiffWorkingCompare {
+            left: DiffCompareSide {
+                label: PathBuf::from("a @ p"),
+                working_path: PathBuf::from("/repo/a"),
+                source: DiffSideSource::Empty,
+            },
+            right: DiffCompareSide {
+                label: PathBuf::from("a @ h"),
+                working_path: PathBuf::from("/dev/null"),
+                source: DiffSideSource::Empty,
+            },
+        });
+        assert_eq!(d.working_open_paths(), vec![PathBuf::from("/repo/a")]);
+    }
+
     /// The centre seam's stored width clamps to leave a text cell on both
     /// sides (for 1001 lines the left column's floor is 9 and the right
     /// column's is 8, because only `left_text_w` pads the seam), keeps the
@@ -3935,5 +4230,266 @@ mod tests {
         fresh.carry_view_from(&d);
         assert_eq!(fresh.split_left, Some(71));
         assert_eq!(fresh.split_half(80), 71);
+    }
+
+    // ---- 左右交换与 commit 悬停 tips ----
+
+    #[test]
+    fn commit_hover_tip_formats_message_author_and_beijing_time() {
+        let info = DiffCommitInfo {
+            short: String::from("abc1234"),
+            message: String::from("fix crash\n\nsecond line"),
+            author: String::from(" Alice "),
+            timestamp: 0,
+        };
+        let tip = info.hover_tip();
+        let lines: Vec<&str> = tip.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Author: Alice  Date: 1970-01-01 08:00:00 (+08:00)",
+                "fix crash",
+                "",
+                "second line",
+            ]
+        );
+        let empty = DiffCommitInfo {
+            short: String::from("abc1234"),
+            message: String::from("  \n "),
+            author: String::from("Bob"),
+            timestamp: 3600,
+        };
+        let tip = empty.hover_tip();
+        assert_eq!(
+            tip,
+            "Author: Bob  Date: 1970-01-01 09:00:00 (+08:00)\n(no message)"
+        );
+    }
+
+    #[test]
+    fn swap_sides_exchanges_two_file_sides_and_restores() {
+        let mut d = DiffData::build_with_byte_check(
+            PathBuf::from("/repo/left.txt"),
+            PathBuf::from("/repo/right.txt"),
+            lines(&["a", "b"]),
+            lines(&["a", "B", "c"]),
+            Some("a\r\nb"),
+            Some("a\r\nB\nc\n"),
+        );
+        d.source = DiffSource::TwoFiles;
+        d.left_is_real_file = true;
+        d.right_is_unsaved = true;
+        d.left_title = Some(String::from("left @ 1111111"));
+        d.right_title = Some(String::from("right @ 2222222"));
+        d.commit_infos = vec![
+            DiffCommitInfo {
+                short: String::from("1111111"),
+                message: String::from("old"),
+                author: String::from("A"),
+                timestamp: 0,
+            },
+            DiffCommitInfo {
+                short: String::from("2222222"),
+                message: String::from("new"),
+                author: String::from("B"),
+                timestamp: 60,
+            },
+        ];
+        let original_rows = d.rows.clone();
+        d.swap_sides();
+        assert!(d.swapped);
+        assert_eq!(d.left_path, PathBuf::from("/repo/right.txt"));
+        assert_eq!(d.right_path, PathBuf::from("/repo/left.txt"));
+        assert_eq!(d.left_lines, lines(&["a", "B", "c"]));
+        assert_eq!(d.right_lines, lines(&["a", "b"]));
+        assert_eq!(d.left_title.as_deref(), Some("right @ 2222222"));
+        assert_eq!(d.right_title.as_deref(), Some("left @ 1111111"));
+        assert!(d.left_is_real_file, "两文件对比交换后左栏仍是可写真实文件");
+        assert!(!d.right_is_unsaved, "原右的未保存标记不应跟着交换到新右");
+        assert!(
+            matches!(d.rows.last(), Some(DiffRow::Removed { left: 2 })),
+            "交换后原来的右侧新增行变成左侧移除行：{:?}",
+            d.rows
+        );
+        assert_eq!(
+            d.left_crlf,
+            vec![true, false, false],
+            "左侧 CRLF 元数据跟着原右交换"
+        );
+        assert_eq!(
+            d.right_crlf,
+            vec![true, false],
+            "右侧 CRLF 元数据跟着原左交换"
+        );
+        assert!(!d.left_no_final_nl, "原右有结尾换行，交换后左无缺换行");
+        assert!(d.right_no_final_nl, "原左缺结尾换行，交换后右带该标记");
+        assert_eq!(d.commit_infos.len(), 2, "commit 元数据不因交换丢失");
+        assert_eq!(
+            d.working_open_paths(),
+            vec![
+                PathBuf::from("/repo/left.txt"),
+                PathBuf::from("/repo/right.txt")
+            ],
+            "两文件对比交换后右侧（原左文件）路径优先"
+        );
+        // 行重算：交换后仍往返重建两侧文本。
+        assert_rows_rebuild(&d.rows, &d.left_lines, &d.right_lines);
+
+        d.swap_sides();
+        assert!(!d.swapped);
+        assert_eq!(d.left_path, PathBuf::from("/repo/left.txt"));
+        assert_eq!(d.right_path, PathBuf::from("/repo/right.txt"));
+        assert_eq!(d.left_lines, lines(&["a", "b"]));
+        assert_eq!(d.right_lines, lines(&["a", "B", "c"]));
+        assert_eq!(d.left_title.as_deref(), Some("left @ 1111111"));
+        assert_eq!(d.right_title.as_deref(), Some("right @ 2222222"));
+        assert!(d.left_is_real_file);
+        assert_eq!(d.rows, original_rows, "再次交换恢复原行结构");
+    }
+
+    #[test]
+    fn swap_sides_non_two_file_blocks_direction_sensitive_helpers() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let work = root.join("f.txt");
+        std::fs::write(&work, "alpha\nwork\n").unwrap();
+        let mut d = DiffData::build_with_byte_check(
+            PathBuf::from("f.txt (HEAD)"),
+            work.clone(),
+            lines(&["alpha"]),
+            lines(&["alpha", "work"]),
+            Some("alpha\n"),
+            Some("alpha\nwork\n"),
+        );
+        d.source = DiffSource::HeadVsWorking {
+            root: root.clone(),
+            rel: String::from("f.txt"),
+        };
+        d.left_is_git_head = true;
+        d.right_is_unsaved = true;
+        d.stamp_sides();
+        assert!(!d.sides_moved_on_disk());
+        assert_eq!(
+            d.jump_target(1, &root).map(|j| (j.path, j.line)),
+            Some((work.clone(), 2))
+        );
+        assert!(!d.working_open_paths().is_empty());
+
+        d.swap_sides();
+        assert!(d.swapped);
+        assert_eq!(d.left_path, work);
+        assert_eq!(d.right_path, PathBuf::from("f.txt (HEAD)"));
+        assert_eq!(d.left_lines, lines(&["alpha", "work"]));
+        assert_eq!(d.right_lines, lines(&["alpha"]));
+        assert!(
+            !d.left_is_real_file,
+            "HeadVsWorking 交换后左侧是工作文件但非两文件对比"
+        );
+        assert!(!d.right_is_unsaved);
+        // 交换后的可比较来源显式保存：左是原右工作文件、右是原左 HEAD。
+        assert!(d.can_compare_with_working(DiffSide::Left));
+        assert!(d.can_compare_with_working(DiffSide::Right));
+        assert!(
+            matches!(
+                d.working_compare_side(DiffSide::Left).unwrap().source,
+                DiffSideSource::File(p) if p == work
+            ),
+            "交换后左侧来源是工作文件"
+        );
+        assert!(
+            matches!(
+                d.working_compare_side(DiffSide::Right).unwrap().source,
+                DiffSideSource::Git { rev, rel, .. } if rev == "HEAD" && rel == "f.txt"
+            ),
+            "交换后右侧来源是 HEAD 版本"
+        );
+        assert_eq!(
+            d.working_open_paths(),
+            vec![work.clone()],
+            "交换后仍可在 working tree 打开工作文件"
+        );
+        // 交换后工作文件在左：跳转指向工作文件及左侧行号。
+        let change = (0..d.rows.len())
+            .find(|&i| !matches!(d.rows[i], DiffRow::Equal { .. }))
+            .expect("a change row");
+        let jump = d.jump_target(change, &root).expect("working file jump");
+        assert_eq!(jump.path, work);
+        assert_eq!(jump.line, 2);
+        // 只跟踪左（工作）文件的变化。
+        std::fs::write(&work, "alpha\nwork\nmore\n").unwrap();
+        assert!(d.sides_moved_on_disk());
+        d.stamp_sides();
+        assert!(!d.sides_moved_on_disk());
+
+        // 交换回来恢复原方向属性。
+        d.swap_sides();
+        assert!(!d.swapped);
+        assert_eq!(d.left_path, PathBuf::from("f.txt (HEAD)"));
+        assert_eq!(d.right_path, work);
+        assert!(!d.left_is_real_file);
+        assert_eq!(
+            d.jump_target(1, &root).map(|j| (j.path, j.line)),
+            Some((work.clone(), 2))
+        );
+    }
+
+    #[test]
+    fn swap_sides_with_working_compare_swaps_both_sides_and_restores() {
+        let left = DiffCompareSide {
+            label: PathBuf::from("f.txt @ aaaaaaa"),
+            working_path: PathBuf::from("/repo/f.txt"),
+            source: DiffSideSource::Git {
+                root: PathBuf::from("/repo"),
+                rev: String::from("aaaaaaa"),
+                rel: String::from("f.txt"),
+            },
+        };
+        let right = DiffCompareSide {
+            label: PathBuf::from("f.txt @ bbbbbbb"),
+            working_path: PathBuf::from("/repo/f.txt"),
+            source: DiffSideSource::Git {
+                root: PathBuf::from("/repo"),
+                rev: String::from("bbbbbbb"),
+                rel: String::from("f.txt"),
+            },
+        };
+        let mut d = DiffData::build(
+            PathBuf::from("f.txt @ aaaaaaa"),
+            PathBuf::from("f.txt @ bbbbbbb"),
+            lines(&["old"]),
+            lines(&["new"]),
+        );
+        d.source = DiffSource::GitCommand {
+            root: PathBuf::from("/repo"),
+            kind: GitDiffKind::BetweenCommits {
+                left: String::from("aaaaaaa"),
+                right: String::from("bbbbbbb"),
+            },
+        };
+        d.working_compare = Some(DiffWorkingCompare {
+            left: left.clone(),
+            right: right.clone(),
+        });
+
+        d.swap_sides();
+        assert!(d.swapped);
+        assert!(d.can_compare_with_working(DiffSide::Left));
+        assert!(d.can_compare_with_working(DiffSide::Right));
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left).unwrap().source,
+            right.source,
+            "交换后左侧来源变为原右侧"
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right).unwrap().source,
+            left.source,
+            "交换后右侧来源变为原左侧"
+        );
+
+        d.swap_sides();
+        assert!(!d.swapped);
+        let compare = d.working_compare.as_ref().unwrap();
+        assert_eq!(compare.left, left);
+        assert_eq!(compare.right, right);
     }
 }

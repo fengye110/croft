@@ -8,8 +8,10 @@
   `commit <hash>` 整份补丁窗口；
 * 右键菜单有 Compare with Working Tree / Select for Compare，且无基准时没有
   Compare with Selected；
-* Compare with Working Tree 保持原行为，打开 `git diff <短 hash>`，包含暂存
-  与未暂存的已跟踪文件修改，不包含未跟踪文件；
+* Compare with Working Tree 进入该 commit 与 working tree 的比较详情：COMMIT
+  只读显示该 commit 的 message，CHANGES 列出 `git diff <短 hash>` 的差异文件
+  （包含暂存与未暂存的已跟踪文件修改，不包含未跟踪文件），不打开整份 diff
+  标签；点击 CHANGES 文件打开左为 commit 版本、右为 working 文件的 diffview；
 * Select for Compare 设置基准并高亮，不改选中行、不打开补丁；右键该基准
   commit 显示 Unselect for Compare，可取消选择并清除高亮；
 * 右键其他 commit 出现 `Compare with Selected (<基准短 hash>)`，执行后进入
@@ -322,20 +324,38 @@ def run() -> None:
                 f"没有比较基准时不应显示 Compare with Selected：\n{scr}"
             )
 
-            # 3. Compare with Working Tree：打开 git diff <S1>，含暂存和未暂存
-            #    的已跟踪修改，不含未跟踪文件。
+            # 3. Compare with Working Tree：进入比较详情，COMMIT 只读显示该
+            #    commit message，CHANGES 列出与 working tree 的差异（含暂存与
+            #    未暂存的已跟踪修改，不含未跟踪文件），不打开整份 diff 标签。
             click_menu_label(tui, "Compare with Working Tree")
-            label_wt = f"git diff {s1}"
             wait_for(
                 tui,
-                lambda s: label_wt in s and "BETA" in s and "staged-marker" in s,
-                f"Compare with Working Tree 打开 {label_wt} 并显示暂存/未暂存修改",
+                lambda s: f"Showing changes {s1}..working tree" in s,
+                f"Compare with Working Tree 进入详情 {s1}..working tree",
             )
-            scr = tui.screen_text()
-            assert "UNTRACKED_MARKER" not in scr, (
-                f"未跟踪文件不应包含在 git diff 中：\n{scr}"
+            assert f"git diff {s1}" not in tab_bar(tui), (
+                f"Compare with Working Tree 不应打开整份 git diff 标签：\n{tab_bar(tui)}"
             )
-            assert "Showing git diff" in scr, f"状态栏应显示 Showing git diff：\n{scr}"
+            msg_box, changes_box = detail_parts(tui)
+            assert "first commit" in msg_box, msg_box
+            assert "notes.txt" in changes_box and "extra.txt" in changes_box, changes_box
+            assert "untracked.txt" not in changes_box, changes_box
+            # 点击 CHANGES 文件：左 = 该 commit 的版本，右 = working 文件。
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s1}..working tree" in s
+                and "BETA" in s and "fourth" in s,
+                "点击 notes.txt 打开 commit ↔ working diffview",
+            )
+            assert (
+                f"notes.txt @ {s1} \u2194 notes.txt @ working tree" in tab_bar(tui)
+            ), tab_bar(tui)
+            diff_scr = tui.screen_text()
+            assert "staged-marker" not in diff_scr and "UNTRACKED_MARKER" not in diff_scr, (
+                f"notes.txt 的 diff 不应混入其他文件内容：\n{diff_scr}"
+            )
+            assert f"git diff {s1}" not in tab_bar(tui), tab_bar(tui)
 
             # 4. Select for Compare（第二个 commit）：设置基准并高亮，不改选中行。
             click_commit(tui, "first commit")  # 先让第一行为主选中行

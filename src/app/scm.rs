@@ -6,7 +6,7 @@ use super::*;
 use crate::widgets::confirm_frame::{ConfirmFrame, Inset, draw_confirm, yes_no_keys};
 use crate::widgets::picker_rows::{PickerMouse, answer_mouse};
 use crate::widgets::source_control::{
-    CardButton, CommitDetail, CommitDetailMessage, CommitDetailMode, KeyStop,
+    CardButton, CommitDetail, CommitDetailMessage, CommitDetailMeta, CommitDetailMode, KeyStop,
 };
 
 /// Both Git baselines for a file opened with a particular encoding.
@@ -107,6 +107,7 @@ pub(super) enum CommitAction {
     SelectForCompare,
     UnselectForCompare,
     CompareWithSelected,
+    ShowOnlyBranch,
 }
 
 /// What a network git operation's worker hands back: the UI-thread half
@@ -1113,6 +1114,64 @@ impl App {
         });
     }
 
+    /// Source Control 面板当前是否有可切换的 CHANGES 文件：工作区条目或
+    /// 历史详情的改动文件列表任一非空。F2/F3 只在有文件时接管按键。
+    pub(super) fn source_control_has_change_files(&self) -> bool {
+        match self.source_control.detail.as_ref() {
+            Some(detail) => !detail.entries.is_empty(),
+            None => !self.source_control.entries.is_empty(),
+        }
+    }
+
+    /// CHANGES 文件列表顺序（工作区按显示 section 顺序，历史详情按
+    /// `detail.entries` 顺序）。同一文件同时有 staged / unstaged 两条时
+    /// 两条都保留，与列表逐行切换一致。
+    fn source_control_change_file_order(&self) -> Vec<usize> {
+        if self.source_control.detail.is_some() {
+            let len = self
+                .source_control
+                .detail
+                .as_ref()
+                .map_or(0, |detail| detail.entries.len());
+            (0..len).collect()
+        } else {
+            self.source_control.logical_entry_order()
+        }
+    }
+
+    /// F2/F3 与 CHANGES 标题上下箭头：打开 CHANGES 的上一个/下一个文件，
+    /// 不移动键盘焦点，方便连续按键逐个查看；到达首尾时保持不动。
+    pub(super) fn step_source_control_change_file(&mut self, forward: bool) {
+        let order = self.source_control_change_file_order();
+        if order.is_empty() {
+            return;
+        }
+        let selected = if self.source_control.detail.is_some() {
+            self.source_control.detail_selected
+        } else {
+            self.source_control.selected_change
+        };
+        let current = selected.and_then(|sel| order.iter().position(|&i| i == sel));
+        let target_pos = match (current, forward) {
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+            (Some(pos), true) if pos + 1 < order.len() => pos + 1,
+            (Some(pos), false) if pos > 0 => pos - 1,
+            _ => return,
+        };
+        let Some(&idx) = order.get(target_pos) else {
+            return;
+        };
+        let focus_editor = self.focus == Pane::Editor;
+        self.source_control.select_change_reveal(idx);
+        if self.source_control.detail.is_some() {
+            self.open_commit_detail_entry_jump_focus(idx, None, focus_editor);
+        } else {
+            let root = self.scm_root();
+            self.open_source_control_entry_in_focus(&root, idx, focus_editor);
+        }
+    }
+
     pub(super) fn handle_source_control_key(&mut self, key: KeyEvent) {
         if matches!(key.code, KeyCode::Esc) {
             // 历史详情态先退出详情回到工作区；没有详情时再按 Esc 才切回
@@ -1126,23 +1185,15 @@ impl App {
         }
         let cmd_or_ctrl = key.modifiers.contains(KeyModifiers::SUPER)
             || key.modifiers.contains(KeyModifiers::CONTROL);
-        // 历史详情态只读查看 commit/比较：不允许提交、暂存等写工作区的
-        // 快捷键误触发。
+        // 历史详情态只读查看 commit/比较：不允许暂存等写工作区的快捷键误触发。
         if self.source_control.detail.is_some()
-            && (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL)
-                || cmd_or_ctrl && matches!(key.code, KeyCode::Char('a' | 'A' | 's' | 'S')))
+            && cmd_or_ctrl
+            && matches!(key.code, KeyCode::Char('a' | 'A' | 's' | 'S'))
         {
             return;
         }
-        // Ctrl+Enter: commit & push. We deliberately match ONLY Control
-        // here (not Super). iTerm2's default keymap binds Cmd+Enter to
-        // "Toggle Fullscreen" and never delivers the chord to the TUI,
-        // which made the original Cmd+Enter wiring feel inert; Ctrl is
-        // unintercepted across every terminal we target.
-        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Enter) {
-            self.commit_and_push_source_control();
-            return;
-        }
+        // Commit 消息只允许鼠标点击 Commit 按钮及其下拉菜单提交；不再提供
+        // Enter / Ctrl+Enter 等键盘提交快捷键，避免编辑消息时误提交。
         // Cmd+A: select every entry row in the panel so a follow-up Cmd+S
         // stages them all in one go. Distinct from the editor's Cmd+A
         // (select-all text) which the user kept hitting in the SC pane
@@ -1260,17 +1311,16 @@ impl App {
             // Shift+Tab goes back up to REPOSITORIES, or round to COMMITS.
             KeyCode::Tab => self.step_source_control_keys(true),
             KeyCode::BackTab => self.step_source_control_keys(false),
-            // Shift/Alt+Enter start a new message line (the commit body),
-            // VS Code's multi-line SCM input; plain Enter commits.
+            // Enter（含 Shift/Alt）只换行（提交消息正文），不提交；Cmd/Ctrl+
+            // Enter 也不提交：提交只允许鼠标点击 Commit 按钮，避免误操作。
             KeyCode::Enter
-                if key
+                if !key
                     .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
             {
                 self.source_control.insert_char('\n');
                 self.poke_cursor();
             }
-            KeyCode::Enter => self.commit_source_control(),
             KeyCode::Char(c)
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT)
@@ -1718,9 +1768,38 @@ impl App {
     /// COMMITS takes the keys (#871), its first row picked when none is.
     pub(super) fn focus_commit_graph(&mut self) {
         self.source_control.keys = KeyStop::Commits;
-        if self.commit_graph.selected_commit().is_none() {
-            self.commit_graph.select(0);
+        if !self.commit_graph.has_selection() {
+            self.commit_graph.select_working_tree();
         }
+    }
+
+    /// COMMITS 当前是否在编辑器标签页中显示（活动标签页为 COMMITS 视图）。
+    pub(super) fn commit_graph_in_editor(&self) -> bool {
+        self.editor.commit_graph_view
+    }
+
+    /// COMMITS 是否处于可操作的位置：活动编辑器标签页，或 Source Control
+    /// 侧栏正显示 COMMITS。
+    pub(super) fn commit_graph_visible_for_keys(&self) -> bool {
+        self.commit_graph_in_editor()
+            || (self.show_tree && self.sidebar_view == SidebarView::SourceControl)
+    }
+
+    /// 在编辑器区打开 COMMITS 视图（像打开文件一样新建/聚焦标签页），把
+    /// 键盘焦点交给编辑器并确保提交图处于展开状态。
+    pub(super) fn open_commit_graph_in_editor(&mut self) {
+        if !self.source_control.status.in_repo {
+            return;
+        }
+        // 离开文本标签前先清掉属于它的编辑器临时态（Vim 临态、补全、
+        // 参数提示、片段），打开/复用 COMMITS 后再关闭内联查找栏，避免
+        // 查找栏盖在图上或把 COMMITS 的按键吞进查找栏。
+        self.leave_editor_tab(true);
+        self.commit_graph.collapsed = false;
+        self.editor.open_commit_graph();
+        self.settle_text_editor_transients_for_graph();
+        self.focus_pane(Pane::Editor);
+        self.status = String::from("Opened COMMITS in Editor");
     }
 
     /// Git: Refresh (`R` in Source Control's lists, #871): what the header's
@@ -1753,19 +1832,38 @@ impl App {
     /// Right collapse and expand the section, R refreshes, and Tab /
     /// Shift+Tab go on to the message box / back to the change list.
     pub(super) fn handle_commit_graph_key(&mut self, key: KeyEvent) {
+        // COMMITS 有焦点时 Ctrl/Cmd+F 打开按 commit 号或提交信息查找，与 `/` 同效。
+        if matches!(key.code, KeyCode::Char('f' | 'F'))
+            && key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            self.open_commit_find_popup();
+            return;
+        }
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             return;
         }
+        // 方向键、PgUp/PgDn、Home/End 移动选中行后，要像鼠标点击 commit 行
+        // 一样立即更新 CHANGES 与 COMMIT，不再需要按 Enter。先记下移动前的
+        // 选中，移动后只有选择真正变化时才触发，避免列表边界重复请求。
+        let before_selection = (
+            self.commit_graph.selected_working_tree(),
+            self.commit_graph.selected_commit().map(|c| c.hash.clone()),
+        );
+        let in_editor = self.commit_graph_in_editor();
         let graph = &mut self.commit_graph;
         let open = !graph.collapsed;
         match key.code {
             // On round to REPOSITORIES or the message box; back to the
-            // change list, or past an empty one to the message box.
-            KeyCode::Tab => self.step_source_control_keys(true),
-            KeyCode::BackTab => self.step_source_control_keys(false),
+            // change list, or past an empty one to the message box. 在编辑区
+            // 承载 COMMITS 时不切换侧栏的 Tab 停止点。
+            KeyCode::Tab if !in_editor => self.step_source_control_keys(true),
+            KeyCode::BackTab if !in_editor => self.step_source_control_keys(false),
             KeyCode::Up if open => graph.move_selection(-1),
             KeyCode::Down if open => graph.move_selection(1),
             KeyCode::Char('j') if open => self.commit_graph_navigate(true),
@@ -1778,15 +1876,21 @@ impl App {
                 let page = graph.page() as isize;
                 graph.move_selection(page);
             }
-            KeyCode::Home if open => graph.select(0),
+            KeyCode::Home if open => graph.select_working_tree(),
             KeyCode::End if open => {
-                let last = graph.last_row();
-                graph.select(last);
+                if graph.commit_count() == 0 {
+                    graph.select_working_tree();
+                } else {
+                    let last = graph.last_row();
+                    graph.select(last);
+                }
             }
             KeyCode::Left if open => graph.toggle_collapse(),
             KeyCode::Right if !open => graph.toggle_collapse(),
             KeyCode::Enter if open => {
-                if let Some((hash, short)) = graph
+                if graph.selected_working_tree() {
+                    self.close_commit_detail();
+                } else if let Some((hash, short)) = graph
                     .selected_commit()
                     .map(|c| (c.hash.clone(), c.short_hash.clone()))
                 {
@@ -1796,7 +1900,54 @@ impl App {
             KeyCode::Char('r' | 'R') => self.refresh_source_control_from_key(),
             KeyCode::Char('f' | 'F') => self.open_commit_filter_popup(),
             KeyCode::Char('s' | 'S') => self.open_commit_settings_popup(),
+            KeyCode::Char('/') => self.open_commit_find_popup(),
             _ => {}
+        }
+        let after_selection = (
+            self.commit_graph.selected_working_tree(),
+            self.commit_graph.selected_commit().map(|c| c.hash.clone()),
+        );
+        if after_selection != before_selection
+            && matches!(
+                key.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::Home
+                    | KeyCode::End
+            )
+        {
+            self.sync_commit_detail_to_selection();
+        }
+    }
+
+    /// 当前是否处于历史详情态：已显示详情，或正在加载单提交 / 比较详情。
+    /// 两 commit 比较与 Compare with Working Tree 的加载状态都是
+    /// `Loading git diff <左>..<右或 working tree>…`，单提交详情是
+    /// `Loading commit <短 hash>…`。
+    fn in_commit_detail(&self) -> bool {
+        self.source_control.detail.is_some()
+            || self.status.starts_with("Loading commit ")
+            || (self.status.starts_with("Loading git diff ") && self.status.contains(".."))
+    }
+
+    /// COMMITS 键盘移动选中行后的详情同步：与鼠标点击 commit / working tree
+    /// 行一致，选中 commit 立即加载其详情（CHANGES + COMMIT），选中 working
+    /// tree 回到可编辑工作区视图。
+    fn sync_commit_detail_to_selection(&mut self) {
+        if self.commit_graph.selected_working_tree() {
+            if self.in_commit_detail() {
+                self.close_commit_detail();
+            }
+            return;
+        }
+        if let Some((hash, short)) = self
+            .commit_graph
+            .selected_commit()
+            .map(|c| (c.hash.clone(), c.short_hash.clone()))
+        {
+            self.open_commit_detail(&hash, &short);
         }
     }
 
@@ -1893,11 +2044,14 @@ impl App {
     /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
     pub(super) fn reset_commit_graph_filter(&mut self) {
         let had_popup = self.commit_filter.is_some()
+            || self.commit_find.is_some()
             || self.commit_settings.is_some()
             || self.commit_branch_popup.is_some();
         self.commit_graph_options.unselected.clear();
         self.commit_graph_branches.clear();
         self.commit_filter = None;
+        self.commit_find = None;
+        self.commit_graph.set_find_active(false);
         self.commit_settings = None;
         self.commit_branch_popup = None;
         self.sync_commit_graph_header();
@@ -1913,10 +2067,12 @@ impl App {
     /// 打开 Filter Branches 弹层：重新读取本地/远端分支列表（从新到旧），
     /// 并和 App 当前的过滤选项一起交给弹层显示。
     pub(super) fn open_commit_filter_popup(&mut self) {
-        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+        if !self.commit_graph_visible_for_keys() {
             return;
         }
         self.close_scm_menus();
+        self.commit_find = None;
+        self.commit_graph.set_find_active(false);
         self.commit_settings = None;
         self.commit_branch_popup = None;
         // 点击过滤入口（或按 F）时展开被折叠的 COMMITS，让过滤结果和提交图
@@ -1947,11 +2103,13 @@ impl App {
 
     /// 打开 COMMITS Settings 弹层（图 2 的四个提交图显示选项）。
     pub(super) fn open_commit_settings_popup(&mut self) {
-        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+        if !self.commit_graph_visible_for_keys() {
             return;
         }
         self.close_scm_menus();
         self.commit_filter = None;
+        self.commit_find = None;
+        self.commit_graph.set_find_active(false);
         self.commit_branch_popup = None;
         self.commit_settings = Some(crate::widgets::commit_settings::CommitSettingsPopup::new());
         self.overlays.popup_clear.request();
@@ -1968,6 +2126,241 @@ impl App {
             self.overlays.welcome.mark_dirty();
             self.overlays.hero.mark_dirty();
             self.invalidate_editor_image_layouts();
+        }
+    }
+
+    /// 打开 COMMITS 的按 commit 号或 commit message 查找弹层：展开折叠的
+    /// COMMITS，把键盘焦点留在图上并激活标题行查找图标。
+    pub(super) fn open_commit_find_popup(&mut self) {
+        if !self.commit_graph_visible_for_keys() {
+            return;
+        }
+        self.close_scm_menus();
+        self.commit_filter = None;
+        self.commit_settings = None;
+        self.commit_branch_popup = None;
+        // 查找跳转要在提交图里看效果：展开被折叠的 COMMITS，并让 COMMITS
+        // 持有键盘（弹层关闭后可直接继续用方向键 / j/k 浏览）。
+        self.commit_graph.collapsed = false;
+        self.commit_graph.set_find_active(true);
+        if !self.commit_graph_in_editor() {
+            self.source_control.keys = KeyStop::Commits;
+        }
+        self.commit_find = Some(crate::widgets::commit_find::CommitFindPopup::new());
+        self.overlays.popup_clear.request();
+        self.overlays.activity.mark_dirty();
+        self.overlays.welcome.mark_dirty();
+        self.overlays.hero.mark_dirty();
+        self.invalidate_editor_image_layouts();
+    }
+
+    pub(super) fn close_commit_find_popup(&mut self) {
+        self.commit_graph.set_find_active(false);
+        if self.commit_find.take().is_some() {
+            self.overlays.popup_clear.request();
+            self.overlays.activity.mark_dirty();
+            self.overlays.welcome.mark_dirty();
+            self.overlays.hero.mark_dirty();
+            self.invalidate_editor_image_layouts();
+        }
+    }
+
+    fn commit_find_matches(&self) -> Vec<usize> {
+        let query = self
+            .commit_find
+            .as_ref()
+            .map(|popup| popup.query.as_str())
+            .unwrap_or("");
+        self.commit_graph.find_matches(query)
+    }
+
+    /// 查询文本变化后高亮回到第一个匹配并自动跳过去（无匹配时保持当前
+    /// 选中不动）。
+    pub(super) fn commit_find_query_changed(&mut self) {
+        if let Some(popup) = self.commit_find.as_mut() {
+            popup.reset_after_query_change();
+        }
+        let matches = self.commit_find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        self.commit_find_select_index(&matches, 0);
+    }
+
+    fn commit_find_select_index(&mut self, matches: &[usize], index: usize) {
+        let Some(&row) = matches.get(index) else {
+            return;
+        };
+        let Some(hash) = self.commit_graph.commit_row(row).map(|c| c.hash.clone()) else {
+            return;
+        };
+        self.commit_graph.select_hash_centered(&hash);
+    }
+
+    /// 在匹配列表中循环上/下一个并跳到对应 commit（居中显示）。
+    fn commit_find_step(&mut self, delta: isize) {
+        let matches = self.commit_find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let selected = {
+            let Some(popup) = self.commit_find.as_mut() else {
+                return;
+            };
+            let count = matches.len() as isize;
+            let current = popup.selected.min(matches.len() - 1) as isize;
+            popup.selected = (current + delta).rem_euclid(count) as usize;
+            popup.selected
+        };
+        self.commit_find_select_index(&matches, selected);
+    }
+
+    /// 按 commit 号或 commit message 查找弹层的键盘处理：输入 commit 号
+    /// （支持前缀、可选 `#` 强制仅查 hash、大小写不敏感）或 commit message
+    /// 时每次改动自动跳到第一个匹配；Enter/F3/Ctrl+J/Ctrl+N 下一个，
+    /// Shift+Enter/Shift+F3/Ctrl+K/Ctrl+P 上一个，Esc 关闭；编辑键与
+    /// Filter Branches 一致。
+    pub(super) fn handle_commit_find_key(&mut self, key: KeyEvent) {
+        // Cmd+V / Ctrl+V、原始 0x16 与 Shift+Insert：把剪贴板文本作为查询
+        // 输入插入并触发自动跳转；宿主把 Cmd+V 作为括弧粘贴送达时由
+        // `paste_into_popup` 处理。
+        if is_clipboard_paste_key(key) {
+            if let Some(text) = self.clipboard_text() {
+                let changed = self
+                    .commit_find
+                    .as_mut()
+                    .is_some_and(|popup| popup.push_str(&text));
+                if changed {
+                    self.commit_find_query_changed();
+                }
+            }
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let blocked = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        match key.code {
+            KeyCode::Esc => self.close_commit_find_popup(),
+            KeyCode::Enter => {
+                let back = key.modifiers.contains(KeyModifiers::SHIFT);
+                self.commit_find_step(if back { -1 } else { 1 });
+            }
+            KeyCode::F(3) => {
+                let back = key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+                self.commit_find_step(if back { -1 } else { 1 });
+            }
+            KeyCode::Up | KeyCode::BackTab => self.commit_find_step(-1),
+            KeyCode::Down | KeyCode::Tab => self.commit_find_step(1),
+            KeyCode::Char('k' | 'K') if ctrl => self.commit_find_step(-1),
+            KeyCode::Char('p' | 'P') if ctrl => self.commit_find_step(-1),
+            KeyCode::Char('j' | 'J') if ctrl => self.commit_find_step(1),
+            KeyCode::Char('n' | 'N') if ctrl => self.commit_find_step(1),
+            KeyCode::Backspace => {
+                if self.commit_find.as_mut().is_some_and(|p| p.pop_char()) {
+                    self.commit_find_query_changed();
+                }
+            }
+            KeyCode::Delete => {
+                if self.commit_find.as_mut().is_some_and(|p| p.delete_char()) {
+                    self.commit_find_query_changed();
+                }
+            }
+            KeyCode::Left => {
+                if let Some(popup) = self.commit_find.as_mut() {
+                    popup.move_cursor_left();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(popup) = self.commit_find.as_mut() {
+                    popup.move_cursor_right();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(popup) = self.commit_find.as_mut() {
+                    popup.move_cursor_home();
+                }
+            }
+            KeyCode::End => {
+                if let Some(popup) = self.commit_find.as_mut() {
+                    popup.move_cursor_end();
+                }
+            }
+            KeyCode::Char(c) if !blocked => {
+                if let Some(popup) = self.commit_find.as_mut() {
+                    popup.push_char(c);
+                }
+                self.commit_find_query_changed();
+            }
+            _ => {}
+        }
+    }
+
+    /// 按 commit 号或 commit message 查找弹层的鼠标处理：点击 Prev/Next
+    /// 切换匹配并跳转，点击匹配行选中并跳转，点击弹层外关闭，滚轮切换匹配。
+    pub(super) fn handle_commit_find_mouse(&mut self, m: MouseEvent) {
+        let Some(popup) = self.commit_find.as_ref() else {
+            return;
+        };
+        let inside = crate::widgets::hover::contains(popup.last_rect, Some((m.column, m.row)));
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right)
+                if !inside =>
+            {
+                self.close_commit_find_popup();
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let matches = self.commit_find_matches();
+                let (prev, next, row) = {
+                    let Some(popup) = self.commit_find.as_ref() else {
+                        return;
+                    };
+                    (
+                        popup.click_prev(m.column, m.row),
+                        popup.click_next(m.column, m.row),
+                        popup.row_at(m.column, m.row, matches.len()),
+                    )
+                };
+                if prev {
+                    self.commit_find_step(-1);
+                } else if next {
+                    self.commit_find_step(1);
+                } else if let Some(index) = row {
+                    if let Some(popup) = self.commit_find.as_mut() {
+                        popup.selected = index;
+                    }
+                    self.commit_find_select_index(&matches, index);
+                }
+            }
+            MouseEventKind::ScrollDown => self.commit_find_step(1),
+            MouseEventKind::ScrollUp => self.commit_find_step(-1),
+            _ => {}
+        }
+    }
+
+    /// 绘制按 commit 号或 commit message 查找弹层：锚定在 COMMITS 区域旁边
+    /// 并裁剪在屏幕内。
+    pub(super) fn render_commit_find_popup(&mut self, frame: &mut ratatui::Frame) {
+        let full = frame.area();
+        let matches = match self.commit_find.as_ref() {
+            Some(popup) => self.commit_graph.find_matches(&popup.query),
+            None => return,
+        };
+        let width = crate::widgets::commit_find::POPUP_WIDTH.min(full.width);
+        let height = crate::widgets::commit_find::POPUP_HEIGHT.min(full.height);
+        let rect = self.commit_popup_rect(full, width, height);
+        if let Some(popup) = self.commit_find.as_mut() {
+            crate::widgets::commit_find::render_commit_find(
+                popup,
+                &self.commit_graph,
+                &matches,
+                rect,
+                frame.buffer_mut(),
+                self.theme,
+                self.pointer_cell,
+            );
         }
     }
 
@@ -2271,12 +2664,10 @@ impl App {
     /// COMMITS 图的 j/k 分支导航：`older` 为 true（j）沿当前提交的父提交去
     /// 较旧方向，否则（k）沿子提交去较新方向。单候选直接跳转；merge/分叉
     /// 节点有多个候选时打开分支选择弹窗；没有候选时保持不动。跳转后选中
-    /// 提交在 COMMITS 可见区内垂直居中。
+    /// 提交在 COMMITS 可见区内垂直居中，并像鼠标点击 commit 行一样立即加载
+    /// 其详情（同步更新 CHANGES 与 COMMIT），不需要再按 Enter。
     pub(super) fn commit_graph_navigate(&mut self, older: bool) {
-        if self.sidebar_view != SidebarView::SourceControl
-            || !self.show_tree
-            || self.commit_graph.collapsed
-        {
+        if !self.commit_graph_visible_for_keys() || self.commit_graph.collapsed {
             return;
         }
         let Some(current) = self.commit_graph.selected_commit().cloned() else {
@@ -2287,11 +2678,20 @@ impl App {
             [] => {}
             [only] => {
                 self.close_commit_branch_popup();
-                self.commit_graph.select_hash_centered(&only.commit.hash);
+                self.select_commit_nav_target(&only.commit);
             }
             _ => {
                 self.open_commit_branch_popup(&current, older, targets);
             }
+        }
+    }
+
+    /// j/k 导航及分支弹窗确认共用：选中目标提交并居中显示；目标存在于当前
+    /// 图中时立即像鼠标点击 commit 行一样加载其详情（CHANGES 与 COMMIT 随之
+    /// 更新），目标不在图中时保持原选择且不打开详情。
+    fn select_commit_nav_target(&mut self, commit: &crate::git::GraphCommit) {
+        if self.commit_graph.select_hash_centered(&commit.hash) {
+            self.open_commit_detail(&commit.hash, &commit.short_hash);
         }
     }
 
@@ -2303,6 +2703,8 @@ impl App {
     ) {
         self.close_scm_menus();
         self.commit_filter = None;
+        self.commit_find = None;
+        self.commit_graph.set_find_active(false);
         self.commit_settings = None;
         self.commit_branch_popup = Some(
             crate::widgets::commit_branch_popup::CommitBranchPopup::new(current, older, choices),
@@ -2325,16 +2727,17 @@ impl App {
     }
 
     fn commit_branch_popup_confirm(&mut self) {
-        let Some(hash) = self
-            .commit_branch_popup
-            .as_ref()
-            .and_then(|p| p.selected_choice().map(|c| c.commit.hash.clone()))
-        else {
+        let Some((hash, short)) = self.commit_branch_popup.as_ref().and_then(|p| {
+            p.selected_choice()
+                .map(|c| (c.commit.hash.clone(), c.commit.short_hash.clone()))
+        }) else {
             self.close_commit_branch_popup();
             return;
         };
         self.close_commit_branch_popup();
-        self.commit_graph.select_hash_centered(&hash);
+        if self.commit_graph.select_hash_centered(&hash) {
+            self.open_commit_detail(&hash, &short);
+        }
     }
 
     /// COMMITS 分支选择弹窗的键盘处理：j/k 或 ↑↓ 循环切换候选，Enter 确认
@@ -2428,7 +2831,16 @@ impl App {
             _ => full,
         };
         let w = width.min(full.width);
-        let x = if sidebar.right().saturating_add(w) <= full.right() {
+        let x = if self.commit_graph_in_editor() && anchor.width > 0 {
+            // COMMITS 在编辑区时贴着该视图左缘展开，右侧放不下就贴屏幕右缘。
+            if anchor.x.saturating_add(w) <= full.right() {
+                anchor.x
+            } else {
+                full.x
+                    .saturating_add(full.width.saturating_sub(w))
+                    .max(full.x)
+            }
+        } else if sidebar.right().saturating_add(w) <= full.right() {
             sidebar.right()
         } else if sidebar.x >= full.x.saturating_add(w) {
             sidebar.x.saturating_sub(w)
@@ -2534,11 +2946,12 @@ impl App {
     /// 鼠标悬停在过滤摘要或齿轮上时显示 tooltip：过滤生效时展示完整已选
     /// 分支名（不截断、自动折行），否则给出入口名称与快捷键。
     pub(super) fn render_commit_graph_tooltip(&mut self, frame: &mut ratatui::Frame) {
-        if self.sidebar_view != SidebarView::SourceControl || !self.show_tree {
+        if !self.commit_graph_visible_for_keys() {
             return;
         }
         if self.popup_open()
             || self.commit_filter.is_some()
+            || self.commit_find.is_some()
             || self.commit_settings.is_some()
             || self.commit_branch_popup.is_some()
         {
@@ -2552,9 +2965,21 @@ impl App {
         }
         let on_filter =
             crate::widgets::hover::contains(self.commit_graph.filter_area, Some(ptr));
+        let on_find = crate::widgets::hover::contains(self.commit_graph.find_area, Some(ptr));
         let on_gear =
             crate::widgets::hover::contains(self.commit_graph.settings_area, Some(ptr));
-        let (text, compact) = if on_filter {
+        let on_open =
+            crate::widgets::hover::contains(self.commit_graph.open_editor_area, Some(ptr));
+        let (text, compact) = if on_open {
+            let hint = crate::command_registry::Command::GitOpenCommitsInEditor.keybinding_hint();
+            (
+                format!(
+                    "Open COMMITS in Editor ({})",
+                    crate::command_registry::platform_hint(hint)
+                ),
+                true,
+            )
+        } else if on_filter {
             if self.commit_graph.filter_active() {
                 let names = self.commit_graph.filter_names();
                 if names.is_empty() {
@@ -2568,6 +2993,8 @@ impl App {
             } else {
                 ("Filter Branches (F)".to_string(), true)
             }
+        } else if on_find {
+            ("Find Commit (Ctrl+F)".to_string(), true)
         } else if on_gear {
             ("COMMITS Settings (S)".to_string(), true)
         } else {
@@ -2585,36 +3012,92 @@ impl App {
         }
     }
 
-    /// 在只读 side-by-side 标签页打开 `git diff <commit>`：该 commit 与当前
-    /// 工作区比较（含暂存与未暂存的已跟踪文件修改）。标签页按 `git diff <短 hash>`
-    /// 复用，并记录 `GitDiffKind::AgainstCommit` 以便随工作区刷新。
+    /// 在 Source Control 面板只读查看 `commit` 与当前 working tree 的比较：
+    /// 后台读取该 commit 的 message 与 `git diff <hash>` 的改动文件列表，成功
+    /// 后进入详情态——COMMIT 只读显示 message，CHANGES 列出该 commit 与
+    /// working tree 的差异文件（含暂存与未暂存的已跟踪修改，未跟踪文件不
+    /// 包含）；点击 CHANGES 文件才打开左为 commit 版本、右为 working 文件
+    /// （可写回/随磁盘刷新）的 side-by-side diffview。该动作不改变选中行与
+    /// 比较高亮。
     pub(super) fn open_commit_diff_against_working_tree(&mut self, hash: &str, short: &str) {
+        self.open_commit_diff_against_working_tree_inner(hash, short, None);
+    }
+
+    /// Ctrl+点击 working tree 行（无论选中 commit 还是选中 working tree 作为
+    /// 起点）发起的 commit ↔ working tree 比较：与两 commit 的 Ctrl+点击
+    /// 比较一样在加载期间校验比较上下文，成功后设置 commit（左/基准）与
+    /// working tree（右/对象）高亮；方向忽略点击顺序，working tree 始终在右。
+    pub(super) fn compare_commit_with_working_tree(&mut self, hash: &str, short: &str) {
+        let context = WorkingCompareContext {
+            epoch: self.commit_graph.compare_epoch(),
+            selected_working: self.commit_graph.selected_working_tree(),
+            selected_hash: self.commit_graph.selected_commit().map(|c| c.hash.clone()),
+            anchor_hash: self.commit_graph.compare_anchor().map(|c| c.hash.clone()),
+        };
+        self.open_commit_diff_against_working_tree_inner(hash, short, Some(context));
+    }
+
+    fn open_commit_diff_against_working_tree_inner(
+        &mut self,
+        hash: &str,
+        short: &str,
+        compare: Option<WorkingCompareContext>,
+    ) {
+        self.clear_ui_tooltip();
         let root = self.scm_root();
         let hash = hash.to_string();
-        let label = format!("git diff {short}");
-        self.status = format!("Loading {label}\u{2026}");
-        let kind_root = root.clone();
-        let kind_hash = hash.clone();
+        let short = short.to_string();
+        let token = self.source_control.begin_detail_load();
+        self.status = format!("Loading git diff {short}..working tree\u{2026}");
         self.spawn_git_view(move || {
-            let result = crate::git::diff_against_commit(&root, &hash);
-            Box::new(move |app: &mut App| match result {
-                Ok(raw) => match app
-                    .editor
-                    .open_git_diff_side_by_side(Path::new(&label), &raw)
-                {
-                    Ok(()) => {
-                        app.tag_open_diff(crate::widgets::diff::DiffSource::GitCommand {
-                            root: kind_root,
-                            kind: crate::widgets::diff::GitDiffKind::AgainstCommit(kind_hash),
-                        });
-                        app.focus_pane(Pane::Editor);
-                        app.status = format!("Showing {label}");
-                    }
-                    Err(e) => app.status = format!("Open diff failed: {e}"),
+            let result = crate::git::commit_message_with_meta(&root, &hash).and_then(
+                |(message, author, timestamp)| {
+                    crate::git::changes_against_working_tree(&root, &hash)
+                        .map(|entries| (message, author, timestamp, entries))
                 },
-                Err(e) => {
-                    let why = app.git_error_line(&label, &e);
-                    app.status = format!("Compare failed: {why}");
+            );
+            let hash_for_app = hash.clone();
+            let short_for_app = short.clone();
+            Box::new(move |app: &mut App| {
+                if app.source_control.detail_request() != token {
+                    return;
+                }
+                if let Some(ctx) = &compare {
+                    let still_current = app.commit_graph.compare_epoch() == ctx.epoch
+                        && app.commit_graph.selected_working_tree() == ctx.selected_working
+                        && app.commit_graph.selected_commit().map(|c| c.hash.as_str())
+                            == ctx.selected_hash.as_deref()
+                        && app.commit_graph.compare_anchor().map(|c| c.hash.as_str())
+                            == ctx.anchor_hash.as_deref();
+                    if !still_current {
+                        return;
+                    }
+                }
+                match result {
+                    Ok((message, author, timestamp, entries)) => {
+                        if compare.is_some() {
+                            app.commit_graph.set_compare_working_tree(&hash_for_app);
+                        }
+                        app.source_control.set_detail(CommitDetail {
+                            root,
+                            mode: CommitDetailMode::WorkingTree {
+                                hash: hash_for_app,
+                                short: short_for_app.clone(),
+                            },
+                            messages: vec![CommitDetailMessage {
+                                short: short_for_app.clone(),
+                                text: message,
+                            }],
+                            meta: Some(CommitDetailMeta { author, timestamp }),
+                            entries,
+                        });
+                        app.status = format!("Showing changes {short_for_app}..working tree");
+                    }
+                    Err(e) => {
+                        let what = format!("git diff {short_for_app}");
+                        let why = app.git_error_line(&what, &e);
+                        app.status = format!("Compare failed: {why}");
+                    }
                 }
             })
         });
@@ -2635,25 +3118,64 @@ impl App {
         right_hash: &str,
         right_short: &str,
     ) {
+        self.clear_ui_tooltip();
         let root = self.scm_root();
-        let left = left_hash.to_string();
-        let right = right_hash.to_string();
-        let left_shown = left_short.to_string();
-        let right_shown = right_short.to_string();
+        // 保留调用方给出的“点击顺序”：anchors/peer 高亮仍按用户选定的角色，
+        // 但比较内容与显示固定按提交时间老→新排序，与点击顺序无关。
+        let first_hash = left_hash.to_string();
+        let first_short = left_short.to_string();
+        let second_hash = right_hash.to_string();
+        let second_short = right_short.to_string();
         // 记录发起时的比较上下文：加载期间用户移动选择、重新选择基准、
         // Unselect 或清空图后，回调不再用旧请求覆盖新状态。
         let epoch = self.commit_graph.compare_epoch();
         let selected_hash = self.commit_graph.selected_commit().map(|c| c.hash.clone());
         let anchor_hash = self.commit_graph.compare_anchor().map(|c| c.hash.clone());
         let token = self.source_control.begin_detail_load();
-        self.status = format!("Loading git diff {left_shown}..{right_shown}\u{2026}");
+        self.status = format!("Loading git diff {first_short}..{second_short}\u{2026}");
         self.spawn_git_view(move || {
-            let result = crate::git::commit_message(&root, &left).and_then(|left_message| {
-                crate::git::commit_message(&root, &right).and_then(|right_message| {
-                    crate::git::changes_between_commits(&root, &left, &right)
-                        .map(|entries| (left_message, right_message, entries))
+            let first_meta = crate::git::commit_message_with_meta(&root, &first_hash);
+            let second_meta = crate::git::commit_message_with_meta(&root, &second_hash);
+            let result = first_meta.and_then(|(first_message, _, first_ts)| {
+                second_meta.and_then(|(second_message, _, second_ts)| {
+                    // 比较两个 commit 固定左老右新：提交时间更早的在左，
+                    // 更新的在右；时间相同则保留调用方给出的顺序。
+                    let swap = first_ts > second_ts;
+                    let (left, left_shown, left_message, right, right_shown, right_message) =
+                        if swap {
+                            (
+                                second_hash.clone(),
+                                second_short.clone(),
+                                second_message,
+                                first_hash.clone(),
+                                first_short.clone(),
+                                first_message,
+                            )
+                        } else {
+                            (
+                                first_hash.clone(),
+                                first_short.clone(),
+                                first_message,
+                                second_hash.clone(),
+                                second_short.clone(),
+                                second_message,
+                            )
+                        };
+                    crate::git::changes_between_commits(&root, &left, &right).map(|entries| {
+                        (
+                            left,
+                            left_shown,
+                            left_message,
+                            right,
+                            right_shown,
+                            right_message,
+                            entries,
+                        )
+                    })
                 })
             });
+            let highlight_anchor = first_hash.clone();
+            let highlight_peer = second_hash.clone();
             Box::new(move |app: &mut App| {
                 if app.source_control.detail_request() != token {
                     return;
@@ -2667,9 +3189,18 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok((left_message, right_message, entries)) => {
+                    Ok((
+                        left,
+                        left_shown,
+                        left_message,
+                        right,
+                        right_shown,
+                        right_message,
+                        entries,
+                    )) => {
                         let range = format!("{left_shown}..{right_shown}");
-                        app.commit_graph.set_compare_pair(&left, &right);
+                        app.commit_graph
+                            .set_compare_pair(&highlight_anchor, &highlight_peer);
                         app.source_control.set_detail(CommitDetail {
                             root,
                             mode: CommitDetailMode::Compare {
@@ -2688,12 +3219,13 @@ impl App {
                                     text: right_message,
                                 },
                             ],
+                            meta: None,
                             entries,
                         });
                         app.status = format!("Showing changes {range}");
                     }
                     Err(e) => {
-                        let what = format!("{left_shown}..{right_shown}");
+                        let what = format!("{first_short}..{second_short}");
                         let why = app.git_error_line(&what, &e);
                         app.status = format!("Compare failed: {why}");
                     }
@@ -2706,6 +3238,7 @@ impl App {
     /// 与该 commit 改动的文件列表，成功后替换 COMMIT 和 CHANGES 区域；不再
     /// 打开整份 commit 补丁标签页。点击某个文件才打开对应单文件 diffview。
     pub(super) fn open_commit_detail(&mut self, hash: &str, short_hash: &str) {
+        self.clear_ui_tooltip();
         let root = self.scm_root();
         let hash = hash.to_string();
         let short = short_hash.to_string();
@@ -2713,9 +3246,12 @@ impl App {
         let token = self.source_control.begin_detail_load();
         self.status = format!("Loading commit {short}\u{2026}");
         self.spawn_git_view(move || {
-            let result = crate::git::commit_message(&root, &hash).and_then(|message| {
-                crate::git::commit_changes(&root, &hash).map(|entries| (message, entries))
-            });
+            let result = crate::git::commit_message_with_meta(&root, &hash).and_then(
+                |(message, author, timestamp)| {
+                    crate::git::commit_changes(&root, &hash)
+                        .map(|entries| (message, author, timestamp, entries))
+                },
+            );
             let short_for_app = short.clone();
             Box::new(move |app: &mut App| {
                 if app.source_control.detail_request() != token {
@@ -2727,7 +3263,7 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok((message, entries)) => {
+                    Ok((message, author, timestamp, entries)) => {
                         app.source_control.set_detail(CommitDetail {
                             root,
                             mode: CommitDetailMode::Single {
@@ -2738,6 +3274,7 @@ impl App {
                                 short: short_for_app.clone(),
                                 text: message,
                             }],
+                            meta: Some(CommitDetailMeta { author, timestamp }),
                             entries,
                         });
                         app.status = format!("Showing commit {short_for_app}");
@@ -2755,15 +3292,16 @@ impl App {
     /// 退出详情并让仍在进行的详情/比较/单文件 diff 加载过期；若此前有详情
     /// 或正在加载详情，把状态栏从旧详情提示恢复为工作区提示。
     ///
-    /// `Loading git diff <short>…` 是 Compare with Working Tree 标签的独立加载
-    /// （不走 `detail_request`，也不会过期），不属于详情上下文；只有带 `..`
-    /// 的两 commit 比较加载才属于详情上下文。
+    /// 两 commit 比较与 Compare with Working Tree 的加载状态都是
+    /// `Loading git diff <左>..<右或 working tree>…`，属于详情上下文，会被
+    /// `clear_detail` 使过期。
     pub(super) fn leave_commit_detail(&mut self) {
-        let was_detail = self.source_control.detail.is_some()
-            || self.status.starts_with("Loading commit ")
-            || (self.status.starts_with("Loading git diff ") && self.status.contains(".."));
+        self.clear_ui_tooltip();
+        let was_detail = self.in_commit_detail();
         self.source_control.clear_detail();
         if was_detail {
+            // 回到工作区视图，但不改选中的 commit 行；j/k 分支导航等
+            // 继续从原选中提交开始。
             self.status = String::from("Showing working changes");
         }
     }
@@ -2797,10 +3335,12 @@ impl App {
         });
     }
 
-    /// 历史详情态点击 CHANGES 文件：打开该文件在查看对象中的只读
-    /// side-by-side diff。单个 commit 用 `git show <hash> -- paths`，两个
-    /// commit 比较用 `git diff <left> <right> -- paths`；重命名同时传旧路径与
-    /// 新路径，标签带上短 hash 以区分不同查看对象并复用同一文件的标签。
+    /// 历史详情态点击 CHANGES 文件：打开该文件在查看对象中的 side-by-side
+    /// diff。单个 commit 用 `git show <hash> -- paths`，两个 commit 比较用
+    /// `git diff <left> <right> -- paths`；与 working tree 比较时左栏是该
+    /// commit 的版本、右栏是 working 目录中的同路径文件（可写回/随磁盘刷新，
+    /// 缺失时可由 Revert hunk 递归创建）。重命名同时传旧路径与新路径，标签
+    /// 带上短标识以区分不同查看对象并复用同一文件的标签。
     pub(super) fn open_commit_detail_entry(&mut self, entry_idx: usize) {
         self.open_commit_detail_entry_jump(entry_idx, None);
     }
@@ -2808,6 +3348,17 @@ impl App {
     /// 历史详情态打开一个文件 diff；`jump` 为 `Some(true/false)` 时在打开
     /// 成功后定位首个/最后一个 hunk（跨文件 hunk 导航），`None` 保持普通点击。
     pub(super) fn open_commit_detail_entry_jump(&mut self, entry_idx: usize, jump: Option<bool>) {
+        self.open_commit_detail_entry_jump_focus(entry_idx, jump, true);
+    }
+
+    /// [`Self::open_commit_detail_entry_jump`]，`focus_editor` 为 false 时
+    /// 打开后不抢走键盘焦点（F2/F3、CHANGES 箭头切换文件用）。
+    pub(super) fn open_commit_detail_entry_jump_focus(
+        &mut self,
+        entry_idx: usize,
+        jump: Option<bool>,
+        focus_editor: bool,
+    ) {
         let Some(detail) = self.source_control.detail.as_ref() else {
             return;
         };
@@ -2824,70 +3375,143 @@ impl App {
         let label = format!("{path} @ {}", mode.short_label());
         let error_prefix = match &mode {
             CommitDetailMode::Single { .. } => "Show file failed",
-            CommitDetailMode::Compare { .. } => "Compare file failed",
+            CommitDetailMode::Compare { .. } | CommitDetailMode::WorkingTree { .. } => {
+                "Compare file failed"
+            }
         };
+        // 重命名时左栏是旧路径，右栏/working 文件是新路径。
+        let left_rel = old_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&path)
+            .to_string();
+        let working_path = root.join(&path);
+        let encoding = self.open_tab_encoding(&working_path);
         self.status = format!("Loading {label}\u{2026}");
         self.spawn_git_view(move || {
             let result = match &mode {
                 CommitDetailMode::Single { hash, .. } => {
                     crate::git::show_commit_entry_diff(&root, hash, &path, old_path.as_deref())
+                        .map(LoadedDetailFileDiff::Patch)
                 }
                 CommitDetailMode::Compare { left, right, .. } => {
                     crate::git::diff_entry_between(&root, left, right, &path, old_path.as_deref())
+                        .map(LoadedDetailFileDiff::Patch)
                 }
+                CommitDetailMode::WorkingTree { hash, .. } => load_working_tree_file_diff(
+                    &root,
+                    hash,
+                    &left_rel,
+                    &working_path,
+                    &path,
+                    old_path.as_deref(),
+                    encoding,
+                ),
             };
             let working_compare =
                 commit_detail_working_compare(&root, &mode, &path, old_path.as_deref());
             // 单文件 diff 的左右标题取 working 比较来源里的版本：单提交左为
             // 父提交真实短 hash（根提交为 /dev/null）、右为当前短 hash；比较
-            // 模式左右各为对应 commit；重命名左用旧文件名、右用新文件名。
+            // 模式左右各为对应 commit；与 working tree 比较左为 commit 短
+            // hash、右为 `working tree`；重命名左用旧文件名、右用新文件名。
             // 标题只显示文件名，避免深层路径过长把 commit 号挤出标题栏。
-            let left_rel = old_path
-                .as_deref()
-                .filter(|p| !p.is_empty())
-                .unwrap_or(&path);
-            let left_title = compare_side_title(&working_compare.left, left_rel);
+            let left_title = compare_side_title(&working_compare.left, &left_rel);
             let right_title = compare_side_title(&working_compare.right, &path);
+            // 标题/标签中显示的 commit 短号对应的提交元数据（悬停 tips 用）：
+            // 从左右比较来源里的 Git 版本读取（单提交左为父提交、右为当前
+            // 提交；两 commit 比较为两端；与 working tree 比较只有左侧
+            // commit）。非 commit 来源（/dev/null、working tree）或读取失败
+            // 时跳过。
+            let mut commit_infos: Vec<crate::widgets::diff::DiffCommitInfo> = Vec::new();
+            for side in [&working_compare.left, &working_compare.right] {
+                let crate::widgets::diff::DiffSideSource::Git { rev, .. } = &side.source else {
+                    continue;
+                };
+                let Some(rev_short) = crate::git::revision_short_hash(&root, rev) else {
+                    continue;
+                };
+                // 用标题里实际显示的短标识作为匹配键，确保与标签/标题文本
+                // 完全一致（两端 commit 的短号来自各自都认可的缩写）。
+                let label_text = side.label.to_string_lossy();
+                let shown = label_text
+                    .rsplit_once(" @ ")
+                    .map_or_else(|| rev_short.clone(), |(_, version)| version.to_string());
+                if commit_infos.iter().any(|info| info.short == shown) {
+                    continue;
+                }
+                if let Ok((message, author, timestamp)) =
+                    crate::git::commit_message_with_meta(&root, rev)
+                {
+                    commit_infos.push(crate::widgets::diff::DiffCommitInfo {
+                        short: shown,
+                        message,
+                        author,
+                        timestamp,
+                    });
+                }
+            }
+            let open_root = root.clone();
             Box::new(move |app: &mut App| {
                 // 文件 diff 属于当前详情：期间按 Esc 退出详情、离开视图或
-                // 切换仓库会由 clear_detail 递增令牌，旧结果直接丢弃。
+                // 切换仓库会由 clear_detail 递增令牌，旧结果直接丢弃；连续
+                // F2/F3 切换目标时只保留当前选中文件的加载结果。
                 if app.source_control.detail_request() != token {
                     return;
                 }
-                match result {
-                    Ok(raw) => match app
+                if app.source_control.detail_selected != Some(entry_idx) {
+                    return;
+                }
+                let opened: Result<(), String> = match result {
+                    Ok(LoadedDetailFileDiff::Patch(raw)) => app
                         .editor
                         .open_git_diff_side_by_side(Path::new(&label), &raw)
-                    {
-                        Ok(()) => {
-                            if let Some(diff) = app.editor.diff.as_mut() {
-                                diff.working_compare = Some(working_compare);
-                                diff.left_title = Some(left_title);
-                                diff.right_title = Some(right_title);
-                            }
+                        .map_err(|e| e.to_string()),
+                    Ok(LoadedDetailFileDiff::WorkingFile {
+                        left_text,
+                        right_text,
+                        right_path,
+                        encoding,
+                    }) => {
+                        app.editor.open_working_compare_tab(
+                            PathBuf::from(&label),
+                            &left_text,
+                            &right_path,
+                            &right_text,
+                            open_root.clone(),
+                        );
+                        if let Some(diff) = app.editor.diff.as_mut() {
+                            diff.text_encoding = encoding;
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+                match opened {
+                    Ok(()) => {
+                        if let Some(diff) = app.editor.diff.as_mut() {
+                            diff.working_compare = Some(working_compare);
+                            diff.left_title = Some(left_title);
+                            diff.right_title = Some(right_title);
+                            diff.commit_infos = commit_infos;
+                        }
+                        if focus_editor {
                             app.focus_pane(Pane::Editor);
-                            if let Some(forward) = jump {
-                                if let Some(diff) = app.editor.diff.as_mut() {
-                                    let row = if forward {
-                                        diff.first_change_row()
-                                    } else {
-                                        diff.hunk_starts().last().copied()
-                                    };
-                                    if let Some(row) = row {
-                                        diff.jump_to_change_row(row);
-                                        diff.center_on_row_at_render(row);
-                                    }
+                        }
+                        if let Some(forward) = jump {
+                            if let Some(diff) = app.editor.diff.as_mut() {
+                                let row = if forward {
+                                    diff.first_change_row()
+                                } else {
+                                    diff.hunk_starts().last().copied()
+                                };
+                                if let Some(row) = row {
+                                    diff.jump_to_change_row(row);
+                                    diff.center_on_row_at_render(row);
                                 }
                             }
-                            app.status = format!("Showing {label}");
                         }
-                        Err(e) => {
-                            if jump.is_some() {
-                                app.source_control.detail_selected = previous_selected;
-                            }
-                            app.status = format!("Open diff failed: {e}");
-                        }
-                    },
+                        app.status = format!("Showing {label}");
+                    }
                     Err(e) => {
                         if jump.is_some() {
                             app.source_control.detail_selected = previous_selected;
@@ -2921,6 +3545,17 @@ impl App {
     /// [`Self::open_source_control_entry`] for the repository at
     /// `scm_root`.
     pub(super) fn open_source_control_entry_in(&mut self, scm_root: &Path, entry_idx: usize) {
+        self.open_source_control_entry_in_focus(scm_root, entry_idx, true);
+    }
+
+    /// 打开 `entry_idx` 对应的文件/diff，`focus_editor` 为 false 时保留
+    /// 当前键盘焦点（F2/F3、CHANGES 标题箭头连续切换文件时使用）。
+    pub(super) fn open_source_control_entry_in_focus(
+        &mut self,
+        scm_root: &Path,
+        entry_idx: usize,
+        focus_editor: bool,
+    ) {
         use crate::git::ChangeKind;
         let Some(entry) = self.source_control.entries.get(entry_idx).cloned() else {
             return;
@@ -2937,12 +3572,14 @@ impl App {
             // opening the working file with its markers, parked on the
             // first conflict as before.
             ChangeKind::Conflicted => {
-                if self.open_merge_editor_for(&abs) {
+                if self.open_merge_editor_for_with_focus(&abs, focus_editor) {
                     true
                 } else {
                     match self.editor.open_pinned(&abs) {
                         Ok(()) => {
-                            self.focus_pane(Pane::Editor);
+                            if focus_editor {
+                                self.focus_pane(Pane::Editor);
+                            }
                             let n = self.editor.conflicts().len();
                             if let Some(block) = self.editor.conflicts().first().copied() {
                                 self.editor.clear_selection();
@@ -3109,7 +3746,9 @@ impl App {
             }
         };
         if opened {
-            self.focus_pane(Pane::Editor);
+            if focus_editor {
+                self.focus_pane(Pane::Editor);
+            }
             self.sync_open_file_poll_mtime();
         }
     }
@@ -4826,6 +5465,12 @@ impl App {
     pub(super) fn diff_hunk_patch_at_row(&mut self, row: usize) -> Option<(String, String)> {
         let built = match self.editor.diff.as_ref() {
             None => self.editor_hunk_patch_at_caret().map_err(str::to_string),
+            Some(diff)
+                if diff.swapped
+                    && !matches!(diff.source, crate::widgets::diff::DiffSource::TwoFiles) =>
+            {
+                Err("Swap the diff sides back before applying hunk actions".to_string())
+            }
             Some(diff) if !diff.left_is_git_head => {
                 Err("Hunk actions need a working-tree diff from Source Control".to_string())
             }
@@ -4989,6 +5634,9 @@ impl App {
         &self,
         diff: &crate::widgets::diff::DiffData,
     ) -> Result<HunkTarget, String> {
+        if diff.swapped && !matches!(diff.source, crate::widgets::diff::DiffSource::TwoFiles) {
+            return Err("Swap the diff sides back before applying hunk actions".into());
+        }
         if !diff.left_is_git_head {
             return Err("Hunk actions need a working-tree diff from Source Control".into());
         }
@@ -5216,6 +5864,12 @@ impl App {
     /// the caret is elsewhere.
     pub fn revert_hunk_at_row(&mut self, row: usize) {
         if self.editor.diff.as_ref().is_some_and(|d| {
+            d.swapped && !matches!(d.source, crate::widgets::diff::DiffSource::TwoFiles)
+        }) {
+            self.status = String::from("Swap the diff sides back before applying hunk actions");
+            return;
+        }
+        if self.editor.diff.as_ref().is_some_and(|d| {
             matches!(
                 d.source,
                 crate::widgets::diff::DiffSource::WorkingCompare { .. }
@@ -5232,6 +5886,12 @@ impl App {
     /// Revert the hunk under the caret immediately (the diff caret, or the
     /// change bar in an editor tab).
     pub fn revert_hunk_at_caret(&mut self) {
+        if self.editor.diff.as_ref().is_some_and(|d| {
+            d.swapped && !matches!(d.source, crate::widgets::diff::DiffSource::TwoFiles)
+        }) {
+            self.status = String::from("Swap the diff sides back before applying hunk actions");
+            return;
+        }
         if self.editor.diff.as_ref().is_some_and(|d| {
             matches!(
                 d.source,
@@ -5257,6 +5917,10 @@ impl App {
             return;
         };
         if !matches!(diff.source, DiffSource::WorkingCompare { .. }) {
+            return;
+        }
+        if diff.swapped {
+            self.status = String::from("Swap the diff sides back before applying hunk actions");
             return;
         }
         if diff.right_is_unsaved {
@@ -5373,6 +6037,12 @@ impl App {
     /// ordinary revert (`R`); a two-file diff rewrites the right file's hunk
     /// with the left side's text.
     pub fn overwrite_hunk_left_to_right(&mut self) {
+        if self.editor.diff.as_ref().is_some_and(|d| {
+            d.swapped && !matches!(d.source, crate::widgets::diff::DiffSource::TwoFiles)
+        }) {
+            self.status = String::from("Swap the diff sides back before applying hunk actions");
+            return;
+        }
         let row = self.editor.diff.as_ref().map_or(0, |d| d.action_row());
         match self.editor.diff.as_ref() {
             None => {}
@@ -6210,7 +6880,8 @@ impl App {
                     self.last_frame_area,
                     card,
                 )?;
-                let top = top.shown_from(menu.scroll_for(top.shown()));
+                let rows_n = MenuRows::single_line(menu.items.len());
+                let top = top.shown_from(menu.scroll_for(top.shown(), &rows_n));
                 return Some(ScmMenuLayout {
                     panel: scm_menu::Panel::Commit,
                     rows,
@@ -6230,11 +6901,21 @@ impl App {
         // On a terminal too short for every row, each column shows a window
         // of them kept around the keyboard's row, as croft's other menus do.
         let top = scm_menu::top_column(&rows, anchor, screen, card);
-        let top = top.shown_from(menu.scroll_for(top.shown()));
+        let top_rows = MenuRows::single_line(menu.items.len());
+        let top = top.shown_from(menu.scroll_for(top.shown(), &top_rows));
         let fly_out = menu.open_submenu.and_then(|parent| {
             let items = scm_menu::fly_out_rows(&nodes, parent)?;
             let col = scm_menu::fly_out_column(top, parent, &items, screen, card);
-            let col = col.shown_from(menu.submenu_scroll_for(col.shown()));
+            let child_rows = menu
+                .items
+                .get(parent)
+                .and_then(|entry| match entry {
+                    MenuEntry::Submenu { items, .. } => Some(items.len()),
+                    _ => None,
+                })
+                .map(MenuRows::single_line)
+                .unwrap_or_default();
+            let col = col.shown_from(menu.submenu_scroll_for(col.shown(), &child_rows));
             Some((items, col))
         });
         Some(ScmMenuLayout {
@@ -6391,6 +7072,22 @@ impl App {
                 },
             });
         }
+        items.push(MenuEntry::Separator);
+        let branches = self.commit_branches_at_names(&commit.hash);
+        let label = if branches.is_empty() {
+            crate::i18n::tr("Show Only This Commit's Branch").into_owned()
+        } else {
+            crate::i18n::tr("Show Only This Commit's Branch ({})")
+                .replace("{}", &branches.join(", "))
+        };
+        items.push(MenuEntry::Item {
+            label,
+            action: MenuAction::CommitAction {
+                action: CommitAction::ShowOnlyBranch,
+                hash: commit.hash.clone(),
+                short: commit.short_hash.clone(),
+            },
+        });
         ContextMenu {
             origin,
             items,
@@ -6530,7 +7227,87 @@ impl App {
                 }
                 self.open_commit_diff_between(&anchor.hash, &anchor.short_hash, hash, short);
             }
+            CommitAction::ShowOnlyBranch => {
+                self.show_only_branches_at(hash, short);
+            }
         }
+    }
+
+    /// 列出当前指向 `hash` 的分支显示名，按当前 `commit_graph_branches` 的
+    /// 从新到旧顺序排列；缓存里没有的新分支追加在后。没有分支指向该提交时
+    /// 返回空。
+    fn commit_branches_at_names(&self, hash: &str) -> Vec<String> {
+        let root = self.scm_root();
+        let at: std::collections::BTreeSet<String> =
+            crate::git::commit_graph_branches_at(&root, hash)
+                .into_iter()
+                .collect();
+        if at.is_empty() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for branch in &self.commit_graph_branches {
+            if at.contains(&branch.name) && !names.contains(&branch.name) {
+                names.push(branch.name.clone());
+            }
+        }
+        for name in at {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// 只显示当前指向 `hash` 的所有分支（本地与远端），与 COMMITS 图上该
+    /// 提交行显示的分支徽标一致：有远端分支指向它时打开 Show Remote
+    /// Branches，然后把其他所有分支加入未选集合，同步标题摘要并刷新
+    /// COMMITS 图。没有分支指向该提交（如 stash、仅标签可达的提交、历史
+    /// 中间提交）时只提示，不改变现有过滤。
+    fn show_only_branches_at(&mut self, hash: &str, short: &str) {
+        let root = self.scm_root();
+        let at: std::collections::BTreeSet<String> =
+            crate::git::commit_graph_branches_at(&root, hash)
+                .into_iter()
+                .collect();
+        if at.is_empty() {
+            self.status = format!("No branch at {short}");
+            return;
+        }
+        let branches = crate::git::commit_graph_branches(&root);
+        let targets: Vec<String> = branches
+            .iter()
+            .filter(|branch| at.contains(&branch.name))
+            .map(|branch| branch.name.clone())
+            .collect();
+        if targets.is_empty() {
+            self.status = format!("No branch at {short}");
+            return;
+        }
+        if branches
+            .iter()
+            .any(|branch| branch.is_remote && at.contains(&branch.name))
+        {
+            self.commit_graph_options.show_remote_branches = true;
+        }
+        self.commit_graph_options.unselected = branches
+            .iter()
+            .filter(|branch| !at.contains(&branch.name))
+            .map(|branch| branch.name.clone())
+            .collect();
+        self.commit_graph_branches = branches;
+        self.commit_graph.collapsed = false;
+        // 分支过滤不适用于 lane 范围（`base..branch`）视图，先退出该范围
+        // 视图，否则 refresh_commit_graph 仍会走 branch_history_range
+        // 而忽略新的过滤选项。
+        self.graph_revspec = None;
+        self.sync_commit_graph_header();
+        self.refresh_commit_graph();
+        self.status = if targets.len() == 1 {
+            format!("Showing only branch {}", targets[0])
+        } else {
+            format!("Showing only branches: {}", targets.join(", "))
+        };
     }
 
     /// Git: Copy Permalink / Copy Head Link / Open on Remote (#1610): the
@@ -6592,6 +7369,67 @@ impl App {
     }
 }
 
+/// commit ↔ working tree 的 Ctrl+点击比较发起时记录的上下文：加载期间用户
+/// 移动选中行、改选基准或清空图后，旧回调丢弃，不进入比较详情也不写高亮。
+struct WorkingCompareContext {
+    epoch: u64,
+    selected_working: bool,
+    selected_hash: Option<String>,
+    anchor_hash: Option<String>,
+}
+
+/// 历史详情单文件 diff 的加载结果：普通 git patch（只读静态视图），或
+/// “commit 版本 ↔ working 文件”的文本内容（`WorkingCompare` 视图，右侧为
+/// 可写回的真实 working 文件）。
+enum LoadedDetailFileDiff {
+    Patch(String),
+    WorkingFile {
+        left_text: String,
+        right_text: String,
+        right_path: PathBuf,
+        encoding: &'static encoding_rs::Encoding,
+    },
+}
+
+/// 读取 `commit` 中的 `left_rel` 与 working 目录中的 `working_path` 作为
+/// 单文件 diff 的两侧文本。任一侧缺失（新增/删除/重命名一侧）按 0 字节
+/// 处理；若任一侧不是当前编码可解码的文本（二进制或非 UTF-8），退回 git
+/// 生成的原始单文件 patch，仍可查看差异。
+fn load_working_tree_file_diff(
+    root: &Path,
+    hash: &str,
+    left_rel: &str,
+    working_path: &Path,
+    path: &str,
+    old_path: Option<&str>,
+    encoding: &'static encoding_rs::Encoding,
+) -> Result<LoadedDetailFileDiff, String> {
+    let left_bytes = crate::git::read_bytes_at_rev(root, hash, left_rel)?;
+    let right_bytes = match std::fs::read(working_path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("reading {}: {err}", working_path.display())),
+    };
+    let left_text = match &left_bytes {
+        Some(bytes) => crate::widgets::editor::decode_blob(bytes, encoding),
+        None => Some(String::new()),
+    };
+    let right_text = match &right_bytes {
+        Some(bytes) => crate::widgets::editor::decode_blob(bytes, encoding),
+        None => Some(String::new()),
+    };
+    match (left_text, right_text) {
+        (Some(left_text), Some(right_text)) => Ok(LoadedDetailFileDiff::WorkingFile {
+            left_text,
+            right_text,
+            right_path: working_path.to_path_buf(),
+            encoding,
+        }),
+        _ => crate::git::diff_against_working_tree_entry(root, hash, path, old_path)
+            .map(LoadedDetailFileDiff::Patch),
+    }
+}
+
 /// 历史详情单文件 diff 的左右标题：`<文件名> @ <版本>`，版本取自 working
 /// 比较来源标签的 ` @ ...` 后缀（父提交真实短 hash、`/dev/null` 或对应
 /// commit 短 hash）。只显示文件名，避免深层路径过长把 commit 号挤出标题栏
@@ -6610,7 +7448,8 @@ fn compare_side_title(side: &crate::widgets::diff::DiffCompareSide, rel: &str) -
 
 /// 历史详情单文件 diff 对应的左右侧来源：左栏是单 commit 的父版本或比较
 /// 左 commit 的版本，右栏是 commit/比较右端版本；两个版本对应 working 目录
-/// 中的同路径文件（重命名时左侧用旧路径、右侧用新路径）。
+/// 中的同路径文件（重命名时左侧用旧路径、右侧用新路径）。与 working tree
+/// 比较（`WorkingTree`）时左栏是 commit 版本，右栏直接是 working 文件。
 pub(super) fn commit_detail_working_compare(
     root: &Path,
     mode: &CommitDetailMode,
@@ -6674,6 +7513,18 @@ pub(super) fn commit_detail_working_compare(
                 format!("{path} @ {right_short}"),
                 path,
                 git_source(right.clone(), path),
+            ),
+        },
+        CommitDetailMode::WorkingTree { hash, short } => DiffWorkingCompare {
+            left: side(
+                format!("{left_rel} @ {short}"),
+                &left_rel,
+                git_source(hash.clone(), &left_rel),
+            ),
+            right: side(
+                format!("{path} @ working tree"),
+                path,
+                DiffSideSource::File(root.join(path)),
             ),
         },
     }

@@ -2356,7 +2356,7 @@ fn a_saved_tab_does_not_hold_the_commit() {
         .unwrap();
     app.source_control.message = "bump seed".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     assert!(app.pending_unsaved_scm.is_none());
     assert_eq!(last_commit_message(tmp.path()), "bump seed\n\n");

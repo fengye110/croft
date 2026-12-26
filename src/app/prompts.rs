@@ -1256,9 +1256,7 @@ impl App {
             ListPurpose::NotebookKernel => self.choose_notebook_kernel(&row.id),
             ListPurpose::NavigatorModel => self.set_navigator_model(&row.id),
             ListPurpose::OpenTab => {
-                if self.editor.select(index) {
-                    self.sync_open_file_poll_mtime();
-                }
+                self.activate_editor_tab(index);
                 self.focus_pane(Pane::Editor);
                 self.poke_cursor();
             }

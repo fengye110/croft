@@ -5,7 +5,8 @@
 
 * Source Control 的 COMMITS 图中右键一个 commit，菜单里的 Copy Commit Hash
   项显示为 `Copy Commit Hash (<该 commit 的真实完整 commit 号>)`，括号内是该行
-  commit 的完整 40 位 hash，而不是 HEAD、短 hash 或别的 commit 的 hash；
+  commit 的完整 40 位 hash，而不是 HEAD、短 hash 或别的 commit 的 hash；长标签
+  按菜单最大宽度折行时，完整 hash 仍在同一菜单项的续行显示；
 * 右键不同的 commit 行，括号内的完整 hash 随被右键的 commit 切换；
 * 点击该项后，复制到剪贴板（无系统剪贴板工具时的 OSC 52 路径）的内容仍是该
   commit 的真实完整 commit 号，状态栏显示 `Copied commit hash <短 hash>`；
@@ -72,6 +73,19 @@ def screen_lines(tui: vt.RealCroftPty) -> list[str]:
     return tui.screen_text().splitlines()
 
 
+def copy_hash_label_visible(tui: vt.RealCroftPty, full_hash: str) -> bool:
+    """Copy Commit Hash 项在同一行或紧随的折行续行显示完整 hash。"""
+    lines = screen_lines(tui)
+    for y, line in enumerate(lines):
+        if "Copy Commit Hash" not in line:
+            continue
+        if f"Copy Commit Hash ({full_hash})" in line:
+            return True
+        if y + 1 < len(lines) and f"({full_hash})" in lines[y + 1]:
+            return True
+    return False
+
+
 def wait_for(tui: vt.RealCroftPty, pred, what: str, timeout: float = 8.0) -> str:
     deadline = time.monotonic() + timeout
     last = ""
@@ -114,7 +128,7 @@ def right_click_commit(tui: vt.RealCroftPty, summary: str) -> None:
     y, col = commit_row(tui, summary)
     col1, row1 = col + 2, y + 1
     tui.send(f"\x1b[<2;{col1};{row1}M\x1b[<2;{col1};{row1}m", settle=0.35)
-    wait_for(tui, lambda s: "Copy Commit Hash (" in s, f"右键 {summary!r} 的菜单")
+    wait_for(tui, lambda s: "Copy Commit Hash" in s, f"右键 {summary!r} 的菜单")
 
 
 def menu_copy_hash_lines(tui: vt.RealCroftPty) -> list[str]:
@@ -124,31 +138,32 @@ def menu_copy_hash_lines(tui: vt.RealCroftPty) -> list[str]:
 def assert_copy_hash_label(tui: vt.RealCroftPty, full_hash: str) -> None:
     lines = menu_copy_hash_lines(tui)
     assert len(lines) == 1, f"本应只有一行 Copy Commit Hash 菜单项：{lines!r}\n{tui.screen_text()}"
-    line = lines[0]
     expected = f"Copy Commit Hash ({full_hash})"
-    assert expected in line, f"菜单标签应为 {expected!r}，实际行：{line!r}"
-    # 所有含 Copy Commit Hash 的菜单行都必须是新的括号形式，旧的无括号标签
-    # 不得再出现。
-    for row in lines:
-        assert "Copy Commit Hash (" in row, f"仍显示旧的无括号标签：{row!r}"
+    assert copy_hash_label_visible(tui, full_hash), (
+        f"菜单标签应为完整 {expected!r}（长标签可折成续行），屏幕：\n{tui.screen_text()}"
+    )
+    # `copy_hash_label_visible` 要求带括号完整 hash，旧的无括号裸标签不会通过。
 
 
 def click_copy_hash_item(tui: vt.RealCroftPty, full_hash: str) -> None:
-    label = f"Copy Commit Hash ({full_hash})"
+    expected = f"Copy Commit Hash ({full_hash})"
+    assert copy_hash_label_visible(tui, full_hash), (
+        f"点击前菜单项应为完整 {expected!r}：\n{tui.screen_text()}"
+    )
     for y, line in enumerate(screen_lines(tui)):
-        idx = line.find(label)
+        idx = line.find("Copy Commit Hash")
         if idx >= 0:
             col1, row1 = idx + 2, y + 1
             tui.send(
                 f"\x1b[<0;{col1};{row1}M\x1b[<0;{col1};{row1}m", settle=0.35
             )
             return
-    raise AssertionError(f"屏幕上找不到菜单项 {label!r}：\n{tui.screen_text()}")
+    raise AssertionError(f"屏幕上找不到 Copy Commit Hash 菜单项：\n{tui.screen_text()}")
 
 
 def close_menu(tui: vt.RealCroftPty) -> None:
     tui.send(b"\x1b", settle=0.25)
-    wait_for(tui, lambda s: "Copy Commit Hash (" not in s, "关闭右键菜单")
+    wait_for(tui, lambda s: "Copy Commit Hash" not in s, "关闭右键菜单")
 
 
 def last_osc52_text(raw: bytes) -> str | None:
@@ -190,13 +205,12 @@ def run() -> None:
             right_click_commit(tui, "second commit")
             assert_copy_hash_label(tui, full["second commit"])
             # 不是短 hash 的截断写法，也不是 HEAD 或其他 commit 的 hash。
+            screen_text = tui.screen_text()
             for other in ("first commit", "third commit", "fourth commit"):
-                assert f"Copy Commit Hash ({full[other]})" not in "\n".join(
-                    screen_lines(tui)
-                ), f"标签错配成了 {other} 的 hash"
-            assert f"Copy Commit Hash ({short['second commit']})" not in "\n".join(
-                screen_lines(tui)
-            ), "标签不应只显示短 hash"
+                assert full[other] not in screen_text, f"标签错配成了 {other} 的 hash"
+            assert not copy_hash_label_visible(tui, short["second commit"]), (
+                "标签不应只显示短 hash"
+            )
 
             # 2. 点击该项：OSC 52 复制出的内容就是该 commit 的真实完整 hash。
             click_copy_hash_item(tui, full["second commit"])
@@ -211,7 +225,7 @@ def run() -> None:
             )
             wait_for(
                 tui,
-                lambda s: "Copy Commit Hash (" not in s,
+                lambda s: "Copy Commit Hash" not in s,
                 "点击复制项后菜单关闭",
             )
 
@@ -219,9 +233,9 @@ def run() -> None:
             #    点击后复制的是 first commit 的完整 hash，而不是上一次的。
             right_click_commit(tui, "first commit")
             assert_copy_hash_label(tui, full["first commit"])
-            assert f"Copy Commit Hash ({full['second commit']})" not in "\n".join(
-                screen_lines(tui)
-            ), "换右键 first commit 后标签不应还停在上一个 commit"
+            assert full["second commit"] not in tui.screen_text(), (
+                "换右键 first commit 后标签不应还停在上一个 commit"
+            )
             click_copy_hash_item(tui, full["first commit"])
             tui.pump(0.2)
             assert last_osc52_text(bytes(tui.raw_output)) == full["first commit"], (
@@ -234,7 +248,7 @@ def run() -> None:
             )
             wait_for(
                 tui,
-                lambda s: "Copy Commit Hash (" not in s,
+                lambda s: "Copy Commit Hash" not in s,
                 "点击复制项后菜单关闭",
             )
 

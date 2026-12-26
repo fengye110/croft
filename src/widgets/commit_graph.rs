@@ -5,6 +5,8 @@
 //! so it runs on the fetch thread), and handed here with [`set_rows`]; clicking
 //! a row opens that commit's read-only history detail in the Source Control
 //! panel (CHANGES + COMMIT), or compares two commits in the same detail view.
+//! 顶部固定有一行 `working tree`：点击回到可编辑的工作区提交视图，Ctrl+点击
+//! 与选中 commit 比较（忽略顺序，working tree 始终在右侧）。
 
 use ratatui::{
     buffer::Buffer,
@@ -21,6 +23,14 @@ use crate::widgets::view_cx::ViewCx;
 
 const COLOR_DIM: Color = Color::Rgb(0x60, 0x68, 0x78);
 const COLOR_SUMMARY: Color = Color::Rgb(0xCC, 0xCC, 0xCC);
+/// COMMITS 每行短 commit 号列的颜色（比摘要暗、比时间亮，形成独立的右侧列）。
+const COLOR_HASH: Color = Color::Rgb(0x8A, 0x93, 0xA5);
+/// COMMITS 每行提交人列的颜色（比摘要稍暗、比短 hash 稍亮）。
+const COLOR_AUTHOR: Color = Color::Rgb(0xA6, 0xB0, 0xBE);
+/// 提交人列最多显示的列数；过长的作者名截断并加省略号。
+const AUTHOR_MAX_COLS: u16 = 12;
+/// 压缩后提交人列至少还要保留的列数，否则整列隐藏，避免只剩几个字符。
+const AUTHOR_MIN_COLS: u16 = 4;
 const COLOR_TAG: Color = Color::Rgb(0xEB, 0xCB, 0x8B);
 /// 比较基准/对象的次级高亮底色（普通 boxed 主题）。
 const COLOR_COMPARE_BG: Color = Color::Rgb(0x33, 0x2B, 0x45);
@@ -33,6 +43,80 @@ const COLOR_COMPARE_PEER: Color = Color::Rgb(0xD0, 0x87, 0x70);
 const FILTER_ICON: char = '¥';
 /// 未过滤（显示所有分支）时标题行紧随过滤图标显示的摘要。
 const ALL_BRANCHES_SUMMARY: &str = "$ All Branches";
+/// COMMITS 标题行“按 commit 号或提交信息查找”入口的图标（codicon search）。
+const FIND_ICON: char = crate::icons::ACTIVITY_SEARCH;
+/// 侧栏 COMMITS 标题行“在编辑器中打开 COMMITS”的图标：通用单宽字符 `↗`，
+/// 不依赖 Nerd Font；编辑器标签页里不再重复显示。
+const OPEN_EDITOR_ICON: char = '\u{2197}';
+/// 每行右侧显示提交人、短 commit 号与日期列时，左侧（轨道 + 徽标 + 摘要）
+/// 至少还要保留的列数；低于它先按“日期 → 提交人 → 短 hash”的优先级收起
+/// 右侧列保证摘要可读。默认 32 列侧栏下优先显示摘要 + 提交人 + 短 commit
+/// 号，拖宽后日期列再恢复。
+const MIN_SUMMARY_COLS: u16 = 12;
+
+/// 无分支徽标提交行固定的左侧前缀宽度：轨道至少 1 列加对齐补空 1 列。
+/// 全局档位估算宽度时预留这两列，确保档位显示的普通行摘要文本仍保留
+/// MIN_SUMMARY_COLS 列（带徽标行再由行级按实际前缀宽度降级）。
+const PLAIN_PREFIX_COLS: u16 = 2;
+
+/// COMMITS 行右侧列的档位：从宽到窄依次是提交人 + 短 hash + 日期、
+/// 提交人 + 短 hash、仅短 hash。全局先按面板宽度选出可容纳的最宽档位，
+/// 单行再按徽章前缀宽度继续降级。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RightColumnsKind {
+    AuthorHashDate,
+    AuthorHash,
+    Hash,
+}
+
+/// 一行最终选定的右侧列位置（相对行首偏移）；`author`/`date` 表示该行
+/// 是否绘制对应列，`summary_w` 是留给左侧轨道 + 徽标 + 摘要的宽度。
+#[derive(Clone, Copy, Debug)]
+struct RowColumns {
+    author: bool,
+    date: bool,
+    author_left: u16,
+    hash_left: u16,
+    date_left: u16,
+    summary_w: u16,
+}
+
+/// 按档位从右向左排布右侧列。`content_w` 是行可用总宽（exclusive 右边界）；
+/// `author_cols`/`date_cols` 为 0 表示不排对应列。返回各列左边界与摘要宽度。
+fn place_right_columns(
+    content_w: u16,
+    author_cols: u16,
+    hash_cols: u16,
+    date_cols: u16,
+) -> (u16, u16, u16, u16) {
+    let date_left = if date_cols > 0 {
+        content_w.saturating_sub(date_cols)
+    } else {
+        0
+    };
+    let hash_right = if date_cols > 0 {
+        date_left.saturating_sub(1)
+    } else {
+        content_w
+    };
+    let hash_left = hash_right.saturating_sub(hash_cols);
+    let author_left = if author_cols > 0 {
+        hash_left
+            .saturating_sub(1)
+            .saturating_sub(author_cols)
+    } else {
+        0
+    };
+    let summary_w = if author_cols > 0 {
+        author_left.saturating_sub(1)
+    } else {
+        hash_left.saturating_sub(1)
+    };
+    (author_left, hash_left, date_left, summary_w)
+}
+
+/// COMMITS 顶部固定 working tree 行的文字。
+const WORKING_TREE_LABEL: &str = "working tree";
 
 /// Left indent matching the tree's `Borders::ALL` inset, like TIMELINE.
 const CONTENT_INDENT: u16 = 1;
@@ -65,6 +149,24 @@ enum ScrollMode {
     TailPadded,
 }
 
+/// COMMITS 每帧绘制产生的命中几何。只读绘制用它保存/恢复活动视图的几何。
+#[derive(Clone, Copy)]
+struct GraphHitGeometry {
+    last_area: Rect,
+    last_scrollbar: Rect,
+    filter_area: Rect,
+    find_area: Rect,
+    settings_area: Rect,
+    open_editor_area: Rect,
+    working_tree_area: Rect,
+    last_header_row: u16,
+    last_header_x: u16,
+    last_header_w: u16,
+    first_row_y: u16,
+    visible_rows: u16,
+    viewport_rows: u16,
+}
+
 pub struct CommitGraphPanel {
     pub collapsed: bool,
     /// Height the user dragged the COMMITS top edge to. `None` sizes the
@@ -85,10 +187,16 @@ pub struct CommitGraphPanel {
     /// The row the keyboard or a click picked, kept on screen and kept
     /// across a refresh by its commit.
     selected: Option<usize>,
+    /// 选中固定在顶部的 `working tree` 行（与 `selected` 互斥；此时对应当前
+    /// 工作区视图，而非某个 commit 详情）。
+    selected_working: bool,
     /// 比较基准：Select for Compare 或 Ctrl+点击 的第一个 commit。
     compare_anchor: Option<usize>,
     /// 本次比较的另一端：Ctrl+点击 的第二个 commit 或 Compare with Selected 的对象。
     compare_peer: Option<usize>,
+    /// 比较对象是否为固定在顶部的 `working tree` 行（commit ↔ working tree
+    /// 比较时 working tree 固定在右侧/peer）。
+    compare_peer_working: bool,
     /// 比较上下文版本：用户改变选择、比较基准、比较高亮或清空图时递增；
     /// 异步比较回调据此判断请求是否已过期，不再写回高亮。
     compare_epoch: u64,
@@ -100,10 +208,20 @@ pub struct CommitGraphPanel {
     filter_active: bool,
     /// 分支过滤入口（蓝底图标与已选摘要）的命中区域。
     pub filter_area: Rect,
+    /// 是否打开了按 commit 号或提交信息查找弹层（打开时标题行图标蓝底高亮）。
+    find_active: bool,
+    /// 查找入口图标的命中区域。
+    pub find_area: Rect,
     /// 齿轮设置按钮的命中区域。
     pub settings_area: Rect,
+    /// 侧栏标题行“在编辑器中打开 COMMITS”按钮（`↗`）的命中区域；编辑器
+    /// 标签页或只读分栏里为空矩形。
+    pub open_editor_area: Rect,
     pub last_area: Rect,
     pub last_scrollbar: Rect,
+    /// 固定在 body 第一行的 `working tree` 行命中区域；折叠或没有 body 时为
+    /// 空矩形（不参与命中）。
+    pub working_tree_area: Rect,
     last_header_row: u16,
     last_header_x: u16,
     last_header_w: u16,
@@ -125,15 +243,21 @@ impl CommitGraphPanel {
             scroll_mode: ScrollMode::Normal,
             has_keys: false,
             selected: None,
+            selected_working: false,
             compare_anchor: None,
             compare_peer: None,
+            compare_peer_working: false,
             compare_epoch: 0,
             filter_names: Vec::new(),
             filter_active: false,
             filter_area: Rect::default(),
+            find_active: false,
+            find_area: Rect::default(),
             settings_area: Rect::default(),
+            open_editor_area: Rect::default(),
             last_area: Rect::default(),
             last_scrollbar: Rect::default(),
+            working_tree_area: Rect::default(),
             last_header_row: 0,
             last_header_x: 0,
             last_header_w: 0,
@@ -161,13 +285,18 @@ impl CommitGraphPanel {
         }
         // The picked commit stays picked where it went; a row that left
         // the history (a reset, a rebase) leaves nothing picked. 比较的
-        // 两端同样按 hash 重新定位，离开新图的端清空。
-        self.selected =
-            picked.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        // 两端同样按 hash 重新定位，离开新图的端清空；working tree 行永不
+        // 离开列表，指向它的选中/比较对象高亮保持不变。
+        if !self.selected_working {
+            self.selected =
+                picked.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        }
         self.compare_anchor =
             anchor.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
-        self.compare_peer =
-            peer.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        if !self.compare_peer_working {
+            self.compare_peer =
+                peer.and_then(|hash| self.rows.iter().position(|r| r.commit.hash == hash));
+        }
     }
 
     /// The history row of the commit the keyboard or a click picked.
@@ -182,6 +311,16 @@ impl CommitGraphPanel {
             .map(|r| &r.commit)
     }
 
+    /// 当前是否选中固定在顶部的 `working tree` 行（零个 commit 也可选中）。
+    pub fn selected_working_tree(&self) -> bool {
+        self.selected_working
+    }
+
+    /// 当前是否选中了某一行（working tree 或某个 commit）。
+    pub fn has_selection(&self) -> bool {
+        self.selected_working || self.selected.is_some()
+    }
+
     /// 当前比较基准。
     pub fn compare_anchor(&self) -> Option<&GraphCommit> {
         self.compare_anchor
@@ -191,9 +330,19 @@ impl CommitGraphPanel {
 
     /// 当前比较对象。
     pub fn compare_peer(&self) -> Option<&GraphCommit> {
+        if self.compare_peer_working {
+            return None;
+        }
         self.compare_peer
             .and_then(|i| self.rows.get(i))
             .map(|r| &r.commit)
+    }
+
+    /// 当前比较对象是否为 `working tree` 行（仅测试断言用；生产代码通过绘制
+    /// 与 `compare_peer()` 的分支判断）。
+    #[cfg(test)]
+    pub fn compare_peer_working_tree(&self) -> bool {
+        self.compare_peer_working
     }
 
     /// 比较上下文版本号；异步比较请求在发起时记录它，回调落盘前核对。
@@ -213,6 +362,7 @@ impl CommitGraphPanel {
     pub fn set_compare_anchor(&mut self, hash: &str) {
         self.compare_anchor = self.row_of_hash(hash);
         self.compare_peer = None;
+        self.compare_peer_working = false;
         self.bump_compare_epoch();
     }
 
@@ -221,6 +371,17 @@ impl CommitGraphPanel {
     pub fn set_compare_pair(&mut self, anchor: &str, peer: &str) {
         self.compare_anchor = self.row_of_hash(anchor);
         self.compare_peer = self.row_of_hash(peer);
+        self.compare_peer_working = false;
+        self.bump_compare_epoch();
+    }
+
+    /// 设置 commit ↔ working tree 的比较高亮：commit 作为左端/基准，固定在
+    /// 顶部的 `working tree` 行作为右端/对象（无论点击顺序如何，working
+    /// tree 始终在右侧）。
+    pub fn set_compare_working_tree(&mut self, commit_hash: &str) {
+        self.compare_anchor = self.row_of_hash(commit_hash);
+        self.compare_peer = None;
+        self.compare_peer_working = true;
         self.bump_compare_epoch();
     }
 
@@ -229,6 +390,7 @@ impl CommitGraphPanel {
     pub fn clear_compare(&mut self) {
         self.compare_anchor = None;
         self.compare_peer = None;
+        self.compare_peer_working = false;
         self.bump_compare_epoch();
     }
 
@@ -236,7 +398,9 @@ impl CommitGraphPanel {
     /// 普通选择会清掉本次比较的另一端，但保留比较基准。
     pub fn select(&mut self, index: usize) {
         self.compare_peer = None;
+        self.compare_peer_working = false;
         self.bump_compare_epoch();
+        self.selected_working = false;
         // 普通选择回到正常滚动范围，退出 j/k 导航留下的尾部署中留白。
         self.scroll = self.scroll.min(self.max_scroll());
         self.scroll_mode = ScrollMode::Normal;
@@ -254,6 +418,18 @@ impl CommitGraphPanel {
         }
     }
 
+    /// 选中固定在顶部的 `working tree` 行并滚动到 commit 列表顶部；与普通
+    /// 选择一样清掉比较对象高亮、保留比较基准。
+    pub fn select_working_tree(&mut self) {
+        self.compare_peer = None;
+        self.compare_peer_working = false;
+        self.bump_compare_epoch();
+        self.selected = None;
+        self.selected_working = true;
+        self.scroll = 0;
+        self.scroll_mode = ScrollMode::Normal;
+    }
+
     /// 选中 `index` 并让该行固定在 COMMITS 可见区垂直中央；靠近历史末尾时
     /// 允许滚动越过正常末尾，在下方留白，仍把选中行放在窗口中间（j/k 分支
     /// 导航用）。
@@ -267,13 +443,24 @@ impl CommitGraphPanel {
         self.scroll_mode = ScrollMode::Centered;
     }
 
-    /// Move the pick `delta` rows, from the first row when nothing is picked.
+    /// 在虚拟行序列中把选中移动 `delta` 行：第 0 行是固定的 `working tree`
+    /// 行，第 1 行起依次是 commit 行；当前没有选中时落到第 0 行。
     pub fn move_selection(&mut self, delta: isize) {
-        let to = match self.selected {
-            None => 0,
-            Some(from) => from.saturating_add_signed(delta),
+        let total = self.rows.len() + 1;
+        let current = if self.selected_working {
+            Some(0usize)
+        } else {
+            self.selected.map(|i| i + 1)
         };
-        self.select(to);
+        let target = match current {
+            None => 0,
+            Some(from) => from.saturating_add_signed(delta).min(total - 1),
+        };
+        if target == 0 {
+            self.select_working_tree();
+        } else {
+            self.select(target - 1);
+        }
     }
 
     /// How many rows one page moves: the rows the body last showed.
@@ -300,6 +487,11 @@ impl CommitGraphPanel {
         (offset < usize::from(self.visible_rows)).then_some(self.scroll + offset)
     }
 
+    /// `y` 是否落在固定在 COMMITS body 第一行的 `working tree` 行上。
+    pub fn working_tree_at(&self, y: u16) -> bool {
+        !self.collapsed && self.working_tree_area.height > 0 && y == self.working_tree_area.y
+    }
+
     /// Whether a fetched graph has landed since the last [`Self::clear`]
     /// (false = the section still says "Loading").
     #[cfg(test)]
@@ -313,6 +505,11 @@ impl CommitGraphPanel {
         self.scroll = 0;
         self.scroll_mode = ScrollMode::Normal;
         self.selected = None;
+        self.selected_working = false;
+        self.working_tree_area = Rect::default();
+        self.find_area = Rect::default();
+        self.open_editor_area = Rect::default();
+        self.find_active = false;
         self.filter_names.clear();
         self.filter_active = false;
         self.clear_compare();
@@ -333,14 +530,140 @@ impl CommitGraphPanel {
         &self.filter_names
     }
 
+    /// 同步查找入口的激活状态（按 commit 号或提交信息查找弹层打开时标题行图标高亮）。
+    pub fn set_find_active(&mut self, active: bool) {
+        self.find_active = active;
+    }
+
     /// 点击是否落在分支过滤入口上（图标或已选分支名摘要）。
     pub fn click_filter_button(&self, x: u16, y: u16) -> bool {
         crate::widgets::hover::contains(self.filter_area, Some((x, y)))
     }
 
+    /// 点击是否落在 COMMITS 标题行的查找按钮上。
+    pub fn click_find_button(&self, x: u16, y: u16) -> bool {
+        crate::widgets::hover::contains(self.find_area, Some((x, y)))
+    }
+
     /// 点击是否落在 COMMITS 标题行的齿轮设置按钮上。
     pub fn click_settings_button(&self, x: u16, y: u16) -> bool {
         crate::widgets::hover::contains(self.settings_area, Some((x, y)))
+    }
+
+    /// 点击是否落在侧栏 COMMITS 标题行的“在编辑器中打开 COMMITS”按钮（`↗`）上。
+    pub fn click_open_editor_button(&self, x: u16, y: u16) -> bool {
+        crate::widgets::hover::contains(self.open_editor_area, Some((x, y)))
+    }
+
+    /// 清空本帧记录的所有命中区域。视图未绘制（例如 COMMITS 已移到编辑区，
+    /// 或切换了侧栏视图）时调用，确保上一帧的矩形不会继续吞掉鼠标事件。
+    pub fn clear_hit_areas(&mut self) {
+        self.last_area = Rect::default();
+        self.last_scrollbar = Rect::default();
+        self.filter_area = Rect::default();
+        self.find_area = Rect::default();
+        self.settings_area = Rect::default();
+        self.open_editor_area = Rect::default();
+        self.working_tree_area = Rect::default();
+        self.last_header_row = 0;
+        self.last_header_x = 0;
+        self.last_header_w = 0;
+        self.first_row_y = 0;
+        self.visible_rows = 0;
+        self.viewport_rows = 0;
+    }
+
+    /// 在非活动编辑分栏里绘制 COMMITS 的只读副本：内容使用同一份提交图和
+    /// 滚动/选中状态，但绘制结束后恢复命中区域、滚动与键盘状态，避免后台
+    /// 分栏抢走活动视图的交互几何。
+    pub fn draw_readonly(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
+        let geometry = GraphHitGeometry {
+            last_area: self.last_area,
+            last_scrollbar: self.last_scrollbar,
+            filter_area: self.filter_area,
+            find_area: self.find_area,
+            settings_area: self.settings_area,
+            open_editor_area: self.open_editor_area,
+            working_tree_area: self.working_tree_area,
+            last_header_row: self.last_header_row,
+            last_header_x: self.last_header_x,
+            last_header_w: self.last_header_w,
+            first_row_y: self.first_row_y,
+            visible_rows: self.visible_rows,
+            viewport_rows: self.viewport_rows,
+        };
+        let scroll = self.scroll;
+        let scroll_mode = self.scroll_mode;
+        let has_keys = self.has_keys;
+        self.has_keys = false;
+        self.draw_inner(cx, area, buf, false);
+        self.scroll = scroll;
+        self.scroll_mode = scroll_mode;
+        self.has_keys = has_keys;
+        self.last_area = geometry.last_area;
+        self.last_scrollbar = geometry.last_scrollbar;
+        self.filter_area = geometry.filter_area;
+        self.find_area = geometry.find_area;
+        self.settings_area = geometry.settings_area;
+        self.open_editor_area = geometry.open_editor_area;
+        self.working_tree_area = geometry.working_tree_area;
+        self.last_header_row = geometry.last_header_row;
+        self.last_header_x = geometry.last_header_x;
+        self.last_header_w = geometry.last_header_w;
+        self.first_row_y = geometry.first_row_y;
+        self.visible_rows = geometry.visible_rows;
+        self.viewport_rows = geometry.viewport_rows;
+    }
+
+    /// 按 commit 号或 commit message 查找：返回匹配的图行下标，保持图中
+    /// 从新到旧的顺序。
+    /// - 空查询（去首尾空白后为空）不匹配任何行；
+    /// - 以 `#` 开头时只按完整 hash 前缀匹配（去 `#`，大小写不敏感）；
+    /// - 否则同时按完整 hash 前缀匹配和不区分大小写的 commit message
+    ///   （summary）搜索：空格分隔的多个词要求每个词都出现在 summary 中，
+    ///   词序无关；同一行同时命中 hash 与 message 只返回一次。
+    pub fn find_matches(&self, query: &str) -> Vec<usize> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if let Some(hash) = trimmed.strip_prefix('#') {
+            let hash = hash.to_ascii_lowercase();
+            if hash.is_empty() {
+                return Vec::new();
+            }
+            return self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.commit.hash.to_ascii_lowercase().starts_with(&hash))
+                .map(|(index, _)| index)
+                .collect();
+        }
+        let hash = trimmed.to_ascii_lowercase();
+        let terms: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|term| term.to_lowercase())
+            .collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.commit.hash.to_ascii_lowercase().starts_with(&hash) || {
+                    let summary = row.commit.summary.to_lowercase();
+                    terms.iter().all(|term| summary.contains(term))
+                }
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// 图中第 `index` 行的提交（查找弹层按匹配下标取展示信息用）。
+    pub fn commit_row(&self, index: usize) -> Option<&GraphCommit> {
+        self.rows.get(index).map(|row| &row.commit)
     }
 
     pub fn toggle_collapse(&mut self) {
@@ -431,7 +754,9 @@ impl CommitGraphPanel {
         if let Some(h) = self.pinned_height {
             return h.clamp(floor.min(available), available);
         }
-        let content = (self.rows.len() as u16).max(1);
+        // 顶部固定一行 working tree，下面是 commit 行（空图时是 Loading /
+        // No commits 一行）。
+        let content = 1u16.saturating_add((self.rows.len() as u16).max(1));
         let half = (available / 2).max(floor);
         (header + content + BORDER).min(half)
     }
@@ -551,12 +876,21 @@ pub(crate) fn badge_of(decoration: &str) -> (&str, bool, bool) {
 }
 
 impl CommitGraphPanel {
-    /// 在 COMMITS 标题行上绘制两个入口：紧跟标题的分支过滤图标（`¥`）与
-    /// 摘要（未过滤显示 `$ All Branches`，过滤生效时显示已选分支名并蓝底
-    /// 高亮），以及最右侧的齿轮设置按钮。
-    fn paint_header_buttons(&mut self, cx: &ViewCx, row: Rect, buf: &mut Buffer) {
+    /// 在 COMMITS 标题行上绘制入口：紧跟标题的分支过滤图标（`¥`）与摘要
+    /// （未过滤显示 `$ All Branches`，过滤生效时显示已选分支名并蓝底高亮）、
+    /// 查找按钮、设置齿轮；侧栏绘制时在查找左侧还包括“在编辑器中打开
+    /// COMMITS”的 `↗`。
+    fn paint_header_buttons(
+        &mut self,
+        cx: &ViewCx,
+        row: Rect,
+        buf: &mut Buffer,
+        show_open_editor: bool,
+    ) {
         self.filter_area = Rect::default();
+        self.find_area = Rect::default();
         self.settings_area = Rect::default();
+        self.open_editor_area = Rect::default();
         if row.width < 8 {
             return;
         }
@@ -588,6 +922,65 @@ impl CommitGraphPanel {
             gear_hovered,
         );
 
+        // “按 commit 号或提交信息查找”入口放在齿轮左侧一格、中间空一格；标题行太窄
+        // 放不下时退回只有过滤与齿轮的旧布局。
+        let find_x = gear_x.saturating_sub(2);
+        let show_find = find_x > icon_x && find_x < gear_x;
+        let mut filter_right = if show_find { find_x } else { gear_x };
+        if show_find {
+            let find_rect = Rect {
+                x: find_x,
+                y: row.y,
+                width: 1,
+                height: 1,
+            };
+            self.find_area = find_rect;
+            if self.find_active {
+                // 与过滤激活态一致：蓝色方块中的查找图标。
+                let style = Style::default()
+                    .bg(cx.theme.accent())
+                    .fg(cx.theme.accent_contrast_fg())
+                    .add_modifier(Modifier::BOLD);
+                let mut icon_buf = [0u8; 4];
+                buf.set_string(find_x, row.y, FIND_ICON.encode_utf8(&mut icon_buf), style);
+            } else {
+                let find_hovered = crate::widgets::hover::contains(find_rect, cx.pointer);
+                crate::widgets::header_pill::render(
+                    buf,
+                    find_x,
+                    row.y,
+                    FIND_ICON,
+                    cx.theme,
+                    find_hovered,
+                );
+            }
+        }
+        // 侧栏的 `↗` 位于查找图标左侧、中间留一格；编辑器标签页和只读分栏
+        // 不画它，窄到放不下时也隐藏，绝不压住查找/过滤入口。
+        if show_open_editor
+            && show_find
+            && let Some(open_x) = find_x.checked_sub(2)
+            && open_x > icon_x
+        {
+            let open_rect = Rect {
+                x: open_x,
+                y: row.y,
+                width: 1,
+                height: 1,
+            };
+            self.open_editor_area = open_rect;
+            let open_hovered = crate::widgets::hover::contains(open_rect, cx.pointer);
+            crate::widgets::header_pill::render(
+                buf,
+                open_x,
+                row.y,
+                OPEN_EDITOR_ICON,
+                cx.theme,
+                open_hovered,
+            );
+            filter_right = open_x;
+        }
+
         let active = self.filter_active;
         let joined = if active {
             if self.filter_names.is_empty() {
@@ -599,19 +992,19 @@ impl CommitGraphPanel {
             ALL_BRANCHES_SUMMARY.to_string()
         };
         let summary_x = icon_x.saturating_add(2);
-        let avail = usize::from(gear_x.saturating_sub(1).saturating_sub(summary_x));
+        let avail = usize::from(filter_right.saturating_sub(1).saturating_sub(summary_x));
         let summary_text = if avail >= 2 {
             crate::widgets::commit_filter::ellipsize(&joined, avail)
         } else {
             String::new()
         };
-        // 过滤入口热区从图标延伸到齿轮左侧整段：点击/悬浮摘要、空白都能
-        // 打开分支过滤，避免只有图标一格可点、点到旁边空白就误触 COMMITS
-        // 折叠。
+        // 过滤入口热区从图标延伸到查找/齿轮左侧整段：点击/悬浮摘要、空白
+        // 都能打开分支过滤，避免只有图标一格可点、点到旁边空白就误触
+        // COMMITS 折叠。
         self.filter_area = Rect {
             x: icon_x,
             y: row.y,
-            width: gear_x.saturating_sub(icon_x).max(1),
+            width: filter_right.saturating_sub(icon_x).max(1),
             height: 1,
         };
         let hovered = crate::widgets::hover::contains(self.filter_area, cx.pointer);
@@ -642,8 +1035,17 @@ impl CommitGraphPanel {
         }
     }
 
-    /// Draw the view into `area` with this frame's [`ViewCx`].
+    /// 在侧栏的 COMMITS 区域绘制：标题行带“在编辑器中打开 COMMITS”的 `↗`。
     pub fn draw(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
+        self.draw_inner(cx, area, buf, true);
+    }
+
+    /// 在编辑器标签页里绘制 COMMITS：已在编辑器中，标题行不再画 `↗`。
+    pub fn draw_editor(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
+        self.draw_inner(cx, area, buf, false);
+    }
+
+    fn draw_inner(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer, show_open_editor: bool) {
         // A folded COMMITS on a layered-surface theme is a bare header row:
         // no top hairline or inset row, so the frame can dock it on the SCM
         // strip's bottom padding row at the panel's last row. Boxed themes
@@ -664,7 +1066,10 @@ impl CommitGraphPanel {
         self.last_area = area;
         self.last_scrollbar = Rect::default();
         self.filter_area = Rect::default();
+        self.find_area = Rect::default();
         self.settings_area = Rect::default();
+        self.open_editor_area = Rect::default();
+        self.working_tree_area = Rect::default();
         self.visible_rows = 0;
         if inner.height == 0 || inner.width == 0 {
             return;
@@ -689,14 +1094,15 @@ impl CommitGraphPanel {
             !self.collapsed,
             "COMMITS",
             Vec::new(),
-            // With the keys but no row to pick, the header shows them.
+            // 折叠后没有 body 行可显示焦点，由标题行表示 COMMITS 持有按键；
+            // 展开时 body 第一行固定是 working tree，始终有可显示焦点的行。
             crate::widgets::hover::contains(header_row, cx.pointer)
-                || (self.has_keys && (self.collapsed || self.rows.is_empty())),
+                || (self.has_keys && self.collapsed),
         );
         self.last_header_row = header_y;
         self.last_header_x = inner.x;
         self.last_header_w = inner.width;
-        self.paint_header_buttons(cx, header_row, buf);
+        self.paint_header_buttons(cx, header_row, buf, show_open_editor);
 
         if self.collapsed || inner.height < 2 {
             return;
@@ -704,26 +1110,22 @@ impl CommitGraphPanel {
 
         let body_y = header_y + 1;
         let body_h = inner.height - 1;
-        self.first_row_y = body_y;
-        self.viewport_rows = body_h;
+        // body 第一行固定绘制 `working tree`，commit 行从下一行开始滚动。
+        self.first_row_y = body_y.saturating_add(1);
+        self.viewport_rows = body_h.saturating_sub(1);
 
-        if self.rows.is_empty() {
-            let msg = if self.loaded { "No commits" } else { "Loading" };
-            Paragraph::new(Line::from(Span::styled(
-                msg,
-                Style::default().fg(cx.theme.ui(COLOR_DIM)),
-            )))
-            .render(
-                Rect {
-                    x: inner.x,
-                    y: body_y,
-                    width: inner.width,
-                    height: 1,
-                },
-                buf,
-            );
-            return;
-        }
+        let tones = crate::theme::tones(cx.theme);
+        let compare_bg = match tones {
+            // card 主题在侧栏底色上混一点紫调，和强调色选中的底色区分开。
+            Some(t) => crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+                t.chrome,
+                (0xB4, 0x8E, 0xAD),
+                0.20,
+            )),
+            None => cx.theme.ui(COLOR_COMPARE_BG),
+        };
+        let anchor_mark = cx.theme.ui(COLOR_COMPARE_ANCHOR);
+        let peer_mark = cx.theme.ui(COLOR_COMPARE_PEER);
 
         let max = self.max_scroll();
         match self.scroll_mode {
@@ -753,17 +1155,108 @@ impl CommitGraphPanel {
         let bar = scrollbar::vertical_metrics(
             Rect {
                 x: inner.x + inner.width.saturating_sub(1),
-                y: body_y,
+                y: self.first_row_y,
                 width: 1,
-                height: body_h,
+                height: self.viewport_rows,
             },
             self.rows.len(),
-            body_h as usize,
+            self.viewport_rows as usize,
             self.scroll,
         );
         let content_w = inner.width.saturating_sub(u16::from(bar.is_some()));
+        // 行尾保留 1 列空白：COMMITS 面板与侧栏外框共宽，最后一列是侧栏
+        // 右边框（或滚动条所在列），右侧数据列不能画到这一列上。
+        let row_area_w = content_w.saturating_sub(1);
 
-        let visible = (body_h as usize).min(self.rows.len().saturating_sub(self.scroll));
+        // 固定在顶部的 working tree 行：点击回到可编辑的工作区视图，也可作为
+        // 比较的右端（working tree 始终在右侧）。
+        let wt_rect = Rect {
+            x: inner.x,
+            y: body_y,
+            width: content_w,
+            height: 1,
+        };
+        self.working_tree_area = wt_rect;
+        let wt_picked = self.selected_working;
+        let wt_compare_mark = if self.compare_peer_working {
+            Some(peer_mark)
+        } else {
+            None
+        };
+        if wt_picked {
+            match tones {
+                Some(t) => crate::widgets::surface::paint_selected_row(
+                    buf,
+                    Rect {
+                        x: area.x,
+                        width: wt_rect.right().saturating_sub(area.x),
+                        ..wt_rect
+                    },
+                    t,
+                    t.chrome,
+                    cx.focused && self.has_keys,
+                ),
+                None => buf.set_style(
+                    wt_rect,
+                    Style::default().bg(cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78))),
+                ),
+            }
+        } else if wt_compare_mark.is_some() {
+            buf.set_style(
+                Rect {
+                    x: area.x,
+                    width: wt_rect.right().saturating_sub(area.x),
+                    ..wt_rect
+                },
+                Style::default().bg(compare_bg),
+            );
+        } else if let Some(bg) = crate::widgets::hover::row_hover_bg(wt_rect, cx.pointer, cx.theme)
+        {
+            buf.set_style(wt_rect, Style::default().bg(bg));
+        }
+        if let Some(mark) = wt_compare_mark {
+            let cell = &mut buf[(area.x, body_y)];
+            cell.set_symbol(crate::widgets::surface::ROW_BAR);
+            cell.set_fg(mark);
+        }
+        let wt_spans = vec![
+            Span::styled("\u{25cf} ", Style::default().fg(cx.theme.ui(COLOR_DIM))),
+            Span::styled(
+                WORKING_TREE_LABEL,
+                Style::default().fg(cx.theme.ui(COLOR_SUMMARY)),
+            ),
+        ];
+        Paragraph::new(Line::from(wt_spans)).render(
+            Rect {
+                width: row_area_w,
+                ..wt_rect
+            },
+            buf,
+        );
+
+        if self.viewport_rows == 0 {
+            return;
+        }
+        if self.rows.is_empty() {
+            let msg = if self.loaded { "No commits" } else { "Loading" };
+            Paragraph::new(Line::from(Span::styled(
+                msg,
+                Style::default().fg(cx.theme.ui(COLOR_DIM)),
+            )))
+            .render(
+                Rect {
+                    x: inner.x,
+                    y: self.first_row_y,
+                    width: row_area_w,
+                    height: 1,
+                },
+                buf,
+            );
+            return;
+        }
+
+        let visible =
+            (self.viewport_rows as usize).min(self.rows.len().saturating_sub(self.scroll));
         self.visible_rows = visible as u16;
         // Rails align across rows: pad every row's rail run to the widest
         // visible one so subjects start in one column.
@@ -775,24 +1268,102 @@ impl CommitGraphPanel {
             .map(|r| r.cells.len())
             .max()
             .unwrap_or(1);
-
-        let tones = crate::theme::tones(cx.theme);
-        let compare_bg = match tones {
-            // card 主题在侧栏底色上混一点紫调，和强调色选中的底色区分开。
-            Some(t) => crate::gradient::rgb_color(crate::gradient::lerp_rgb(
-                t.chrome,
-                (0xB4, 0x8E, 0xAD),
-                0.20,
-            )),
-            None => cx.theme.ui(COLOR_COMPARE_BG),
-        };
-        let anchor_mark = cx.theme.ui(COLOR_COMPARE_ANCHOR);
-        let peer_mark = cx.theme.ui(COLOR_COMPARE_PEER);
+        // 右侧数据列：提交人、短 commit 号与日期（北京时间）。按可见行的最大
+        // 显示宽度对齐；宽度不足时先省掉日期，再压缩提交人列，最后才只保留
+        // 短 hash 列（或退回只画左侧摘要）。日期格式与当年判断在每帧取一次
+        // 当前时间，保证同一屏所有行一致。
+        let now_unix = crate::git::current_unix_seconds();
+        let mut author_cols = self
+            .rows
+            .iter()
+            .skip(self.scroll)
+            .take(visible)
+            .map(|r| {
+                unicode_width::UnicodeWidthStr::width(r.commit.author.as_str())
+                    .min(usize::from(AUTHOR_MAX_COLS)) as u16
+            })
+            .max()
+            .unwrap_or(0);
+        let hash_cols = self
+            .rows
+            .iter()
+            .skip(self.scroll)
+            .take(visible)
+            .map(|r| unicode_width::UnicodeWidthStr::width(r.commit.short_hash.as_str()) as u16)
+            .max()
+            .unwrap_or(0);
+        let mut date_cols = self
+            .rows
+            .iter()
+            .skip(self.scroll)
+            .take(visible)
+            .map(|r| {
+                unicode_width::UnicodeWidthStr::width(
+                    crate::git::commit_date_label(r.commit.timestamp, now_unix).as_str(),
+                ) as u16
+            })
+            .max()
+            .unwrap_or(0);
+        // 全局先按面板宽度选出最多能容纳的右侧列档位；逐行再按轨道与徽章
+        // 前缀宽度降级。
+        let mut right_kind: Option<RightColumnsKind> = None;
+        if hash_cols > 0 {
+            let full_w = MIN_SUMMARY_COLS
+                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(1)
+                .saturating_add(author_cols)
+                .saturating_add(1)
+                .saturating_add(hash_cols)
+                .saturating_add(1)
+                .saturating_add(date_cols);
+            let author_hash_w = MIN_SUMMARY_COLS
+                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(1)
+                .saturating_add(author_cols)
+                .saturating_add(1)
+                .saturating_add(hash_cols);
+            let squeezed_w = MIN_SUMMARY_COLS
+                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(1)
+                .saturating_add(AUTHOR_MIN_COLS)
+                .saturating_add(1)
+                .saturating_add(hash_cols);
+            let hash_only_w = MIN_SUMMARY_COLS
+                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(1)
+                .saturating_add(hash_cols);
+            if author_cols > 0 && row_area_w >= full_w {
+                // 宽面板：摘要 + 提交人 + 短 hash + 日期 全部可显示。
+                right_kind = Some(RightColumnsKind::AuthorHashDate);
+            } else if author_cols > 0 && row_area_w >= author_hash_w {
+                // 中等宽度：先省掉最右侧的日期列，保留提交人与短 hash。
+                date_cols = 0;
+                right_kind = Some(RightColumnsKind::AuthorHash);
+            } else if author_cols > 0 && row_area_w >= squeezed_w {
+                // 窄面板：把提交人列压缩到剩余空间，仍保证无徽标行摘要
+                // 文本至少 MIN_SUMMARY_COLS 列（含固定前缀预留）。
+                let squeezed = row_area_w
+                    .saturating_sub(MIN_SUMMARY_COLS)
+                    .saturating_sub(PLAIN_PREFIX_COLS)
+                    .saturating_sub(hash_cols)
+                    .saturating_sub(2);
+                author_cols = squeezed.min(AUTHOR_MAX_COLS);
+                date_cols = 0;
+                right_kind = Some(RightColumnsKind::AuthorHash);
+            } else {
+                // 提交人列放不下：隐藏提交人与日期，仅在宽度足够时保留短 hash。
+                author_cols = 0;
+                date_cols = 0;
+                if row_area_w >= hash_only_w {
+                    right_kind = Some(RightColumnsKind::Hash);
+                }
+            }
+        }
 
         for row in 0..visible {
             let index = self.scroll + row;
             let graph_row = &self.rows[index];
-            let y = body_y + row as u16;
+            let y = self.first_row_y + row as u16;
             let row_rect = Rect {
                 x: inner.x,
                 y,
@@ -802,11 +1373,11 @@ impl CommitGraphPanel {
             // The picked row: the change list's selected-row anatomy, the
             // band (greyed while COMMITS has not the keys) on a card, the
             // list blue on a plain panel.
-            let picked = self.selected == Some(index);
+            let picked = !self.selected_working && self.selected == Some(index);
             // 比较基准/对象的左侧色条；基准优先，避免异常重叠状态。
             let compare_mark = if self.compare_anchor == Some(index) {
                 Some(anchor_mark)
-            } else if self.compare_peer == Some(index) {
+            } else if !self.compare_peer_working && self.compare_peer == Some(index) {
                 Some(peer_mark)
             } else {
                 None
@@ -872,23 +1443,122 @@ impl CommitGraphPanel {
                 }
                 spans.push(Span::styled(format!("\u{f126} {name} "), style));
             }
+            let prefix_w: u16 = spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()) as u16)
+                .fold(0u16, u16::saturating_add);
             spans.push(Span::styled(
                 graph_row.commit.summary.clone(),
                 Style::default().fg(cx.theme.ui(COLOR_SUMMARY)),
             ));
-            // Right-aligned dim age, clipped away first when width is tight.
-            let age = crate::git::humanize_age(graph_row.commit.age_secs);
-            let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-            let age_cols = age.chars().count() + 1;
-            if used + age_cols < content_w as usize {
-                let pad = content_w as usize - used - age_cols;
-                spans.push(Span::raw(" ".repeat(pad)));
-                spans.push(Span::styled(
-                    age,
-                    Style::default().fg(cx.theme.ui(COLOR_DIM)),
-                ));
+            // 摘要至少还要保留 MIN_SUMMARY_COLS 列（短摘要则要求完整可见）：
+            // 轨道与分支徽章太长时，按“日期 → 提交人 → 短 hash”的顺序逐级
+            // 收起右侧列，仍不够则本行只画摘要，不能把摘要挤到不可读。
+            let summary_text_w =
+                unicode_width::UnicodeWidthStr::width(graph_row.commit.summary.as_str()) as u16;
+            let need_summary_w =
+                prefix_w.saturating_add(summary_text_w.min(MIN_SUMMARY_COLS));
+            let mut columns: Option<RowColumns> = None;
+            if let Some(kind) = right_kind {
+                let candidates: &[RightColumnsKind] = match kind {
+                    RightColumnsKind::AuthorHashDate => &[
+                        RightColumnsKind::AuthorHashDate,
+                        RightColumnsKind::AuthorHash,
+                        RightColumnsKind::Hash,
+                    ],
+                    RightColumnsKind::AuthorHash => &[
+                        RightColumnsKind::AuthorHash,
+                        RightColumnsKind::Hash,
+                    ],
+                    RightColumnsKind::Hash => &[RightColumnsKind::Hash],
+                };
+                for &candidate in candidates {
+                    let row_author_cols = match candidate {
+                        RightColumnsKind::Hash => 0,
+                        _ => author_cols,
+                    };
+                    let row_date_cols = match candidate {
+                        RightColumnsKind::AuthorHashDate => date_cols,
+                        _ => 0,
+                    };
+                    let (author_left, hash_left, date_left, summary_w) = place_right_columns(
+                        row_area_w,
+                        row_author_cols,
+                        hash_cols,
+                        row_date_cols,
+                    );
+                    if summary_w >= need_summary_w {
+                        columns = Some(RowColumns {
+                            author: row_author_cols > 0,
+                            date: row_date_cols > 0,
+                            author_left,
+                            hash_left,
+                            date_left,
+                            summary_w,
+                        });
+                        break;
+                    }
+                }
             }
-            Paragraph::new(Line::from(spans)).render(row_rect, buf);
+            if let Some(cols) = columns {
+                if cols.summary_w > 0 {
+                    Paragraph::new(Line::from(spans)).render(
+                        Rect {
+                            x: row_rect.x,
+                            y,
+                            width: cols.summary_w,
+                            height: 1,
+                        },
+                        buf,
+                    );
+                }
+                if cols.author {
+                    let author = crate::widgets::commit_filter::ellipsize(
+                        &graph_row.commit.author,
+                        usize::from(author_cols),
+                    );
+                    let author_w =
+                        unicode_width::UnicodeWidthStr::width(author.as_str()) as u16;
+                    buf.set_string(
+                        row_rect.x + cols.author_left + author_cols.saturating_sub(author_w),
+                        y,
+                        &author,
+                        Style::default().fg(cx.theme.ui(COLOR_AUTHOR)),
+                    );
+                }
+                if cols.date {
+                    let date =
+                        crate::git::commit_date_label(graph_row.commit.timestamp, now_unix);
+                    let date_w = unicode_width::UnicodeWidthStr::width(date.as_str()) as u16;
+                    buf.set_string(
+                        row_rect.x + cols.date_left + date_cols.saturating_sub(date_w),
+                        y,
+                        &date,
+                        Style::default().fg(cx.theme.ui(COLOR_DIM)),
+                    );
+                }
+                let hash_w = unicode_width::UnicodeWidthStr::width(
+                    graph_row.commit.short_hash.as_str(),
+                ) as u16;
+                if !graph_row.commit.short_hash.is_empty() {
+                    buf.set_string(
+                        row_rect.x + cols.hash_left + hash_cols.saturating_sub(hash_w),
+                        y,
+                        &graph_row.commit.short_hash,
+                        Style::default().fg(cx.theme.ui(COLOR_HASH)),
+                    );
+                }
+            } else {
+                // 放不下任何右侧列时只画左侧；宽度停在行尾保留列之前，
+                // 避免轨道+徽章+长摘要把最后一个字符写到侧栏右边框/滚动条列。
+                Paragraph::new(Line::from(spans)).render(
+                    Rect {
+                        width: row_area_w,
+                        ..row_rect
+                    },
+                    buf,
+                );
+            }
         }
 
         if let Some(metrics) = bar {
@@ -911,6 +1581,7 @@ mod tests {
             refs: Vec::new(),
             summary: format!("commit {hash}"),
             author: "vitali87".to_string(),
+            timestamp: crate::git::current_unix_seconds() - 3600,
             age_secs: 3600,
         }
     }
@@ -925,14 +1596,16 @@ mod tests {
     #[test]
     fn panel_renders_header_rails_summary_and_refs() {
         let mut p = CommitGraphPanel::new();
+        let now = crate::git::current_unix_seconds();
         let mut c = commit("abc1234", &[]);
         c.refs = vec!["HEAD -> main".to_string()];
         c.summary = "feat: first".to_string();
+        c.timestamp = now - 3600;
         p.set_rows(layout_graph(vec![c]));
         let area = Rect {
             x: 0,
             y: 0,
-            width: 44,
+            width: 46,
             height: 6,
         };
         let mut buf = Buffer::empty(area);
@@ -945,14 +1618,24 @@ mod tests {
             text.push('\n');
         }
         assert!(text.contains("COMMITS"), "got:\n{text}");
+        assert!(text.contains("working tree"), "got:\n{text}");
         assert!(text.contains('●'), "got:\n{text}");
         assert!(text.contains("feat: first"), "got:\n{text}");
         assert!(text.contains("main"), "got:\n{text}");
-        assert!(text.contains("hour"), "got:\n{text}");
-        // Click mapping: header row is not a commit, the first body row is.
+        assert!(text.contains("vitali87"), "got:\n{text}");
+        assert!(text.contains("abc1234"), "got:\n{text}");
+        let expected_date =
+            crate::git::commit_date_label(now - 3600, crate::git::current_unix_seconds());
+        assert!(text.contains(&expected_date), "got:\n{text}");
+        assert!(!text.contains("ago"), "COMMITS 行不应再显示 ago：\n{text}");
+        // Click mapping: header row is not a row; body 第一行固定是 working
+        // tree，下一行才是最新 commit。
         assert!(p.commit_at(1).is_none(), "y=1 is the header");
+        assert!(!p.working_tree_at(1), "y=1 is the header, not working tree");
+        assert!(p.commit_at(2).is_none(), "y=2 is the working tree row");
+        assert!(p.working_tree_at(2), "y=2 is the working tree row");
         assert_eq!(
-            p.commit_at(2).map(|c| c.short_hash.as_str()),
+            p.commit_at(3).map(|c| c.short_hash.as_str()),
             Some("abc1234")
         );
     }
@@ -961,7 +1644,11 @@ mod tests {
     fn desired_height_honors_a_dragged_pin_and_the_collapsed_floor() {
         let mut p = CommitGraphPanel::new();
         p.set_rows(layout_graph(vec![commit("abc1234", &[])]));
-        assert_eq!(p.desired_height(40), 3, "header, one row, top border");
+        assert_eq!(
+            p.desired_height(40),
+            4,
+            "header, working tree row, one commit row, top border"
+        );
         p.pinned_height = Some(12);
         assert_eq!(p.desired_height(40), 12, "the dragged height wins");
         assert_eq!(p.desired_height(8), 8, "bounded by the available strip");
@@ -1258,10 +1945,25 @@ mod tests {
         p.draw(&cx(None), area, &mut buf);
         assert!(!p.filter_active());
         assert!(p.filter_names().is_empty());
+        assert_eq!(p.find_area.width, 1, "标题行显示按 commit 号或提交信息查找入口");
+        assert_eq!(p.find_area.x, p.settings_area.x - 2, "查找入口在齿轮左侧");
+        assert_eq!(
+            p.open_editor_area.width, 1,
+            "侧栏标题行显示 ↗ 打开编辑器按钮"
+        );
+        assert_eq!(
+            p.open_editor_area.x,
+            p.find_area.x - 2,
+            "↗ 位于查找入口左侧、中间空一格"
+        );
+        assert_eq!(
+            buf[(p.open_editor_area.x, p.open_editor_area.y)].symbol(),
+            "↗"
+        );
         assert_eq!(
             p.filter_area.width,
-            p.settings_area.x - p.filter_area.x,
-            "未过滤时热区从图标延伸到齿轮左侧整段空白"
+            p.open_editor_area.x - p.filter_area.x,
+            "未过滤时热区从图标延伸到 ↗ 按钮左侧整段空白"
         );
         assert_eq!(p.filter_area.height, 1);
         assert_eq!(p.settings_area.width, 1);
@@ -1271,7 +1973,7 @@ mod tests {
             p.last_header_x + p.last_header_w - 2,
             "齿轮贴标题行最右端"
         );
-        assert!(p.filter_area.x < p.settings_area.x);
+        assert!(p.filter_area.x < p.find_area.x);
         let icon_x = p.filter_area.x;
         let icon_y = p.filter_area.y;
         let inactive_icon = buf[(icon_x, icon_y)].clone();
@@ -1282,9 +1984,21 @@ mod tests {
             "未过滤时摘要前空格也属于过滤热区"
         );
         assert!(
-            p.click_filter_button(p.settings_area.x - 1, icon_y),
-            "热区一直延伸到齿轮左侧一格"
+            p.click_filter_button(p.open_editor_area.x - 1, icon_y),
+            "热区一直延伸到 ↗ 按钮左侧一格"
         );
+        assert!(
+            !p.click_filter_button(p.open_editor_area.x, p.open_editor_area.y),
+            "↗ 按钮不并入过滤热区"
+        );
+        assert!(p.click_open_editor_button(p.open_editor_area.x, p.open_editor_area.y));
+        assert!(!p.click_find_button(p.open_editor_area.x, p.open_editor_area.y));
+        assert!(!p.click_open_editor_button(icon_x, icon_y));
+        assert!(
+            !p.click_filter_button(p.find_area.x, p.find_area.y),
+            "查找按钮属于查找入口，不并入过滤热区"
+        );
+        assert!(p.click_find_button(p.find_area.x, p.find_area.y));
         assert!(!p.click_filter_button(p.settings_area.x, p.settings_area.y));
         assert!(p.click_settings_button(p.settings_area.x, p.settings_area.y));
         assert!(!p.click_settings_button(icon_x, icon_y));
@@ -1307,7 +2021,12 @@ mod tests {
         assert_eq!(
             buf[(p.settings_area.x - 1, icon_y)].symbol(),
             " ",
-            "热区靠齿轮一侧保持空白占位"
+            "查找按钮与齿轮之间留一格空白"
+        );
+        assert_eq!(
+            buf[(p.find_area.x - 1, icon_y)].symbol(),
+            " ",
+            "↗ 与查找按钮之间留一格空白"
         );
 
         // 过滤生效：蓝底图标 + 截断的分支名摘要（不显示数量）。
@@ -1328,17 +2047,17 @@ mod tests {
         p.draw(&cx(None), area, &mut filtered);
         assert_eq!(
             p.filter_area.width,
-            p.settings_area.x - p.filter_area.x,
-            "过滤生效时热区仍覆盖图标到齿轮前整段"
+            p.open_editor_area.x - p.filter_area.x,
+            "过滤生效时热区仍覆盖图标到 ↗ 按钮前整段"
         );
         assert!(
-            p.click_filter_button(p.settings_area.x - 1, p.filter_area.y),
+            p.click_filter_button(p.open_editor_area.x - 1, p.filter_area.y),
             "摘要后的空白也能点击打开过滤"
         );
         assert!(p.filter_area.width > 1, "过滤时摘要扩大过滤命中区");
         assert!(
-            p.filter_area.x + p.filter_area.width <= p.settings_area.x,
-            "过滤命中区不能盖住齿轮"
+            p.filter_area.x + p.filter_area.width <= p.open_editor_area.x,
+            "过滤命中区不能盖住 ↗ 按钮"
         );
         let active_icon = filtered[(p.filter_area.x, p.filter_area.y)].clone();
         assert_eq!(active_icon.symbol(), "¥");
@@ -1698,5 +2417,968 @@ mod tests {
             Some(39),
             "选中行在变矮后的视口仍位于中间行"
         );
+    }
+
+    /// 顶部固定的 working tree 行在空图/加载中也存在；键盘选择可在它和
+    /// commit 行之间移动，刷新后保持选中；`clear()` 清除它。
+    #[test]
+    fn working_tree_row_is_always_first_and_navigates_with_commits() {
+        let mut p = CommitGraphPanel::new();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 6,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        let wt_y = (area.y..area.bottom())
+            .find(|&y| p.working_tree_at(y))
+            .expect("空 COMMITS 也绘制固定的 working tree 行");
+        let row: String = (0..area.width).map(|x| buf[(x, wt_y)].symbol()).collect();
+        assert!(row.contains("working tree"), "got: {row:?}");
+        assert!(p.selected_row().is_none() && !p.has_selection());
+        assert!(!p.working_tree_at(wt_y + 1), "空图没有 commit 行");
+
+        // 空图中选择 working tree；下移仍停在唯一的第一行。
+        p.select_working_tree();
+        assert!(p.selected_working_tree() && p.has_selection());
+        assert!(p.selected_commit().is_none());
+        p.move_selection(1);
+        assert!(p.selected_working_tree());
+
+        p.set_rows(layout_graph(vec![commit("a", &["b"]), commit("b", &[])]));
+        assert!(p.selected_working_tree(), "刷新后 working tree 选中保持");
+        p.move_selection(1);
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("a"));
+        assert!(!p.selected_working_tree());
+        p.move_selection(-1);
+        assert!(p.selected_working_tree());
+        p.move_selection(1);
+        p.move_selection(1);
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("b"));
+        p.move_selection(1);
+        assert_eq!(
+            p.selected_commit().map(|c| c.hash.as_str()),
+            Some("b"),
+            "下移在最后一行夹住"
+        );
+        p.select(0);
+        assert!(!p.selected_working_tree());
+
+        p.clear();
+        assert!(!p.has_selection());
+        assert!(!p.working_tree_at(wt_y));
+    }
+
+    /// commit ↔ working tree 比较高亮：working tree 行作为 peer（右侧），
+    /// 普通选择清 peer 保 anchor；刷新保留 working peer；set_compare_pair /
+    /// clear_compare 清除 working 标记。
+    #[test]
+    fn working_tree_compare_marks_and_refresh() {
+        let mut p = CommitGraphPanel::new();
+        let rows = |order: &[&str]| layout_graph(order.iter().map(|h| commit(h, &[])).collect());
+        p.set_rows(rows(&["a", "b", "c"]));
+        p.select(0);
+        p.set_compare_working_tree("a");
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert_eq!(p.compare_peer(), None);
+        assert!(p.compare_peer_working_tree());
+
+        // 普通选择 working tree 清 peer（working tree），保留基准 a。
+        p.select_working_tree();
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("a"));
+        assert!(!p.compare_peer_working_tree());
+
+        // 刷新后 commit 端按 hash 重定位，working tree 端始终保留。
+        p.set_compare_working_tree("b");
+        p.set_rows(rows(&["c", "b", "a"]));
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("b"));
+        assert!(p.compare_peer_working_tree());
+        assert!(p.compare_peer().is_none());
+
+        // 两 commit 比较会清除 working 标记。
+        p.set_compare_pair("a", "c");
+        assert!(!p.compare_peer_working_tree());
+        assert_eq!(p.compare_peer().map(|c| c.hash.as_str()), Some("c"));
+
+        // clear_compare 清掉 working 标记与两端。
+        p.set_compare_working_tree("a");
+        p.clear_compare();
+        assert!(!p.compare_peer_working_tree());
+        assert_eq!(p.compare_anchor(), None);
+        assert_eq!(p.compare_peer(), None);
+    }
+
+    /// working tree 行的比较底色/色条：选中时主高亮，比较时基准与对象用
+    /// 不同色条和同一比较底色（与 commit 行一致）。
+    #[test]
+    fn working_tree_row_draws_compare_bars_and_background() {
+        use crate::widgets::surface::ROW_BAR;
+        for theme in [
+            crate::theme::Theme::default_theme(),
+            crate::theme::Theme::BLACK,
+        ] {
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![
+                commit("a", &[]),
+                commit("b", &[]),
+                commit("c", &[]),
+            ]));
+            p.select(1);
+            p.set_compare_working_tree("a");
+            let (area, buf) = paint_panel(&mut p, theme, true);
+            let wt_y = p.working_tree_area.y;
+            let row_y = |hash: &str| {
+                (area.y..area.bottom())
+                    .find(|&y| p.commit_at(y).is_some_and(|c| c.hash == hash))
+                    .unwrap()
+            };
+            let a_y = row_y("a");
+            let b_y = row_y("b");
+            let wt_cell = &buf[(area.x, wt_y)];
+            let a_cell = &buf[(area.x, a_y)];
+            assert_eq!(wt_cell.symbol(), ROW_BAR, "working tree 作为比较对象有色条");
+            assert_eq!(a_cell.symbol(), ROW_BAR, "commit 作为基准有色条");
+            assert_eq!(wt_cell.fg, theme.ui(COLOR_COMPARE_PEER));
+            assert_eq!(a_cell.fg, theme.ui(COLOR_COMPARE_ANCHOR));
+            assert_ne!(wt_cell.fg, a_cell.fg);
+            assert_eq!(
+                buf[(area.x + 8, wt_y)].bg,
+                buf[(area.x + 8, a_y)].bg,
+                "working tree 与 commit 比较行共用次级底色"
+            );
+            assert_ne!(
+                buf[(area.x + 8, wt_y)].bg,
+                buf[(area.x + 8, b_y)].bg,
+                "比较行底色不同于普通行"
+            );
+        }
+    }
+
+    /// 构造带指定短 hash 的提交，用于提交人/短 hash/日期列与查找测试。
+    fn commit_with_short(
+        hash: &str,
+        short: &str,
+        summary: &str,
+        age_secs: i64,
+        parents: &[&str],
+    ) -> GraphCommit {
+        let mut c = commit(hash, parents);
+        c.short_hash = short.to_string();
+        c.summary = summary.to_string();
+        c.timestamp = crate::git::current_unix_seconds() - age_secs;
+        c.age_secs = age_secs;
+        c
+    }
+
+    fn screen_rows(buf: &Buffer, height: u16, width: u16) -> Vec<String> {
+        (0..height).map(|y| line_symbols(buf, y, width)).collect()
+    }
+
+    /// 提交行右侧列：宽面板按 摘要 < 提交人 < short hash < 日期（北京时间，
+    /// 当年 `M/D`、非当年 `YYYY/M/D`）排列；宽度不足时先隐藏日期列，再
+    /// 压缩/隐藏提交人列，最后只保留 short hash 列；极窄面板退回只画左侧。
+    /// 默认侧栏宽度下带分支徽标的行摘要也不能被压到不可读。
+    #[test]
+    fn commit_rows_show_author_short_hash_and_beijing_date() {
+        for theme in [
+            crate::theme::Theme::default_theme(),
+            crate::theme::Theme::BLACK,
+        ] {
+            let now = crate::git::current_unix_seconds();
+            // 取当前时刻，保证与 now 同属北京时间当年（避免 1 月 1 日
+            // 00:00–03:00 减 3 小时后落到前一年，导致“当年 M/D”断言误报）。
+            let first_ts = now;
+            let second_ts = now - 400 * 86_400;
+            let first_date = crate::git::commit_date_label(first_ts, now);
+            let second_date = crate::git::commit_date_label(second_ts, now);
+            assert_eq!(first_date.matches('/').count(), 1, "当年日期应为 M/D");
+            assert_eq!(second_date.matches('/').count(), 2, "非当年日期应为 YYYY/M/D");
+            let mut p = CommitGraphPanel::new();
+            let mut first = commit_with_short(
+                "abcdef1234567890abcdef1234567890abcdef12",
+                "abcdef1",
+                "alpha commit",
+                3 * 3600,
+                &[],
+            );
+            first.timestamp = first_ts;
+            first.age_secs = now - first_ts;
+            let mut second = commit_with_short(
+                "0123456789abcdef0123456789abcdef01234567",
+                "0123456",
+                "beta commit",
+                400 * 86_400,
+                &[],
+            );
+            second.timestamp = second_ts;
+            second.age_secs = now - second_ts;
+            p.set_rows(layout_graph(vec![first, second]));
+            let cx = ViewCx {
+                theme,
+                ..ViewCx::default()
+            };
+
+            // 宽面板：四列同时显示且顺序正确，各列使用独立颜色。
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: 60,
+                height: 8,
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut buf);
+            let rows = screen_rows(&buf, area.height, area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("alpha commit"))
+                .unwrap_or_else(|| panic!("宽面板应显示摘要：{rows:?}"));
+            let s = row.find("alpha commit").unwrap();
+            let au = row.find("vitali87").unwrap();
+            let h = row.find("abcdef1").unwrap();
+            let d = row.find(&first_date).unwrap();
+            assert!(
+                s < au && au < h && h < d,
+                "宽面板应显示 摘要 < 提交人 < hash < 日期：{row:?}"
+            );
+            let y = rows
+                .iter()
+                .position(|line| line.contains("alpha commit"))
+                .unwrap() as u16;
+            let author_col = row[..au].chars().count() as u16;
+            assert_eq!(
+                buf[(author_col, y)].fg,
+                theme.ui(COLOR_AUTHOR),
+                "提交人列应使用独立颜色：{row:?}"
+            );
+            let hash_col = row[..h].chars().count() as u16;
+            assert_eq!(
+                buf[(hash_col, y)].fg,
+                theme.ui(COLOR_HASH),
+                "短 hash 列应使用独立颜色：{row:?}"
+            );
+            let date_col = row[..d].chars().count() as u16;
+            assert_eq!(buf[(date_col, y)].fg, theme.ui(COLOR_DIM));
+            let beta_row = rows
+                .iter()
+                .find(|line| line.contains("beta commit"))
+                .unwrap_or_else(|| panic!("宽面板应显示第二行：{rows:?}"));
+            assert!(
+                beta_row.contains(&second_date),
+                "非当年提交应显示 {second_date:?}：{beta_row:?}"
+            );
+
+            // 选中行：提交人、短 hash 与日期单元格保留整行选中底色。
+            let mut sel_p = CommitGraphPanel::new();
+            let mut first = commit_with_short(
+                "abcdef1234567890abcdef1234567890abcdef12",
+                "abcdef1",
+                "alpha commit",
+                3 * 3600,
+                &[],
+            );
+            first.timestamp = first_ts;
+            first.age_secs = now - first_ts;
+            let mut second = commit_with_short(
+                "0123456789abcdef0123456789abcdef01234567",
+                "0123456",
+                "beta commit",
+                400 * 86_400,
+                &[],
+            );
+            second.timestamp = second_ts;
+            second.age_secs = now - second_ts;
+            sel_p.set_rows(layout_graph(vec![first, second]));
+            sel_p.has_keys = true;
+            sel_p.select(0);
+            let mut sel_buf = Buffer::empty(area);
+            sel_p.draw(&cx, area, &mut sel_buf);
+            let sel_rows = screen_rows(&sel_buf, area.height, area.width);
+            let sel_y = sel_rows
+                .iter()
+                .position(|line| line.contains("alpha commit"))
+                .unwrap() as u16;
+            let sel_row = &sel_rows[usize::from(sel_y)];
+            let col_of = |needle: &str| -> u16 {
+                sel_row[..sel_row.find(needle).unwrap()].chars().count() as u16
+            };
+            let summary_bg = sel_buf[(col_of("alpha commit"), sel_y)].bg;
+            assert_eq!(
+                sel_buf[(col_of("vitali87"), sel_y)].bg,
+                summary_bg,
+                "提交人单元格应保留选中背景：{sel_row:?}"
+            );
+            assert_eq!(
+                sel_buf[(col_of("abcdef1"), sel_y)].bg,
+                summary_bg,
+                "short hash 单元格应保留选中背景：{sel_row:?}"
+            );
+            assert_eq!(
+                sel_buf[(col_of(&first_date), sel_y)].bg,
+                summary_bg,
+                "日期单元格应保留选中背景：{sel_row:?}"
+            );
+
+            // 默认 32 列侧栏宽度：短作者名时摘要、提交人与 short hash 同时
+            // 可见，日期列让位；8 列长作者名优先保证摘要可读，提交人列让位
+            // 但仍保留 short hash。
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 8,
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut buf);
+            let rows = screen_rows(&buf, area.height, area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("alpha commit"))
+                .unwrap_or_else(|| panic!("32 列宽应显示摘要：{rows:?}"));
+            assert!(row.contains("abcdef1"), "32 列宽应保留 short hash：{row:?}");
+            assert!(
+                !row.contains(&first_date),
+                "空间不足时先省掉日期列，不挤压摘要：{row:?}"
+            );
+            assert!(!row.contains("ago"), "不应再显示 ago：{row:?}");
+
+            let mut narrow_p = CommitGraphPanel::new();
+            let mut narrow_first = commit_with_short(
+                "abcdef1234567890abcdef1234567890abcdef12",
+                "abcdef1",
+                "alpha commit",
+                3 * 3600,
+                &[],
+            );
+            narrow_first.author = "Test".to_string();
+            narrow_first.timestamp = first_ts;
+            let mut narrow_second = commit_with_short(
+                "0123456789abcdef0123456789abcdef01234567",
+                "0123456",
+                "beta commit",
+                400 * 86_400,
+                &[],
+            );
+            narrow_second.author = "Test".to_string();
+            narrow_second.timestamp = second_ts;
+            narrow_p.set_rows(layout_graph(vec![narrow_first, narrow_second]));
+            let mut buf = Buffer::empty(area);
+            narrow_p.draw(&cx, area, &mut buf);
+            let rows = screen_rows(&buf, area.height, area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("alpha commit"))
+                .unwrap_or_else(|| panic!("短作者 32 列宽应显示摘要：{rows:?}"));
+            assert!(
+                row.find("alpha commit").unwrap() < row.find("Test").unwrap()
+                    && row.find("Test").unwrap() < row.find("abcdef1").unwrap(),
+                "32 列宽短作者应显示 摘要 < 提交人 < short hash：{row:?}"
+            );
+            assert!(
+                !row.contains(&first_date),
+                "32 列宽日期列仍应让位：{row:?}"
+            );
+
+            // 带分支徽标的行在默认宽度下使用更短的作者名仍能完整显示
+            // 摘要、提交人与 short hash（短摘要按实际宽度而不是硬性 12 列
+            // 判断是否可读）。
+            let badge_ts = now - 3600;
+            let badge_date = crate::git::commit_date_label(badge_ts, now);
+            let mut badge = commit_with_short(
+                "fedcba9876543210fedcba9876543210fedcba98",
+                "fedcba9",
+                "feature",
+                3600,
+                &[],
+            );
+            badge.author = "Test".to_string();
+            badge.timestamp = badge_ts;
+            badge.refs = vec!["HEAD -> main".to_string()];
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![badge]));
+            let mut buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut buf);
+            let rows = screen_rows(&buf, area.height, area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("feature"))
+                .unwrap_or_else(|| panic!("带徽标行仍应显示完整摘要：{rows:?}"));
+            assert!(
+                row.find("feature").unwrap() < row.find("Test").unwrap()
+                    && row.find("Test").unwrap() < row.find("fedcba9").unwrap(),
+                "带徽标行应显示摘要、提交人与 short hash：{row:?}"
+            );
+            assert!(!row.contains(&badge_date), "日期列应让位：{row:?}");
+            assert!(!row.contains("ago"), "带徽标行不应显示 ago：{row:?}");
+
+            // 30 列窄面板（扣除行尾保留列后行宽 28）：提交人列压缩到 5 列
+            // （至少保留 4 列），无徽标行摘要仍保留至少 12 列；这里用户
+            // vitali87 被截断为 `vita…`，日期让位。
+            let squeeze_area = Rect {
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 8,
+            };
+            let mut squeeze_p = CommitGraphPanel::new();
+            let squeeze = commit_with_short(
+                "fedcba9876543210fedcba9876543210fedcba98",
+                "fedcba9",
+                "feature",
+                3600,
+                &[],
+            );
+            squeeze_p.set_rows(layout_graph(vec![squeeze]));
+            let mut buf = Buffer::empty(squeeze_area);
+            squeeze_p.draw(&cx, squeeze_area, &mut buf);
+            let rows = screen_rows(&buf, squeeze_area.height, squeeze_area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("feature"))
+                .unwrap_or_else(|| panic!("30 列宽仍应显示摘要：{rows:?}"));
+            assert!(
+                row.contains("feature") && row.contains("vita…") && row.contains("fedcba9"),
+                "30 列宽应压缩提交人列并保留摘要与 short hash：{row:?}"
+            );
+            assert!(
+                !row.contains("vitali87"),
+                "压缩后的提交人列不应显示全名：{row:?}"
+            );
+            assert!(!row.contains("ago"), "30 列宽不应显示 ago：{row:?}");
+
+            // 行级降级优先级（在宽 60 列全列面板中，用越来越长的分支徽章
+            // 挤占摘要空间）：普通行显示四列；中等前缀行先省日期、保留
+            // 提交人与 hash；超长前缀行再省提交人、只留 hash。
+            let mut degrade_p = CommitGraphPanel::new();
+            let mut plain = commit_with_short(
+                "0000000000000000000000000000000000000001",
+                "0000001",
+                "alpha",
+                3 * 3600,
+                &[],
+            );
+            plain.timestamp = first_ts;
+            let mut author_hash_row = commit_with_short(
+                "1111111111111111111111111111111111111112",
+                "1111111",
+                "BETA_ONE_SUMMARY_LONG",
+                3 * 3600,
+                &[],
+            );
+            author_hash_row.timestamp = first_ts;
+            author_hash_row.refs = vec![format!("HEAD -> {}", "a".repeat(22))];
+            let mut hash_only_row = commit_with_short(
+                "2222222222222222222222222222222222222223",
+                "2222222",
+                "GAMMA_TWO_SUMMARY_LONG",
+                3 * 3600,
+                &[],
+            );
+            hash_only_row.timestamp = first_ts;
+            hash_only_row.refs = vec![format!("HEAD -> {}", "b".repeat(27))];
+            degrade_p.set_rows(layout_graph(vec![plain, author_hash_row, hash_only_row]));
+            let wide_area = Rect {
+                x: 0,
+                y: 0,
+                width: 60,
+                height: 8,
+            };
+            let mut buf = Buffer::empty(wide_area);
+            degrade_p.draw(&cx, wide_area, &mut buf);
+            let rows = screen_rows(&buf, wide_area.height, wide_area.width);
+            let plain_row = rows
+                .iter()
+                .find(|line| line.contains("alpha"))
+                .unwrap_or_else(|| panic!("全列面板应显示普通行：{rows:?}"));
+            for needle in ["alpha", "vitali87", "0000001", &first_date] {
+                assert!(
+                    plain_row.contains(needle),
+                    "普通行应显示四列（缺 {needle:?}）：{plain_row:?}"
+                );
+            }
+            let author_hash_row = rows
+                .iter()
+                .find(|line| line.contains("BETA_ONE"))
+                .unwrap_or_else(|| panic!("降级行应显示摘要：{rows:?}"));
+            assert!(
+                author_hash_row.contains("vitali87")
+                    && author_hash_row.contains("1111111")
+                    && !author_hash_row.contains(&first_date),
+                "中等前缀行应先省日期，保留提交人与 short hash：{author_hash_row:?}"
+            );
+            let hash_only_row = rows
+                .iter()
+                .find(|line| line.contains("GAMMA_TWO"))
+                .unwrap_or_else(|| panic!("超长前缀行应显示摘要：{rows:?}"));
+            assert!(
+                hash_only_row.contains("2222222")
+                    && !hash_only_row.contains("vitali87")
+                    && !hash_only_row.contains(&first_date),
+                "超长前缀行应再省提交人，只保留 short hash：{hash_only_row:?}"
+            );
+
+            // 空提交人：跳过提交人列，摘要与 short hash 仍正常显示。
+            let mut no_author = commit_with_short(
+                "9999999999999999999999999999999999999999",
+                "9999999",
+                "no author",
+                3 * 3600,
+                &[],
+            );
+            no_author.author.clear();
+            let mut no_author_p = CommitGraphPanel::new();
+            no_author_p.set_rows(layout_graph(vec![no_author]));
+            let mut buf = Buffer::empty(wide_area);
+            no_author_p.draw(&cx, wide_area, &mut buf);
+            let rows = screen_rows(&buf, wide_area.height, wide_area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("no author"))
+                .unwrap_or_else(|| panic!("空提交人行应显示摘要：{rows:?}"));
+            assert!(
+                row.contains("9999999"),
+                "空提交人行仍应显示 short hash：{row:?}"
+            );
+
+            // 更窄（20 列）：放不下右侧列时不显示提交人与 hash，摘要仍可见
+            // 且不 panic。
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 8,
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut buf);
+            let rows = screen_rows(&buf, area.height, area.width);
+            let row = rows
+                .iter()
+                .find(|line| line.contains("feature"))
+                .unwrap_or_else(|| panic!("20 列宽仍应显示摘要：{rows:?}"));
+            assert!(
+                !row.contains("Test"),
+                "20 列宽不应画提交人列：{row:?}"
+            );
+            assert!(
+                !row.contains("fedcba9"),
+                "20 列宽不应画 short hash：{row:?}"
+            );
+            assert!(!row.contains(&badge_date), "20 列宽不应画日期：{row:?}");
+
+            // 极窄不崩溃。
+            for width in [8u16, 10, 12, 14] {
+                let area = Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height: 6,
+                };
+                let mut buf = Buffer::empty(area);
+                p.draw(&cx, area, &mut buf);
+            }
+        }
+    }
+
+    /// 行尾保留列（真实界面里是侧栏右边框/滚动条所在列）绝不被文字覆盖：
+    /// 极窄宽度下 `working tree` 行、空图提示与走 fallback 摘要渲染的长徽章/
+    /// 长摘要提交行都必须停在最后一列之前。
+    #[test]
+    fn rows_never_paint_the_reserved_right_edge_column() {
+        for theme in [
+            crate::theme::Theme::default_theme(),
+            crate::theme::Theme::BLACK,
+        ] {
+            let cx = ViewCx {
+                theme,
+                ..ViewCx::default()
+            };
+            for width in [10u16, 12, 16, 24, 32] {
+                let mut p = CommitGraphPanel::new();
+                let mut c = commit_with_short(
+                    "abcdef1234567890abcdef1234567890abcdef12",
+                    "abcdef1",
+                    "a very long commit summary that would overflow the row",
+                    3600,
+                    &[],
+                );
+                c.refs = vec![format!("HEAD -> {}", "branch".repeat(5))];
+                p.set_rows(layout_graph(vec![c]));
+                let area = Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height: 10,
+                };
+                let mut buf = Buffer::empty(area);
+                p.draw(&cx, area, &mut buf);
+                let right_x = area.x + area.width - 1;
+                let wt_y = p.working_tree_area.y;
+                assert!(
+                    matches!(buf[(right_x, wt_y)].symbol(), " " | ""),
+                    "{width} 列：working tree 行不应覆盖最右列：{:?}",
+                    buf[(right_x, wt_y)].symbol()
+                );
+                for y in p.first_row_y..p.first_row_y + p.viewport_rows {
+                    assert!(
+                        matches!(buf[(right_x, y)].symbol(), " " | ""),
+                        "{width} 列 y={y}：提交行不应覆盖最右列：{:?}",
+                        buf[(right_x, y)].symbol()
+                    );
+                }
+            }
+            // 空图（Loading / No commits）提示也停在最右列之前。
+            for width in [8u16, 10, 12] {
+                let mut p = CommitGraphPanel::new();
+                let area = Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height: 6,
+                };
+                let mut buf = Buffer::empty(area);
+                p.draw(&cx, area, &mut buf);
+                let right_x = area.x + area.width - 1;
+                for y in p.first_row_y..p.first_row_y + p.viewport_rows {
+                    assert!(
+                        matches!(buf[(right_x, y)].symbol(), " " | ""),
+                        "{width} 列空图 y={y}：提示不应覆盖最右列：{:?}",
+                        buf[(right_x, y)].symbol()
+                    );
+                }
+            }
+        }
+    }
+
+    /// 查找入口位于过滤热区右侧、齿轮左侧；打开弹层时蓝底高亮，任何宽度
+    /// 下各标题入口的命中区互不重叠。
+    #[test]
+    fn header_find_button_highlight_and_hit_zones_do_not_overlap() {
+        for theme in [
+            crate::theme::Theme::default_theme(),
+            crate::theme::Theme::BLACK,
+        ] {
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![commit("a", &[])]));
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: 60,
+                height: 7,
+            };
+            let cx = ViewCx {
+                theme,
+                ..ViewCx::default()
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut buf);
+            let find = p.find_area;
+            assert_eq!(find.width, 1);
+            assert!(p.click_find_button(find.x, find.y));
+            assert!(!p.click_filter_button(find.x, find.y));
+            assert!(!p.click_settings_button(find.x, find.y));
+            assert_eq!(p.open_editor_area.x, find.x - 2);
+            assert!(p.click_open_editor_button(p.open_editor_area.x, p.open_editor_area.y));
+            assert!(!p.click_filter_button(p.open_editor_area.x, p.open_editor_area.y));
+            assert!(!p.click_find_button(p.open_editor_area.x, p.open_editor_area.y));
+            assert!(!p.find_active);
+            let resting = buf[(find.x, find.y)].clone();
+
+            p.set_find_active(true);
+            assert!(p.find_active);
+            let mut active_buf = Buffer::empty(area);
+            p.draw(&cx, area, &mut active_buf);
+            let active = &active_buf[(find.x, find.y)];
+            assert_ne!(active.bg, resting.bg, "打开查找时入口图标应高亮");
+            assert_eq!(active.bg, theme.accent());
+            assert_eq!(active.fg, theme.accent_contrast_fg());
+            assert!(p.click_find_button(find.x, find.y), "激活态命中区不变");
+
+            p.set_find_active(false);
+            p.clear();
+            assert!(!p.find_active, "clear() 清掉查找激活态");
+            assert_eq!(p.find_area, Rect::default(), "clear() 清掉查找命中区");
+        }
+
+        // 窄面板：各命中区要么为空，要么互不重叠。
+        for width in [8u16, 10, 12, 14, 16, 18, 20, 24, 30, 40] {
+            let mut p = CommitGraphPanel::new();
+            p.set_rows(layout_graph(vec![commit("a", &[])]));
+            p.set_filter_state(true, vec!["a-very-long-branch-name".to_string()]);
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height: 6,
+            };
+            let mut buf = Buffer::empty(area);
+            p.draw(
+                &ViewCx {
+                    theme: crate::theme::Theme::default_theme(),
+                    ..ViewCx::default()
+                },
+                area,
+                &mut buf,
+            );
+            let mut rects: Vec<(&str, Rect)> = vec![
+                ("filter", p.filter_area),
+                ("open_editor", p.open_editor_area),
+                ("find", p.find_area),
+                ("settings", p.settings_area),
+            ];
+            rects.retain(|(_, r)| r.width > 0 && r.height > 0);
+            for i in 0..rects.len() {
+                for j in i + 1..rects.len() {
+                    let (an, a) = rects[i];
+                    let (bn, b) = rects[j];
+                    let overlap = a.x < b.x + b.width
+                        && b.x < a.x + a.width
+                        && a.y < b.y + b.height
+                        && b.y < a.y + a.height;
+                    assert!(!overlap, "width={width}: {an} {a:?} 与 {bn} {b:?} 重叠");
+                }
+            }
+            // 过滤命中区不会盖住 ↗ / 查找 / 齿轮。
+            let barrier = if p.open_editor_area.width > 0 {
+                p.open_editor_area.x
+            } else if p.find_area.width > 0 {
+                p.find_area.x
+            } else {
+                p.settings_area.x
+            };
+            if p.filter_area.width > 0 {
+                assert!(p.filter_area.x + p.filter_area.width <= barrier);
+            }
+        }
+    }
+
+    /// 编辑器标签页与只读分栏不画侧栏专用的 `↗` 按钮，也不覆盖当前活动
+    /// 视图记录下来的命中几何；clear_hit_areas 会清掉 `↗` 命中区。
+    #[test]
+    fn editor_and_readonly_draws_omit_open_button_and_keep_geometry() {
+        let theme = crate::theme::Theme::default_theme();
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![commit("a", &[]), commit("b", &[])]));
+        let cx = ViewCx {
+            theme,
+            ..ViewCx::default()
+        };
+        let side_area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 8,
+        };
+        let mut side_buf = Buffer::empty(side_area);
+        p.draw(&cx, side_area, &mut side_buf);
+        let open_area = p.open_editor_area;
+        assert_eq!(open_area.width, 1, "侧栏绘制应设置 ↗ 命中区");
+        let side_line = line_symbols(&side_buf, open_area.y, side_area.width);
+        assert!(side_line.contains('↗'), "侧栏标题行应画出 ↗：{side_line:?}");
+
+        // 同一区域改走编辑器绘制：不画 ↗、清空其命中区，但其它按钮仍可用。
+        let editor_area = Rect {
+            x: 0,
+            y: 0,
+            width: 70,
+            height: 8,
+        };
+        let mut editor_buf = Buffer::empty(editor_area);
+        p.draw_editor(&cx, editor_area, &mut editor_buf);
+        assert_eq!(p.open_editor_area, Rect::default(), "编辑器标题不显示 ↗");
+        let editor_header = line_symbols(&editor_buf, 1, editor_area.width);
+        assert!(
+            !editor_header.contains('↗'),
+            "编辑器标题行不应画 ↗：{editor_header:?}"
+        );
+        assert_eq!(p.find_area.width, 1);
+        assert_eq!(p.settings_area.width, 1);
+        assert!(p.filter_area.width > 0);
+        assert_eq!(
+            p.filter_area.x + p.filter_area.width,
+            p.find_area.x,
+            "没有 ↗ 时过滤热区延伸到查找按钮左侧"
+        );
+
+        // 重新按侧栏绘制记录几何，再用只读方式在别处绘制：几何与滚动保持。
+        p.draw(&cx, side_area, &mut side_buf);
+        let last_area = p.last_area;
+        let last_scrollbar = p.last_scrollbar;
+        let filter_area = p.filter_area;
+        let find_area = p.find_area;
+        let settings_area = p.settings_area;
+        let working_tree_area = p.working_tree_area;
+        let geometry_open = p.open_editor_area;
+        let last_header_row = p.last_header_row;
+        let last_header_x = p.last_header_x;
+        let last_header_w = p.last_header_w;
+        let first_row_y = p.first_row_y;
+        let visible_rows = p.visible_rows;
+        let viewport_rows = p.viewport_rows;
+        assert_eq!(geometry_open.width, 1);
+        let readonly_area = Rect {
+            x: 0,
+            y: 0,
+            width: 70,
+            height: 8,
+        };
+        let mut readonly_buf = Buffer::empty(readonly_area);
+        p.draw_readonly(&cx, readonly_area, &mut readonly_buf);
+        assert_eq!(p.last_area, last_area, "只读绘制后恢复 last_area");
+        assert_eq!(p.last_scrollbar, last_scrollbar, "只读绘制后恢复滚动条");
+        assert_eq!(p.filter_area, filter_area, "只读绘制后恢复过滤命中区");
+        assert_eq!(p.find_area, find_area, "只读绘制后恢复查找命中区");
+        assert_eq!(p.settings_area, settings_area, "只读绘制后恢复齿轮命中区");
+        assert_eq!(p.open_editor_area, geometry_open, "只读绘制后恢复 ↗ 命中区");
+        assert_eq!(
+            p.working_tree_area, working_tree_area,
+            "只读绘制后恢复 working tree 命中区"
+        );
+        assert_eq!(p.last_header_row, last_header_row);
+        assert_eq!(p.last_header_x, last_header_x);
+        assert_eq!(p.last_header_w, last_header_w);
+        assert_eq!(p.first_row_y, first_row_y);
+        assert_eq!(p.visible_rows, visible_rows);
+        assert_eq!(p.viewport_rows, viewport_rows);
+        let readonly_header = line_symbols(&readonly_buf, 1, readonly_area.width);
+        assert!(
+            !readonly_header.contains('↗'),
+            "非活动分栏只读绘制不应画 ↗：{readonly_header:?}"
+        );
+
+        // clear_hit_areas 清空所有命中区（包括 ↗）。
+        p.clear_hit_areas();
+        assert_eq!(p.open_editor_area, Rect::default());
+        assert_eq!(p.filter_area, Rect::default());
+        assert_eq!(p.find_area, Rect::default());
+        assert_eq!(p.settings_area, Rect::default());
+        assert!(!p.click_open_editor_button(open_area.x, open_area.y));
+    }
+
+    #[test]
+    fn find_matches_uses_hash_prefixes_case_insensitively() {
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![
+            commit_with_short(
+                "abc0000000000000000000000000000000000000",
+                "abc0000",
+                "a",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "ABC1000000000000000000000000000000000000",
+                "ABC1000",
+                "b",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "deadbeef00000000000000000000000000000000",
+                "deadbee",
+                "c",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "0000abc000000000000000000000000000000000",
+                "0000abc",
+                "d",
+                0,
+                &[],
+            ),
+        ]));
+        assert!(p.find_matches("").is_empty(), "空查询不匹配");
+        assert!(p.find_matches("   ").is_empty(), "纯空白不匹配");
+        assert!(p.find_matches("#").is_empty(), "只有 # 前缀不匹配");
+        assert_eq!(
+            p.find_matches("abc"),
+            vec![0, 1],
+            "大小写不敏感且保持图顺序"
+        );
+        assert_eq!(p.find_matches("  #ABC  "), vec![0, 1]);
+        assert_eq!(p.find_matches("dead"), vec![2]);
+        assert_eq!(p.find_matches("abc000"), vec![0]);
+        assert_eq!(p.find_matches("0000"), vec![3]);
+        assert!(p.find_matches("zzz").is_empty());
+        assert_eq!(
+            p.commit_row(2).map(|c| c.short_hash.as_str()),
+            Some("deadbee")
+        );
+        assert!(p.commit_row(4).is_none());
+
+        // set_find_active / clear 的查找状态在面板自身上维护。
+        p.set_find_active(true);
+        assert!(p.find_active);
+        p.clear();
+        assert!(!p.find_active);
+        assert_eq!(p.find_area, Rect::default());
+    }
+
+    #[test]
+    fn find_matches_searches_messages_terms_and_hash_only_queries() {
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![
+            commit_with_short(
+                "aa11000000000000000000000000000000000000",
+                "aa11000",
+                "Fix Login aa11",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "bb22000000000000000000000000000000000000",
+                "bb22000",
+                "feature: add search",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "cc33000000000000000000000000000000000000",
+                "cc33000",
+                "fix tests and docs",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "dd44000000000000000000000000000000000000",
+                "dd44000",
+                "修复中文提交信息",
+                0,
+                &[],
+            ),
+            commit_with_short(
+                "ee55000000000000000000000000000000000000",
+                "ee55000",
+                "AA11 docs",
+                0,
+                &[],
+            ),
+        ]));
+
+        assert!(p.find_matches("").is_empty(), "空查询不匹配");
+        assert!(p.find_matches("   ").is_empty(), "纯空白不匹配");
+        assert!(p.find_matches("#").is_empty(), "只有 # 前缀不匹配");
+        assert!(p.find_matches("zzz").is_empty());
+
+        // 不带 #：hash 前缀与 message 子串合并，去重并保持图行顺序；第 0 行
+        // 同时命中 hash 前缀与摘要里的 aa11，第 4 行只命中摘要。
+        assert_eq!(p.find_matches("aa11"), vec![0, 4]);
+        assert_eq!(p.find_matches("aa"), vec![0, 4]);
+        // 带 #：强制只按 hash 前缀，大小写不敏感，摘要命中不计入。
+        assert_eq!(p.find_matches("#aa11"), vec![0]);
+        assert_eq!(p.find_matches("#AA11"), vec![0]);
+        assert!(p.find_matches("#fix").is_empty(), "# 不匹配 message");
+
+        // message 搜索：不区分大小写、子串、空格分隔多词且词序无关、忽略
+        // 多余空白；两个词必须出现在同一条提交摘要里。
+        assert_eq!(p.find_matches("fix"), vec![0, 2]);
+        assert_eq!(p.find_matches("LOGIN"), vec![0]);
+        assert_eq!(p.find_matches("docs fix"), vec![2]);
+        assert_eq!(p.find_matches("fix   docs"), vec![2]);
+        assert_eq!(p.find_matches("docs"), vec![2, 4]);
+        assert!(p.find_matches("search fix").is_empty());
+        assert_eq!(p.find_matches("中文"), vec![3]);
+        assert_eq!(p.find_matches("提交信息"), vec![3]);
     }
 }

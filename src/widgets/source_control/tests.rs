@@ -602,7 +602,12 @@ fn message_rows_resize_and_splitter_sits_between_button_and_list() {
 
     p.message_rows = Some(99);
     let _ = render_rows(&mut p, &ViewCx::default());
-    assert_eq!(p.last_input_area.height, MESSAGE_MAX_ROWS as u16 + 2);
+    assert!(
+        p.max_message_rows > MESSAGE_MAX_ROWS as u16,
+        "拖拽上限应大于自动增长上限：{}",
+        p.max_message_rows
+    );
+    assert_eq!(p.last_input_area.height, p.max_message_rows + 2);
 
     // A longer message grows past the default while unpinned; a pinned
     // height holds even when the message needs more rows and scrolls.
@@ -625,6 +630,16 @@ fn message_rows_resize_and_splitter_sits_between_button_and_list() {
     cx.pointer = Some((s.x + 2, s.y));
     let buf = render_panel(&mut p, &cx, 40, 30);
     assert_ne!(buf[(s.x + 2, s.y)].fg, plain, "the splitter lifts on hover");
+
+    // 测试用自然高度也按拖拽后的行数计算，不把超过自动增长上限的高度压回 6 行。
+    p.message_rows = Some(MESSAGE_MAX_ROWS as u16);
+    let six_rows = p.natural_height(40, true);
+    p.message_rows = Some(MESSAGE_MAX_ROWS as u16 + 3);
+    assert_eq!(
+        p.natural_height(40, true),
+        six_rows + 3,
+        "natural_height 应随拖拽高度超过 MESSAGE_MAX_ROWS"
+    );
 }
 
 /// Header paints `SOURCE CONTROL` on the first inner row (not the outer
@@ -797,7 +812,7 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
         .map(|x| buf[(x, r.y + 1)].symbol())
         .collect();
     assert!(
-        row.contains("Message") && row.contains("\u{23ce} commit"),
+        row.contains("Message") && row.contains("\u{23ce} newline"),
         "{row:?}"
     );
     assert_eq!(buf[(r.x + 2, r.y + 1)].fg, t.muted());
@@ -817,10 +832,8 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
     assert_eq!(p.cursor_screen_pos(true), Some((r.x + 2, r.y + 1)));
 
     // Width sweep: every placeholder tier renders whole with a 3-cell gap.
-    let hints = [
-        "\u{23ce} commit \u{b7} \u{21e7}\u{23ce} newline",
-        "\u{23ce} commit",
-    ];
+    // Enter 不再提交消息（只换行），提示也去掉旧的 Enter commit 文案。
+    let hints = ["\u{23ce} newline", "\u{23ce} line"];
     let mut seen = [false; 3];
     let unfocused = ViewCx {
         theme: crate::theme::Theme::LOCH,
@@ -852,7 +865,10 @@ fn croft_loch_commit_field_and_placeholder_tiers() {
             }
         }
         if width == 30 {
-            assert!(text.contains("\u{23ce} commit"), "30-col sidebar: {text:?}");
+            assert!(
+                text.contains("\u{23ce} newline"),
+                "30-col sidebar: {text:?}"
+            );
         }
     }
     assert!(seen.iter().all(|s| *s), "every tier is exercised: {seen:?}");
@@ -2093,6 +2109,7 @@ fn detail_fixture(messages: Vec<(&str, &str)>, files: &[(&str, ChangeKind)]) -> 
                 text: (*text).into(),
             })
             .collect(),
+        meta: None,
         entries: files
             .iter()
             .map(|(path, kind)| ChangeEntry {
@@ -2104,6 +2121,175 @@ fn detail_fixture(messages: Vec<(&str, &str)>, files: &[(&str, ChangeKind)]) -> 
             })
             .collect(),
     }
+}
+
+/// 历史详情 COMMIT 标题区域显示提交人与详细北京时间（UTC+8）：宽侧栏同排，
+/// 窄侧栏作者留在标题行、完整时间换到下一行；长作者截断且不影响时间；
+/// 折叠隐藏元信息并保持 CHANGES 紧接标题；Compare 没有单一作者/时间不显示。
+#[test]
+fn commit_detail_header_shows_author_and_beijing_time() {
+    let cx = ViewCx {
+        theme: crate::theme::Theme::LOCH,
+        focused: true,
+        ..ViewCx::default()
+    };
+    let when = "2025-08-23 14:30:00 (+08:00)";
+    let stamp = 1_755_930_600; // 北京时间 2025-08-23 14:30:00
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("work.txt", ChangeKind::Modified)],
+    );
+    let mut detail = detail_fixture(
+        vec![("abc1234", "subject line\nbody line")],
+        &[("notes.txt", ChangeKind::CommittedModified)],
+    );
+    detail.meta = Some(CommitDetailMeta {
+        author: "Alice".into(),
+        timestamp: stamp,
+    });
+    p.set_detail(detail);
+
+    let row_text = |buf: &Buffer, y: u16| -> String {
+        (buf.area.x..buf.area.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect()
+    };
+
+    // 窄侧栏（30 列）：标题行放作者、短 hash 与关闭按钮，完整时间在下一行。
+    let buf = render_panel(&mut p, &cx, 32, 34);
+    let header = p.commit_header_area;
+    let title = row_text(&buf, header.y);
+    assert!(
+        title.contains("COMMIT")
+            && title.contains("Alice")
+            && title.contains("abc1234")
+            && title.contains('\u{2715}'),
+        "窄标题行应包含 COMMIT、作者、短 hash 与关闭按钮：{title:?}"
+    );
+    assert!(
+        title.find("Alice").unwrap() < title.find("abc1234").unwrap(),
+        "作者应位于短 hash 左侧：{title:?}"
+    );
+    assert!(
+        !title.contains(when),
+        "窄标题行不应截断放入完整时间：{title:?}"
+    );
+    let meta_line = row_text(&buf, header.y + 1);
+    assert!(
+        meta_line.contains(when),
+        "详情标题下一行应完整显示北京时间 {when:?}：{meta_line:?}"
+    );
+    assert_eq!(
+        p.last_input_area.y,
+        header.y + 2,
+        "时间行占据标题下一行，消息框下移一行"
+    );
+
+    // 折叠 COMMIT：隐藏作者与详细时间，CHANGES 紧接标题。
+    p.toggle_commit_collapsed();
+    let buf = render_panel(&mut p, &cx, 32, 34);
+    let text = buffer_to_string(&buf);
+    let header = p.commit_header_area;
+    let title = row_text(&buf, header.y);
+    assert!(
+        !text.contains(when),
+        "折叠 COMMIT 后应隐藏详细北京时间：\n{text}"
+    );
+    assert!(
+        !title.contains("Alice"),
+        "折叠时标题沿用原布局，不显示元信息：{title:?}"
+    );
+    assert_eq!(
+        p.last_list_area.y,
+        header.y + 1,
+        "折叠后 CHANGES 紧接 COMMIT 标题"
+    );
+    p.toggle_commit_collapsed();
+
+    // 宽侧栏（70 列）：COMMIT < 作者 < 详细时间 < 短 hash < 关闭按钮同排。
+    let buf = render_panel(&mut p, &cx, 70, 34);
+    let header = p.commit_header_area;
+    let title = row_text(&buf, header.y);
+    for needle in ["COMMIT", "Alice", when, "abc1234", "\u{2715}"] {
+        assert!(
+            title.contains(needle),
+            "宽标题行应包含 {needle:?}：{title:?}"
+        );
+    }
+    let positions: Vec<usize> = ["COMMIT", "Alice", when, "abc1234", "\u{2715}"]
+        .iter()
+        .map(|needle| title.find(needle).unwrap())
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "宽标题行顺序应为 COMMIT < 作者 < 时间 < 短 hash < 关闭：{title:?}"
+    );
+    assert_eq!(
+        p.last_input_area.y,
+        header.y + 1,
+        "宽侧栏元信息同排，不额外占行"
+    );
+
+    // 过长作者截断并加省略号，完整时间仍在下一行。
+    let mut long = p.detail.clone().unwrap();
+    long.meta.as_mut().unwrap().author = "Christopher Alexander Montgomery".into();
+    p.set_detail(long.clone());
+    let buf = render_panel(&mut p, &cx, 32, 34);
+    let header = p.commit_header_area;
+    let title = row_text(&buf, header.y);
+    assert!(
+        title.contains('…'),
+        "过长的提交人应截断并加省略号：{title:?}"
+    );
+    assert!(
+        !title.contains("Christopher Alexander Montgomery"),
+        "标题行不应溢出完整长作者：{title:?}"
+    );
+    let meta_line = row_text(&buf, header.y + 1);
+    assert!(
+        meta_line.contains(when),
+        "作者截断不影响完整时间行：{meta_line:?}"
+    );
+
+    // 无作者名时仍完整显示详细时间（走下一行），不留下空标题段。
+    long.meta.as_mut().unwrap().author.clear();
+    p.set_detail(long);
+    let buf = render_panel(&mut p, &cx, 70, 34);
+    let header = p.commit_header_area;
+    let meta_line = row_text(&buf, header.y + 1);
+    assert!(
+        meta_line.contains(when),
+        "无提交人时仍应显示完整时间：{meta_line:?}"
+    );
+    assert_eq!(
+        p.last_input_area.y,
+        header.y + 2,
+        "无提交人时时间占标题下一行"
+    );
+
+    // 极窄面板不崩溃：时间按可用宽度截断。
+    for width in [8u16, 10, 12, 14] {
+        let _ = render_panel(&mut p, &cx, width, 34);
+    }
+
+    // Compare 模式没有单一提交人与时间：标题区域不显示元信息、不占额外行。
+    p.set_detail(detail_fixture(
+        vec![("abc1234", "one"), ("def5678", "two")],
+        &[("notes.txt", ChangeKind::CommittedModified)],
+    ));
+    let buf = render_panel(&mut p, &cx, 70, 34);
+    let header = p.commit_header_area;
+    let text = buffer_to_string(&buf);
+    assert!(
+        !text.contains("(+08:00)"),
+        "Compare 模式不应显示单一提交时间：\n{text}"
+    );
+    assert_eq!(
+        p.last_input_area.y,
+        header.y + 1,
+        "Compare 模式不额外占用时间行"
+    );
 }
 
 /// 历史详情渲染与折叠/调高：只读 message 框、拖拽分隔条、COMMIT 与 CHANGES
@@ -2221,7 +2407,12 @@ fn commit_detail_renders_messages_files_and_folds_like_workspace() {
     assert_eq!(p.message_rows, Some(3), "详情拖拽不改工作区提交框高度");
     p.detail_message_rows = Some(99);
     let _ = render_panel(&mut p, &cx, 40, 34);
-    assert_eq!(p.last_input_area.height, MESSAGE_MAX_ROWS as u16 + 2);
+    assert!(
+        p.max_message_rows > MESSAGE_MAX_ROWS as u16,
+        "详情拖拽上限应突破 6 行：{}",
+        p.max_message_rows
+    );
+    assert_eq!(p.last_input_area.height, p.max_message_rows + 2);
     p.detail_message_rows = None;
     let _ = render_panel(&mut p, &cx, 40, 34);
     assert_eq!(p.last_input_area.height, 3 + 2, "未拖拽时按消息行数自适应");
@@ -2334,8 +2525,9 @@ fn commit_detail_renders_messages_files_and_folds_like_workspace() {
     );
 }
 
-/// 比较详情显示两条 message（各自短 hash 标签 + 空行分隔）；只读消息区按
-/// 可见行数滚动并 clamp 到首尾，短面板保留分隔条与 CHANGES 标题空间。
+/// 比较详情显示两条 message（各自短 hash 标签 + 空行分隔）；默认高度随
+/// 全部消息展开（不受 MESSAGE_MAX_ROWS 封顶），短面板空间不足时按可见行数
+/// 滚动并 clamp 到首尾，保留分隔条与 CHANGES 标题空间。
 #[test]
 fn commit_detail_compare_messages_scroll_and_clamp() {
     let cx = ViewCx::default();
@@ -2354,24 +2546,30 @@ fn commit_detail_compare_messages_scroll_and_clamp() {
     );
     let buf = render_panel(&mut p, &cx, 40, 30);
     let text = buffer_to_string(&buf);
-    for needle in ["aaaaaaa", "bbbbbbb", "left subject", "left tail"] {
+    for needle in [
+        "aaaaaaa",
+        "bbbbbbb",
+        "left subject",
+        "left tail",
+        "right subject",
+        "right body",
+    ] {
         assert!(text.contains(needle), "比较详情缺少 {needle}：{text}");
     }
-    assert!(
-        !text.contains("right body"),
-        "超过最大框高的末尾行先隐藏：{text}"
-    );
     assert_eq!(
         p.last_input_area.height,
-        MESSAGE_MAX_ROWS as u16 + 2,
-        "八行（两条 message + 标签 + 空行）封顶为最大框高"
+        8 + 2,
+        "八行（两条 message + 标签 + 空行）默认全部展开，不再封顶 6 行"
     );
+    assert_eq!(p.detail_message_viewport(), 8);
+    assert_eq!(p.detail_message_page(), 8);
 
     // 16 行面板：消息框被压到 8 行（6 行内容），CHANGES 标题和一行文件
     // 仍可见；滚动 2 行后开头不可见、结尾可见。
     let _ = render_panel(&mut p, &cx, 40, 16);
     assert_eq!(p.last_input_area.height, 8);
     assert_eq!(p.detail_message_viewport(), 6);
+    assert_eq!(p.max_message_rows, 6);
     assert_eq!(p.last_list_area.height, 2, "保留分隔线、标题与一行文件");
     assert_eq!(p.detail_message_page(), 6);
     p.scroll_detail_message(-1);
@@ -2408,4 +2606,343 @@ fn commit_detail_compare_messages_scroll_and_clamp() {
     let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
     assert_eq!(p.detail_message_scroll, 2, "拉高后滚动位置收回到新的最大量");
     assert!(text.contains("right body"), "{text}");
+
+    // 拖拽可超过旧的 6 行上限；悬浮全文始终是完整消息（不因框高/滚动截断）。
+    p.detail_message_rows = Some(MESSAGE_MAX_ROWS as u16 + 3);
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    assert_eq!(
+        p.last_input_area.height,
+        MESSAGE_MAX_ROWS as u16 + 3 + 2,
+        "详情拖拽高度可突破 6 行"
+    );
+    assert_eq!(
+        p.detail_message_hover_text().as_deref(),
+        Some("aaaaaaa\nleft subject\nleft body\nleft tail\n\nbbbbbbb\nright subject\nright body")
+    );
+}
+
+/// 详情消息框悬浮全文：单个 commit 返回完整 message（所有行），空消息返回
+/// 占位文字，非详情态没有消息框 tips。
+#[test]
+fn detail_message_hover_text_returns_full_messages_without_clipping() {
+    let mut p = SourceControlPanel::new();
+    assert_eq!(p.detail_message_hover_text(), None);
+    p.set_status(dummy_status_with_branch("main"), Vec::new());
+    let long = (1..=12)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    p.set_detail(detail_fixture(vec![("abc1234", long.as_str())], &[]));
+    assert_eq!(
+        p.detail_message_hover_text().as_deref(),
+        Some(long.as_str()),
+        "悬浮 tips 应返回全部 12 行消息"
+    );
+    p.set_detail(detail_fixture(vec![("abc1234", "")], &[]));
+    assert_eq!(
+        p.detail_message_hover_text().as_deref(),
+        Some("(no message)")
+    );
+}
+
+/// CHANGES 标题行右侧的 ↑/↓ 切换文件按钮：工作区与历史详情都绘制并
+/// 记录命中矩形，hover 高亮；空列表/窄面板隐藏；`select_change_reveal`
+/// 在工作区与详情态选择并忽略越界索引。
+#[test]
+fn changes_header_arrows_render_hit_hover_and_select_change_reveal() {
+    let cx = ViewCx::default();
+    let tones = crate::theme::tones(cx.theme);
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("a.py", ChangeKind::Modified),
+            change("b.py", ChangeKind::Modified),
+        ],
+    );
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let prev = p.changes_prev_btn;
+    let next = p.changes_next_btn;
+    assert_eq!((prev.width, prev.height), (1, 1), "工作区 CHANGES 画 ↑");
+    assert_eq!((next.width, next.height), (1, 1), "工作区 CHANGES 画 ↓");
+    assert_eq!(prev.y, next.y, "↑ ↓ 在同一标题行");
+    assert_eq!(next.x, prev.x + 2, "↑ ↓ 相隔一个空格");
+    assert_eq!(buf[(prev.x, prev.y)].symbol(), "\u{2191}");
+    assert_eq!(buf[(next.x, next.y)].symbol(), "\u{2193}");
+    assert!(p.click_changes_prev(prev.x, prev.y));
+    assert!(p.click_changes_next(next.x, next.y));
+    assert!(!p.click_changes_prev(next.x, next.y));
+    assert!(!p.click_changes_next(prev.x, prev.y));
+
+    // hover 时箭头使用主题 strong 前景色。
+    let hovered = ViewCx {
+        pointer: Some((prev.x, prev.y)),
+        ..ViewCx::default()
+    };
+    let buf = render_panel(&mut p, &hovered, 40, 30);
+    if let Some(t) = tones {
+        assert_eq!(
+            buf[(p.changes_prev_btn.x, p.changes_prev_btn.y)].fg,
+            t.strong()
+        );
+        assert_ne!(
+            buf[(p.changes_next_btn.x, p.changes_next_btn.y)].fg,
+            t.strong()
+        );
+    }
+
+    // select_change_reveal 在工作区选中对应条目，忽略越界索引。
+    p.select_change_reveal(1);
+    assert_eq!(p.selected_change, Some(1));
+    assert!(p.multi_selection.contains(&1));
+    p.select_change_reveal(9);
+    assert_eq!(p.selected_change, Some(1));
+
+    // 空列表：不画箭头、命中矩形清空。
+    let mut empty = SourceControlPanel::new();
+    empty.set_status(dummy_status_with_branch("main"), Vec::new());
+    let text = buffer_to_string(&render_panel(&mut empty, &cx, 40, 30));
+    assert_eq!(empty.changes_prev_btn, Rect::default());
+    assert_eq!(empty.changes_next_btn, Rect::default());
+    assert!(
+        !text.contains('\u{2191}') && !text.contains('\u{2193}'),
+        "{text}"
+    );
+
+    // 窄面板（标题区域 < 12 列）同样隐藏箭头。
+    let mut narrow = SourceControlPanel::new();
+    narrow.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("a.py", ChangeKind::Modified)],
+    );
+    let _ = render_panel(&mut narrow, &cx, 9, 30);
+    assert_eq!(narrow.changes_prev_btn, Rect::default());
+    assert_eq!(narrow.changes_next_btn, Rect::default());
+
+    // 历史详情态：CHANGES 标题行也画 ↑ ↓；select_change_reveal 选详情条目。
+    let mut detail = SourceControlPanel::new();
+    detail.set_status(dummy_status_with_branch("main"), Vec::new());
+    detail.set_detail(detail_fixture(
+        vec![("aaaaaaa", "message")],
+        &[
+            ("x.py", ChangeKind::CommittedModified),
+            ("y.py", ChangeKind::CommittedModified),
+        ],
+    ));
+    let buf = render_panel(&mut detail, &cx, 40, 30);
+    let prev = detail.changes_prev_btn;
+    let next = detail.changes_next_btn;
+    assert_eq!((prev.width, prev.height), (1, 1), "详情态 CHANGES 画 ↑");
+    assert_eq!((next.width, next.height), (1, 1), "详情态 CHANGES 画 ↓");
+    assert_eq!(buf[(prev.x, prev.y)].symbol(), "\u{2191}");
+    assert_eq!(buf[(next.x, next.y)].symbol(), "\u{2193}");
+    detail.select_change_reveal(1);
+    assert_eq!(detail.detail_selected, Some(1));
+    detail.select_change_reveal(9);
+    assert_eq!(detail.detail_selected, Some(1), "越界索引被忽略");
+}
+
+/// 工作区 COMMIT 消息框的鼠标滚轮：只滚动消息显示、不移动光标也不改动
+/// 文本；首尾 clamp；滚轮后保持位置（不被光标行拉回）；编辑、光标移动与
+/// clear_message 都会恢复光标跟随。
+#[test]
+fn workspace_message_mouse_wheel_scrolls_clamps_and_resumes_caret_follow() {
+    let cx = ViewCx::default();
+    let mut p = SourceControlPanel::new();
+    p.set_status(dummy_status_with_branch("main"), Vec::new());
+    let message = (1..=12)
+        .map(|n| format!("line{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    p.insert_str(&message);
+    let cursor_before = p.message_cursor;
+    assert_eq!(cursor_before, message.chars().count());
+
+    // 尚未排版（没有消息框高度）时滚轮是 no-op。
+    p.scroll_message_by_wheel(3);
+    assert_eq!(p.message_line_scroll, 0);
+    assert!(!p.message_scroll_detached);
+
+    // 首次渲染：消息框自动长到 6 行并按末尾光标贴底（12 行 -> 最大滚动 6）。
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    assert_eq!(p.last_input_area.height, MESSAGE_MAX_ROWS as u16 + 2);
+    assert_eq!(p.message_line_scroll, 6, "光标在末尾时默认显示底部");
+    assert!(!p.message_scroll_detached);
+
+    // 滚动量为 0 时不改变位置，也不进入 detached。
+    p.scroll_message_by_wheel(0);
+    assert_eq!(p.message_line_scroll, 6);
+    assert!(!p.message_scroll_detached);
+
+    // 向上滚轮：只改滚动位置；渲染保持滚到的位置，不把光标行拉回。
+    p.scroll_message_by_wheel(-3);
+    assert_eq!(p.message_line_scroll, 3);
+    assert!(p.message_scroll_detached);
+    assert_eq!(p.message_cursor, cursor_before, "滚轮不移动光标");
+    assert_eq!(p.message, message, "滚轮不修改消息文本");
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert!(text.contains("line04"), "滚轮后顶部显示第 4 行：{text}");
+    assert!(!text.contains("line12"), "末尾行已滚出视口：{text}");
+    assert_eq!(p.message_line_scroll, 3, "渲染后仍保持滚轮位置");
+
+    // 首尾 clamp。
+    p.scroll_message_by_wheel(-100);
+    assert_eq!(p.message_line_scroll, 0);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert!(text.contains("line01"), "滚到顶部显示首行：{text}");
+    assert!(!text.contains("line12"), "首行到顶仍不显示末行：{text}");
+    p.scroll_message_by_wheel(100);
+    assert_eq!(p.message_line_scroll, 6);
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert!(text.contains("line12"), "滚到底部显示末行：{text}");
+
+    // 编辑清除 detached，光标行重新回到视口。
+    p.scroll_message_by_wheel(-100);
+    p.insert_char('!');
+    assert!(!p.message_scroll_detached, "编辑后恢复跟随光标");
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert!(text.contains("line12!"), "编辑后光标所在行重新可见：{text}");
+    assert_eq!(p.message_line_scroll, 6);
+
+    // 光标移动同样清除 detached 并让光标行可见。
+    p.scroll_message_by_wheel(-4);
+    assert!(p.message_scroll_detached);
+    assert!(p.move_cursor_up());
+    assert!(!p.message_scroll_detached, "移动光标后恢复跟随");
+    let text = buffer_to_string(&render_panel(&mut p, &cx, 40, 30));
+    assert!(text.contains("line11"), "光标移到上一行后该行可见：{text}");
+    assert!(
+        !text.contains("line12"),
+        "光标离开末行后末行滚出视口：{text}"
+    );
+
+    // clear_message 重置滚动位置和 detached。
+    p.scroll_message_by_wheel(-100);
+    p.scroll_message_by_wheel(2);
+    assert_eq!(p.message_line_scroll, 2);
+    assert!(p.message_scroll_detached);
+    p.clear_message();
+    assert_eq!(p.message_line_scroll, 0);
+    assert!(!p.message_scroll_detached);
+
+    // 短消息没有可滚动的行：不会进入 detached。
+    p.insert_str("one\ntwo");
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    let cursor = p.message_cursor;
+    p.scroll_message_by_wheel(3);
+    assert_eq!(p.message_line_scroll, 0);
+    assert!(!p.message_scroll_detached);
+    assert_eq!(p.message_cursor, cursor);
+}
+
+/// 编辑器标签页接管 COMMITS 时 `commits_hidden=true`：COMMITS 离开 Tab 循环，
+/// `settle_keys` / `next_stop` 不会把焦点交给隐藏的图；所有区域都收起时仍保留
+/// Message 回退停止点，避免空列表取模。
+#[test]
+fn commits_hidden_skips_commits_stop_and_settles_without_panic() {
+    let cx = ViewCx::default();
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("edit.txt", ChangeKind::Modified)],
+    );
+    assert!(!p.commits_hidden, "默认在侧栏显示 COMMITS");
+    p.keys = KeyStop::Commits;
+    p.settle_keys();
+    assert_eq!(p.keys, KeyStop::Commits, "未隐藏时 Commits 是有效停止点");
+
+    // 隐藏 COMMITS：Tab 只在 Message 与 List 间循环。
+    p.commits_hidden = true;
+    p.keys = KeyStop::Commits;
+    p.settle_keys();
+    assert_eq!(p.keys, KeyStop::Message, "隐藏后 Commits 回退到 Message");
+    p.keys = p.next_stop(true);
+    assert_eq!(p.keys, KeyStop::List);
+    p.keys = p.next_stop(true);
+    assert_eq!(p.keys, KeyStop::Message, "Tab 循环不包含隐藏的 Commits");
+    p.keys = p.next_stop(false);
+    assert_eq!(p.keys, KeyStop::List);
+    p.keys = p.next_stop(false);
+    assert_eq!(p.keys, KeyStop::Message);
+
+    // 收起提交框：Message 离开循环，settle 回退到 List。
+    p.toggle_commit_collapsed();
+    p.keys = KeyStop::Commits;
+    p.settle_keys();
+    assert_eq!(p.keys, KeyStop::List, "折叠 Message 后回退到 List");
+
+    // 空列表且提交框折叠：stops 为空时保留 Message 回退，next_stop 不 panic。
+    let mut empty = SourceControlPanel::new();
+    empty.set_status(dummy_status_with_branch("main"), Vec::new());
+    empty.commits_hidden = true;
+    empty.toggle_commit_collapsed();
+    empty.keys = KeyStop::Commits;
+    empty.settle_keys();
+    assert_eq!(empty.keys, KeyStop::Message, "空面板回退到 Message");
+    assert_eq!(empty.next_stop(true), KeyStop::Message);
+    assert_eq!(empty.next_stop(false), KeyStop::Message);
+    let _ = render_panel(&mut empty, &cx, 40, 30);
+    assert_eq!(empty.keys, KeyStop::Message);
+
+    // 详情态同样跳过隐藏的 Commits：展开消息框回到 Message，折叠后到 List。
+    let mut detail = SourceControlPanel::new();
+    detail.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("edit.txt", ChangeKind::Modified)],
+    );
+    detail.set_detail(detail_fixture(
+        vec![("abc1234", "detail message body")],
+        &[("notes.txt", ChangeKind::Modified)],
+    ));
+    detail.commits_hidden = true;
+    detail.keys = KeyStop::Commits;
+    detail.settle_keys();
+    assert_eq!(
+        detail.keys,
+        KeyStop::Message,
+        "详情态隐藏 COMMITS 回退到 Message"
+    );
+    detail.toggle_commit_collapsed();
+    detail.keys = KeyStop::Commits;
+    detail.settle_keys();
+    assert_eq!(detail.keys, KeyStop::List, "详情态折叠后回退到 List");
+    assert_eq!(
+        detail.next_stop(true),
+        KeyStop::List,
+        "只剩 List 时 Tab 停在 List"
+    );
+    assert_eq!(detail.next_stop(false), KeyStop::List);
+}
+
+/// 详情只读消息框不使用工作区滚轮入口（`scroll_message_by_wheel` 是工作区
+/// 专用 no-op），详情态的滚轮由 `scroll_detail_message` 处理并按视图高度
+/// clamp。
+#[test]
+fn detail_message_wheel_entry_ignores_workspace_scroll_helper() {
+    let cx = ViewCx::default();
+    let long = (1..=12)
+        .map(|i| format!("detail line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut p = SourceControlPanel::new();
+    p.set_status(dummy_status_with_branch("main"), Vec::new());
+    p.set_detail(detail_fixture(vec![("abc1234", long.as_str())], &[]));
+    p.detail_message_rows = Some(2);
+    let _ = render_panel(&mut p, &cx, 40, 30);
+    let before = p.message_line_scroll;
+    p.scroll_message_by_wheel(3);
+    assert_eq!(p.message_line_scroll, before, "详情态忽略工作区滚轮入口");
+    assert!(!p.message_scroll_detached);
+
+    // 详情滚轮正常滚动并 clamp 到首尾。
+    assert_eq!(p.detail_message_scroll, 0);
+    p.scroll_detail_message(3);
+    assert_eq!(p.detail_message_scroll, 3);
+    p.scroll_detail_message(100);
+    assert_eq!(
+        p.detail_message_scroll, 10,
+        "12 行内容、视口 2 行 -> 最大滚动 10"
+    );
+    p.scroll_detail_message(-100);
+    assert_eq!(p.detail_message_scroll, 0);
 }

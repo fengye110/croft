@@ -2106,7 +2106,11 @@ fn diff_seam_drag_resizes_columns_and_clamps() {
         Some("Right over left (Alt+Left)"),
         "a hunk button keeps precedence over the seam tooltip"
     );
-    assert_eq!(app.ui_tooltip_at(seam_x, inner.y), None, "header");
+    assert_eq!(
+        app.ui_tooltip_at(seam_x, inner.y),
+        Some("Swap left and right"),
+        "标题栏中间与 seam 对齐的格子现在是 ↔ 交换按钮"
+    );
     assert_eq!(
         app.ui_tooltip_at(seam_x, inner.y + inner.height - 1),
         None,
@@ -3342,7 +3346,7 @@ fn diff_hunk_edit_history_works_for_head_vs_working_diff() {
 #[test]
 fn diff_history_status_ignores_unrecordable_sources_and_keeps_the_stack() {
     let alt = |code| key(code, KeyModifiers::ALT);
-    let (mut app, tmp, _left, right) = diff_vim_app();
+    let (mut app, tmp, left, right) = diff_vim_app();
     let r_before = std::fs::read_to_string(&right).unwrap();
     let r_after = "fn alpha()\n\nlet beta = 1;\nlet gamma = 2;\nlet delta = 3;\nlet extra = 4;\n";
     park_diff_row(&mut app, 3);
@@ -3388,6 +3392,79 @@ fn diff_history_status_ignores_unrecordable_sources_and_keeps_the_stack() {
             "{label}: stack returned with the TwoFiles source"
         );
     }
+    // 真实交换后的非 TwoFiles 关闭方向敏感写回：undo/redo 栈不显示也不执行，
+    // 交换回来仍保留原栈。
+    app.editor.diff.as_mut().unwrap().source = crate::widgets::diff::DiffSource::HeadVsWorking {
+        root: tmp.path().to_path_buf(),
+        rel: String::from("right.txt"),
+    };
+    app.swap_diff_sides();
+    assert!(app.editor.diff.as_ref().unwrap().swapped);
+    assert_eq!(
+        app.diff_history_status(),
+        (false, false),
+        "交换后的 HeadVsWorking 不显示 undo/redo"
+    );
+    type_char(&mut app, 'u');
+    assert_eq!(app.status, "Nothing to undo");
+    app.swap_diff_sides();
+    assert!(!app.editor.diff.as_ref().unwrap().swapped);
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.source = two_files.clone();
+        diff.left_is_real_file = true;
+    }
+    assert_eq!(
+        app.diff_history_status(),
+        (true, false),
+        "交换回来后原栈仍在"
+    );
+
+    // 真实交换 TwoFiles（调用 swap_diff_sides 互换左右路径）：仍可写回，
+    // undo/redo 栈继续有效并可以真实撤销/重做，交换方向保持不变；交换回来
+    // 后同一栈仍可撤销。
+    app.swap_diff_sides();
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(diff.swapped, "TwoFiles 已真实交换");
+        assert_eq!(diff.left_path, right, "交换后右侧文件移到左边");
+        assert_eq!(diff.right_path, left, "交换后左侧文件移到右边");
+    }
+    assert_eq!(
+        app.diff_history_status(),
+        (true, false),
+        "TwoFiles 真实交换后仍可 undo"
+    );
+    type_char(&mut app, 'u');
+    assert_eq!(std::fs::read_to_string(&right).unwrap(), r_before);
+    assert_eq!(
+        app.status,
+        "Undid: overwrite hunk in right.txt from the left side"
+    );
+    assert_eq!(app.diff_history_status(), (false, true));
+    assert!(
+        app.editor.diff.as_ref().unwrap().swapped,
+        "交换态 undo 后保持交换方向"
+    );
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&right).unwrap(), r_after);
+    assert_eq!(
+        app.status,
+        "Redid: overwrite hunk in right.txt from the left side"
+    );
+    assert_eq!(app.diff_history_status(), (true, false));
+    assert!(
+        app.editor.diff.as_ref().unwrap().swapped,
+        "交换态 redo 后保持交换方向"
+    );
+    app.swap_diff_sides();
+    assert!(!app.editor.diff.as_ref().unwrap().swapped);
+    assert_eq!(
+        app.diff_history_status(),
+        (true, false),
+        "交换回来后同一栈仍有效"
+    );
     type_char(&mut app, 'u');
     assert_eq!(std::fs::read_to_string(&right).unwrap(), r_before);
     assert_eq!(
@@ -3879,6 +3956,20 @@ fn diff_hunk_hints_follow_supported_diff_directions() {
     app.editor.diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_16LE;
     draw(&mut app, 120, 40);
     assert_eq!(app.editor.diff_hunk_hints, (false, false));
+    // 交换后的非两文件对比不再提示方向性写回，交换回来恢复原提示。
+    app.editor.diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_8;
+    app.swap_diff_sides();
+    draw(&mut app, 120, 40);
+    assert_eq!(app.editor.diff_hunk_hints, (false, false));
+    app.swap_diff_sides();
+    draw(&mut app, 120, 40);
+    assert_eq!(app.editor.diff_hunk_hints, (true, false));
+
+    // 两文件对比交换后两侧仍是真实文件，仍提示双向写回。
+    let (mut app, _tmp, _left, _right) = diff_vim_app();
+    app.swap_diff_sides();
+    draw(&mut app, 120, 40);
+    assert_eq!(app.editor.diff_hunk_hints, (true, true));
 
     // Another read-only diff (no real left file and no HEAD side) advertises
     // neither direction.

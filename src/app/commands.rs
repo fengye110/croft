@@ -2287,6 +2287,7 @@ impl App {
             Cmd::GitUnstageChanges => self.git_file_command(super::scm::GitFileCommand::Unstage),
             Cmd::GitDiscardChanges => self.git_file_command(super::scm::GitFileCommand::Discard),
             Cmd::GitRefresh => self.refresh_source_control_from_key(),
+            Cmd::GitOpenCommitsInEditor => self.open_commit_graph_in_editor(),
             Cmd::GitInitializeRepository => self.initialize_repository_command(),
             Cmd::ToggleTerminalSuggestions => self.toggle_terminal_suggestions(),
             Cmd::ToggleScreenReader => self.toggle_screen_reader(),

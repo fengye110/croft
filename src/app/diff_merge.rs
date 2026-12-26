@@ -2,6 +2,7 @@
 //! the history scrubber, local history and the who-wrote-this lens.
 
 use super::*;
+use crate::widgets::confirm_frame::{ConfirmFrame, Inset, draw_confirm, yes_no_keys};
 
 /// 当前 diff 是否就是这条 CHANGES 条目打开的单文件差异视图。
 fn diff_matches_change_entry(
@@ -375,6 +376,16 @@ impl App {
     /// hand is the Result as it stands, and a partly resolved one opens
     /// on the markers it still has.
     pub(super) fn open_merge_editor_for(&mut self, path: &Path) -> bool {
+        self.open_merge_editor_for_with_focus(path, true)
+    }
+
+    /// [`Self::open_merge_editor_for`]，`focus_editor` 为 false 时保留当前
+    /// 键盘焦点（F2/F3、CHANGES 标题箭头连续切换文件时使用）。
+    pub(super) fn open_merge_editor_for_with_focus(
+        &mut self,
+        path: &Path,
+        focus_editor: bool,
+    ) -> bool {
         // Stage specs are repo-toplevel-relative (#139): see `repo_rel`.
         let root = self.scm_root();
         let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
@@ -425,7 +436,9 @@ impl App {
             self.status = format!("Open failed: {e}");
             return false;
         }
-        self.focus_pane(Pane::Editor);
+        if focus_editor {
+            self.focus_pane(Pane::Editor);
+        }
         // Git keeps listing a file the user resolved in the text flow as
         // conflicted, and the stages alone would throw that work away. The
         // buffer, not the disk, holds it, unsaved edits included. A
@@ -656,6 +669,10 @@ impl App {
             self.status = String::from("Group by seat applies to a diff view");
             return;
         };
+        if diff.swapped && !matches!(diff.source, crate::widgets::diff::DiffSource::TwoFiles) {
+            self.status = String::from("Swap the diff sides back before grouping by seat");
+            return;
+        }
         if !diff.left_is_git_head {
             self.status =
                 String::from("Group by seat applies to a Source Control diff of the working tree");
@@ -696,7 +713,10 @@ impl App {
         // The same gate the toggle applies, restated rather than assumed:
         // the map is keyed on working-file line indices, so it may only be
         // joined onto a view whose right side IS the working tree.
-        if !diff.group_by_seat || !diff.left_is_git_head {
+        if !diff.group_by_seat
+            || !diff.left_is_git_head
+            || (diff.swapped && !matches!(diff.source, crate::widgets::diff::DiffSource::TwoFiles))
+        {
             return;
         }
         let right_lines = diff.right_lines.clone();
@@ -778,6 +798,40 @@ impl App {
             .open_diff_resolved(left, right, left_unsaved, right_unsaved)
     }
 
+    /// 点击 diff 标题栏中间的 `↔`：交换左右文件顺序。交换后标题、文本、
+    /// diff 行号与比较来源一起对换，刷新保持当前方向；非两文件对比的
+    /// 方向敏感写回需先交换回来。焦点与当前标签保持不变。
+    pub(super) fn swap_diff_sides(&mut self) {
+        let Some(diff) = self.editor.diff.as_mut() else {
+            return;
+        };
+        diff.swap_sides();
+        let restored = !diff.swapped;
+        // 交换后恢复原方向时，右侧重新是工作文件：未保存标记按当前打开
+        // 的文件标签重新检测，避免交换期间丢失后放行覆盖未保存内容。
+        let right_path = restored.then(|| diff.right_path.clone());
+        let track_unsaved = matches!(
+            diff.source,
+            crate::widgets::diff::DiffSource::TwoFiles
+                | crate::widgets::diff::DiffSource::HeadVsWorking { .. }
+                | crate::widgets::diff::DiffSource::FixedLeft { .. }
+                | crate::widgets::diff::DiffSource::WorkingCompare { .. }
+        );
+        self.status = if restored {
+            String::from("Diff sides restored")
+        } else {
+            String::from("Swapped diff left and right")
+        };
+        if let (Some(path), true) = (right_path, track_unsaved)
+            && !path.as_os_str().is_empty()
+        {
+            let unsaved = self.unsaved_text_in_any_group(&path).is_some();
+            if let Some(diff) = self.editor.diff.as_mut() {
+                diff.right_is_unsaved = unsaved;
+            }
+        }
+    }
+
     /// 把当前 diff 指定侧对应的文件与 working 目录中同路径文件比较。
     /// 所选侧不存在时按 0 字节内容处理；working 文件不存在时递归建目录并
     /// 创建为 0 字节文件，随后打开新的比较视图。缺失的历史版本（如新增/
@@ -836,6 +890,145 @@ impl App {
         }
         self.focus_pane(Pane::Editor);
         self.status = format!("Diff: {selected_name} \u{2194} {working_name}");
+    }
+
+    /// 点击 diff 标题栏的 `↗` 打开文件图标：在 working tree 中打开当前比较
+    /// 的文件。依次检查右侧、左侧的 working 路径，任一侧存在普通文件就打开
+    /// 它；两侧都不存在时在状态栏说明缺失，并弹确认弹窗询问是否递归创建
+    /// 缺失目录与 0 字节文件（确认创建后打开）。存在但不是普通文件或路径
+    /// 不安全时报错，不创建也不打开。
+    pub(super) fn open_diff_working_file(&mut self) {
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return;
+        };
+        let paths = diff.working_open_paths();
+        if paths.is_empty() {
+            self.status = String::from("Open working tree file: no file path in this diff");
+            return;
+        }
+        let guarded: Vec<(PathBuf, PathBuf)> = paths
+            .iter()
+            .map(|path| {
+                let root = working_compare_guard_root(&self.roots, diff, path);
+                (path.clone(), root)
+            })
+            .collect();
+        let mut missing: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut blocked: Option<String> = None;
+        for (path, root) in guarded {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => {
+                    if let Err(err) = verify_working_target(&root, &path) {
+                        self.status = format!("Open file failed: {err}");
+                        return;
+                    }
+                    self.open_working_file_tab(&path);
+                    return;
+                }
+                Ok(_) => {
+                    blocked.get_or_insert_with(|| {
+                        format!("{} is not a regular file", self.status_path(&path))
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push((path, root));
+                }
+                Err(err) => {
+                    blocked.get_or_insert_with(|| {
+                        format!("{}: {err}", self.status_path(&path))
+                    });
+                }
+            }
+        }
+        if let Some(err) = blocked {
+            self.status = format!("Open file failed: {err}");
+            return;
+        }
+        let Some((path, root)) = missing.into_iter().next() else {
+            self.status = String::from("Open working tree file: no file path in this diff");
+            return;
+        };
+        let display = self.status_path(&path);
+        self.status = format!("No file at {display} in the working tree");
+        self.pending_diff_open_create = Some(PendingDiffOpenCreate { root, path });
+    }
+
+    /// 在编辑器里以固定标签打开 `path`，聚焦编辑器并同步状态；失败时写入
+    /// 状态栏并返回 false。
+    fn open_working_file_tab(&mut self, path: &Path) -> bool {
+        match self.editor.open_pinned(path) {
+            Ok(()) => {
+                self.focus_pane(Pane::Editor);
+                self.sync_open_file_poll_mtime();
+                self.status = format!("Opened {}", self.status_path(path));
+                true
+            }
+            Err(err) => {
+                self.status = format!("Open file failed: {err}");
+                false
+            }
+        }
+    }
+
+    /// 确认创建缺失的 working 文件：在 `root` 下递归创建缺失的父目录并创建
+    /// 0 字节文件，然后打开它。
+    pub(super) fn confirm_pending_diff_open_create(&mut self) {
+        let Some(pending) = self.pending_diff_open_create.take() else {
+            return;
+        };
+        let display = self.status_path(&pending.path);
+        if let Err(err) = create_empty_working_file(&pending.root, &pending.path) {
+            self.status = format!("Create file failed: {err}");
+            return;
+        }
+        if self.open_working_file_tab(&pending.path) {
+            self.status = format!("Created {display}");
+        }
+    }
+
+    /// 取消创建缺失的 working 文件，不触碰磁盘。
+    pub(super) fn cancel_pending_diff_open_create(&mut self) {
+        if let Some(pending) = self.pending_diff_open_create.take() {
+            self.status = format!("Not created: {}", self.status_path(&pending.path));
+        }
+    }
+
+    /// 缺失 working 文件的创建确认弹窗：说明工作区中没有该文件和路径，
+    /// 询问是否创建缺失目录和空文件。
+    pub(super) fn render_diff_open_create_confirm(&self, frame: &mut ratatui::Frame) {
+        let Some(pending) = self.pending_diff_open_create.as_ref() else {
+            return;
+        };
+        let title = format!(" {} ", crate::i18n::tr("FILE NOT IN WORKING TREE"));
+        let frame_spec = ConfirmFrame {
+            title: &title,
+            accent: self.theme.ui(Color::Rgb(0xe5, 0xc0, 0x7b)),
+            title_fg: Color::Black,
+            height: 9,
+            inset: Inset::Wide,
+        };
+        let display = self.status_path(&pending.path);
+        draw_confirm(frame, self.theme, frame_spec, |frame, inner| {
+            let body = ratatui::text::Text::from(vec![
+                ratatui::text::Line::from(ratatui::text::Span::styled(
+                    crate::i18n::tr("No such file or directory in the working tree:"),
+                    Style::default().fg(self.theme.ui(Color::White)),
+                )),
+                ratatui::text::Line::from(""),
+                ratatui::text::Line::from(ratatui::text::Span::styled(
+                    truncate_for_display(&display, inner.width as usize),
+                    Style::default().fg(self.theme.ui(Color::Rgb(0xeb, 0xcb, 0x8b))),
+                )),
+                ratatui::text::Line::from(""),
+                ratatui::text::Line::from(ratatui::text::Span::styled(
+                    crate::i18n::tr("Create the missing directories and an empty file?"),
+                    Style::default().fg(self.theme.ui(Color::White)),
+                )),
+                ratatui::text::Line::from(""),
+                yes_no_keys("es, create"),
+            ]);
+            frame.render_widget(ratatui::widgets::Paragraph::new(body), inner);
+        });
     }
 
     /// Every open non-diff tab holding `path`, in every split group, matched
@@ -2218,7 +2411,12 @@ impl App {
             };
             // A git-produced diff carries toplevel-relative `+++ b/` paths
             // (#139); croft's own snapshot diffs stay workspace-anchored.
-            let root = if diff.left_is_git_head {
+            let root = if diff.left_is_git_head
+                || matches!(
+                    diff.source,
+                    crate::widgets::diff::DiffSource::HeadVsWorking { .. }
+                )
+            {
                 self.scm_root()
             } else {
                 self.tree.root.clone()
@@ -2352,25 +2550,44 @@ pub(super) fn rebuild_diff_view(
                 && heads_moved
                     .iter()
                     .any(|r| r == root || canon(r) == canon(root));
-            if !head_moved && !written(&old.right_path) && !old.sides_moved_on_disk() {
+            // 交换后工作文件在左（`old.left_path`），合成 HEAD 标签在右。
+            let work_path = if old.swapped {
+                &old.left_path
+            } else {
+                &old.right_path
+            };
+            if !head_moved && !written(work_path) && !old.sides_moved_on_disk() {
                 return None;
             }
             let enc = old.text_encoding;
             let head = crate::git::read_bytes_at_head(root, rel).ok()?;
             let head = crate::widgets::editor::decode_blob(&head, enc)?;
-            let right = std::fs::read(&old.right_path).ok()?;
-            let right = crate::widgets::editor::decode_blob(&right, enc)?;
-            two_sided(&head, &right)
+            let work = std::fs::read(work_path).ok()?;
+            let work = crate::widgets::editor::decode_blob(&work, enc)?;
+            if old.swapped {
+                two_sided(&work, &head)
+            } else {
+                two_sided(&head, &work)
+            }
         }
         DiffSource::FixedLeft { left_text } | DiffSource::WorkingCompare { left_text, .. } => {
-            if !written(&old.right_path) && !old.sides_moved_on_disk() {
+            let work_path = if old.swapped {
+                &old.left_path
+            } else {
+                &old.right_path
+            };
+            if !written(work_path) && !old.sides_moved_on_disk() {
                 return None;
             }
             // Decoded as the view was opened (#1051): a UTF-16 working file
             // is not UTF-8, and reading it as such kept the view stale.
-            let right = std::fs::read(&old.right_path).ok()?;
-            let right = crate::widgets::editor::decode_blob(&right, old.text_encoding)?;
-            two_sided(left_text, &right)
+            let work = std::fs::read(work_path).ok()?;
+            let work = crate::widgets::editor::decode_blob(&work, old.text_encoding)?;
+            if old.swapped {
+                two_sided(&work, left_text)
+            } else {
+                two_sided(left_text, &work)
+            }
         }
         DiffSource::TwoFiles => {
             if !written(&old.left_path) && !written(&old.right_path) && !old.sides_moved_on_disk() {
@@ -2394,10 +2611,21 @@ pub(super) fn rebuild_diff_view(
                 }
             }
             .ok()?;
-            DiffData::build_side_by_side_from_git_text(old.left_path.clone(), &raw)
+            // 交换后空路径在左、标签在右：构造时先用非空标签，再交换方向。
+            let label = if old.swapped {
+                old.right_path.clone()
+            } else {
+                old.left_path.clone()
+            };
+            let mut fresh = DiffData::build_side_by_side_from_git_text(label, &raw);
+            if old.swapped {
+                fresh.swap_sides();
+            }
+            fresh
         }
     };
     fresh.source = old.source.clone();
+    fresh.swapped = old.swapped;
     fresh.left_is_real_file = old.left_is_real_file;
     fresh.text_encoding = old.text_encoding;
     fresh.working_compare = old.working_compare.clone();

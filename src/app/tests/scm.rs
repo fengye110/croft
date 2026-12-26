@@ -806,6 +806,7 @@ fn diff_change_navigation_skips_submodules_and_pauses_in_history_detail() {
             short: head[..7].to_string(),
         },
         messages: Vec::new(),
+        meta: None,
         entries: Vec::new(),
     });
     next(&mut app);
@@ -952,6 +953,7 @@ fn diff_change_navigation_switches_adjacent_history_detail_files() {
             short: short.clone(),
         },
         messages: Vec::new(),
+        meta: None,
         entries: vec![
             ChangeEntry {
                 path: "detail_a.txt".into(),
@@ -1079,6 +1081,7 @@ fn commit_detail_renamed_file_diff_titles_use_old_and_new_paths() {
             short: short.clone(),
         },
         messages: Vec::new(),
+        meta: None,
         entries: vec![ChangeEntry {
             path: "new_name.txt".into(),
             old_path: Some("old_name.txt".into()),
@@ -1121,6 +1124,7 @@ fn commit_detail_root_commit_diff_left_title_is_dev_null() {
             short: short.clone(),
         },
         messages: Vec::new(),
+        meta: None,
         entries: vec![ChangeEntry {
             path: "src/deep/root.txt".into(),
             kind: ChangeKind::CommittedAdded,
@@ -1185,7 +1189,7 @@ fn scm_diff_hunk_stage_unstage_and_commit_staged_hunk() {
     );
     app.source_control.message = String::from("Ship line 2");
     app.source_control.message_cursor = 11;
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     let committed = git_stdout_untrimmed(tmp.path(), &["show", "HEAD:f.txt"]);
     assert!(
@@ -1428,6 +1432,7 @@ fn commits_graph_mouse_wheel_scrollbar_drag_and_splitter_hit_test() {
             refs: Vec::new(),
             summary: format!("commit {i}"),
             author: String::from("t"),
+            timestamp: crate::git::current_unix_seconds(),
             age_secs: 0,
         })
         .collect();
@@ -1437,7 +1442,10 @@ fn commits_graph_mouse_wheel_scrollbar_drag_and_splitter_hit_test() {
     // Wheel down scrolls the commit graph, wheel up returns to top.
     let area = app.commit_graph.last_area;
     assert!(area.height > 3, "the COMMITS section must render");
-    let (col, row) = (area.x + 2, area.y + 2);
+    let row = (area.y..area.bottom())
+        .find(|&y| app.commit_graph.commit_at(y).is_some())
+        .expect("a commit row is drawn");
+    let (col, row) = (area.x + 2, row);
     assert!(!rect_contains(app.source_control.last_area, col, row));
     let before = app
         .commit_graph
@@ -2673,27 +2681,27 @@ fn app_with_commit_message(root: &Path, message: &str) -> App {
 fn commit_hooks_run_off_ui_thread_preserve_inflight_draft_and_handle_rejection() {
     let tmp = repo_with_pre_commit_hook(HOOK_UNTIL_GO);
     let mut app = app_with_commit_message(tmp.path(), "   ");
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     assert!(app.git_net_job.is_none(), "empty message runs nothing");
     assert_eq!(
         app.source_control.commit_feedback.as_deref(),
         Some("Empty commit message")
     );
 
-    // Non-blocking commit while hook waits on `go`, rejecting a second Enter.
+    // Non-blocking commit while hook waits on `go`, rejecting a second commit.
     app.source_control.message = String::from("fix: hooked");
     app.source_control.message_cursor = 11;
     let started = std::time::Instant::now();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
-        "Enter blocked for {:?} on the hook",
+        "commit blocked for {:?} on the hook",
         started.elapsed()
     );
     assert!(app.git_net_job.is_some());
     assert_eq!(app.status, "Committing\u{2026} (running hooks)");
     assert_eq!(app.source_control.message, "fix: hooked");
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     assert!(
         app.status.contains("commit is still running"),
         "{}",
@@ -2710,7 +2718,7 @@ fn commit_hooks_run_off_ui_thread_preserve_inflight_draft_and_handle_rejection()
     std::fs::write(tmp.path().join("seed.txt"), b"changed again\n").unwrap();
     app.source_control.message = String::from("fix: first");
     app.source_control.message_cursor = 10;
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     app.source_control.message = String::from("fix: the next one");
     std::fs::write(tmp.path().join("go"), b"").unwrap();
     wait_for_git_net(&mut app);
@@ -2720,7 +2728,7 @@ fn commit_hooks_run_off_ui_thread_preserve_inflight_draft_and_handle_rejection()
     // A commit rejected by its hook keeps the message and reports stderr.
     let tmp = repo_with_pre_commit_hook("echo 'lint: 3 problems' >&2; exit 1");
     let mut app = app_with_commit_message(tmp.path(), "wip: broken");
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     assert_eq!(last_commit_subject(tmp.path()), "init");
     assert_eq!(app.source_control.message, "wip: broken");
@@ -4043,8 +4051,8 @@ fn scm_keyboard_tab_stops_refresh_and_list_keys() {
     press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(at(&app), "commits");
     assert!(
-        app.commit_graph.selected_commit().is_some(),
-        "a commit is picked"
+        app.commit_graph.selected_working_tree(),
+        "the fixed working tree first row is picked"
     );
     draw(&mut app, 120, 40);
     assert_eq!(app.source_control.cursor_screen_pos(true), None);
@@ -4121,8 +4129,17 @@ fn commits_keyboard_navigation_click_focus_and_empty_list_tab() {
     press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.source_control.keys, KeyStop::Commits);
 
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "the fixed working tree first row is picked"
+    );
     let summary = |app: &App| app.commit_graph.selected_commit().unwrap().summary.clone();
-    assert_eq!(summary(&app), "change 39", "the newest commit first");
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(
+        summary(&app),
+        "change 39",
+        "the newest commit comes right after"
+    );
     press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(summary(&app), "change 38");
     press(&mut app, KeyCode::End, KeyModifiers::NONE);
@@ -4140,6 +4157,11 @@ fn commits_keyboard_navigation_click_focus_and_empty_list_tab() {
     press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
     assert_ne!(summary(&app), "init");
     press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "Home picks the fixed working tree first row"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(summary(&app), "change 39");
     let short = app
         .commit_graph
@@ -4202,6 +4224,11 @@ fn commits_given_the_keys_while_loading_pick_the_newest_once_loaded() {
         assert!(std::time::Instant::now() < deadline, "COMMITS loads");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "the fixed working tree first row is picked once loaded"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(
         app.commit_graph
             .selected_commit()
@@ -4281,7 +4308,7 @@ fn unsaved_commit_prompt_refuses_empty_renders_cancels_and_commits_anyway() {
     // Empty message is refused before asking about unsaved tabs.
     app.source_control.message.clear();
     app.source_control.message_cursor = 0;
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     assert!(app.pending_unsaved_scm.is_none());
     assert_eq!(
         app.source_control.commit_feedback.as_deref(),
@@ -4291,7 +4318,7 @@ fn unsaved_commit_prompt_refuses_empty_renders_cancels_and_commits_anyway() {
     // Non-empty message opens the prompt and holds the commit.
     app.source_control.message = "bump seed".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     let pending = app.pending_unsaved_scm.as_ref().expect("the prompt opens");
     assert_eq!(pending.op, ScmWrite::Commit);
@@ -4318,7 +4345,7 @@ fn unsaved_commit_prompt_refuses_empty_renders_cancels_and_commits_anyway() {
     assert_eq!(app.source_control.message, "bump seed");
 
     // Commit Anyway (`c`) commits disk text and leaves the tab unsaved.
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
     wait_for_git_net(&mut app);
     assert!(app.pending_unsaved_scm.is_none());
@@ -4343,7 +4370,7 @@ fn unsaved_commit_prompt_ignores_outside_tabs_and_guards_repo_switch() {
     assert!(app.editor.dirty);
     app.source_control.message = "bump seed".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     assert!(app.pending_unsaved_scm.is_none(), "no prompt");
     assert_eq!(
@@ -4354,7 +4381,7 @@ fn unsaved_commit_prompt_ignores_outside_tabs_and_guards_repo_switch() {
 
     let (tmp, mut app) = scm_with_unsaved_tab();
     let head = git_stdout_untrimmed(tmp.path(), &["rev-parse", "HEAD"]);
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     let other_repo = tempfile::tempdir().unwrap();
     app.pending_unsaved_scm
         .as_mut()
@@ -4613,11 +4640,12 @@ fn drop_stash_tracks_named_stash_when_list_shifts_or_disappears() {
 }
 
 /// #1334: focused commit box exposes a visible caret that tracks typed chars,
-/// Home/End and Ctrl+Home/Ctrl+End navigate line vs whole message, Shift/Alt+
-/// Enter insert newlines without committing, pasted multi-line bodies stay
-/// intact, and plain Enter or Cmd+Enter commits locally.
+/// Home/End and Ctrl+Home/Ctrl+End navigate line vs whole message, Enter /
+/// Shift+Enter / Alt+Enter insert newlines without committing, pasted
+/// multi-line bodies stay intact, Cmd/Ctrl+Enter never commit, and only a
+/// mouse click on Commit submits the message.
 #[test]
-fn commit_box_editing_multiline_home_end_caret_and_commit_keys() {
+fn commit_box_editing_multiline_home_end_caret_and_mouse_only_commit() {
     let (tmp, mut app) = scm_ready_to_commit();
     assert!(app.source_control.status.in_repo);
 
@@ -4663,11 +4691,16 @@ fn commit_box_editing_multiline_home_end_caret_and_commit_keys() {
     app.source_control.message.clear();
     app.source_control.message_cursor = 0;
 
-    // Shift+Enter and Alt+Enter add newlines without committing; plain Enter commits.
-    for (idx, modifier) in [KeyModifiers::SHIFT, KeyModifiers::ALT]
-        .into_iter()
-        .enumerate()
+    // 普通 Enter、Shift+Enter、Alt+Enter 都只插入换行，不提交。
+    for (idx, modifier) in [
+        KeyModifiers::NONE,
+        KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+    ]
+    .into_iter()
+    .enumerate()
     {
+        app.source_control.clear_message();
         std::fs::write(tmp.path().join("seed.txt"), format!("step {idx}\n")).unwrap();
         let prev = last_commit_message(tmp.path());
         let subj = format!("subj {idx}");
@@ -4687,44 +4720,67 @@ fn commit_box_editing_multiline_home_end_caret_and_commit_keys() {
         assert_eq!(
             last_commit_message(tmp.path()),
             prev,
-            "{modifier:?} must not commit"
+            "{modifier:?} + Enter must not commit"
         );
-        sc_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        wait_for_git_net(&mut app);
-        assert_eq!(
-            last_commit_message(tmp.path()),
-            format!("{subj}\n\nbody\n\n")
+        assert!(
+            app.git_net_job.is_none(),
+            "{modifier:?} + Enter must not start a commit"
         );
     }
 
-    // Pasted multi-line CRLF message commits with its body intact.
+    // Ctrl+Enter / Cmd+Enter 不再提交，也不改变消息草稿。
+    for modifier in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+        app.source_control.clear_message();
+        app.source_control.insert_str("no shortcut commit");
+        let prev = last_commit_message(tmp.path());
+        sc_key(&mut app, KeyCode::Enter, modifier);
+        assert_eq!(
+            app.source_control.message, "no shortcut commit",
+            "{modifier:?} must not edit or clear the draft"
+        );
+        assert_eq!(
+            last_commit_message(tmp.path()),
+            prev,
+            "{modifier:?} must not commit"
+        );
+        assert!(
+            app.git_net_job.is_none(),
+            "{modifier:?} must not start a commit"
+        );
+    }
+
+    // Pasted multi-line CRLF message is committed intact by clicking Commit.
+    app.source_control.clear_message();
     std::fs::write(tmp.path().join("seed.txt"), b"pasted\n").unwrap();
     app.handle_paste("Fix rounding\r\n\r\nTotals were floats\r\nFixes #42");
-    sc_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    draw(&mut app, 120, 40);
+    let button = app.source_control.last_button_area;
+    assert!(
+        button.width > 0 && button.height > 0,
+        "the Commit button is drawn"
+    );
+    click_and_release(&mut app, button.x + 1, button.y);
     wait_for_git_net(&mut app);
     assert_eq!(
         last_commit_message(tmp.path()),
         "Fix rounding\n\nTotals were floats\nFixes #42\n\n"
     );
+    assert_eq!(app.source_control.message, "", "提交后清空提交框");
 
-    // Plain Enter commits a one-line message and clears the box.
+    // Plain Enter only adds a newline; a one-line message commits on click.
+    app.source_control.clear_message();
     std::fs::write(tmp.path().join("seed.txt"), b"one-line\n").unwrap();
     for c in "one line".chars() {
         sc_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
     }
     sc_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.source_control.message, "one line\n", "Enter only wraps");
+    draw(&mut app, 120, 40);
+    let button = app.source_control.last_button_area;
+    click_and_release(&mut app, button.x + 1, button.y);
     wait_for_git_net(&mut app);
     assert_eq!(last_commit_message(tmp.path()), "one line\n\n");
     assert_eq!(app.source_control.message, "");
-
-    // Cmd+Enter falls back to a plain local commit without pushing.
-    std::fs::write(tmp.path().join("seed.txt"), b"cmd-enter\n").unwrap();
-    app.source_control.message = "fix: plain cmd-enter".to_string();
-    app.source_control.message_cursor = app.source_control.message.chars().count();
-    sc_key(&mut app, KeyCode::Enter, KeyModifiers::SUPER);
-    wait_for_git_net(&mut app);
-    let log_out = git_stdout_untrimmed(tmp.path(), &["log", "--oneline"]);
-    assert!(log_out.contains("fix: plain cmd-enter"), "{log_out:?}");
 }
 
 /// #1336: finishing a conflicted `git revert` from Source Control commits
@@ -4751,16 +4807,17 @@ fn finishing_a_conflicted_revert_commits_gits_whole_message() {
     app.set_sidebar_view(SidebarView::SourceControl);
     let expected = format!("Revert \"Raise rate\"\n\nThis reverts commit {reverted}.");
     assert_eq!(app.source_control.message, expected);
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     assert_eq!(last_commit_message(root), format!("{expected}\n\n"));
 }
 
 /// #858: refused commits report the reason on one line as an error, clean
-/// commits report git's first line while logging the diffstat, and Ctrl+Enter
-/// commits and pushes to the remote.
+/// commits report git's first line while logging the diffstat; Enter /
+/// Ctrl+Enter never commit or push (commits are mouse-only via the Commit
+/// button), while the explicit Commit & Push action still commits and pushes.
 #[test]
-fn ctrl_enter_commits_and_pushes_and_commit_feedback_is_one_line() {
+fn enter_shortcuts_do_not_commit_and_commit_feedback_is_one_line() {
     let (tmp, remote) = repo_with_bare_origin();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.set_sidebar_view(SidebarView::SourceControl);
@@ -4768,7 +4825,7 @@ fn ctrl_enter_commits_and_pushes_and_commit_feedback_is_one_line() {
     // Refused commit (nothing to commit) names the reason on one line.
     app.source_control.message = "fix: nothing here".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     assert!(app.source_control.commit_feedback_is_error);
     let feedback = app
@@ -4781,11 +4838,43 @@ fn ctrl_enter_commits_and_pushes_and_commit_feedback_is_one_line() {
     assert!(!app.status.contains('\n'), "{:?}", app.status);
     assert!(app.status.contains("nothing to commit"), "{:?}", app.status);
 
-    // Clean commit reports git's first line and logs the diffstat.
+    // Enter wraps and Ctrl+Enter does nothing; neither commits nor pushes.
     std::fs::write(tmp.path().join("seed.txt"), b"changed\n").unwrap();
     app.source_control.message = "fix: one line".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
+    let head_before = git_stdout_untrimmed(tmp.path(), &["rev-parse", "HEAD"]);
     app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.source_control.message, "fix: one line\n");
+    assert!(app.git_net_job.is_none(), "Enter must not start a commit");
+    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::CONTROL));
+    assert_eq!(app.source_control.message, "fix: one line\n");
+    assert!(
+        app.git_net_job.is_none(),
+        "Ctrl+Enter must not start a commit"
+    );
+    assert_eq!(
+        git_stdout_untrimmed(tmp.path(), &["rev-parse", "HEAD"]),
+        head_before,
+        "Neither Enter nor Ctrl+Enter may commit"
+    );
+
+    // A mouse click on Commit reports git's first line and logs the diffstat.
+    assert!(
+        wait_for_changes(&mut app, |a| {
+            a.source_control
+                .entries
+                .iter()
+                .any(|e| e.path == "seed.txt")
+        }),
+        "Source Control should load the changed file before drawing"
+    );
+    draw(&mut app, 120, 40);
+    let button = app.source_control.last_button_area;
+    assert!(
+        button.width > 0 && button.height > 0,
+        "the Commit button is drawn"
+    );
+    click_and_release(&mut app, button.x + 1, button.y);
     wait_for_git_net(&mut app);
     let feedback = app
         .source_control
@@ -4800,16 +4889,16 @@ fn ctrl_enter_commits_and_pushes_and_commit_feedback_is_one_line() {
     let logged = app.git_output_log.last().cloned().unwrap_or_default();
     assert!(logged.contains("1 file changed"), "{logged:?}");
 
-    // Ctrl+Enter commits and pushes to origin.
+    // The explicit Commit & Push action still commits and pushes to origin.
     std::fs::write(tmp.path().join("seed.txt"), b"changed twice\n").unwrap();
     app.source_control.message = "fix: bump seed".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::CONTROL));
+    app.commit_and_push_source_control();
     wait_for_git_net(&mut app);
     let log_out = git_stdout_untrimmed(remote.path(), &["log", "--oneline"]);
     assert!(
         log_out.lines().count() >= 3 && log_out.contains("fix: bump seed"),
-        "Ctrl+Enter must commit and push: {log_out:?}"
+        "Commit & Push must commit and push: {log_out:?}"
     );
 }
 
@@ -5202,8 +5291,10 @@ fn clicking_a_commit_graph_row_shows_commit_detail_without_patch_tab() {
         let mut term = ratatui::Terminal::new(backend).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         graph_rect = app.commit_graph.last_area;
-        // Border row, then the section header, then the first commit row.
-        row = graph_rect.y + 2;
+        // Border row、section header、固定 working tree 行之后才是第一个 commit 行。
+        row = (graph_rect.y..graph_rect.bottom())
+            .find(|&y| app.commit_graph.commit_at(y).is_some())
+            .unwrap_or(0);
         if graph_rect.height > 1 && app.commit_graph.commit_at(row).is_some() {
             ready = true;
             break;
@@ -5248,6 +5339,12 @@ fn clicking_a_commit_graph_row_shows_commit_detail_without_patch_tab() {
     assert_eq!(detail.mode.short_label(), short);
     assert_eq!(detail.messages.len(), 1);
     assert_eq!(detail.messages[0].text, "first commit");
+    let meta = detail
+        .meta
+        .as_ref()
+        .expect("单 commit 详情加载提交人与提交时间");
+    assert_eq!(meta.author, "a");
+    assert!(meta.timestamp > 0, "详情时间戳应来自 git 提交时间");
     assert!(detail.entries.iter().any(|e| e.path == "a.txt"));
     let old_patch_label = format!("commit {short}");
     assert!(
@@ -5815,6 +5912,28 @@ fn click_commit_row(app: &mut App, summary: &str, modifiers: KeyModifiers) {
     });
 }
 
+/// COMMITS 顶部固定 working tree 行的屏幕 y（确保刚绘制过）。
+fn working_tree_row_at(app: &mut App) -> u16 {
+    draw(app, 110, 44);
+    let area = app.commit_graph.last_area;
+    (area.y..area.bottom())
+        .find(|&y| app.commit_graph.working_tree_at(y))
+        .unwrap_or_else(|| panic!("working tree row is drawn in COMMITS"))
+}
+
+/// 用给定修饰键点击固定的 working tree 行（Ctrl/SUPER 即比较手势）。
+fn click_working_tree_row(app: &mut App, modifiers: KeyModifiers) {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let y = working_tree_row_at(app);
+    let x = app.commit_graph.last_area.x + 4;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers,
+    });
+}
+
 fn finish_git_view(app: &mut App, what: &str) {
     crate::test_budget::await_spawned(std::time::Duration::from_secs(10), what, || {
         app.drain_git_view();
@@ -5888,6 +6007,9 @@ fn commit_graph_context_menu_actions_branch_tag_cherry_pick_revert_and_detach() 
             "Copy Commit Message",
             "Compare with Working Tree",
             "Select for Compare",
+            // fix crash 是 feature 的历史中间提交，没有分支指向它（UI 上也不显示
+            // 分支徽标），所以菜单项不带分支括号。
+            "Show Only This Commit's Branch",
         ]
     );
     pick_commit_menu(&mut app, None, "Cherry-Pick");
@@ -6098,14 +6220,15 @@ fn warned_hard_reset_re_warns_after_new_work_branch_switch_or_index_change() {
     assert_eq!(git_stdout(p, &["rev-parse", "HEAD"]), target);
 }
 
-/// 提交比较右键菜单：Compare with Working Tree 打开该 commit 与工作区的
-/// side-by-side diff（含暂存/未暂存修改、不含未跟踪文件），同一比较复用
-/// 标签页；Select for Compare 只设基准与高亮，右键基准显示 Unselect for
-/// Compare 可取消；Compare with Selected 显示基准短 hash 并打开两个 commit
-/// 的比较，两个 commit 都保留高亮。
+/// 提交比较右键菜单：Compare with Working Tree 进入该 commit 与 working tree
+/// 的比较详情（COMMIT 只读、CHANGES 含暂存/未暂存跟踪修改、不含未跟踪文件），
+/// 点击 CHANGES 文件打开左为 commit 版本、右为 working 文件的 diffview；
+/// Select for Compare 只设基准与高亮，右键基准显示 Unselect for Compare 可
+/// 取消；Compare with Selected 显示基准短 hash 并打开两个 commit 的比较，
+/// 两个 commit 都保留高亮。
 #[test]
 fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
-    use crate::widgets::diff::{DiffSource, GitDiffKind};
+    use crate::widgets::diff::DiffSource;
     let tmp = commit_compare_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
@@ -6126,53 +6249,114 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
         "{labels:?}"
     );
 
-    // Compare with Working Tree：暂存 + 未暂存跟踪修改，未跟踪不包含。
+    // Compare with Working Tree：进入详情，COMMIT 只读显示 message，CHANGES
+    // 含暂存 + 未暂存跟踪修改、不含未跟踪文件；不打开整份 git diff 标签。
     pick_commit_menu(&mut app, None, "Compare with Working Tree");
-    finish_git_view(&mut app, "the working-tree compare diff");
-    let label_wt = format!("git diff {}", first.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label_wt)));
-    assert_eq!(app.status, format!("Showing {label_wt}"));
-    assert!(matches!(app.focus, Pane::Editor));
-    let diff = app.editor.diff.as_ref().expect("工作区比较 diff 标签打开");
-    assert!(
-        diff.left_lines.iter().any(|l| l == "one"),
-        "{:?}",
-        diff.left_lines
-    );
-    assert!(
-        diff.right_lines.iter().any(|l| l == "TWO"),
-        "{:?}",
-        diff.right_lines
-    );
-    assert!(
-        diff.right_lines.iter().any(|l| l == "three"),
-        "{:?}",
-        diff.right_lines
-    );
-    assert!(
-        diff.right_lines.iter().any(|l| l == "staged"),
-        "{:?}",
-        diff.right_lines
-    );
-    assert!(!diff.right_lines.iter().any(|l| l.contains("UNTRACKED")));
+    finish_git_view(&mut app, "the working-tree compare detail");
     assert_eq!(
-        diff.source,
-        DiffSource::GitCommand {
-            root: root.clone(),
-            kind: GitDiffKind::AgainstCommit(first.hash.clone()),
-        }
+        app.status,
+        format!("Showing changes {}..working tree", first.short_hash)
+    );
+    assert!(
+        app.editor.path.is_none(),
+        "Compare with Working Tree 不打开整份 diff 标签"
     );
     assert!(
         app.commit_graph.selected_commit().is_none(),
         "比较动作不改变选中行"
     );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入与 working tree 比较详情");
+    assert!(matches!(
+        &detail.mode,
+        crate::widgets::source_control::CommitDetailMode::WorkingTree { hash, short }
+            if hash == &first.hash && short == &first.short_hash
+    ));
+    assert_eq!(
+        detail.mode.short_label(),
+        format!("{}..working tree", first.short_hash)
+    );
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].short, first.short_hash);
+    assert_eq!(detail.messages[0].text, "first commit");
+    let meta = detail
+        .meta
+        .as_ref()
+        .expect("working tree 比较详情加载提交人与提交时间");
+    assert_eq!(meta.author, "a");
+    assert!(meta.timestamp > 0);
+    let paths: Vec<&str> = detail.entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(paths.contains(&"f.txt"), "{paths:?}");
+    assert!(paths.contains(&"extra.txt"), "{paths:?}");
+    assert!(
+        !paths.iter().any(|p| p.contains("untracked")),
+        "未跟踪文件不参与比较：{paths:?}"
+    );
 
-    // 再次打开同一比较复用已有标签页。
+    // 点击 CHANGES 文件打开单文件 diff：左 = commit 版本、右 = working 文件。
+    let f_idx = detail
+        .entries
+        .iter()
+        .position(|e| e.path == "f.txt")
+        .unwrap();
+    app.open_source_control_entry(f_idx);
+    assert!(app.git_view_job.is_some(), "单文件 diff 后台加载");
+    finish_git_view(&mut app, "the working-tree single-file diff");
+    let file_label = format!("f.txt @ {}..working tree", first.short_hash);
+    assert_eq!(app.editor.path, Some(root.join("f.txt")));
+    assert_eq!(app.status, format!("Showing {file_label}"));
+    assert!(matches!(app.focus, Pane::Editor));
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .expect("与 working tree 比较的单文件 diff 打开");
+    assert_eq!(diff.left_lines, ["one"]);
+    assert_eq!(diff.right_lines, ["one", "TWO", "three"]);
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("f.txt @ {}", first.short_hash).as_str())
+    );
+    assert_eq!(diff.right_title.as_deref(), Some("f.txt @ working tree"));
+    assert_eq!(diff.right_path, root.join("f.txt"));
+    assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+    let pair = diff
+        .working_compare
+        .as_ref()
+        .expect("单文件 diff 带显式 working 比较来源");
+    assert_eq!(
+        pair.left.label,
+        PathBuf::from(format!("f.txt @ {}", first.short_hash))
+    );
+    assert_eq!(
+        pair.left.source,
+        crate::widgets::diff::DiffSideSource::Git {
+            root: root.clone(),
+            rev: first.hash.clone(),
+            rel: String::from("f.txt"),
+        }
+    );
+    assert_eq!(pair.right.label, PathBuf::from("f.txt @ working tree"));
+    assert_eq!(pair.right.working_path, root.join("f.txt"));
+    assert_eq!(
+        pair.right.source,
+        crate::widgets::diff::DiffSideSource::File(root.join("f.txt"))
+    );
+
+    // 再次发起同一比较仍进入详情，不新增标签页、不切走当前文件 diff。
     let tabs_after_first = app.editor.tab_count();
     right_click_commit(&mut app, "first commit");
     pick_commit_menu(&mut app, None, "Compare with Working Tree");
-    finish_git_view(&mut app, "the reused working-tree compare diff");
-    assert_eq!(app.editor.tab_count(), tabs_after_first, "同比较复用标签页");
+    finish_git_view(&mut app, "the repeated working-tree compare detail");
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", first.short_hash)
+    );
+    assert_eq!(app.editor.tab_count(), tabs_after_first, "不新增标签页");
+    assert_eq!(app.editor.path, Some(root.join("f.txt")));
 
     // Select for Compare：设置基准并清旧对象，不改选中、不切标签。
     let active_before_select = app.editor.path.clone();
@@ -6255,15 +6439,8 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
         )
     );
     assert_eq!(
-        app.editor.path.as_deref(),
-        Some(Path::new(&label_wt)),
+        app.editor.path, active_before_select,
         "比较两个 commit 不再自动打开整对 diff 标签"
-    );
-    assert!(
-        app.editor
-            .diff
-            .as_ref()
-            .is_some_and(|d| d.left_lines.len() > 1)
     );
     let detail = app
         .source_control
@@ -6285,6 +6462,10 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
             .map(|m| m.text.as_str())
             .collect::<Vec<_>>(),
         vec!["second commit", "third commit"]
+    );
+    assert!(
+        detail.meta.is_none(),
+        "两 commit 比较没有单一提交人/时间元信息"
     );
     assert!(detail.entries.iter().any(|e| e.path == "f.txt"));
     // Compare with Selected 成功后保留基准并设置 peer 高亮，可继续下一次比较。
@@ -6523,6 +6704,324 @@ fn ctrl_click_commits_compares_without_moving_selection() {
         "同一行 Ctrl+点击不发起比较：{}",
         app.status
     );
+}
+
+/// 顶部固定 working tree 行：点击回到工作区视图（COMMIT 可编辑、CHANGES 为
+/// 工作区改动），并取消进行中的 commit 详情加载；该行始终位于所有 commit 之前。
+#[test]
+fn working_tree_row_click_returns_to_editable_worktree_view() {
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let wt_y = working_tree_row_at(&mut app);
+    let (second_y, _) = commit_row_at(&mut app, "second commit");
+    assert!(wt_y < second_y, "working tree 行应在所有 commit 之前");
+    assert!(app.commit_graph.working_tree_at(wt_y));
+
+    // 进入 single commit 详情后点击 working tree 行：退出详情，恢复工作区。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail");
+    assert!(app.source_control.detail.is_some());
+
+    click_working_tree_row(&mut app, KeyModifiers::NONE);
+    assert!(
+        app.source_control.detail.is_none(),
+        "working tree 回到工作区"
+    );
+    assert!(app.commit_graph.selected_working_tree());
+    assert_eq!(app.status, "Showing working changes");
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+
+    // 工作区 COMMIT 输入框可设置提交 message（点击输入框后输入）。
+    draw(&mut app, 110, 44);
+    let input = app.source_control.last_input_area;
+    left_click(&mut app, input.x + 2, input.y + 1);
+    assert_eq!(app.source_control.keys, KeyStop::Message);
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    assert_eq!(app.source_control.message, "x");
+    app.source_control.clear_message();
+
+    // 详情加载中点击 working tree 行使旧回调过期，不再弹回详情。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    assert!(app.git_view_job.is_some(), "详情开始加载");
+    click_working_tree_row(&mut app, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none());
+    finish_git_view(&mut app, "the cancelled commit detail");
+    assert!(
+        app.source_control.detail.is_none(),
+        "过期 commit 详情不得弹回"
+    );
+    assert_eq!(app.status, "Showing working changes");
+    assert!(app.commit_graph.selected_working_tree());
+}
+
+/// commit ↔ working tree 的 Ctrl/SUPER(Cmd)+点击比较：点击顺序忽略，永远
+/// commit 在左、working tree 在右；选中行不变；成功后给 commit 基准色条与
+/// working tree 对象色条；普通点击 working tree 清 peer 保 anchor；同一
+/// working tree 行 Ctrl+点击按普通点击处理。
+#[test]
+fn ctrl_click_working_tree_compares_both_orders_with_working_tree_on_right() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let first = commit_row_at(&mut app, "first commit").1;
+    let second = commit_row_at(&mut app, "second commit").1;
+
+    // 顺序 1：选中 commit 后 Ctrl+点击 working tree。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail");
+    click_working_tree_row(&mut app, KeyModifiers::CONTROL);
+    assert!(app.git_view_job.is_some(), "working tree 比较开始加载");
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..working tree\u{2026}",
+            second.short_hash
+        )
+    );
+    assert_eq!(app.commit_graph.compare_anchor(), None, "成功前不写高亮");
+    assert!(!app.commit_graph.compare_peer_working_tree());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    finish_git_view(&mut app, "the commit-to-working-tree compare");
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", second.short_hash)
+    );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入 commit ↔ working tree 比较详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::WorkingTree { hash, .. } if hash == &second.hash
+    ));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert!(app.commit_graph.compare_peer_working_tree());
+    assert_eq!(app.commit_graph.compare_peer(), None);
+
+    // 普通点击 working tree：回到工作区，清对象高亮（working tree），保留基准。
+    click_working_tree_row(&mut app, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none());
+    assert!(app.commit_graph.selected_working_tree());
+    assert!(!app.commit_graph.compare_peer_working_tree());
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+
+    // 顺序 2：选中 working tree 后 Ctrl+点击 commit：仍 commit 左、working 右，
+    // 选中行保持 working tree 不变。
+    click_commit_row(&mut app, "first commit", KeyModifiers::CONTROL);
+    assert!(app.git_view_job.is_some(), "反序 working tree 比较开始加载");
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..working tree\u{2026}",
+            first.short_hash
+        )
+    );
+    assert!(app.commit_graph.selected_working_tree());
+    finish_git_view(&mut app, "the working-tree-to-commit compare");
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", first.short_hash)
+    );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("反序也进入 commit ↔ working tree 比较详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::WorkingTree { hash, .. } if hash == &first.hash
+    ));
+    assert!(app.commit_graph.selected_working_tree());
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(first.hash.as_str())
+    );
+    assert!(app.commit_graph.compare_peer_working_tree());
+
+    // Ctrl+点击当前已选中的 working tree 行：不发比较，按普通点击回到工作区。
+    click_working_tree_row(&mut app, KeyModifiers::CONTROL);
+    assert!(app.source_control.detail.is_none());
+    assert!(app.git_view_job.is_none(), "同一行 Ctrl+点击不发起比较");
+    assert_eq!(app.status, "Showing working changes");
+    assert!(app.commit_graph.selected_working_tree());
+
+    // SUPER/Cmd 与 Ctrl 同效：先选中 commit，再 SUPER+点击 working tree。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail before super click");
+    click_working_tree_row(&mut app, KeyModifiers::SUPER);
+    assert!(
+        app.git_view_job.is_some(),
+        "SUPER+点击 working tree 发起比较"
+    );
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..working tree\u{2026}",
+            second.short_hash
+        )
+    );
+    finish_git_view(&mut app, "the super commit-to-working-tree compare");
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", second.short_hash)
+    );
+    assert!(matches!(
+        app.source_control.detail.as_ref().map(|d| &d.mode),
+        Some(CommitDetailMode::WorkingTree { hash, .. }) if hash == &second.hash
+    ));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert!(app.commit_graph.compare_peer_working_tree());
+
+    // 选中 working tree 后 SUPER+点击 commit：仍 commit 左、working tree 右。
+    click_working_tree_row(&mut app, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    click_commit_row(&mut app, "first commit", KeyModifiers::SUPER);
+    assert!(
+        app.git_view_job.is_some(),
+        "反序 SUPER+点击 commit 发起比较"
+    );
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..working tree\u{2026}",
+            first.short_hash
+        )
+    );
+    assert!(app.commit_graph.selected_working_tree());
+    finish_git_view(&mut app, "the super working-tree-to-commit compare");
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", first.short_hash)
+    );
+    assert!(matches!(
+        app.source_control.detail.as_ref().map(|d| &d.mode),
+        Some(CommitDetailMode::WorkingTree { hash, .. }) if hash == &first.hash
+    ));
+    assert!(app.commit_graph.selected_working_tree());
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(first.hash.as_str())
+    );
+    assert!(app.commit_graph.compare_peer_working_tree());
+}
+
+/// 空历史仓库（尚无 commit）时在 COMMITS 按 End：不落到不存在的 commit，
+/// 保持选中固定的 working tree 行。
+#[test]
+fn end_key_with_empty_commit_history_picks_working_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    git_init_with_identity(tmp.path());
+    let mut app = commit_graph_app(tmp.path());
+    assert_eq!(app.commit_graph.commit_count(), 0, "空仓库没有 commit");
+    assert!(!app.commit_graph.has_selection(), "空图初始没有选中行");
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "空历史按 End 选中固定 working tree 行"
+    );
+    assert!(app.commit_graph.selected_commit().is_none());
+}
+
+/// working tree 比较加载期间移动选中行：方向键立即加载新选中提交的详情，
+/// 比较版本已变，旧比较回调被丢弃且不写 commit/working tree 高亮，也不把
+/// 当前详情改成比较视图。
+#[test]
+fn working_tree_compare_loading_selection_move_discards_result() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let second = commit_row_at(&mut app, "second commit").1;
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail");
+    click_working_tree_row(&mut app, KeyModifiers::CONTROL);
+    assert!(app.git_view_job.is_some());
+
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let moved = app
+        .commit_graph
+        .selected_commit()
+        .map(|c| (c.hash.clone(), c.short_hash.clone()))
+        .expect("方向键移动后有选中行");
+    assert_ne!(moved.0, second.hash);
+    assert_eq!(
+        app.status,
+        format!("Loading commit {}\u{2026}", moved.1),
+        "方向键移动选中后立即发起新提交详情加载"
+    );
+
+    finish_git_view(&mut app, "the superseded working-tree compare");
+    assert!(
+        matches!(
+            app.source_control.detail.as_ref().map(|d| &d.mode),
+            Some(CommitDetailMode::Single { hash, short })
+                if hash == &moved.0 && short == &moved.1
+        ),
+        "旧比较回调不得覆盖方向键打开的当前单提交详情：{:?}",
+        app.source_control.detail.as_ref().map(|d| &d.mode)
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(moved.0.as_str())
+    );
+    assert_eq!(app.commit_graph.compare_anchor(), None);
+    assert!(!app.commit_graph.compare_peer_working_tree());
+    assert_eq!(app.commit_graph.compare_peer(), None);
+}
+
+/// COMMITS 键盘：从最新 commit 按 Up 移到固定 working tree 行时立即像鼠标
+/// 点击一样关闭 commit 详情回可编辑工作区视图；再按 Enter 仍留在工作区。
+#[test]
+fn keyboard_up_to_working_tree_closes_commit_detail() {
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let third = commit_row_at(&mut app, "third commit").1;
+    click_commit_row(&mut app, "third commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the third commit detail");
+    assert_eq!(app.status, format!("Showing commit {}", third.short_hash));
+
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "Up 从最新 commit 移到 working tree 行"
+    );
+    assert!(
+        app.source_control.detail.is_none(),
+        "移到 working tree 行应立即像鼠标点击一样关闭详情，无需 Enter"
+    );
+    assert_eq!(app.status, "Showing working changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(app.status, "Showing working changes");
+    assert!(app.commit_graph.selected_working_tree());
 }
 
 /// 历史详情态关闭与保护：Esc 先退出详情回工作区（再按 Esc 才切回
@@ -6775,25 +7274,32 @@ fn commit_detail_close_esc_guards_and_view_switch() {
     finish_git_view(&mut app, "the detail load superseded by rebind");
     assert!(app.source_control.detail.is_none(), "旧详情加载不弹回");
 
-    // Compare with Working Tree 的 `Loading git diff <short>…` 是独立标签
-    // 加载，不属于详情上下文：加载中离开 Source Control 不改写它的状态，
-    // 完成后仍打开标签；对比上面带 `..` 的两 commit 比较加载。
+    // Compare with Working Tree 的 `Loading git diff <short>..working tree…`
+    // 属于详情加载：加载中离开 Source Control 会退出详情上下文并把状态恢复
+    // 为工作区提示，过期回调不再进入详情、也不再打开旧式 git diff 标签。
     app.set_sidebar_view(SidebarView::SourceControl);
     app.open_commit_diff_against_working_tree(&first.hash, &first.short_hash);
     assert_eq!(
         app.status,
-        format!("Loading git diff {}\u{2026}", first.short_hash)
+        format!(
+            "Loading git diff {}..working tree\u{2026}",
+            first.short_hash
+        )
     );
     app.set_sidebar_view(SidebarView::Explorer);
     assert_eq!(
-        app.status,
-        format!("Loading git diff {}\u{2026}", first.short_hash),
-        "Compare with Working Tree 加载不被当作详情上下文"
+        app.status, "Showing working changes",
+        "Compare with Working Tree 加载属于详情上下文"
     );
     finish_git_view(&mut app, "the working-tree compare load left mid-flight");
-    let wt_label = format!("git diff {}", first.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&wt_label)));
-    assert_eq!(app.status, format!("Showing {wt_label}"));
+    assert!(
+        app.source_control.detail.is_none(),
+        "离开视图后旧 Compare with Working Tree 加载不弹回详情"
+    );
+    assert!(
+        app.editor.path.is_none(),
+        "离开视图后旧 Compare with Working Tree 加载不打开标签"
+    );
     app.set_sidebar_view(SidebarView::SourceControl);
 }
 
@@ -6959,10 +7465,170 @@ fn commit_detail_folds_resizes_and_opens_single_file_diff() {
     assert!(matches!(app.focus, Pane::Editor));
 }
 
-/// 与工作区无差异时显示 `(no changes)`；无效 revision 在状态栏报错，
-/// 不替换当前标签页。
+/// Compare with Working Tree 详情点击“左侧有、右侧没有”的已删除文件：打开
+/// 右侧 0 字节的 WorkingCompare diff，Revert hunk 在 working tree 中递归
+/// 创建缺失的父目录与文件并写回左侧内容。
+#[test]
+fn compare_with_working_tree_deleted_file_revert_creates_missing_dirs() {
+    use crate::git::ChangeKind;
+    use crate::widgets::diff::DiffSource;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let gone = p.join("nested/dir/gone.txt");
+    std::fs::create_dir_all(gone.parent().unwrap()).unwrap();
+    std::fs::write(&gone, "keep\nme\n").unwrap();
+    assert!(git_succeeds(p, &["add", "."]));
+    assert!(git_succeeds(p, &["commit", "-qm", "deleted file commit"]));
+    let short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    std::fs::remove_dir_all(p.join("nested")).unwrap();
+    let mut app = commit_graph_app(p);
+
+    right_click_commit(&mut app, "deleted file commit");
+    pick_commit_menu(&mut app, None, "Compare with Working Tree");
+    finish_git_view(&mut app, "the working-tree deleted-file detail");
+    assert_eq!(app.status, format!("Showing changes {short}..working tree"));
+    let idx = app
+        .source_control
+        .detail
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| e.path == "nested/dir/gone.txt")
+        .expect("CHANGES 列出被删除文件");
+    assert_eq!(
+        app.source_control.detail.as_ref().unwrap().entries[idx].kind,
+        ChangeKind::CommittedDeleted
+    );
+    app.open_source_control_entry(idx);
+    finish_git_view(&mut app, "the working-tree deleted-file diff");
+    let label = format!("nested/dir/gone.txt @ {short}..working tree");
+    assert_eq!(app.editor.path, Some(p.join("nested/dir/gone.txt")));
+    assert_eq!(app.status, format!("Showing {label}"));
+    assert!(!p.join("nested").exists(), "前置：working 目录缺失");
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert_eq!(diff.left_lines, ["keep", "me"]);
+    assert!(
+        diff.right_lines.is_empty(),
+        "缺失的 working 文件按 0 字节处理"
+    );
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("gone.txt @ {short}").as_str())
+    );
+    assert_eq!(diff.right_title.as_deref(), Some("gone.txt @ working tree"));
+    assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+    assert_eq!(diff.right_path, p.join("nested/dir/gone.txt"));
+
+    let row = diff.first_change_row().expect("删除文件有变化 hunk");
+    app.revert_hunk_at_row(row);
+    assert!(
+        gone.exists(),
+        "Revert hunk 应在 working tree 创建缺失文件与子目录"
+    );
+    assert_eq!(std::fs::read_to_string(&gone).unwrap(), "keep\nme\n");
+    assert_eq!(app.status, "Reverted hunk in gone.txt");
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert_eq!(diff.right_lines, ["keep", "me"]);
+    assert!(diff.first_change_row().is_none(), "写回后两侧一致");
+}
+
+/// Compare with Working Tree 详情点击 working 新增文件与非 UTF-8 二进制文件：
+/// 新增文件左栏按 0 字节打开；无法解码为文本时退回 git 原始单文件 patch，
+/// 仍能打开并保留 `file @ short` / `file @ working tree` 标题与比较来源。
+#[test]
+fn compare_with_working_tree_added_and_binary_file_diffs() {
+    use crate::git::ChangeKind;
+    use crate::widgets::diff::DiffSource;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("seed.txt"), "seed\n").unwrap();
+    assert!(git_succeeds(p, &["add", "."]) && git_succeeds(p, &["commit", "-qm", "base commit"]));
+    std::fs::write(p.join("bin.dat"), [0xff, 0, b'a']).unwrap();
+    assert!(
+        git_succeeds(p, &["add", "bin.dat"]) && git_succeeds(p, &["commit", "-qm", "add binary"])
+    );
+    let short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    // working tree：新增已暂存文件 added.txt，修改二进制 bin.dat。
+    std::fs::write(p.join("added.txt"), "new\n").unwrap();
+    assert!(git_succeeds(p, &["add", "added.txt"]));
+    std::fs::write(p.join("bin.dat"), [0xff, 0, b'b']).unwrap();
+
+    let mut app = commit_graph_app(p);
+    right_click_commit(&mut app, "add binary");
+    pick_commit_menu(&mut app, None, "Compare with Working Tree");
+    finish_git_view(&mut app, "the working-tree added/binary detail");
+    assert_eq!(app.status, format!("Showing changes {short}..working tree"));
+    let detail = app.source_control.detail.as_ref().unwrap();
+    let added = detail
+        .entries
+        .iter()
+        .position(|e| e.path == "added.txt")
+        .expect("CHANGES 含 added.txt");
+    assert_eq!(detail.entries[added].kind, ChangeKind::CommittedAdded);
+
+    // 新增文件：左栏 commit 中不存在该路径 -> 0 字节；右栏是 working 文件。
+    app.open_source_control_entry(added);
+    finish_git_view(&mut app, "the working-tree added-file diff");
+    let added_label = format!("added.txt @ {short}..working tree");
+    assert_eq!(app.status, format!("Showing {added_label}"));
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert!(
+        diff.left_lines.is_empty(),
+        "commit 中没有新增路径 -> 0 字节"
+    );
+    assert_eq!(diff.right_lines, ["new"]);
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("added.txt @ {short}").as_str())
+    );
+    assert_eq!(
+        diff.right_title.as_deref(),
+        Some("added.txt @ working tree")
+    );
+    assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+
+    // 二进制文件无法按 UTF-8 解码：退回 git 原始单文件 patch（Static），
+    // 仍设置 working 比较来源与左右标题。
+    let binary = app
+        .source_control
+        .detail
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| e.path == "bin.dat")
+        .expect("CHANGES 含 bin.dat");
+    app.open_source_control_entry(binary);
+    finish_git_view(&mut app, "the working-tree binary-file diff");
+    let bin_label = format!("bin.dat @ {short}..working tree");
+    assert_eq!(app.status, format!("Showing {bin_label}"));
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert_eq!(diff.source, DiffSource::Static);
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("bin.dat @ {short}").as_str())
+    );
+    assert_eq!(diff.right_title.as_deref(), Some("bin.dat @ working tree"));
+    let pair = diff
+        .working_compare
+        .as_ref()
+        .expect("二进制回退仍带比较来源");
+    assert_eq!(pair.right.label, PathBuf::from("bin.dat @ working tree"));
+    assert_eq!(
+        pair.right.source,
+        crate::widgets::diff::DiffSideSource::File(p.join("bin.dat"))
+    );
+    assert!(diff.shows_working_compare_buttons());
+}
+
+/// 与工作区无差异时仍进入比较详情（CHANGES 为空、不打开整份 diff 标签）；
+/// 无效 revision 在状态栏报错，不替换当前标签页。
 #[test]
 fn commit_compare_empty_and_error_paths() {
+    use crate::widgets::source_control::CommitDetailMode;
     let tmp = make_committed_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
@@ -6971,25 +7637,57 @@ fn commit_compare_empty_and_error_paths() {
     right_click_commit(&mut app, "init");
     pick_commit_menu(&mut app, None, "Compare with Working Tree");
     finish_git_view(&mut app, "the clean working-tree compare");
-    let label = format!("git diff {}", head.short_hash);
-    assert_eq!(app.editor.path.as_deref(), Some(Path::new(&label)));
-    let diff = app.editor.diff.as_ref().unwrap();
-    assert!(
-        diff.right_lines.iter().any(|l| l == "(no changes)"),
-        "{:?}",
-        diff.right_lines
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..working tree", head.short_hash)
     );
+    assert!(
+        app.editor.path.is_none(),
+        "与工作区无差异也不打开整份 diff 标签"
+    );
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("与工作区无差异仍进入详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::WorkingTree { hash, .. } if hash == &head.hash
+    ));
+    assert!(
+        detail.entries.is_empty(),
+        "无差异时 CHANGES 为空：{:?}",
+        detail.entries
+    );
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].text, "init");
     assert!(app.commit_graph.compare_anchor().is_none());
     assert!(app.commit_graph.compare_peer().is_none());
 
     let kept = app.editor.path.clone();
+    app.source_control.clear_detail();
     app.open_commit_diff_against_working_tree(
         "0000000000000000000000000000000000000000",
         "0000000",
     );
     finish_git_view(&mut app, "the failed working-tree compare");
     assert!(app.status.starts_with("Compare failed:"), "{}", app.status);
+    assert!(app.source_control.detail.is_none(), "失败的比较不进入详情");
     assert_eq!(app.editor.path, kept, "失败的比较不替换当前标签页");
+
+    // Ctrl+点击路径的 commit ↔ working tree 比较失败：同样不写高亮。
+    app.commit_graph.clear_compare();
+    app.compare_commit_with_working_tree("0000000000000000000000000000000000000000", "0000000");
+    finish_git_view(&mut app, "the failed ctrl-click working-tree compare");
+    assert!(app.status.starts_with("Compare failed:"), "{}", app.status);
+    assert!(app.source_control.detail.is_none(), "失败的比较不进入详情");
+    assert_eq!(app.editor.path, kept, "失败的比较不替换当前标签页");
+    assert_eq!(app.commit_graph.compare_anchor(), None, "失败不写基准");
+    assert!(
+        !app.commit_graph.compare_peer_working_tree(),
+        "失败不写对象"
+    );
+    assert_eq!(app.commit_graph.compare_peer(), None);
 
     app.commit_graph.set_compare_anchor(&head.hash);
     app.open_commit_diff_between(
@@ -7060,10 +7758,11 @@ fn commit_compare_superseded_request_keeps_highlight() {
     );
 }
 
-/// 比较加载期间用方向键移动选中行：旧比较回调被丢弃，不进入比较详情，
-/// 也不改变既有的单 commit 详情、选中行与比较高亮。
+/// 比较加载期间用方向键移动选中行：方向键立即打开新选中提交的单提交详情，
+/// 旧比较回调被丢弃，不进入比较详情，也不写回比较高亮或覆盖新选中行。
 #[test]
 fn commit_compare_loading_selection_move_keeps_new_selection() {
+    use crate::widgets::source_control::CommitDetailMode;
     let tmp = commit_compare_repo();
     let p = tmp.path();
     let mut app = commit_graph_app(p);
@@ -7081,32 +7780,39 @@ fn commit_compare_loading_selection_move_keeps_new_selection() {
     assert_eq!(app.commit_graph.compare_anchor(), None);
     assert_eq!(app.commit_graph.compare_peer(), None);
 
-    // 加载中通过真实键盘路由按下方向键移动选中行；不启动新的 git view。
+    // 加载中通过真实键盘路由按下方向键移动选中行：立即像鼠标点击一样加载
+    // 新选中提交的详情（使旧比较请求过期）。
     app.focus = Pane::Tree;
     app.source_control.keys = KeyStop::Commits;
     press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     let moved = app
         .commit_graph
         .selected_commit()
-        .map(|c| c.hash.clone())
+        .map(|c| (c.hash.clone(), c.short_hash.clone()))
         .expect("方向键移动后有选中行");
-    assert_ne!(moved, second.hash, "方向键应把选中行移离发起比较时的行");
+    assert_ne!(moved.0, second.hash, "方向键应把选中行移离发起比较时的行");
+    assert_eq!(
+        app.status,
+        format!("Loading commit {}\u{2026}", moved.1),
+        "方向键移动后立即加载新选中提交详情"
+    );
     assert_eq!(app.commit_graph.compare_anchor(), None);
     assert_eq!(app.commit_graph.compare_peer(), None);
 
     finish_git_view(&mut app, "the superseded between-commits detail");
     assert_eq!(app.editor.path, kept_tab, "旧比较回调不打开标签页");
-    assert_eq!(
-        app.source_control
-            .detail
-            .as_ref()
-            .map(|d| d.mode.short_label()),
-        Some(second.short_hash.clone()),
-        "旧比较回调不改写当前详情"
+    assert!(
+        matches!(
+            app.source_control.detail.as_ref().map(|d| &d.mode),
+            Some(CommitDetailMode::Single { hash, short })
+                if hash == &moved.0 && short == &moved.1
+        ),
+        "旧比较回调不改写方向键打开的当前详情：{:?}",
+        app.source_control.detail.as_ref().map(|d| &d.mode)
     );
     assert_eq!(
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
-        Some(moved.as_str()),
+        Some(moved.0.as_str()),
         "旧比较回调不覆盖键盘移动后的选中行"
     );
     assert_eq!(
@@ -7466,6 +8172,7 @@ fn the_scrubber_consumes_its_own_keys_and_no_others() {
         refs: Vec::new(),
         summary: String::from(sum),
         author: String::from("t"),
+        timestamp: crate::git::current_unix_seconds(),
         age_secs: 0,
     };
     app.scrub.scrubber = Some(crate::scrubber::Scrubber::new(vec![
@@ -8672,7 +9379,7 @@ fn scm_feedback_paints_nothing_over_the_merge_editor() {
         "Merge branch 'feature': keep the lower free-shipping threshold for EU customers"
             .to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     wait_for_git_net(&mut app);
     let subject = app
         .source_control
@@ -9964,6 +10671,8 @@ fn no_repo_card_waits_for_git_lifts_keyed_button_and_inits_on_enter() {
         !tmp.path().join(".git").exists(),
         "Enter before git answered ran git init"
     );
+    // Enter 现在只在消息框换行；卡片出现前隐藏的消息框不该留下这次换行。
+    app.source_control.clear_message();
 
     scm_card_ready(&mut app, 140, 50);
     assert!(app.source_control.nested_repos.is_empty());
@@ -10098,6 +10807,13 @@ fn source_control_screen_reader_announcements_cover_changes_commits_repos_and_ca
     };
     let (focus, item) = read(&app);
     assert_eq!(focus, "Source Control, Commits, 3 commits");
+    assert_eq!(
+        item.as_deref(),
+        Some("working tree"),
+        "COMMITS 第一行固定 working tree，默认选中并播报它"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let (_, item) = read(&app);
     assert_eq!(item, Some(picked(&app)));
     assert!(item.unwrap().starts_with("change 2, by "));
     press(&mut app, KeyCode::Down, KeyModifiers::NONE);
@@ -10408,9 +11124,10 @@ fn seam_revert_button_reverts_only_the_clicked_hunk() {
 
 /// The Source Control message area and COMMITS graph resize by dragging
 /// their split grips: the divider under the message box sets the box's
-/// visible rows (one to `MESSAGE_MAX_ROWS`), the COMMITS top border sets the
-/// graph's docked height with the change list above taking the rest, both
-/// clamp inside the panel, and a collapsed COMMITS ignores its border drag.
+/// visible rows (one to the layout's available maximum, which can exceed
+/// `MESSAGE_MAX_ROWS`), the COMMITS top border sets the graph's docked height
+/// with the change list above taking the rest, both clamp inside the panel,
+/// and a collapsed COMMITS ignores its border drag.
 #[test]
 fn source_control_resizes_message_box_and_commits_by_dragging_split_grips() {
     use crate::widgets::source_control::{
@@ -10464,21 +11181,31 @@ fn source_control_resizes_message_box_and_commits_by_dragging_split_grips() {
         "the box follows the pointer by one row from a multi-line message"
     );
 
-    // Drag the divider down to its maximum; the change list moves down too.
+    // Drag the divider down past the old six-row cap: it follows the pointer
+    // until the layout's real maximum (still leaving room for the Commit
+    // button and change list), and the change list moves down too.
     let divider = app.source_control.last_message_splitter;
     let list_top = app.source_control.last_list_area.y;
+    let max_rows = app.source_control.max_message_rows;
+    assert!(
+        max_rows > MESSAGE_MAX_ROWS as u16,
+        "there is room to drag past the automatic six-row cap: {max_rows}"
+    );
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, divider.y));
     let down = divider.y + 10;
     app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, down));
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, down));
-    assert_eq!(
-        app.source_control.message_rows,
-        Some(MESSAGE_MAX_ROWS as u16)
+    let want_rows = (5 + 10).min(max_rows);
+    assert!(
+        want_rows > MESSAGE_MAX_ROWS as u16,
+        "the drag target exceeds the old six-row cap: {want_rows}"
     );
+    assert_eq!(app.source_control.message_rows, Some(want_rows));
     draw(&mut app, 120, 40);
     assert_eq!(
         app.source_control.last_input_area.height,
-        MESSAGE_MAX_ROWS as u16 + 2
+        want_rows + 2,
+        "the dragged box keeps its full height above the change list"
     );
     assert!(
         app.source_control.last_list_area.y > list_top,
@@ -12185,6 +12912,7 @@ fn commit_nav_graph_commit(hash: &str, parents: &[&str], summary: &str) -> crate
         refs: Vec::new(),
         summary: summary.to_string(),
         author: "Tester".to_string(),
+        timestamp: crate::git::current_unix_seconds() - 3600,
         age_secs: 3600,
     }
 }
@@ -12342,6 +13070,469 @@ fn commit_graph_jk_navigates_branches_and_picks_merge_or_fork_choices() {
     );
 }
 
+/// 真实仓库线性历史：在 COMMITS 中按 j/k 跳转后立即加载目标提交详情
+/// （无需按 Enter），CHANGES 与 COMMIT 更新为该提交的改动文件与 message；
+/// 根提交无父候选或无选中提交时按 j 不触发新详情。
+#[test]
+fn commit_graph_jk_navigation_opens_commit_detail_immediately() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("f.txt"), "one\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "root commit"]);
+    let root = git_stdout(p, &["rev-parse", "HEAD"]);
+    std::fs::write(p.join("f.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(p.join("g.txt"), "g\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "second commit"]);
+    let second = git_stdout(p, &["rev-parse", "HEAD"]);
+    let second_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "third commit"]);
+    let third = git_stdout(p, &["rev-parse", "HEAD"]);
+    let third_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    assert!(app.commit_graph.select_hash_centered(&third));
+    draw(&mut app, 110, 44);
+
+    // 最新 third 按 j：选中父提交 second，并立即发起 second 详情加载。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.as_str()),
+        "j 选中父提交 second"
+    );
+    assert_eq!(
+        app.status,
+        format!("Loading commit {second_short}\u{2026}"),
+        "j 跳转后立即加载目标提交详情"
+    );
+    assert!(app.git_view_job.is_some());
+    assert_eq!(app.focus, Pane::Tree, "j/k 打开详情不移动键盘焦点");
+    finish_git_view(&mut app, "j opens second commit detail");
+    assert_eq!(app.status, format!("Showing commit {second_short}"));
+    {
+        let detail = app
+            .source_control
+            .detail
+            .as_ref()
+            .expect("j 后无需 Enter 即进入 second 详情");
+        match &detail.mode {
+            CommitDetailMode::Single { hash, short } => {
+                assert_eq!(hash, &second);
+                assert_eq!(short, &second_short);
+            }
+            other => panic!("expected Single detail, got {other:?}"),
+        }
+        assert_eq!(detail.messages.len(), 1);
+        assert_eq!(detail.messages[0].text, "second commit");
+        let paths: Vec<_> = detail.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(
+            paths.contains(&"f.txt") && paths.contains(&"g.txt"),
+            "CHANGES 应为 second 相对父提交的改动：{paths:?}"
+        );
+    }
+
+    // second 按 k：选中子提交 third，并立即把详情更新为 third 的 message/文件。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(third.as_str()),
+        "k 选中子提交 third"
+    );
+    assert_eq!(app.status, format!("Loading commit {third_short}\u{2026}"));
+    finish_git_view(&mut app, "k opens third commit detail");
+    assert_eq!(app.status, format!("Showing commit {third_short}"));
+    {
+        let detail = app
+            .source_control
+            .detail
+            .as_ref()
+            .expect("k 后无需 Enter 即进入 third 详情");
+        assert_eq!(detail.messages[0].text, "third commit");
+        let paths: Vec<_> = detail.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["f.txt"], "CHANGES 已从 second 更新为 third 的文件");
+    }
+
+    // 选中根提交按 j 无父候选：不移动选中、不触发新的详情加载或状态变化。
+    assert!(app.commit_graph.select_hash_centered(&root));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(root.as_str())
+    );
+    let status_before = app.status.clone();
+    let detail_before = app
+        .source_control
+        .detail
+        .as_ref()
+        .map(|d| d.mode.short_label());
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.status, status_before, "根提交按 j 不触发详情加载");
+    assert_eq!(
+        app.source_control
+            .detail
+            .as_ref()
+            .map(|d| d.mode.short_label()),
+        detail_before
+    );
+    assert!(app.git_view_job.is_none());
+
+    // 选中 working tree（无当前提交）时 j/k 不行动、不打开详情。
+    app.commit_graph.select_working_tree();
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "working tree 行按 j 不动"
+    );
+    assert_eq!(app.status, status_before);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "working tree 行按 k 不动"
+    );
+    assert_eq!(app.status, status_before);
+}
+
+/// 真实仓库线性历史：COMMITS 中方向键 ↑/↓、PageUp/PageDown、Home/End 移动
+/// 选中后立即像鼠标点击一样更新 CHANGES 与 COMMIT（无需 Enter）；选中
+/// working tree 行关闭详情回到工作区；选择未变化或到边界时不重复发起加载。
+#[test]
+fn commit_graph_arrow_navigation_opens_commit_detail_immediately() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("f.txt"), "one\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "root commit"]);
+    let root = git_stdout(p, &["rev-parse", "HEAD"]);
+    let root_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    std::fs::write(p.join("f.txt"), "one\ntwo\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "second commit"]);
+    let second = git_stdout(p, &["rev-parse", "HEAD"]);
+    let second_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    std::fs::write(p.join("g.txt"), "g\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "third commit"]);
+    let third = git_stdout(p, &["rev-parse", "HEAD"]);
+    let third_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    assert!(app.commit_graph.select_hash_centered(&third));
+    draw(&mut app, 110, 44);
+    assert!(
+        app.commit_graph.page() >= 3,
+        "COMMITS 可见区应跨过 3 行（行数 {}）以便验证 PageUp/PageDown",
+        app.commit_graph.page()
+    );
+
+    let assert_single = |app: &App, hash: &str, short: &str, message: &str, paths: &[&str]| {
+        let detail = app
+            .source_control
+            .detail
+            .as_ref()
+            .unwrap_or_else(|| panic!("{short} 应已打开详情"));
+        match &detail.mode {
+            CommitDetailMode::Single {
+                hash: got_hash,
+                short: got_short,
+            } => {
+                assert_eq!(got_hash, hash);
+                assert_eq!(got_short, short);
+            }
+            other => panic!("expected Single detail for {short}, got {other:?}"),
+        }
+        assert_eq!(detail.messages.len(), 1);
+        assert_eq!(detail.messages[0].text, message);
+        let got_paths: Vec<_> = detail.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(got_paths.as_slice(), paths, "CHANGES 文件应随选中提交更新");
+    };
+
+    // ↓：third -> second，立即加载 second 详情。
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.as_str())
+    );
+    assert_eq!(app.status, format!("Loading commit {second_short}\u{2026}"));
+    assert!(app.git_view_job.is_some(), "方向键移动选中后应立即加载详情");
+    finish_git_view(&mut app, "Down opens second commit detail");
+    assert_eq!(app.status, format!("Showing commit {second_short}"));
+    assert_single(&app, &second, &second_short, "second commit", &["f.txt"]);
+
+    // ↓：second -> root，立即加载 root 详情。
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {root_short}\u{2026}"));
+    finish_git_view(&mut app, "Down opens root commit detail");
+    assert_single(&app, &root, &root_short, "root commit", &["f.txt"]);
+
+    // 已在最后一行再按 ↓：选中不变，不重新加载。
+    let status_before = app.status.clone();
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.status, status_before);
+    assert!(app.git_view_job.is_none());
+
+    // ↑：root -> second，立即更新。
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {second_short}\u{2026}"));
+    finish_git_view(&mut app, "Up opens second commit detail");
+    assert_single(&app, &second, &second_short, "second commit", &["f.txt"]);
+
+    // PageUp：second -> working tree，关闭详情回到工作区。
+    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(
+        app.commit_graph.selected_working_tree(),
+        "PageUp 应选中 working tree 行"
+    );
+    assert!(
+        app.source_control.detail.is_none(),
+        "working tree 应关闭详情"
+    );
+    assert_eq!(app.status, "Showing working changes");
+    assert!(app.git_view_job.is_none());
+
+    // PageDown：working tree -> 最后提交 root，立即加载详情。
+    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {root_short}\u{2026}"));
+    finish_git_view(&mut app, "PageDown opens root commit detail");
+    assert_single(&app, &root, &root_short, "root commit", &["f.txt"]);
+
+    // Home：选 working tree 关闭详情；End：选最后提交立即打开详情。
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(app.status, "Showing working changes");
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {root_short}\u{2026}"));
+    finish_git_view(&mut app, "End opens root commit detail");
+    assert_single(&app, &root, &root_short, "root commit", &["f.txt"]);
+
+    // PageUp：root -> working tree 关闭详情；PageDown 到 commit 后
+    // PageDown 再从 commit 到最后的 root 立即更新。
+    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    assert!(app.source_control.detail.is_none());
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {third_short}\u{2026}"));
+    finish_git_view(&mut app, "Down from working tree opens third detail");
+    assert_single(&app, &third, &third_short, "third commit", &["g.txt"]);
+    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {root_short}\u{2026}"));
+    finish_git_view(&mut app, "PageDown from third opens root detail");
+    assert_single(&app, &root, &root_short, "root commit", &["f.txt"]);
+
+    // 从 root 按 ↑ 到 second 立即加载；再按 ↑ 到 third（最新提交）立即
+    // 加载；再按 ↑ 到 working tree 行关闭详情；working tree 行再按 ↑ 不处理。
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {second_short}\u{2026}"));
+    finish_git_view(&mut app, "Up opens second after root");
+    assert_single(&app, &second, &second_short, "second commit", &["f.txt"]);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.status, format!("Loading commit {third_short}\u{2026}"));
+    finish_git_view(&mut app, "Up opens third commit detail");
+    assert_single(&app, &third, &third_short, "third commit", &["g.txt"]);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    assert!(app.source_control.detail.is_none());
+    assert_eq!(app.status, "Showing working changes");
+    let status_before = app.status.clone();
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    assert_eq!(app.status, status_before);
+    assert!(app.git_view_job.is_none());
+}
+
+/// 历史详情只读消息框因框高/滚动只显示部分消息时，鼠标悬停 tips 返回完整
+/// 消息（含被裁掉的后续行）；退出详情后提示关闭且不再命中。
+#[test]
+fn commit_detail_message_box_hover_shows_full_message_and_clears_on_close() {
+    use crossterm::event::MouseEventKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("f.txt"), "one\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "first commit"]);
+    let body: String = (1..=8)
+        .map(|i| format!("line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(p.join("f.txt"), "one\ntwo\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(
+        p,
+        &["commit", "-q", "-m", "long subject", "-m", body.as_str()],
+    );
+    let head = git_stdout(p, &["rev-parse", "HEAD"]);
+    let head_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    assert!(app.commit_graph.select_hash_centered(&head));
+    app.open_commit_detail(&head, &head_short);
+    finish_git_view(&mut app, "open long-message commit detail");
+    // 强制只读消息框只显示 2 行内容，使消息后几行在框内不可见。
+    app.source_control.detail_message_rows = Some(2);
+    draw(&mut app, 110, 44);
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("long subject"), "{screen}");
+    assert!(
+        !screen.contains("line 08"),
+        "被框高裁掉的消息行不应直接显示：{screen}"
+    );
+
+    let expected_message = format!("long subject\n\n{body}");
+    let input = app.source_control.last_input_area;
+    let (x, y) = (input.x + 2, input.y + 1);
+    assert_eq!(
+        app.source_control_message_hint_at(x, y).as_deref(),
+        Some(expected_message.as_str()),
+        "详情只读消息框应提供完整消息提示"
+    );
+    assert_eq!(
+        app.ui_tooltip_text_at(x, y).as_deref(),
+        Some(expected_message.as_str()),
+        "ui_tooltip_text_at 应优先返回完整的 COMMIT 消息提示"
+    );
+
+    // 真实鼠标 Moved 停留到期后生成多行 hover tips，包含全部消息行。
+    app.handle_mouse(mouse(MouseEventKind::Moved, x, y));
+    assert_eq!(
+        app.ui_tooltip_label.as_deref(),
+        Some(expected_message.as_str()),
+        "鼠标移到消息框应记录完整消息为待显示提示"
+    );
+    std::thread::sleep(HOVER_DELAY + std::time::Duration::from_millis(20));
+    assert!(app.poll_ui_tooltip(), "停留到期后应弹出消息框全文 tips");
+    let popup = app.ui_tooltip.as_ref().expect("COMMIT 消息框 tips 已生成");
+    assert!(!popup.compact, "多行消息 tips 应使用完整弹层");
+    assert_eq!(popup.lines.join("\n"), expected_message);
+
+    // 退出详情立刻收起旧提示，且不再命中消息框提示。
+    app.close_commit_detail();
+    assert!(app.ui_tooltip.is_none(), "退出详情应清掉 COMMIT 消息 tips");
+    assert!(app.source_control_message_hint_at(x, y).is_none());
+}
+
+/// 真实仓库 merge 历史：merge 节点按 j 打开分支弹窗，确认跳转到分支提交
+/// 后立即打开该提交详情；Esc 取消弹窗不选中、不加载新详情。
+#[test]
+fn commit_graph_branch_confirm_opens_target_detail_and_cancel_keeps_detail() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("f.txt"), "root\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "root commit"]);
+    git_ok(p, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(p.join("feature.txt"), "feat\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "FEAT"]);
+    let feat = git_stdout(p, &["rev-parse", "HEAD"]);
+    let feat_short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+    git_ok(p, &["checkout", "-q", "main"]);
+    std::fs::write(p.join("f.txt"), "main\n").unwrap();
+    git_ok(p, &["add", "."]);
+    git_ok(p, &["commit", "-q", "-m", "MAIN"]);
+    git_ok(p, &["merge", "--no-ff", "-m", "MERGE", "feature"]);
+    let merge = git_stdout(p, &["rev-parse", "HEAD"]);
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    assert!(app.commit_graph.select_hash_centered(&merge));
+    draw(&mut app, 110, 44);
+
+    // merge 按 j 弹出两个父分支；用 j 选到 feature 侧后 Enter 确认。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    let feat_choice = {
+        let popup = app
+            .commit_branch_popup
+            .as_ref()
+            .expect("merge 节点按 j 打开分支弹窗");
+        assert_eq!(popup.choices.len(), 2);
+        popup
+            .choices
+            .iter()
+            .position(|c| c.commit.hash == feat)
+            .expect("分支弹窗包含 feature 提交")
+    };
+    while app.commit_branch_popup.as_ref().unwrap().selected != feat_choice {
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(feat.as_str()),
+        "确认分支后选中 FEAT"
+    );
+    assert_eq!(
+        app.status,
+        format!("Loading commit {feat_short}\u{2026}"),
+        "确认分支后立即加载 FEAT 详情"
+    );
+    finish_git_view(&mut app, "branch confirm opens FEAT detail");
+    assert_eq!(app.status, format!("Showing commit {feat_short}"));
+    {
+        let detail = app
+            .source_control
+            .detail
+            .as_ref()
+            .expect("确认分支后无需 Enter 即进入 FEAT 详情");
+        match &detail.mode {
+            CommitDetailMode::Single { hash, .. } => assert_eq!(hash, &feat),
+            other => panic!("expected Single detail, got {other:?}"),
+        }
+        assert_eq!(detail.messages[0].text, "FEAT");
+        let paths: Vec<_> = detail.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"feature.txt"), "{paths:?}");
+    }
+
+    // 重新选中 MERGE 打开弹窗后 Esc 取消：选中停在新选的 MERGE，但旧详情
+    // （FEAT）与状态不变，不发起新的详情加载。
+    assert!(app.commit_graph.select_hash_centered(&merge));
+    let status_before = app.status.clone();
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_some());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "Esc 关闭分支弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(merge.as_str()),
+        "取消弹窗不跳转"
+    );
+    assert_eq!(app.status, status_before, "取消弹窗不触发详情加载");
+    assert!(app.git_view_job.is_none());
+    assert_eq!(
+        app.source_control
+            .detail
+            .as_ref()
+            .map(|d| d.mode.short_label()),
+        Some(feat_short.clone()),
+        "取消弹窗保持原有 FEAT 详情"
+    );
+}
+
 #[test]
 fn commit_graph_branch_popup_mouse_controls_and_popup_cleanup() {
     let (_tmp, mut app) = commit_filter_app();
@@ -12401,6 +13592,11 @@ fn commit_graph_branch_popup_mouse_controls_and_popup_cleanup() {
         app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
         Some("b0000000")
     );
+    assert_eq!(
+        app.status, "Loading commit b000000\u{2026}",
+        "点击确认跳转也像 j/k 一样立即加载目标提交详情"
+    );
+    assert!(app.git_view_job.is_some());
 
     // 点击弹窗外部关闭，不改选中。
     app.commit_graph.select(0);
@@ -12530,4 +13726,2825 @@ fn commit_graph_jk_navigation_centers_selected_commit_including_tail() {
         app.commit_graph.scroll_offset(),
         40 - view
     );
+}
+
+/// 包含多个分支指向同一提交、远端跟踪分支、merge 提交与一个仅 tag 可达
+/// 提交的仓库；返回临时目录与仅 tag 可达提交的完整 hash。
+fn only_branch_repo() -> (tempfile::TempDir, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str, file: &str| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        assert!(git_succeeds(p, &["add", "."]));
+        assert!(git_succeeds(p, &["commit", "-qm", message]));
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit("BASE", "base.txt");
+    assert!(git_succeeds(p, &["checkout", "-qb", "tagtmp", &base]));
+    let tag1 = commit("TAG1", "tag1.txt");
+    assert!(git_succeeds(p, &["tag", "v-tag1", &tag1]));
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+    assert!(git_succeeds(p, &["branch", "-D", "tagtmp"]));
+    let main1 = commit("MAIN1", "main.txt");
+    assert!(git_succeeds(p, &["branch", "release", &main1]));
+    assert!(git_succeeds(p, &["checkout", "-qb", "side", &base]));
+    commit("SIDE", "side.txt");
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+    assert!(git_succeeds(
+        p,
+        &["merge", "-q", "--no-ff", "-m", "MERGE", "side"]
+    ));
+    let merge = git_stdout(p, &["rev-parse", "HEAD"]);
+    assert!(git_succeeds(p, &["checkout", "-q", "side"]));
+    commit("STIP", "side_tip.txt");
+    assert!(git_succeeds(p, &["checkout", "-qb", "other", &base]));
+    commit("OTHER", "other.txt");
+    assert!(git_succeeds(p, &["checkout", "-qb", "remtmp", &base]));
+    let remote_only = commit("REM", "remote.txt");
+    assert!(git_succeeds(
+        p,
+        &["update-ref", "refs/remotes/o/main", &merge]
+    ));
+    assert!(git_succeeds(
+        p,
+        &["update-ref", "refs/remotes/o/remote", &remote_only]
+    ));
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+    assert!(git_succeeds(p, &["branch", "-D", "remtmp"]));
+    (tmp, tag1)
+}
+
+/// 等待右键过滤动作触发的 COMMITS 图后台刷新落地并更新面板。
+fn settle_only_branch_graph(app: &mut App, what: &str) {
+    assert!(
+        app.graph_fetch.is_some() || app.graph_refetch_queued,
+        "{what} 应触发 COMMITS 图刷新"
+    );
+    crate::test_budget::await_spawned(std::time::Duration::from_secs(10), what, || {
+        app.sync_explorer_panels();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.graph_fetch.is_none() && !app.graph_refetch_queued
+    });
+}
+
+/// 构造 `Show Only This Commit's Branch (...)` 菜单标签：括号内是按分支列表
+/// 从新到旧排列的 expected 分支名。`expected` 为空时没有括号后缀。
+fn show_only_branch_label(app: &App, expected: &[&str]) -> String {
+    use std::collections::BTreeSet;
+    if expected.is_empty() {
+        return String::from("Show Only This Commit's Branch");
+    }
+    let wanted: BTreeSet<&str> = expected.iter().copied().collect();
+    let mut names: Vec<String> = app
+        .commit_graph_branches
+        .iter()
+        .map(|b| b.name.clone())
+        .filter(|name| wanted.contains(name.as_str()))
+        .collect();
+    assert_eq!(
+        names.len(),
+        wanted.len(),
+        "缓存的分支列表缺少期望分支：{expected:?}，实际 {names:?}"
+    );
+    for name in &wanted {
+        if !names.iter().any(|n| n == name) {
+            names.push((*name).to_string());
+        }
+    }
+    format!("Show Only This Commit's Branch ({})", names.join(", "))
+}
+
+/// 右键后从菜单选择“只显示当前 commit 所在分支”，并校验菜单标签括号里的
+/// 分支列表与期望一致。
+fn pick_show_only_branch_menu(app: &mut App, expected: &[&str]) {
+    let label = show_only_branch_label(app, expected);
+    pick_commit_menu(app, None, &label);
+}
+
+/// 右键菜单“Show Only This Commit's Branch”：只列出当前指向该提交的分支
+/// （与 COMMITS 图上该提交行显示的分支徽标一致）。多个分支指向同一提交时
+/// 全部选中并自动显示远端；没有分支指向提交（仅 tag 可达或历史中间提交）
+/// 时只提示、不改过滤。
+#[test]
+fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
+    use std::collections::BTreeSet;
+    let (tmp, tag1) = only_branch_repo();
+    let p = tmp.path();
+    let base_hash = git_stdout(p, &["log", "-1", "--format=%H", "--grep=BASE"]);
+    let side_hash = git_stdout(p, &["log", "-1", "--format=%H", "--grep=SIDE"]);
+    let mut app = commit_graph_app(p);
+    let opts = crate::git::CommitGraphOptions::default();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_options = opts;
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    draw(&mut app, 110, 44);
+    for summary in [
+        "BASE", "TAG1", "MAIN1", "SIDE", "MERGE", "STIP", "OTHER", "REM",
+    ] {
+        assert!(commits_show(&mut app, summary), "初始图应显示 {summary}");
+    }
+
+    // 1. 仅 tag 可达的提交：没有分支指向它，提示且不改变过滤、不触发刷新。
+    right_click_commit(&mut app, "TAG1");
+    pick_show_only_branch_menu(&mut app, &[]);
+    let short = app
+        .status
+        .strip_prefix("No branch at ")
+        .unwrap_or_else(|| panic!("应提示没有分支指向该提交：{}", app.status));
+    assert!(
+        !short.is_empty() && tag1.starts_with(short),
+        "提示应带该提交短 hash：{}",
+        app.status
+    );
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(!app.commit_graph.filter_active());
+    assert!(
+        app.graph_fetch.is_none() && !app.graph_refetch_queued,
+        "无分支指向不应触发图刷新"
+    );
+
+    // 2. MAIN1 虽然被 main/o/main 作为祖先包含，但只有 release 指向它：
+    //    菜单只列 release，过滤后只显示 release 的历史（MAIN1、BASE）。
+    right_click_commit(&mut app, "MAIN1");
+    pick_show_only_branch_menu(&mut app, &["release"]);
+    settle_only_branch_graph(&mut app, "过滤 MAIN1 所在分支 release");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| b.name != "release")
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.commit_graph.filter_names(), ["release"]);
+    assert_eq!(app.status, "Showing only branch release");
+    assert!(commits_show(&mut app, "MAIN1"));
+    assert!(commits_show(&mut app, "BASE"));
+    for hidden in ["MERGE", "SIDE", "STIP", "OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "只显示 release 时不应出现 {hidden}"
+        );
+    }
+    assert!(
+        commit_refs(&mut app, "MAIN1")
+            .iter()
+            .any(|r| r == "release"),
+        "release 分支徽标应保留"
+    );
+
+    // 3. 在已过滤状态右键共享祖先 BASE（没有分支指向它）：只提示，不改变
+    //    当前过滤。
+    right_click_commit(&mut app, "BASE");
+    pick_show_only_branch_menu(&mut app, &[]);
+    let short = app
+        .status
+        .strip_prefix("No branch at ")
+        .unwrap_or_else(|| panic!("共享祖先应提示没有分支指向：{}", app.status));
+    assert!(
+        !short.is_empty() && base_hash.starts_with(short),
+        "提示应带 BASE 的短 hash：{}",
+        app.status
+    );
+    assert_eq!(app.commit_graph.filter_names(), ["release"]);
+    assert!(
+        !commits_show(&mut app, "MERGE"),
+        "无分支指向时不应清掉原有过滤"
+    );
+    assert!(!commits_show(&mut app, "OTHER"));
+
+    // 恢复全量图，继续单分支、历史中间提交与共享 tip 场景。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图以检查 OTHER 与 MERGE");
+    assert!(commits_show(&mut app, "MERGE"));
+    assert!(commits_show(&mut app, "OTHER"));
+
+    // 4. 单分支独占提交 OTHER：只选中 other，其他本地/远端全进未选集合。
+    right_click_commit(&mut app, "OTHER");
+    pick_show_only_branch_menu(&mut app, &["other"]);
+    settle_only_branch_graph(&mut app, "过滤 other 分支");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| b.name != "other")
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert_eq!(app.status, "Showing only branch other");
+    assert!(commits_show(&mut app, "OTHER"));
+    assert!(commits_show(&mut app, "BASE"));
+    for hidden in ["MAIN1", "MERGE", "SIDE", "STIP", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "只显示 other 时不应出现 {hidden}"
+        );
+    }
+
+    // 恢复全量图。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图以检查 SIDE 与 MERGE");
+
+    // 5. SIDE 已被 merge 且 side 分支已前进到 STIP：没有分支指向它，只提示。
+    right_click_commit(&mut app, "SIDE");
+    pick_show_only_branch_menu(&mut app, &[]);
+    let short = app
+        .status
+        .strip_prefix("No branch at ")
+        .unwrap_or_else(|| panic!("SIDE 应提示没有分支指向：{}", app.status));
+    assert!(
+        !short.is_empty() && side_hash.starts_with(short),
+        "提示应带 SIDE 的短 hash：{}",
+        app.status
+    );
+    assert!(!app.commit_graph.filter_active());
+    assert!(commits_show(&mut app, "MERGE"));
+
+    // 6. 多个分支指向同一提交 MERGE：main 与 o/main 都选中并一起过滤显示。
+    right_click_commit(&mut app, "MERGE");
+    pick_show_only_branch_menu(&mut app, &["main", "o/main"]);
+    settle_only_branch_graph(&mut app, "过滤指向 MERGE 的 main/o/main");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main"))
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.status, "Showing only branches: main, o/main");
+    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "指向 MERGE 的分支历史应显示 {shown}"
+        );
+    }
+    for hidden in ["STIP", "OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "未指向 MERGE 的分支独有提交 {hidden} 应消失"
+        );
+    }
+    let merge_refs = commit_refs(&mut app, "MERGE");
+    assert!(
+        merge_refs.iter().any(|r| r == "HEAD -> main") && merge_refs.iter().any(|r| r == "o/main"),
+        "main 与远端 o/main 的徽标都应保留：{merge_refs:?}"
+    );
+    assert!(
+        !commit_refs(&mut app, "MAIN1")
+            .iter()
+            .any(|r| r == "release"),
+        "未选中的 release 徽标不应显示"
+    );
+
+    // 7. 关闭 Show Remote Branches 后再右键 MERGE：菜单仍列出指向它的
+    //    远端 o/main，动作应自动打开远端显示并一起过滤显示。
+    app.commit_graph_options.show_remote_branches = false;
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "关闭远端显示并恢复全量图");
+    assert!(
+        !commits_show(&mut app, "REM"),
+        "关闭远端显示后 o/remote 独有 REM 不应显示"
+    );
+    assert!(
+        !commit_refs(&mut app, "MERGE").iter().any(|r| r == "o/main"),
+        "关闭远端显示后 o/main 徽标不应显示"
+    );
+
+    right_click_commit(&mut app, "MERGE");
+    pick_show_only_branch_menu(&mut app, &["main", "o/main"]);
+    settle_only_branch_graph(&mut app, "过滤 MERGE 并自动开启远端");
+    assert!(
+        app.commit_graph_options.show_remote_branches,
+        "指向该提交的分支含远端分支时应自动打开 Show Remote Branches"
+    );
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main"))
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph_options.unselected.contains("o/remote"));
+    assert!(app.commit_graph_options.unselected.contains("release"));
+    assert!(!commits_show(&mut app, "REM"));
+    assert!(!commits_show(&mut app, "STIP"));
+    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "自动开启远端并过滤后应显示 {shown}"
+        );
+    }
+    assert!(
+        commit_refs(&mut app, "MERGE").iter().any(|r| r == "o/main"),
+        "自动开启远端后 o/main 徽标应随过滤显示"
+    );
+}
+
+/// 在 lane diff 留下的 `graph_revspec` 范围视图里执行“只显示当前 commit 所在
+/// 分支”：动作应清除范围视图，再按指向该提交的分支过滤显示完整分支历史。
+#[test]
+fn commit_graph_menu_show_only_branch_clears_lane_range_revspec() {
+    let (tmp, _tag1) = only_branch_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    let opts = crate::git::CommitGraphOptions::default();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_options = opts;
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+
+    // 模拟 Agent: Diff Lane Against Its Base 的 `base..branch` 范围视图：
+    // 只包含 side 分支独有的 STIP 提交。
+    app.graph_revspec = Some("side~1..side".to_string());
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "加载 lane diff 范围视图");
+    draw(&mut app, 110, 44);
+    assert!(commits_show(&mut app, "STIP"), "范围视图应显示 STIP");
+    assert!(
+        !commits_show(&mut app, "MAIN1"),
+        "范围视图 main..side 不应显示范围外的 MAIN1"
+    );
+
+    right_click_commit(&mut app, "STIP");
+    pick_show_only_branch_menu(&mut app, &["side"]);
+    settle_only_branch_graph(&mut app, "范围视图下过滤 side 分支");
+
+    assert_eq!(app.graph_revspec, None, "动作应清除 graph_revspec 范围视图");
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(app.commit_graph.filter_names(), ["side"]);
+    assert_eq!(app.status, "Showing only branch side");
+    for shown in ["STIP", "SIDE", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "退出范围视图并过滤 side 后应显示 {shown}"
+        );
+    }
+    for hidden in ["MAIN1", "MERGE", "OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "过滤 side 后不应显示其他分支提交 {hidden}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// COMMITS 短 commit 号列与按 commit 号或 commit message 查找弹层
+// ---------------------------------------------------------------------------
+
+/// 40 位可控 hash：以 `prefix` 开头、后面补 `0`。
+fn find_hash(prefix: &str) -> String {
+    let mut h = prefix.to_string();
+    while h.len() < 40 {
+        h.push('0');
+    }
+    h
+}
+
+fn find_commit(hash: &str, summary: &str, age_secs: i64) -> crate::git::GraphCommit {
+    crate::git::GraphCommit {
+        hash: hash.to_string(),
+        short_hash: hash.chars().take(7).collect(),
+        parents: Vec::new(),
+        refs: Vec::new(),
+        summary: summary.to_string(),
+        author: "tester".to_string(),
+        timestamp: crate::git::current_unix_seconds() - age_secs,
+        age_secs,
+    }
+}
+
+/// 受控 COMMITS 图的测试 App：6 条提交里 hash 前缀 `aa` 匹配前两条、`a`
+/// 匹配前三条；摘要用于 commit message 搜索测试（alpha one/two、beta、
+/// gamma、delta、epsilon），便于断言自动跳转、多匹配循环导航与空结果。
+fn find_test_app() -> (tempfile::TempDir, App) {
+    let (tmp, mut app) = commit_filter_app();
+    let commits = [
+        ("aa11", "alpha one"),
+        ("aa22", "alpha two"),
+        ("ab33", "beta"),
+        ("bb44", "gamma"),
+        ("cc55", "delta"),
+        ("dd66", "epsilon"),
+    ]
+    .iter()
+    .map(|(prefix, summary)| find_commit(&find_hash(prefix), summary, 7200))
+    .collect();
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    (tmp, app)
+}
+
+fn find_selected_hash(app: &App) -> Option<String> {
+    app.commit_graph.selected_commit().map(|c| c.hash.clone())
+}
+
+fn assert_find_selected(app: &App, index: usize, prefix: &str, what: &str) {
+    let popup = app.commit_find.as_ref().expect("查找弹层应打开");
+    assert_eq!(popup.selected, index, "{what}：弹层选中下标");
+    assert_eq!(
+        find_selected_hash(app),
+        Some(find_hash(prefix)),
+        "{what}：图上选中提交"
+    );
+}
+
+#[test]
+fn commit_find_popup_input_jumps_and_navigates_all_keys() {
+    let (_tmp, mut app) = find_test_app();
+    app.commit_graph.collapsed = true;
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.commit_find.is_some(), "/ 应打开查找弹层");
+    assert!(app.commit_filter.is_none());
+    assert!(app.commit_settings.is_none());
+    assert!(app.commit_branch_popup.is_none());
+    assert!(
+        !app.commit_graph.collapsed,
+        "打开查找弹层应自动展开折叠的 COMMITS"
+    );
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+
+    draw(&mut app, 110, 44);
+    let popup = app.commit_find.as_ref().unwrap();
+    assert_eq!(popup.last_rect.width, 64);
+    assert_eq!(popup.last_rect.height, 12);
+    assert!(popup.last_prev.width > 0 && popup.last_next.width > 0);
+    assert_eq!(popup.last_list.height, 6);
+    let screen = draw_screen(&mut app, 110, 44);
+    for needle in [
+        "Find Commit",
+        "Commit hash or message...",
+        "Type a commit hash or message",
+        "↑ Prev",
+        "↓ Next",
+        "Enter next",
+        "Esc close",
+    ] {
+        assert!(screen.contains(needle), "弹层缺少 {needle:?}：\n{screen}");
+    }
+
+    // 输入 `#a`（前导 # 强制仅查 hash 前缀）：匹配 aa11/aa22/ab33 三条，
+    // 自动跳到并选中第一条。
+    press(&mut app, KeyCode::Char('#'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#a");
+    assert_find_selected(&app, 0, "aa11", "输入 #a 自动跳到首个 hash 匹配");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("1 / 3 matches"), "got:\n{screen}");
+    assert!(
+        screen.contains("alpha one"),
+        "列表应显示匹配摘要：\n{screen}"
+    );
+
+    // 再输入一个 a：hash 前缀收窄到 aa11/aa22，仍选第一条。
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#aa");
+    assert_find_selected(&app, 0, "aa11", "输入 #aa 自动跳到首个匹配");
+    assert!(draw_screen(&mut app, 110, 44).contains("1 / 2 matches"));
+
+    // Enter 下一个；Shift+Enter 上一个。
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "Enter 下一个匹配");
+    press(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_find_selected(&app, 0, "aa11", "Shift+Enter 上一个匹配");
+
+    // F3 下一个；Shift+F3 与 Alt+F3（含 Shift+Alt）上一个，首尾循环。
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "F3 下一个匹配");
+    press(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    assert_find_selected(&app, 0, "aa11", "Shift+F3 上一个匹配");
+    press(&mut app, KeyCode::F(3), KeyModifiers::ALT);
+    assert_find_selected(&app, 1, "aa22", "Alt+F3 上一个匹配（回绕）");
+    press(
+        &mut app,
+        KeyCode::F(3),
+        KeyModifiers::SHIFT | KeyModifiers::ALT,
+    );
+    assert_find_selected(&app, 0, "aa11", "Shift+Alt+F3 上一个匹配");
+
+    // 方向键、Tab/Shift+Tab、Ctrl+J/K/N/P 上下循环（2 条匹配，任一方向都切换）。
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "Down 下一个匹配");
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_find_selected(&app, 0, "aa11", "Up 上一个匹配");
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "首项 Up 回绕到末项");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_find_selected(&app, 0, "aa11", "Tab 下一个匹配");
+    press(&mut app, KeyCode::BackTab, KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "Shift+Tab 上一个匹配");
+    for (code, mods, want_index, want_prefix, what) in [
+        ('j', KeyModifiers::CONTROL, 0, "aa11", "Ctrl+J 下一个"),
+        ('k', KeyModifiers::CONTROL, 1, "aa22", "Ctrl+K 上一个"),
+        ('n', KeyModifiers::CONTROL, 0, "aa11", "Ctrl+N 下一个"),
+        ('p', KeyModifiers::CONTROL, 1, "aa22", "Ctrl+P 上一个"),
+        ('J', KeyModifiers::CONTROL, 0, "aa11", "Ctrl+Shift+J 下一个"),
+        ('K', KeyModifiers::CONTROL, 1, "aa22", "Ctrl+Shift+K 上一个"),
+    ] {
+        press(&mut app, KeyCode::Char(code), mods);
+        assert_find_selected(&app, want_index, want_prefix, what);
+    }
+
+    // 导航不改变查询文本。
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#aa");
+    assert_eq!(app.source_control.keys, KeyStop::Commits);
+}
+
+#[test]
+fn commit_find_popup_searches_commit_messages_and_terms() {
+    let (_tmp, mut app) = find_test_app();
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+
+    // 不区分大小写搜索 commit message：ALPHA 匹配 alpha one / alpha two
+    // 两条（两者 hash 都不以 alpha 开头），自动跳到并选中第一条。
+    for ch in "ALPHA".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::SHIFT);
+    }
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "ALPHA");
+    assert_find_selected(&app, 0, "aa11", "message 搜索自动跳到首个匹配");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("1 / 2 matches"), "got:\n{screen}");
+    assert!(
+        screen.contains("alpha one") && screen.contains("alpha two"),
+        "message 匹配列表应显示两条摘要：\n{screen}"
+    );
+    // 匹配来自 message 的列表同样支持下一个导航。
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_find_selected(&app, 1, "aa22", "message 搜索结果 Enter 下一个");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 多词：空格拆词、词序无关、忽略多余空白与大小写。
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    for ch in "  TWO   alpha ".chars() {
+        let mods = if ch.is_ascii_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        press(&mut app, KeyCode::Char(ch), mods);
+    }
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "  TWO   alpha ");
+    assert_find_selected(&app, 0, "aa22", "多词 message 搜索词序无关");
+    assert!(draw_screen(&mut app, 110, 44).contains("1 / 1 match"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 单字符 a：hash 前缀（aa11/aa22/ab33）与 message 子串（alpha one /
+    // alpha two / beta / gamma / delta）合并、去重并保持图行顺序，共 5 条
+    // （epsilon 不含 a）。
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_find_selected(&app, 0, "aa11", "hash 与 message 合并匹配首个 aa11");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("1 / 5 matches"), "got:\n{screen}");
+    for (index, prefix, what) in [
+        (1, "aa22", "第二项 aa22"),
+        (2, "ab33", "第三项 ab33（hash 与 message 同时命中只计一次）"),
+        (3, "bb44", "第四项 bb44（仅 message 命中 gamma）"),
+        (4, "cc55", "第五项 cc55（仅 message 命中 delta）"),
+        (0, "aa11", "第五项之后循环回 aa11"),
+    ] {
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_find_selected(&app, index, prefix, what);
+    }
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 前导 # 强制仅按 hash 前缀：#a 只匹配 3 条 hash（不含仅 message 命中
+    // 的 gamma/delta）；#alpha 不命中 message，显示无匹配并保持当前选中。
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('#'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_find_selected(&app, 0, "aa11", "#a 仅按 hash 前缀选中 aa11");
+    assert!(draw_screen(&mut app, 110, 44).contains("1 / 3 matches"));
+    for ch in "lpha".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#alpha");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("No matching commits"), "got:\n{screen}");
+    assert_find_selected(&app, 0, "aa11", "#alpha 不命中 message，保持当前选中");
+}
+
+#[test]
+fn commit_find_popup_query_editing_matching_rules_and_close() {
+    let (_tmp, mut app) = find_test_app();
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+
+    // 大写与 `#` 前缀：忽略 `#` 且大小写不敏感。
+    press(&mut app, KeyCode::Char('#'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#A");
+    assert_find_selected(&app, 0, "aa11", "`#A` 匹配 3 条并选第一条");
+    press(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "#AA");
+    assert_find_selected(&app, 0, "aa11", "`#AA` 匹配 2 条并选第一条");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("#AA"), "输入行显示查询：\n{screen}");
+    assert!(screen.contains("1 / 2 matches"), "got:\n{screen}");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_find.is_none(), "Esc 关闭查找弹层");
+
+    // 完整 40 位 hash 精确匹配唯一提交。
+    app.open_commit_find_popup();
+    for ch in find_hash("aa22").chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_find.as_ref().unwrap().query, find_hash("aa22"));
+    assert_find_selected(&app, 0, "aa22", "完整 40 位 hash 精确匹配");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("1 / 1 match"), "got:\n{screen}");
+
+    // 编辑与光标：Home/End/Left/Right、光标中间插入与 Delete、Backspace。
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    app.open_commit_find_popup();
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_find_selected(&app, 0, "aa11", "aa 匹配 2 条");
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 0);
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 0);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 1);
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "axa");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 2);
+    assert_find_selected(&app, 0, "aa11", "无匹配时保持当前选中");
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(screen.contains("No matching commits"), "got:\n{screen}");
+    // 光标在插入的 x 之后，先左移一格再 Delete 删除光标后的 x。
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 1);
+    press(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "aa");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 1);
+    assert_find_selected(&app, 0, "aa11", "删除中间字符恢复匹配并回到首个匹配");
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 2);
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "a");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 0);
+    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_find.as_ref().unwrap().query,
+        "a",
+        "光标在开头退格无效"
+    );
+
+    // 控制键/修饰键不写入查询，也不触发其他快捷键。
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::ALT);
+    press(&mut app, KeyCode::Char('z'), KeyModifiers::SUPER);
+    press(&mut app, KeyCode::F(12), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "a");
+    assert!(app.commit_find.is_some());
+
+    // Esc 关闭后 COMMITS 的普通快捷键恢复。
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_find.is_none());
+    assert!(!draw_screen(&mut app, 110, 44).contains("Find Commit"));
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some(), "关闭查找后 f 恢复打开分支过滤");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+}
+
+#[test]
+fn commit_find_popup_mouse_buttons_rows_wheel_and_outside_close() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let (_tmp, mut app) = find_test_app();
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let (rect, input, list, prev, next) = {
+        let p = app.commit_find.as_ref().unwrap();
+        (
+            p.last_rect,
+            p.last_input,
+            p.last_list,
+            p.last_prev,
+            p.last_next,
+        )
+    };
+    assert!(rect.width >= 60 && rect.height == 12);
+    assert_eq!(list.height, 6);
+    assert!(prev.width > 0 && next.width > 0);
+    let overlap = prev.x < next.x + next.width
+        && next.x < prev.x + prev.width
+        && prev.y < next.y + next.height
+        && next.y < prev.y + prev.height;
+    assert!(!overlap, "Prev 与 Next 按钮不应重叠：{prev:?} {next:?}");
+
+    // 点击输入行内部不关闭、不改选中。
+    left_click(&mut app, input.x + 2, input.y);
+    assert!(app.commit_find.is_some());
+    assert_find_selected(&app, 0, "aa11", "点击输入行不改选中");
+
+    // 点击 Next / Prev 按钮循环切换匹配。
+    left_click(&mut app, next.x + 1, next.y);
+    assert_find_selected(&app, 1, "aa22", "点击 Next 按钮");
+    left_click(&mut app, next.x + 1, next.y);
+    assert_find_selected(&app, 0, "aa11", "点击 Next 按钮循环回第一个");
+    left_click(&mut app, prev.x + 1, prev.y);
+    assert_find_selected(&app, 1, "aa22", "点击 Prev 按钮回绕到最后一个");
+
+    // 点击匹配列表第二行选中并跳转；点击列表空行不改变。
+    draw(&mut app, 110, 44);
+    let list = app.commit_find.as_ref().unwrap().last_list;
+    left_click(&mut app, list.x + 2, list.y + 1);
+    assert_find_selected(&app, 1, "aa22", "点击匹配列表第二行");
+    left_click(&mut app, list.x + 2, list.y + 4);
+    assert_find_selected(&app, 1, "aa22", "点击列表空行不改选中");
+
+    // 滚轮在弹层内切换匹配。
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, list.x + 1, list.y));
+    assert_find_selected(&app, 0, "aa11", "滚轮向下下一个匹配");
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, list.x + 1, list.y));
+    assert_find_selected(&app, 1, "aa22", "滚轮向上上一个匹配");
+
+    // 左键/右键点击弹层外部都关闭。
+    draw(&mut app, 110, 44);
+    let rect = app.commit_find.as_ref().unwrap().last_rect;
+    let outside_x = rect.x + rect.width + 2;
+    let outside_y = rect.y + 2;
+    assert!(outside_x < 110, "外部点击点应在屏幕内");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        outside_x,
+        outside_y,
+    ));
+    assert!(app.commit_find.is_none(), "右键点击外部关闭查找弹层");
+    app.open_commit_find_popup();
+    draw(&mut app, 110, 44);
+    let rect = app.commit_find.as_ref().unwrap().last_rect;
+    left_click(&mut app, rect.x + rect.width + 2, rect.y + 2);
+    assert!(app.commit_find.is_none(), "左键点击外部关闭查找弹层");
+}
+
+#[test]
+fn commit_find_popup_opens_from_icon_ctrl_f_and_stays_in_modal_layer() {
+    let (_tmp, mut app) = find_test_app();
+    draw(&mut app, 110, 44);
+    let find = app.commit_graph.find_area;
+    assert_eq!(find.width, 1, "标题行应画出查找入口");
+    left_click(&mut app, find.x, find.y);
+    assert!(app.commit_find.is_some(), "点击查找入口应打开弹层");
+    assert!(app.gesture.is_none(), "点击查找入口不应开始拖拽");
+    assert!(app.commit_filter.is_none() && app.commit_settings.is_none());
+    assert!(!app.commit_graph.collapsed);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // Ctrl+F 也能打开；打开后普通字母输入进查询，不触发过滤/刷新。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    assert!(app.commit_find.is_some(), "Ctrl+F 应打开查找弹层");
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "f");
+    assert!(app.commit_filter.is_none(), "弹层内的 f 不穿透打开过滤");
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "fs");
+    assert!(app.commit_settings.is_none());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 折叠态点击查找入口：自动展开并显示图。
+    app.commit_graph.collapsed = true;
+    draw(&mut app, 110, 44);
+    let find = app.commit_graph.find_area;
+    left_click(&mut app, find.x, find.y);
+    assert!(app.commit_find.is_some());
+    assert!(
+        !app.commit_graph.collapsed,
+        "折叠态点击查找入口应展开 COMMITS"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // COMMITS 不持有键盘或在非 Source Control 视图时，/ 与 Ctrl+F 不打开。
+    app.source_control.keys = KeyStop::Message;
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.commit_find.is_none(), "消息框中的 / 不应打开查找");
+    app.source_control.message.clear();
+    app.source_control.keys = KeyStop::Commits;
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.open_commit_find_popup();
+    assert!(
+        app.commit_find.is_none(),
+        "非 Source Control 视图不能打开查找弹层"
+    );
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.show_tree = false;
+    app.open_commit_find_popup();
+    assert!(app.commit_find.is_none(), "侧栏隐藏时不能打开查找弹层");
+    app.show_tree = true;
+    app.source_control.keys = KeyStop::Commits;
+    draw(&mut app, 110, 44);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.commit_find.is_some());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 标题行 tooltip：悬浮查找入口显示提示，弹层打开时隐藏提示。
+    draw(&mut app, 110, 44);
+    let find = app.commit_graph.find_area;
+    app.pointer_cell = Some((find.x, find.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        screen.contains("Find Commit (Ctrl+F)"),
+        "悬浮查找入口应显示快捷键提示：\n{screen}"
+    );
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        screen.contains(" Find Commit "),
+        "弹层应显示标题：\n{screen}"
+    );
+    assert!(
+        !screen.contains("(Ctrl+F)"),
+        "弹层打开时不应再显示入口 tooltip：\n{screen}"
+    );
+    app.pointer_cell = None;
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+}
+
+#[test]
+fn commit_find_popup_clears_on_other_popups_sidebar_switch_and_repo_switch() {
+    let (_tmp, mut app) = find_test_app();
+
+    // 打开过滤/设置弹层前先清掉查找弹层。
+    app.open_commit_find_popup();
+    assert!(app.commit_find.is_some());
+    app.open_commit_filter_popup();
+    assert!(app.commit_find.is_none(), "打开过滤弹层应关闭查找弹层");
+    assert!(app.commit_filter.is_some());
+    app.open_commit_find_popup();
+    assert!(app.commit_filter.is_none(), "打开查找弹层应关闭过滤弹层");
+    app.open_commit_settings_popup();
+    assert!(app.commit_find.is_none(), "打开设置弹层应关闭查找弹层");
+    assert!(app.commit_settings.is_some());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 离开 Source Control 的帧绘制会关闭查找弹层并要求清屏。
+    app.open_commit_find_popup();
+    assert!(app.commit_find.is_some());
+    app.set_sidebar_view(SidebarView::Explorer);
+    draw(&mut app, 110, 44);
+    assert!(
+        app.commit_find.is_none(),
+        "离开 Source Control 后应关闭查找弹层"
+    );
+    assert!(!draw_screen(&mut app, 110, 44).contains("Find Commit"));
+
+    // 切换仓库（重置过滤状态）清掉查找弹层。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.open_commit_find_popup();
+    assert!(app.commit_find.is_some());
+    app.reset_commit_graph_filter();
+    assert!(app.commit_find.is_none(), "切换仓库应关闭查找弹层");
+
+    // merge 节点的 j 分支导航弹窗打开时同样清掉查找状态。
+    let mut merge = find_commit(&find_hash("merge"), "merge commit", 0);
+    let parent1 = find_hash("parent1");
+    let parent2 = find_hash("parent2");
+    merge.parents = vec![parent1.clone(), parent2.clone()];
+    let mut p1 = find_commit(&parent1, "parent one", 0);
+    p1.refs = Vec::new();
+    let mut p2 = find_commit(&parent2, "parent two", 0);
+    p2.refs = Vec::new();
+    app.commit_graph
+        .set_rows(crate::git::layout_graph(vec![merge, p1, p2]));
+    app.commit_graph.select(0);
+    app.commit_graph.collapsed = false;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.show_tree = true;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_find = Some(crate::widgets::commit_find::CommitFindPopup::new());
+    app.commit_graph_navigate(true);
+    assert!(
+        app.commit_branch_popup.is_some(),
+        "merge 节点 j 导航应打开分支选择弹窗"
+    );
+    assert!(app.commit_find.is_none(), "打开分支选择弹窗应清掉查找弹层");
+}
+
+#[test]
+fn commit_find_popup_paste_routes_to_query_and_protects_commit_message() {
+    let (_tmp, mut app) = find_test_app();
+    // 模拟真实场景：焦点在侧栏（非编辑区/终端），Source Control 提交消息框
+    // 有未提交内容；未拦截时 bracketed paste 会落入消息框。
+    app.focus = Pane::Tree;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.show_tree = true;
+    app.source_control.keys = KeyStop::Commits;
+    app.source_control.message = String::from("KEEPMSG");
+    app.source_control.message_cursor = "KEEPMSG".chars().count();
+
+    // bracketed paste（Event::Paste → handle_paste）：控制字符被过滤后进入查询，
+    // 自动跳到首个匹配，底层提交消息不变。
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.commit_find.is_some());
+    app.handle_paste("aa11\n\t");
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "aa11");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 4);
+    assert_find_selected(&app, 0, "aa11", "bracketed paste 后查询自动跳转");
+    assert_eq!(
+        app.source_control.message, "KEEPMSG",
+        "bracketed paste 不应写入提交消息框"
+    );
+    assert_eq!(app.source_control.message_cursor, 7);
+
+    // 空/纯控制字符粘贴：弹层仍拦截，查询、选中和提交消息都不变。
+    app.handle_paste("\n\t");
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "aa11");
+    assert_find_selected(&app, 0, "aa11", "空粘贴不改变匹配选中");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    // 光标移到查询开头后粘贴：写在光标处，不追加到末尾；无匹配时保持原
+    // 选中，退格恢复查询后重新跳到首个匹配。
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    app.handle_paste("z");
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "zaa11");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 1);
+    assert_find_selected(&app, 0, "aa11", "粘贴后无匹配保持原选中");
+    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "aa11");
+    assert_find_selected(&app, 0, "aa11", "退格恢复匹配后重新跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    // Cmd/Ctrl+V 按键路径：Ctrl+V、Cmd(Super)+V、原始 0x16 与 Shift+Insert
+    // 都读取剪贴板并写入查询，同时仍保护底层提交消息。
+    app.clipboard_reader = || Some(String::from("aa22\n"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "aa22");
+    assert_eq!(app.commit_find.as_ref().unwrap().cursor, 4);
+    assert_find_selected(&app, 0, "aa22", "Ctrl+V 粘贴后自动跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    app.clipboard_reader = || Some(String::from("ab33"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('v'), KeyModifiers::SUPER);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "ab33");
+    assert_find_selected(&app, 0, "ab33", "Cmd+V 粘贴后自动跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    app.clipboard_reader = || Some(String::from("bb44"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('\u{16}'), KeyModifiers::NONE);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "bb44");
+    assert_find_selected(&app, 0, "bb44", "原始 0x16 粘贴后自动跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    app.clipboard_reader = || Some(String::from("cc55"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Insert, KeyModifiers::SHIFT);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "cc55");
+    assert_find_selected(&app, 0, "cc55", "Shift+Insert 粘贴后自动跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    // 粘贴 commit message（含控制字符）也会按 message 搜索并跳转。
+    app.clipboard_reader = || Some(String::from("two alpha\n"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "two alpha");
+    assert_find_selected(&app, 0, "aa22", "粘贴 commit message 搜索自动跳转");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+
+    // 空剪贴板按键粘贴：弹层仍拦截，不关闭、不写入查询，也不落到提交消息。
+    app.clipboard_reader = || Some(String::new());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+    assert!(app.commit_find.is_some(), "空剪贴板粘贴不应关闭查找弹层");
+    assert_eq!(app.commit_find.as_ref().unwrap().query, "");
+    assert_eq!(app.source_control.message, "KEEPMSG");
+}
+
+/// 构造带一次“双文件提交”的 Source Control 测试仓库：HEAD 提交了 a.py 与
+/// b.py，工作区再把两者改成未暂存修改。返回 (app, 完整 hash, 短 hash)。
+fn scm_changes_nav_app() -> (tempfile::TempDir, App, String, String) {
+    use crate::git::{ChangeEntry, ChangeKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    std::fs::write(root.join("a.py"), "a1\n").unwrap();
+    std::fs::write(root.join("b.py"), "b1\n").unwrap();
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "seed"]);
+    std::fs::write(root.join("a.py"), "a2\n").unwrap();
+    std::fs::write(root.join("b.py"), "b2\n").unwrap();
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "two files"]);
+    let hash = git_stdout(root, &["rev-parse", "HEAD"]);
+    let short = git_stdout(root, &["rev-parse", "--short", "HEAD"]);
+    // 工作区未暂存修改，CHANGES 有两个文件。
+    std::fs::write(root.join("a.py"), "a3\n").unwrap();
+    std::fs::write(root.join("b.py"), "b3\n").unwrap();
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.show_tree = true;
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.status.in_repo = true;
+    app.source_control.status.branch = Some("main".into());
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "a.py".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "b.py".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+    ];
+    (tmp, app, hash, short)
+}
+
+/// 在工作区 CHANGES 上按 F3/F2：从任意焦点（编辑器/侧栏）逐个打开下一个/
+/// 上一个文件并保持焦点，首尾停留不回绕；带修饰键、无文件、隐藏侧栏或
+/// 非 Source Control 视图时不接管。
+#[test]
+fn source_control_f2_f3_steps_changes_files_and_keeps_focus() {
+    use crate::widgets::diff::DiffSource;
+    let (_tmp, mut app, _hash, _short) = scm_changes_nav_app();
+    let press_key = |app: &mut App, code: KeyCode, mods: KeyModifiers| {
+        app.handle_key(key(code, mods)).unwrap();
+    };
+    let current_rel = |app: &App| -> Option<String> {
+        match &app.editor.diff.as_ref()?.source {
+            DiffSource::HeadVsWorking { rel, .. } => Some(rel.clone()),
+            _ => None,
+        }
+    };
+
+    // 编辑器焦点：F3 打开首个 a.py，焦点仍在编辑器；F3 到 b.py；再 F3 停留。
+    app.focus = Pane::Editor;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(0));
+    assert_eq!(app.focus, Pane::Editor, "编辑器焦点下 F3 不移动焦点");
+    assert_eq!(current_rel(&app).as_deref(), Some("a.py"));
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(current_rel(&app).as_deref(), Some("b.py"));
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(1),
+        "末尾 F3 不回绕"
+    );
+    assert_eq!(current_rel(&app).as_deref(), Some("b.py"));
+    // F2 回到 a.py，再按停留。
+    press_key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(0));
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(current_rel(&app).as_deref(), Some("a.py"));
+    press_key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(0),
+        "开头 F2 不回绕"
+    );
+    assert_eq!(current_rel(&app).as_deref(), Some("a.py"));
+
+    // 侧栏焦点：F3 切到 b.py 后焦点仍在侧栏（不被抢到编辑器）。
+    app.focus = Pane::Tree;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    assert_eq!(app.focus, Pane::Tree, "侧栏焦点下 F3 不移动焦点");
+    assert_eq!(current_rel(&app).as_deref(), Some("b.py"));
+
+    // 带 Shift/Alt 修饰的 F2/F3 不被拦截（仍是 b.py）。
+    for mods in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+        press_key(&mut app, KeyCode::F(3), mods);
+        assert_eq!(
+            app.source_control.selected_change,
+            Some(1),
+            "F3 + {mods:?} 不应切换 CHANGES 文件"
+        );
+        press_key(&mut app, KeyCode::F(2), mods);
+        assert_eq!(
+            app.source_control.selected_change,
+            Some(1),
+            "F2 + {mods:?} 不应切换 CHANGES 文件"
+        );
+    }
+
+    // 隐藏侧栏、切到 Explorer 视图时不切换。
+    app.show_tree = false;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    app.show_tree = true;
+    app.sidebar_view = SidebarView::Explorer;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    app.set_sidebar_view(SidebarView::SourceControl);
+
+    // 工作区没有 CHANGES 文件时 F3 不接管。
+    let saved = app.editor.path.clone();
+    app.source_control.entries.clear();
+    app.focus = Pane::Editor;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    assert_eq!(app.editor.path, saved, "空 CHANGES 时 F3 不打开任何文件");
+}
+
+/// 冲突条目（打开 merge editor）走 F3/F2 时同样保持焦点不动；普通
+/// 点击打开冲突文件仍聚焦编辑器。
+#[test]
+fn source_control_f3_on_conflicted_entry_keeps_sidebar_focus() {
+    let tmp = tempfile::tempdir().unwrap();
+    conflicted_repo(tmp.path());
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let idx = wait_for_conflicted_entry(&mut app);
+    app.focus = Pane::Tree;
+    let press_key = |app: &mut App, code: KeyCode, mods: KeyModifiers| {
+        app.handle_key(key(code, mods)).unwrap();
+    };
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.selected_change, Some(idx));
+    assert_eq!(app.focus, Pane::Tree, "F3 打开冲突文件不移动焦点");
+    assert!(
+        app.editor.merge.is_some(),
+        "F3 打开 merge editor：{}",
+        app.status
+    );
+    assert_eq!(
+        app.editor.path.as_deref().map(|p| p.file_name().unwrap()),
+        Some(std::ffi::OsStr::new("shared.txt"))
+    );
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.focus, Pane::Tree, "末尾再按 F3 保持焦点");
+    app.open_source_control_entry(idx);
+    assert_eq!(app.focus, Pane::Editor, "普通打开冲突文件仍聚焦编辑器");
+}
+
+/// 历史详情态的 F3/F2 同上：切换 detail.entries 的相邻文件并保持焦点；
+/// CHANGES 标题箭头点击也走同一步进。
+#[test]
+fn source_control_f2_f3_and_arrows_step_detail_change_files() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::source_control::{CommitDetail, CommitDetailMessage, CommitDetailMode};
+    let (_tmp, mut app, hash, short) = scm_changes_nav_app();
+
+    let entries = vec![
+        ChangeEntry {
+            path: "a.py".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "b.py".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+    ];
+    app.source_control.set_detail(CommitDetail {
+        root: app.workspace_root().to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: hash.clone(),
+            short: short.clone(),
+        },
+        messages: vec![CommitDetailMessage {
+            short: short.clone(),
+            text: String::from("two files"),
+        }],
+        meta: None,
+        entries: entries.clone(),
+    });
+    app.focus = Pane::Tree;
+    let press_key = |app: &mut App, code: KeyCode, mods: KeyModifiers| {
+        app.handle_key(key(code, mods)).unwrap();
+    };
+
+    // 详情态 F3：从无选中打开首个 a.py，焦点仍在侧栏；再 F3 到 b.py；停留。
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(0));
+    finish_git_view(&mut app, "detail F3 opens a.py diff");
+    assert_eq!(app.focus, Pane::Tree, "侧栏焦点下详情 F3 不移动焦点");
+    assert_eq!(app.status, format!("Showing a.py @ {short}"));
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(1));
+    finish_git_view(&mut app, "detail F3 opens b.py diff");
+    assert_eq!(app.status, format!("Showing b.py @ {short}"));
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(1), "末尾停留");
+    assert_eq!(app.status, format!("Showing b.py @ {short}"));
+    // F2 回到 a.py，再按停留。
+    press_key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(0));
+    finish_git_view(&mut app, "detail F2 opens a.py diff");
+    assert_eq!(app.status, format!("Showing a.py @ {short}"));
+    press_key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(0), "开头停留");
+    assert_eq!(app.status, format!("Showing a.py @ {short}"));
+
+    // 编辑器焦点下详情 F3 切换并保持编辑器焦点。
+    app.focus = Pane::Editor;
+    press_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    finish_git_view(&mut app, "detail F3 from editor focus");
+    assert_eq!(app.source_control.detail_selected, Some(1));
+    assert_eq!(app.focus, Pane::Editor, "编辑器焦点下详情 F3 不移动焦点");
+    assert_eq!(app.status, format!("Showing b.py @ {short}"));
+
+    // 点击 CHANGES 标题箭头：从 b.py 点 ↑ 回到 a.py；再点 ↑ 停留。
+    draw(&mut app, 110, 44);
+    let prev = app.source_control.changes_prev_btn;
+    assert!(prev.width > 0, "详情态 CHANGES 绘制 ↑ 切换按钮");
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        prev.x,
+        prev.y,
+    ));
+    assert_eq!(app.source_control.detail_selected, Some(0));
+    finish_git_view(&mut app, "detail CHANGES ↑ opens a.py diff");
+    assert_eq!(app.status, format!("Showing a.py @ {short}"));
+    draw(&mut app, 110, 44);
+    let prev = app.source_control.changes_prev_btn;
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        prev.x,
+        prev.y,
+    ));
+    assert_eq!(
+        app.source_control.detail_selected,
+        Some(0),
+        "开头 ↑ 点击停留"
+    );
+
+    // 退回到工作区后，点击工作区 CHANGES 的 ↓ 打开下一个文件。
+    app.close_commit_detail();
+    app.source_control.selected_change = None;
+    app.focus = Pane::Editor;
+    draw(&mut app, 110, 44);
+    let next = app.source_control.changes_next_btn;
+    assert!(next.width > 0, "工作区 CHANGES 绘制 ↓ 切换按钮");
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        next.x,
+        next.y,
+    ));
+    assert_eq!(app.source_control.selected_change, Some(0));
+    assert!(
+        matches!(
+            &app.editor.diff.as_ref().map(|d| &d.source),
+            Some(crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. }) if rel == "a.py"
+        ),
+        "点击工作区 CHANGES ↓ 打开 a.py 的工作区 diff"
+    );
+}
+
+/// 两个 commit 比较固定按提交时间老→新（与点击/参数顺序无关，相同时间保留
+/// 调用方顺序），并保留点击时的 anchor/peer 角色；打开比较单文件 diff 时
+/// 填充左右短号对应的 commit 元数据（消息、作者、时间）供 hover tips 使用。
+#[test]
+fn commit_compare_orders_by_commit_time_and_fills_commit_infos() {
+    use crate::widgets::source_control::CommitDetailMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit_at = |msgs: &[&str], author: &str, ts: i64| -> (String, String) {
+        let date = format!("@{ts} +0800");
+        let mut cmd = crate::test_git::test_git(p);
+        cmd.env("GIT_AUTHOR_NAME", author)
+            .env("GIT_AUTHOR_EMAIL", "a@b")
+            .env("GIT_COMMITTER_NAME", author)
+            .env("GIT_COMMITTER_EMAIL", "a@b")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit", "-q", "-a"]);
+        for m in msgs {
+            cmd.args(["-m", m]);
+        }
+        assert!(
+            cmd.status().unwrap().success(),
+            "git commit {msgs:?} failed"
+        );
+        let full = git_stdout(p, &["rev-parse", "HEAD"]);
+        let short = git_stdout(p, &["rev-parse", "--short", "HEAD"]);
+        assert_eq!(
+            git_stdout(p, &["show", "-s", "--format=%ct", "HEAD"]),
+            ts.to_string()
+        );
+        (full, short)
+    };
+
+    std::fs::write(p.join("f.txt"), "one\n").unwrap();
+    git_ok(p, &["add", "."]);
+    let ts1 = 1_767_232_800_i64;
+    let ts2 = ts1 + 86_400;
+    let ts3 = ts2 + 86_400;
+    let (_h1, _sh1) = commit_at(&["first commit"], "Alice", ts1);
+    std::fs::write(p.join("f.txt"), "one\ntwo\n").unwrap();
+    let (h2, sh2) = commit_at(&["second commit", "second body"], "Bob", ts2);
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\n").unwrap();
+    let (h3, sh3) = commit_at(&["third commit", "third body"], "Carol", ts3);
+
+    let mut app = commit_graph_app(p);
+    // 反向点击：先选较新 s3 为基准，再比较较老 s2 → 仍老左新右。
+    app.commit_graph.set_compare_anchor(&h3);
+    app.open_commit_diff_between(&h3, &sh3, &h2, &sh2);
+    finish_git_view(&mut app, "reverse-order compare s3..s2");
+    assert_eq!(app.status, format!("Showing changes {sh2}..{sh3}"));
+    let detail = app.source_control.detail.as_ref().expect("比较进入详情");
+    match &detail.mode {
+        CommitDetailMode::Compare {
+            left,
+            left_short,
+            right,
+            right_short,
+        } => {
+            assert_eq!(
+                (left.as_str(), left_short.as_str()),
+                (h2.as_str(), sh2.as_str())
+            );
+            assert_eq!(
+                (right.as_str(), right_short.as_str()),
+                (h3.as_str(), sh3.as_str())
+            );
+        }
+        other => panic!("expected Compare detail, got {other:?}"),
+    }
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].short, sh2, "COMMIT 消息按老→新顺序");
+    assert!(
+        detail.messages[0].text.contains("second commit")
+            && detail.messages[0].text.contains("second body"),
+        "{:?}",
+        detail.messages[0].text
+    );
+    assert_eq!(detail.messages[1].short, sh3);
+    assert!(detail.messages[1].text.contains("third commit"));
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(h3.as_str()),
+        "点击基准角色保持为调用方选定的 s3"
+    );
+    assert_eq!(
+        app.commit_graph.compare_peer().map(|c| c.hash.as_str()),
+        Some(h2.as_str()),
+        "点击对象角色保持为调用方选定的 s2"
+    );
+
+    // 打开比较单文件 diff：左右标题与 commit 元数据按老→新填充。
+    let focus_before = app.focus;
+    app.open_commit_detail_entry_jump_focus(0, None, false);
+    finish_git_view(&mut app, "open compare f.txt diff");
+    assert_eq!(app.focus, focus_before, "focus_editor=false 不改焦点");
+    let diff = app.editor.diff.as_ref().expect("比较单文件 diff 已打开");
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("f.txt @ {sh2}").as_str())
+    );
+    assert_eq!(
+        diff.right_title.as_deref(),
+        Some(format!("f.txt @ {sh3}").as_str())
+    );
+    assert_eq!(diff.commit_infos.len(), 2);
+    assert_eq!(diff.commit_infos[0].short, sh2);
+    assert_eq!(diff.commit_infos[0].author, "Bob");
+    assert_eq!(diff.commit_infos[0].timestamp, ts2);
+    assert!(diff.commit_infos[0].message.contains("second commit"));
+    assert!(diff.commit_infos[0].message.contains("second body"));
+    assert!(
+        diff.commit_infos[0]
+            .hover_tip()
+            .contains(&crate::git::commit_datetime_label(ts2)),
+        "tips 使用北京时间"
+    );
+    assert_eq!(diff.commit_infos[1].short, sh3);
+    assert_eq!(diff.commit_infos[1].author, "Carol");
+    assert_eq!(diff.commit_infos[1].timestamp, ts3);
+    assert!(diff.commit_infos[1].message.contains("third commit"));
+
+    // 提交时间与拓扑相反（后提交的时间更早）：参数先新后老 → 仍老左新右。
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    let (h4, sh4) = commit_at(&["fourth commit"], "Dan", ts3 + 200);
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let (h5, sh5) = commit_at(&["fifth commit"], "Eve", ts3 + 100);
+    let reload_graph = |app: &mut App| {
+        app.commit_graph
+            .set_rows(crate::git::layout_graph(crate::git::commit_graph(p, 100)));
+        draw(app, 110, 44);
+    };
+    reload_graph(&mut app);
+    app.commit_graph.set_compare_anchor(&h4);
+    app.open_commit_diff_between(&h4, &sh4, &h5, &sh5);
+    finish_git_view(&mut app, "time-reversed compare s4..s5");
+    let detail = app.source_control.detail.as_ref().unwrap();
+    match &detail.mode {
+        CommitDetailMode::Compare { left, right, .. } => {
+            assert_eq!(
+                (left.as_str(), right.as_str()),
+                (h5.as_str(), h4.as_str()),
+                "较老提交时间（h5）在左，较新（h4）在右，与拓扑/参数顺序无关"
+            );
+        }
+        other => panic!("expected Compare detail, got {other:?}"),
+    }
+
+    // 相同提交时间：保留调用方给出的左右顺序。
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+    let (h6, sh6) = commit_at(&["sixth commit"], "Fay", ts3 + 300);
+    std::fs::write(p.join("f.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
+    let (h7, sh7) = commit_at(&["seventh commit"], "Gus", ts3 + 300);
+    reload_graph(&mut app);
+    app.commit_graph.set_compare_anchor(&h6);
+    app.open_commit_diff_between(&h6, &sh6, &h7, &sh7);
+    finish_git_view(&mut app, "same-time compare h6 first");
+    let detail = app.source_control.detail.as_ref().unwrap();
+    match &detail.mode {
+        CommitDetailMode::Compare { left, right, .. } => {
+            assert_eq!((left.as_str(), right.as_str()), (h6.as_str(), h7.as_str()));
+        }
+        other => panic!("expected Compare detail, got {other:?}"),
+    }
+    app.commit_graph.set_compare_anchor(&h7);
+    app.open_commit_diff_between(&h7, &sh7, &h6, &sh6);
+    finish_git_view(&mut app, "same-time compare h7 first");
+    let detail = app.source_control.detail.as_ref().unwrap();
+    match &detail.mode {
+        CommitDetailMode::Compare { left, right, .. } => {
+            assert_eq!(
+                (left.as_str(), right.as_str()),
+                (h7.as_str(), h6.as_str()),
+                "相同提交时间保留调用方顺序"
+            );
+        }
+        other => panic!("expected Compare detail, got {other:?}"),
+    }
+
+    // 单 commit 详情：单文件 diff 左右短号对应父提交与当前提交，均填入
+    // commit_infos（供标题栏/标签栏悬停 tips）。
+    click_commit_row(&mut app, "seventh commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "seventh commit detail");
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入单 commit 详情");
+    assert_eq!(detail.mode.short_label(), sh7);
+    assert!(
+        detail.entries.iter().any(|e| e.path == "f.txt"),
+        "{:?}",
+        detail.entries
+    );
+    app.open_commit_detail_entry_jump_focus(0, None, false);
+    finish_git_view(&mut app, "open single-commit f.txt diff");
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .expect("单 commit 单文件 diff 已打开");
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("f.txt @ {sh6}").as_str()),
+        "单 commit 左为父提交短号"
+    );
+    assert_eq!(
+        diff.right_title.as_deref(),
+        Some(format!("f.txt @ {sh7}").as_str())
+    );
+    assert_eq!(diff.commit_infos.len(), 2);
+    assert_eq!(diff.commit_infos[0].short, sh6);
+    assert_eq!(diff.commit_infos[0].author, "Fay");
+    assert!(diff.commit_infos[0].message.contains("sixth commit"));
+    assert_eq!(diff.commit_infos[1].short, sh7);
+    assert_eq!(diff.commit_infos[1].author, "Gus");
+    assert!(diff.commit_infos[1].message.contains("seventh commit"));
+
+    // Compare with Working Tree：工作区有改动时进入 working tree 详情；
+    // 单文件 diff 只有左侧 commit 版本填入 commit_infos（working tree 非
+    // Git 来源被跳过）。
+    std::fs::write(
+        p.join("f.txt"),
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\nworking\n",
+    )
+    .unwrap();
+    app.open_commit_diff_against_working_tree(&h7, &sh7);
+    finish_git_view(&mut app, "h7 vs working tree detail");
+    let detail = app
+        .source_control
+        .detail
+        .as_ref()
+        .expect("进入 working tree 详情");
+    assert!(
+        matches!(&detail.mode, CommitDetailMode::WorkingTree { .. }),
+        "{:?}",
+        detail.mode
+    );
+    let entry_idx = detail
+        .entries
+        .iter()
+        .position(|e| e.path == "f.txt")
+        .expect("working tree 比较包含 f.txt");
+    app.open_commit_detail_entry_jump_focus(entry_idx, None, false);
+    finish_git_view(&mut app, "open working-tree f.txt diff");
+    let diff = app
+        .editor
+        .diff
+        .as_ref()
+        .expect("working tree 单文件 diff 已打开");
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some(format!("f.txt @ {sh7}").as_str())
+    );
+    assert_eq!(
+        diff.right_title.as_deref(),
+        Some("f.txt @ working tree"),
+        "右侧是 working tree，不是 commit"
+    );
+    assert_eq!(
+        diff.commit_infos.len(),
+        1,
+        "working tree 侧不填 commit 元数据"
+    );
+    assert_eq!(diff.commit_infos[0].short, sh7);
+    assert_eq!(diff.commit_infos[0].author, "Gus");
+    assert_eq!(diff.commit_infos[0].timestamp, ts3 + 300);
+    assert!(diff.commit_infos[0].message.contains("seventh commit"));
+}
+
+/// Source Control 工作区的鼠标滚轮分派：指针在 COMMIT 消息框上滚动消息
+/// 本身并首尾 clamp（不滚动 CHANGES），在 CHANGES 列表上滚动列表（不影响
+/// 消息）；滚轮后保持位置，编辑时恢复光标跟随。
+#[test]
+fn source_control_mouse_wheel_routes_message_and_changes() {
+    use crossterm::event::MouseEventKind;
+
+    let tmp = make_committed_repo();
+    for i in 1..=20 {
+        assert!(git_succeeds(
+            tmp.path(),
+            &[
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                &format!("wheel history {i:02}"),
+            ],
+        ));
+    }
+    for i in 1..=12 {
+        std::fs::write(tmp.path().join(format!("wheel_{i:02}.txt")), b"x\n").unwrap();
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    assert!(
+        wait_for_changes(&mut app, |a| a.source_control.entries.len() >= 12),
+        "CHANGES 应加载到 12 个改动文件"
+    );
+    app.commit_graph
+        .set_rows(crate::git::layout_graph(crate::git::commit_graph(
+            tmp.path(),
+            100,
+        )));
+    let message = (1..=12)
+        .map(|n| format!("commit line {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.source_control.clear_message();
+    app.source_control.insert_str(&message);
+    let cursor = app.source_control.message_cursor;
+
+    draw(&mut app, 120, 24);
+    let input = app.source_control.last_input_area;
+    let list = app.source_control.last_list_area;
+    assert!(input.height >= 3, "消息框至少显示 1 行内容：{:?}", input);
+    assert!(list.height >= 1, "CHANGES 区域应可见");
+    let rows = usize::from(input.height.saturating_sub(2));
+    let max_scroll = 12usize.saturating_sub(rows);
+    assert!(max_scroll >= 3, "12 行消息应可滚动：rows={rows}");
+    assert_eq!(
+        app.source_control.message_line_scroll, max_scroll,
+        "光标末尾自动贴底"
+    );
+    assert_eq!(app.source_control.message_scroll_detached, false);
+    assert!(
+        app.commit_graph.last_area.height >= 2,
+        "COMMITS 区域应绘制出来：{:?}",
+        app.commit_graph.last_area
+    );
+
+    // 消息框上向上滚轮：只滚动消息，CHANGES 不动。
+    let list_scroll_before_message_wheel = app.source_control.scroll;
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, input.x + 2, input.y + 1));
+    let wheel_scroll = max_scroll.saturating_sub(3);
+    assert_eq!(app.source_control.message_line_scroll, wheel_scroll);
+    assert!(app.source_control.message_scroll_detached);
+    assert_eq!(
+        app.source_control.scroll, list_scroll_before_message_wheel,
+        "消息框滚轮不应滚动 CHANGES"
+    );
+    assert_eq!(app.source_control.message_cursor, cursor, "滚轮不移动光标");
+    assert_eq!(app.source_control.message, message, "滚轮不修改消息");
+    // 重新渲染保持滚轮位置，不被光标行拉回。
+    draw(&mut app, 120, 24);
+    assert_eq!(app.source_control.message_line_scroll, wheel_scroll);
+    let screen = draw_screen(&mut app, 120, 24);
+    let first_visible = format!("commit line {:02}", wheel_scroll + 1);
+    assert!(screen.contains(&first_visible), "{screen}");
+    assert!(!screen.contains("commit line 12"), "{screen}");
+
+    // 滚到顶 / 底都 clamp。
+    for _ in 0..6 {
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, input.x + 2, input.y + 1));
+    }
+    assert_eq!(app.source_control.message_line_scroll, 0);
+    for _ in 0..6 {
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, input.x + 2, input.y + 1));
+    }
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+    assert_eq!(app.source_control.scroll, list_scroll_before_message_wheel);
+
+    // CHANGES 上向下滚轮：只滚动列表，消息滚动位置不变。
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, list.x + 2, list.y + 1));
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+    let changes_scroll = app.source_control.scroll;
+    assert!(changes_scroll > 0, "CHANGES 应滚动，实际滚动量为 0");
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, list.x + 2, list.y + 1));
+    assert_eq!(app.source_control.scroll, changes_scroll.saturating_sub(3));
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+
+    // COMMITS 图区域滚轮：只滚动提交图，消息与 CHANGES 都不动。
+    let graph = app.commit_graph.last_area;
+    let list_scroll_before_graph = app.source_control.scroll;
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, graph.x + 2, graph.y + 1));
+    assert!(
+        app.commit_graph.scroll_offset() > 0,
+        "COMMITS 图应滚动，实际滚动量为 0"
+    );
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+    assert_eq!(app.source_control.scroll, list_scroll_before_graph);
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, graph.x + 2, graph.y + 1));
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+    assert_eq!(app.source_control.scroll, list_scroll_before_graph);
+
+    // 在消息框上滚动后再编辑：恢复光标跟随，末行重新可见。
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, input.x + 2, input.y + 1));
+    assert!(app.source_control.message_line_scroll < max_scroll);
+    app.source_control.insert_char('!');
+    assert!(!app.source_control.message_scroll_detached);
+    draw(&mut app, 120, 24);
+    assert_eq!(app.source_control.message_line_scroll, max_scroll);
+}
+
+/// 历史详情态的鼠标滚轮分派：只读 COMMIT 消息框上滚动消息并 clamp，
+/// CHANGES 区域上滚动详情文件列表，两者互不干扰。
+#[test]
+fn source_control_mouse_wheel_in_commit_detail_scrolls_message_and_changes() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::source_control::{CommitDetail, CommitDetailMessage, CommitDetailMode};
+    use crossterm::event::MouseEventKind;
+
+    let tmp = make_committed_repo();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    wait_for_changes(&mut app, |a| a.source_control.status_known);
+    let message = (1..=12)
+        .map(|i| format!("detail line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.source_control.set_detail(CommitDetail {
+        root: tmp.path().to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: "1".repeat(40),
+            short: "1111111".into(),
+        },
+        messages: vec![CommitDetailMessage {
+            short: "1111111".into(),
+            text: message,
+        }],
+        meta: None,
+        entries: (1..=80)
+            .map(|i| ChangeEntry {
+                path: format!("file{i:02}.txt").into(),
+                kind: ChangeKind::CommittedModified,
+                ..Default::default()
+            })
+            .collect(),
+    });
+    app.source_control.detail_message_rows = Some(2);
+    draw(&mut app, 120, 40);
+    let input = app.source_control.last_input_area;
+    let list = app.source_control.last_list_area;
+    assert_eq!(input.height, 4, "2 行内容 + 上下边框");
+    assert!(list.height >= 1, "详情 CHANGES 区域应可见");
+    assert_eq!(app.source_control.detail_message_scroll, 0);
+    assert_eq!(app.source_control.detail_scroll, 0);
+
+    // 只读消息框上向下滚轮，CHANGES 不动；首尾 clamp。
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, input.x + 2, input.y + 1));
+    assert_eq!(app.source_control.detail_message_scroll, 3);
+    assert_eq!(app.source_control.detail_scroll, 0);
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, input.x + 2, input.y + 1));
+    assert_eq!(app.source_control.detail_message_scroll, 0);
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, input.x + 2, input.y + 1));
+    assert_eq!(
+        app.source_control.detail_message_scroll, 0,
+        "顶部不越过首行"
+    );
+    for _ in 0..10 {
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, input.x + 2, input.y + 1));
+    }
+    assert_eq!(
+        app.source_control.detail_message_scroll, 10,
+        "12 行内容、2 行视口 -> 最大滚动 10"
+    );
+    assert_eq!(app.source_control.detail_scroll, 0);
+
+    // CHANGES 区域上滚轮只滚详情文件列表，消息滚动位置不变。
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, list.x + 2, list.y + 1));
+    assert_eq!(app.source_control.detail_message_scroll, 10);
+    let files_scroll = app.source_control.detail_scroll;
+    assert!(files_scroll > 0, "详情 CHANGES 应滚动，实际滚动量为 0");
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, list.x + 2, list.y + 1));
+    assert_eq!(
+        app.source_control.detail_scroll,
+        files_scroll.saturating_sub(3)
+    );
+    assert_eq!(app.source_control.detail_message_scroll, 10);
+}
+
+/// `Ctrl+Alt+G` / `Cmd+Opt+G` 快捷键判定：只接受 Ctrl/Cmd + Alt 组合的 G
+/// （大小写均可），带 Shift、缺少 Alt 或其它键一律不匹配；命令注册表与
+/// 平台化快捷键显示；快捷键、命令面板命令、侧栏点击都走同一条打开路径，
+/// 非 Git 仓库不打开，重复打开复用已有 COMMITS 标签。
+#[test]
+fn open_commits_in_editor_shortcut_command_and_reuse() {
+    // 判定矩阵：编码层（kitty CSI-u、Meta+Ctrl、xterm modifyOtherKeys）都还原
+    // 成带 CONTROL/SUPER + ALT 的 Char('g'|'G')。
+    for c in ['g', 'G'] {
+        for mods in [
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::SUPER | KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::ALT,
+        ] {
+            assert!(
+                is_open_commits_in_editor_key(key(KeyCode::Char(c), mods)),
+                "{c:?} + {mods:?} 应匹配"
+            );
+        }
+        for mods in [
+            KeyModifiers::NONE,
+            KeyModifiers::CONTROL,
+            KeyModifiers::SUPER,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+            KeyModifiers::SUPER | KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ] {
+            assert!(
+                !is_open_commits_in_editor_key(key(KeyCode::Char(c), mods)),
+                "{c:?} + {mods:?} 不应匹配"
+            );
+        }
+    }
+    assert!(!is_open_commits_in_editor_key(key(
+        KeyCode::Char('h'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT
+    )));
+    assert!(!is_open_commits_in_editor_key(key(
+        KeyCode::Enter,
+        KeyModifiers::CONTROL | KeyModifiers::ALT
+    )));
+
+    // 命令注册表：id/title/平台化 hint 与 F1 同步。
+    use crate::widgets::command_palette::{ALL_COMMANDS, Command, platform_hint};
+    let cmd = Command::GitOpenCommitsInEditor;
+    assert_eq!(cmd.id(), "git_open_commits_in_editor");
+    assert_eq!(cmd.title(), "Git: Open COMMITS in Editor");
+    assert!(ALL_COMMANDS.contains(&cmd), "命令应出现在命令面板注册表");
+    let hint = platform_hint(cmd.keybinding_hint());
+    if cfg!(target_os = "macos") {
+        assert_eq!(hint, "Cmd+Opt+G");
+    } else {
+        assert_eq!(hint, "Ctrl+Alt+G");
+    }
+    let f1 = crate::widgets::shortcuts::SHORTCUT_GROUPS
+        .iter()
+        .flat_map(|g| g.entries.iter())
+        .find(|e| e.handler == "is_open_commits_in_editor_key")
+        .expect("F1 快捷键表应列出 Ctrl+Alt+G");
+    assert!(f1.keys.contains("Alt+G"), "F1 keys: {:?}", f1.keys);
+
+    // 真实仓库 + 已打开文件：焦点在侧栏时按 Ctrl+Alt+G 也能打开。
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = false;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Tree;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.source_control.keys = KeyStop::Commits;
+    draw(&mut app, 110, 44);
+    assert_eq!(app.editor.tab_count(), 1);
+    assert!(!app.editor.commit_graph_view);
+
+    press(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert!(
+        app.editor.commit_graph_view,
+        "Ctrl+Alt+G 打开编辑器 COMMITS"
+    );
+    assert_eq!(app.editor.path.as_deref(), Some(Path::new("COMMITS")));
+    assert_eq!(app.editor.tab_count(), 2);
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(app.status, "Opened COMMITS in Editor");
+    assert!(!app.commit_graph.collapsed);
+
+    // 再次使用 Cmd+Opt+G 编码：复用已有标签，不新建。
+    press(
+        &mut app,
+        KeyCode::Char('G'),
+        KeyModifiers::SUPER | KeyModifiers::ALT,
+    );
+    assert_eq!(app.editor.tab_count(), 2, "重复打开复用已有 COMMITS 标签");
+    assert_eq!(app.editor.active_index(), 1);
+
+    // 折叠后通过命令面板命令打开：展开图并复用标签。
+    app.commit_graph.collapsed = true;
+    app.run_command(cmd);
+    assert!(!app.commit_graph.collapsed, "打开 COMMITS 时应展开图");
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.editor.tab_count(), 2);
+    assert_eq!(app.status, "Opened COMMITS in Editor");
+
+    // 关闭后再次运行命令：重新创建并激活 COMMITS 标签。
+    app.request_close_tab(app.editor.active_index());
+    assert!(!app.editor.commit_graph_view, "关闭后回到文件标签");
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    app.run_command(cmd);
+    assert!(app.editor.commit_graph_view, "命令重新打开 COMMITS");
+    assert_eq!(app.editor.tab_count(), 2);
+
+    // 非 Git 仓库：快捷键与命令都不打开 COMMITS，也不改写状态栏。
+    let empty = tempfile::tempdir().unwrap();
+    let mut idle = App::new(empty.path().to_path_buf()).unwrap();
+    idle.source_control.status.in_repo = false;
+    let before_tabs = idle.editor.tab_count();
+    idle.run_command(cmd);
+    assert!(
+        !idle.editor.commit_graph_view,
+        "不在 Git 仓库时不应打开 COMMITS 标签"
+    );
+    assert_eq!(idle.editor.tab_count(), before_tabs);
+    assert_ne!(idle.status, "Opened COMMITS in Editor");
+}
+
+/// 侧栏 COMMITS 标题行 `?` 左侧的 `↗`：位置（不在顶部 SOURCE CONTROL
+/// 标题行）、命中区与 tooltip、点击打开编辑器 COMMITS 后隐藏侧栏 COMMITS、
+/// 关闭标签后恢复侧栏与 `↗`；编辑器自己的标题行不再重复画 `↗`。
+#[test]
+fn commit_graph_open_editor_button_hover_click_and_sidebar_restore() {
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = false;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Tree;
+    draw(&mut app, 110, 44);
+
+    let open = app.commit_graph.open_editor_area;
+    let filter = app.commit_graph.filter_area;
+    let find = app.commit_graph.find_area;
+    let settings = app.commit_graph.settings_area;
+    assert_eq!((open.width, open.height), (1, 1), "侧栏标题行显示 ↗");
+    assert_eq!(open.x + 2, find.x, "↗ 在查找按钮左侧并空一格");
+    assert_eq!(find.x + 2, settings.x, "查找在齿轮左侧并空一格");
+    assert!(
+        filter.x < open.x && filter.x + filter.width <= open.x,
+        "过滤热区延伸到 ↗ 左侧且不覆盖它"
+    );
+    assert!(
+        open.y > app.source_control.header_refresh_btn.y,
+        "↗ 位于 COMMITS 标题行，不在 SOURCE CONTROL 顶部标题行"
+    );
+    assert!(app.commit_graph.click_open_editor_button(open.x, open.y));
+    assert!(!app.commit_graph.click_open_editor_button(filter.x, open.y));
+    assert!(!app.commit_graph.click_find_button(open.x, open.y));
+
+    let screen = draw_screen(&mut app, 110, 44);
+    let header = screen
+        .lines()
+        .nth(open.y as usize)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        header.contains("COMMITS") && header.contains('↗'),
+        "COMMITS 标题行应画出 ↗：{header:?}"
+    );
+    let source_control_title = screen
+        .lines()
+        .find(|l| l.contains("SOURCE CONTROL"))
+        .unwrap_or_else(|| panic!("找不到 SOURCE CONTROL 顶部标题行：\n{screen}"));
+    assert!(
+        !source_control_title.contains('↗'),
+        "SOURCE CONTROL 顶部标题行不应再画 ↗：{source_control_title:?}"
+    );
+
+    // 悬浮 ↗：显示带平台化快捷键的 tooltip。
+    app.pointer_cell = Some((open.x, open.y));
+    let screen = draw_screen(&mut app, 110, 44);
+    let hint = crate::widgets::command_palette::platform_hint(
+        crate::widgets::command_palette::Command::GitOpenCommitsInEditor.keybinding_hint(),
+    );
+    let expected = format!("Open COMMITS in Editor ({hint})");
+    assert!(
+        screen.contains(&expected),
+        "悬浮 ↗ 应显示 {expected:?} tooltip：\n{screen}"
+    );
+    app.pointer_cell = None;
+
+    // 点击 ↗：打开编辑器 COMMITS 标签，焦点交给编辑区。
+    draw(&mut app, 110, 44);
+    left_click(&mut app, open.x, open.y);
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.status, "Opened COMMITS in Editor");
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(app.editor.tab_count(), 2);
+
+    // 编辑器活动时侧栏隐藏 COMMITS；编辑器标题行不画 ↗，几何来自编辑器区。
+    draw(&mut app, 110, 44);
+    assert!(app.source_control.commits_hidden, "活动时侧栏隐藏 COMMITS");
+    assert_eq!(
+        app.commit_graph.open_editor_area,
+        Rect::default(),
+        "编辑器里的 COMMITS 标题行不重复画 ↗"
+    );
+    assert!(app.commit_graph.last_area.x > 0, "最终命中几何来自编辑器区");
+    let editor_screen = draw_screen(&mut app, 110, 44);
+    let editor_header = editor_screen
+        .lines()
+        .nth(app.commit_graph.filter_area.y as usize)
+        .unwrap_or_default();
+    assert!(
+        editor_header.contains("COMMITS") && !editor_header.contains('↗'),
+        "编辑器 COMMITS 标题行应显示 COMMITS 且没有 ↗：{editor_header:?}"
+    );
+
+    // 非 Vim 模式 Ctrl+W 关闭标签：回到文件标签，侧栏恢复 COMMITS 与 ↗。
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        !app.source_control.commits_hidden,
+        "关闭标签后侧栏恢复 COMMITS"
+    );
+    assert_eq!(app.commit_graph.open_editor_area.width, 1, "侧栏重新画 ↗");
+    let restored = screen
+        .lines()
+        .nth(app.commit_graph.open_editor_area.y as usize)
+        .unwrap_or_default();
+    assert!(
+        restored.contains('↗') && restored.contains("COMMITS"),
+        "恢复后的侧栏 COMMITS 标题行应有 ↗：{restored:?}"
+    );
+
+    // 再次点击 ↗：已有的 COMMITS 标签被复用而不是新建。
+    draw(&mut app, 110, 44);
+    let open = app.commit_graph.open_editor_area;
+    left_click(&mut app, open.x, open.y);
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.editor.tab_count(), 2, "复用已有 COMMITS 标签");
+}
+
+/// 编辑器 COMMITS 标签页里的键盘：f/s///Ctrl+F/r 全部走提交图；Tab /
+/// BackTab 不把键盘交回侧栏、不离开编辑器也不写进文本缓冲区；方向键
+/// 选中并同步详情。
+#[test]
+fn commit_graph_editor_keys_route_to_graph_and_tab_stays_in_graph() {
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = false;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    draw(&mut app, 110, 44);
+    press(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.focus, Pane::Editor);
+
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some(), "f 打开 Filter Branches");
+    assert!(app.commit_settings.is_none());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some(), "s 打开 COMMITS Settings");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_settings.is_none());
+
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.commit_find.is_some(), "/ 打开 Find Commit");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_find.is_none());
+
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    assert!(
+        app.commit_find.is_some(),
+        "Ctrl+F 在 COMMITS 视图打开 Find Commit 而不是编辑器查找"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_find.is_none());
+
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    assert_eq!(app.status, "Refreshed Source Control");
+    assert!(
+        app.graph_fetch.is_some() || app.graph_refetch_queued,
+        "r 触发提交图刷新"
+    );
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+
+    // Tab / BackTab 在编辑器 COMMITS 内不改变侧栏停止点也不离开焦点。
+    app.source_control.keys = KeyStop::Message;
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.keys,
+        KeyStop::Message,
+        "Tab 不改侧栏停止点"
+    );
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(
+        app.source_control.keys,
+        KeyStop::Message,
+        "BackTab 不改侧栏停止点"
+    );
+    assert_eq!(app.focus, Pane::Editor);
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.editor.lines.concat(), "", "COMMITS 视图不接受文本输入");
+
+    // 方向键导航：Home 选 working tree，Down 选最新提交并同步详情。
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    assert!(app.commit_graph.selected_working_tree());
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let selected = app
+        .commit_graph
+        .selected_commit()
+        .expect("Down 应选中第一条提交");
+    assert_eq!(
+        app.status,
+        format!("Loading commit {}\u{2026}", selected.short_hash)
+    );
+    assert_eq!(app.editor.lines.concat(), "", "图导航不修改隐藏文本缓冲区");
+}
+
+/// Vim 模式下 COMMITS 编辑器标签页保留 `Ctrl+W` 窗口前缀：单按只进入前缀
+/// 而不关闭标签，`Ctrl+W h/l` 在分栏间导航；关闭标签用 `Alt+W`。非 Vim
+/// 模式 `Ctrl+W` 仍直接关闭标签。
+#[test]
+fn commit_graph_editor_vim_ctrl_w_window_prefix_and_alt_w_close() {
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = true;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    draw(&mut app, 110, 44);
+
+    press(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert!(app.editor.commit_graph_view);
+    assert!(
+        !app.vim_text_editor_active(),
+        "COMMITS 视图不交给 Vim 文本编辑状态机"
+    );
+    assert!(!app.vim_input_active());
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert!(app.vim_pane_window, "Vim 模式 Ctrl+W 进入窗口前缀");
+    assert!(app.editor.commit_graph_view, "Ctrl+W 前缀不应关闭标签");
+    assert_eq!(app.editor.tab_count(), 2);
+    press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+    assert!(!app.vim_pane_window, "方向键消费后清除窗口前缀");
+    assert!(app.editor.commit_graph_view);
+
+    // 回到文件标签并分栏，再在右组打开 COMMITS。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    app.split_editor();
+    assert!(app.editor_layout.is_split());
+    press(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert!(app.editor.commit_graph_view, "右分栏打开 COMMITS");
+
+    // Ctrl+W h 切到左分栏文件：COMMITS 变为非活动只读，侧栏恢复。
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert!(app.vim_pane_window);
+    press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+    assert!(!app.vim_pane_window);
+    assert!(!app.editor.commit_graph_view, "Ctrl+W h 切到左分栏");
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    draw(&mut app, 110, 44);
+    assert!(
+        !app.source_control.commits_hidden,
+        "非活动 COMMITS 不隐藏侧栏"
+    );
+
+    // Ctrl+W l 切回右分栏 COMMITS。
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+    assert!(app.editor.commit_graph_view, "Ctrl+W l 切回右分栏 COMMITS");
+    draw(&mut app, 110, 44);
+    assert!(app.source_control.commits_hidden);
+
+    // Vim 模式下用 Alt+W 关闭活动标签。
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view, "Alt+W 关闭 COMMITS 标签");
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    draw(&mut app, 110, 44);
+    assert!(!app.source_control.commits_hidden, "关闭后侧栏恢复 COMMITS");
+    assert_eq!(app.commit_graph.open_editor_area.width, 1);
+}
+
+/// 给文本标签制造会污染 COMMITS 视图的编辑器临态：片段会话、补全弹层、
+/// 参数提示与待响应请求。调用方负责再打开内联查找栏并切到 Vim Insert。
+fn seed_editor_transients_for_commit_graph(app: &mut App, path: &Path) {
+    app.expand_snippet("${1:one}", 0);
+    assert!(
+        app.editor.snippet_active(),
+        "setup: 片段会话应处于活动状态"
+    );
+    app.completion.popup = Some(crate::widgets::completion_popup::CompletionPopup::new(
+        vec![crate::lsp::CompletionItem {
+            label: String::from("stale-candidate"),
+            ..Default::default()
+        }],
+        String::new(),
+        (0, 0),
+        path.to_path_buf(),
+        17,
+    ));
+    app.completion.request_id = Some(17);
+    app.signature_help_popup = Some(
+        crate::widgets::signature_help_popup::SignatureHelpPopup::new(
+            Vec::new(),
+            0,
+            (0, 0),
+            path.to_path_buf(),
+            19,
+        ),
+    );
+    app.signature_help_request_id = Some(19);
+    app.signature_help_anchor = Some((0, 0, 0));
+}
+
+/// 断言切到 COMMITS 后文本标签的查找栏、补全、参数提示、片段和 Vim 临态
+/// 都已清掉，不会覆盖提交图或吞掉图的按键。
+fn assert_editor_transients_cleared_for_commit_graph(app: &App, when: &str) {
+    assert!(app.editor_find.is_none(), "{when}：编辑查找栏应已关闭");
+    assert!(
+        app.completion.popup.is_none(),
+        "{when}：补全弹层应已关闭"
+    );
+    assert!(
+        app.completion.request_id.is_none(),
+        "{when}：补全请求应已丢弃"
+    );
+    assert!(
+        app.signature_help_popup.is_none(),
+        "{when}：参数提示应已关闭"
+    );
+    assert!(
+        app.signature_help_request_id.is_none(),
+        "{when}：参数提示请求应已丢弃"
+    );
+    assert!(
+        app.signature_help_anchor.is_none(),
+        "{when}：参数提示锚点应已清除"
+    );
+    assert!(
+        !app.editor.snippet_active(),
+        "{when}：片段会话应已结束"
+    );
+    assert!(
+        app.vim_substitute_confirm.is_none(),
+        "{when}：`:s///c` 交互确认应已中止"
+    );
+    assert!(
+        !app.vim_block_insert,
+        "{when}：Visual Block 插入状态应已结束"
+    );
+    assert_eq!(
+        app.vim.mode(),
+        crate::vim::VimMode::Normal,
+        "{when}：Vim 应回到 Normal"
+    );
+}
+
+/// 打开或切换到已有 COMMITS 标签时清掉文本标签遗留的内联查找栏、补全弹层、
+/// 参数提示、片段会话和 Vim Insert 临态；COMMITS 视图跳过文本查找栏渲染，
+/// 按键优先交给提交图（包括 `f` 与 `Ctrl+F`）。
+#[test]
+fn commit_graph_open_and_tab_switch_clear_editor_find_popups_snippet_and_vim_mode() {
+    use crate::vim::VimMode;
+
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = true;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    app.focus_pane(Pane::Editor);
+
+    // 1) 文本标签同时有 Vim Insert + 内联查找栏 + 补全/参数提示/片段：
+    //    Ctrl+Alt+G 打开 COMMITS 后全部清理。
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(
+        app.editor_find.is_some(),
+        "Vim Insert 下 Cmd+F 应打开内联查找栏"
+    );
+    assert_eq!(
+        app.vim.mode(),
+        VimMode::Insert,
+        "打开查找栏不应改变 Vim 模式"
+    );
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    press(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert!(app.editor.commit_graph_view, "Ctrl+Alt+G 打开 COMMITS");
+    assert_editor_transients_cleared_for_commit_graph(&app, "打开 COMMITS");
+    assert_eq!(app.focus, Pane::Editor);
+    assert_eq!(app.editor.tab_count(), 2);
+
+    // COMMITS 按键优先：f 打开 Filter Branches；Ctrl+F 打开 Find Commit，
+    // 而不是残留的文本查找栏。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some(), "f 应打开 Filter Branches");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    assert!(app.commit_find.is_some(), "Ctrl+F 应打开 Find Commit");
+    assert!(app.editor_find.is_none());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // 2) Alt+K 回 notes 后重新制造临态（不开查找栏），按 Alt+J 切到已有
+    //    COMMITS：切换路径同样清理 Vim 临态、补全/参数提示/片段。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view, "Alt+K 切回 notes");
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::ALT);
+    assert!(app.editor.commit_graph_view, "Alt+J 切到已有 COMMITS 标签");
+    assert_editor_transients_cleared_for_commit_graph(&app, "Alt+J 切到 COMMITS");
+    assert_eq!(app.editor.tab_count(), 2, "Alt+J 复用已有标签而不是新建");
+
+    // 3) 查找栏打开时实际按 Alt+J / Alt+K 仍切换标签（查找栏不能把带
+    //    Alt 的标签快捷键当成查询字符吞掉）：切到已有 COMMITS 时同样清理
+    //    editor_find 与其余临态，查询字符也不写进文本缓冲。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(app.editor_find.is_some());
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    let before_lines = app.editor.lines.clone();
+    // 查询字符进入查找栏，不落到文本缓冲。
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::ALT);
+    assert!(
+        app.editor.commit_graph_view,
+        "查找栏打开时 Alt+J 应切到已有 COMMITS 标签"
+    );
+    assert_editor_transients_cleared_for_commit_graph(&app, "查找栏中 Alt+J 切到 COMMITS");
+    assert_eq!(app.editor.tab_count(), 2, "Alt+J 复用已有标签而不是新建");
+    // Alt+K 切回文本标签：查找栏不会重现，查询字符也没有写进缓冲。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert!(app.editor_find.is_none(), "切回文本标签后查找栏不残留");
+    assert_eq!(app.editor.lines, before_lines, "查找栏查询字符不应写进缓冲");
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::ALT);
+    assert!(app.editor.commit_graph_view, "Alt+J 回 COMMITS 供后续步骤继续");
+
+    // 直接走 switch_editor_tab（鼠标点标签、completion 打开标签等其它
+    // 调用方共用）切换同样清理临态。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(app.editor_find.is_some());
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    app.switch_editor_tab(true);
+    assert!(app.editor.commit_graph_view);
+    assert_editor_transients_cleared_for_commit_graph(&app, "switch_editor_tab 切到 COMMITS");
+    assert_eq!(app.editor.tab_count(), 2);
+
+    // 4) 复用打开路径（open_commit_graph_in_editor）清掉查找栏与其余临态。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(app.editor_find.is_some());
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    app.open_commit_graph_in_editor();
+    assert!(app.editor.commit_graph_view);
+    assert_editor_transients_cleared_for_commit_graph(&app, "复用打开 COMMITS");
+    assert_eq!(app.editor.tab_count(), 2, "复用打开已有 COMMITS 标签");
+
+    // 5) 兜底：哪怕 editor_find 仍意外存在，COMMITS 视图不绘制文本查找栏，
+    //    且按键优先交给提交图。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    app.editor_find = Some(crate::widgets::editor_find::EditorFind::new(
+        String::new(),
+        crate::search::SearchOpts::default(),
+    ));
+    app.editor.open_commit_graph();
+    app.focus_pane(Pane::Editor);
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        !screen.contains(" Find ") && !screen.contains("Find: type to search"),
+        "COMMITS 视图不应绘制文本查找栏：\n{screen}"
+    );
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(
+        app.commit_filter.is_some(),
+        "残留 editor_find 不应吞掉 COMMITS 的 f 键"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+}
+
+/// 编辑器 COMMITS 标签页里的提交比较：Ctrl+点击另一行进入比较（不能被
+/// 文本编辑器的 Go to Definition 分支吞掉），右键 Select for Compare /
+/// Compare with Selected 同样进入比较并更新侧栏 COMMIT/CHANGES；选中行保持
+/// 不变，不打开新的 diff 标签。
+#[test]
+fn commit_graph_editor_ctrl_click_and_right_click_compare_update_detail() {
+    use crate::widgets::source_control::CommitDetailMode;
+
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    app.vim.enabled = false;
+    let notes = p.join("f.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    app.open_commit_graph_in_editor();
+    assert!(app.editor.commit_graph_view, "在编辑器标签页打开 COMMITS");
+    assert_eq!(app.focus, Pane::Editor);
+    draw(&mut app, 110, 44);
+    assert!(app.source_control.commits_hidden, "编辑器显示时侧栏隐藏 COMMITS");
+
+    let first = commit_row_at(&mut app, "first commit").1;
+    let second = commit_row_at(&mut app, "second commit").1;
+    let third = commit_row_at(&mut app, "third commit").1;
+    let tabs = app.editor.tab_count();
+
+    // 普通点击 first：进入单 commit 详情。
+    click_commit_row(&mut app, "first commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the first commit detail in editor COMMITS");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(first.hash.as_str())
+    );
+    assert!(matches!(
+        app.source_control.detail.as_ref().map(|d| &d.mode),
+        Some(CommitDetailMode::Single { hash, .. }) if hash == &first.hash
+    ));
+
+    // Ctrl+点击 third：必须进入 first..third 比较，而不是被文本编辑器的
+    // Go to Definition 分支吞掉；选中行保持 first，侧栏详情更新。
+    click_commit_row(&mut app, "third commit", KeyModifiers::CONTROL);
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..{}\u{2026}",
+            first.short_hash, third.short_hash
+        ),
+        "Ctrl+点击应发起第一次..第三次比较"
+    );
+    finish_git_view(&mut app, "the editor ctrl-click compare detail");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(first.hash.as_str()),
+        "Ctrl+点击比较不移动选中行"
+    );
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(first.hash.as_str())
+    );
+    assert_eq!(
+        app.commit_graph.compare_peer().map(|c| c.hash.as_str()),
+        Some(third.hash.as_str())
+    );
+    let detail = app.source_control.detail.as_ref().expect("进入比较详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::Compare { left, right, .. }
+            if left == &first.hash && right == &third.hash
+    ));
+    assert_eq!(
+        detail
+            .messages
+            .iter()
+            .map(|m| m.short.as_str())
+            .collect::<Vec<_>>(),
+        vec![first.short_hash.as_str(), third.short_hash.as_str()]
+    );
+    assert!(
+        detail.entries.iter().any(|e| e.path == "f.txt"),
+        "比较详情 CHANGES 应列出 f.txt：{:?}",
+        detail.entries.iter().map(|e| &e.path).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..{}", first.short_hash, third.short_hash)
+    );
+    assert_eq!(app.editor.tab_count(), tabs, "比较不新开 diff 标签");
+    assert!(app.editor.commit_graph_view);
+
+    // 右键 second -> Select for Compare，再右键 third -> Compare with
+    // Selected (second)：右键比较路径同样更新侧栏详情。
+    click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
+    finish_git_view(&mut app, "the second commit detail in editor COMMITS");
+    assert!(app.editor.commit_graph_view);
+
+    right_click_commit(&mut app, "second commit");
+    pick_commit_menu(&mut app, None, "Select for Compare");
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert_eq!(
+        app.status,
+        format!("Selected {} for compare", second.short_hash)
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str()),
+        "Select for Compare 不移动选中行"
+    );
+
+    let cs_label = format!("Compare with Selected ({})", second.short_hash);
+    right_click_commit(&mut app, "third commit");
+    pick_commit_menu(&mut app, None, &cs_label);
+    assert_eq!(
+        app.status,
+        format!(
+            "Loading git diff {}..{}\u{2026}",
+            second.short_hash, third.short_hash
+        ),
+        "右键 Compare with Selected 应发起 second..third 比较"
+    );
+    finish_git_view(&mut app, "the editor right-click compare detail");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(second.hash.as_str())
+    );
+    assert_eq!(
+        app.commit_graph.compare_peer().map(|c| c.hash.as_str()),
+        Some(third.hash.as_str())
+    );
+    let detail = app.source_control.detail.as_ref().expect("右键比较进入详情");
+    assert!(matches!(
+        &detail.mode,
+        CommitDetailMode::Compare { left, right, .. }
+            if left == &second.hash && right == &third.hash
+    ));
+    assert_eq!(
+        detail
+            .messages
+            .iter()
+            .map(|m| m.short.as_str())
+            .collect::<Vec<_>>(),
+        vec![second.short_hash.as_str(), third.short_hash.as_str()]
+    );
+    assert!(detail.entries.iter().any(|e| e.path == "f.txt"));
+    assert_eq!(
+        app.status,
+        format!("Showing changes {}..{}", second.short_hash, third.short_hash)
+    );
+    draw(&mut app, 110, 44);
+    assert!(app.editor.commit_graph_view);
+    assert!(app.source_control.commits_hidden);
+}
+
+/// 编辑器 COMMITS 里 Ctrl+Shift+点击仍是导航后退（nav_back，文档中的
+/// 编辑器 Go Back 鼠标手势），不能被无 Shift 的 Ctrl+点击比较分支吞掉。
+#[test]
+fn commit_graph_editor_ctrl_shift_click_goes_back() {
+    let tmp = commit_compare_repo();
+    let p = tmp.path();
+    let mut app = commit_graph_app(p);
+    app.vim.enabled = false;
+    let notes = p.join("f.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    app.focus_pane(Pane::Editor);
+    // 打开 COMMITS 前在文本标签记录一个导航位置（真实按键路径由
+    // recording_file_switches 记录等价的一条）。
+    app.nav.record(NavLoc {
+        path: notes.clone(),
+        row: 0,
+        col: 0,
+    });
+    app.open_commit_graph_in_editor();
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.editor.tab_count(), 2);
+
+    click_commit_row(
+        &mut app,
+        "first commit",
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    assert!(
+        !app.editor.commit_graph_view,
+        "Ctrl+Shift+点击应 Go Back 回到 notes.txt，而不是留在 COMMITS"
+    );
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    assert!(
+        app.status.starts_with("Back to ") && app.status.contains("f.txt line 1"),
+        "Go Back 状态提示不符：{}",
+        app.status
+    );
+    assert_eq!(app.editor.tab_count(), 2, "Go Back 不应关闭 COMMITS 标签");
+    assert!(
+        app.commit_graph.compare_anchor().is_none(),
+        "Ctrl+Shift+点击不应设为比较基准"
+    );
+}
+
+/// 构造 [notes.txt, COMMITS] 两个标签、当前活动 notes.txt，并制造文本标签
+/// 遗留的 Vim Insert、内联查找栏、补全/参数提示与片段会话，供关闭标签
+/// 清理测试使用。
+fn notes_commits_tabs_with_transients() -> (tempfile::TempDir, App, PathBuf) {
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = true;
+    let notes = tmp.path().join("app.txt");
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    app.focus_pane(Pane::Editor);
+    app.open_commit_graph_in_editor();
+    assert!(app.editor.commit_graph_view);
+    assert_eq!(app.editor.tab_count(), 2, "setup: notes.txt 与 COMMITS");
+    // Alt+K 切回 notes.txt，COMMITS 保留为另一个标签。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), crate::vim::VimMode::Insert);
+    assert!(
+        app.editor_find.is_none(),
+        "setup: 切回 notes.txt 后查找栏不应还开着"
+    );
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(app.editor_find.is_some(), "setup: 查找栏已打开");
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    // Close Saved / Close Others 等批量关闭入口跳过 dirty 标签；这里只验证
+    // 临态清理，把片段展开造成的修改标记为已保存，确保 notes.txt 会被关闭。
+    app.editor.dirty = false;
+    (tmp, app, notes)
+}
+
+/// 断言 COMMITS 成为活动标签后文本临态已清理，并直接响应图按键。
+fn assert_graph_revealed_and_clean(app: &mut App, when: &str) {
+    assert!(app.editor.commit_graph_view, "{when}: COMMITS 应成为活动标签");
+    assert_editor_transients_cleared_for_commit_graph(app, when);
+    press(app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(
+        app.commit_filter.is_some(),
+        "{when}: COMMITS 的 f 应打开 Filter Branches"
+    );
+    press(app, KeyCode::Esc, KeyModifiers::NONE);
+}
+
+/// 关闭文本标签使 COMMITS 成为活动标签的所有入口（单标签关闭、Close
+/// Others、Close to the Right、Close All、Close Saved）都要清理文本标签
+/// 遗留的查找栏、补全/参数提示、片段与 Vim Insert 状态；活动标签仍是文本
+/// 时关闭其他标签则不能误清查找栏。
+#[test]
+fn closing_tabs_that_reveal_commit_graph_clears_text_transients() {
+    // 1) close_tab_now：Alt+W / 关闭按钮 / 标签菜单 Close 的共用完成路径。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    assert_eq!(app.editor.active_index(), 0);
+    app.close_tab_now(0);
+    assert_graph_revealed_and_clean(&mut app, "close_tab_now 关闭文本标签");
+
+    // 2) Close Others 保留 COMMITS。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.close_other_tabs(commits_idx);
+    assert_graph_revealed_and_clean(&mut app, "close_other_tabs 保留 COMMITS");
+
+    // 3) Close to the Right：COMMITS 在左、活动 notes.txt 在右，关闭右侧
+    //    文本标签后活动落到 COMMITS。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    assert_eq!(app.editor.move_tab(1, 0), Some(0), "把 COMMITS 移到最左");
+    assert!(!app.editor.commit_graph_view, "notes.txt 仍是活动标签");
+    app.close_tabs_to_right(0);
+    assert_graph_revealed_and_clean(&mut app, "close_tabs_to_right 保留 COMMITS");
+
+    // 4) Close All：固定 COMMITS 后全量关闭干净文本标签，COMMITS 存活并
+    //    成为活动标签。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.toggle_tab_pin(commits_idx);
+    assert!(app.editor.is_pinned(0), "固定的 COMMITS 应排在最左");
+    assert!(!app.editor.commit_graph_view, "notes.txt 仍是活动标签");
+    app.close_all_tabs();
+    assert_graph_revealed_and_clean(&mut app, "close_all_tabs 保留固定 COMMITS");
+
+    // 5) Close Saved：固定 COMMITS 后关闭已保存的 notes.txt，活动落到
+    //    COMMITS。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.toggle_tab_pin(commits_idx);
+    assert!(!app.editor.commit_graph_view);
+    app.close_saved_tabs();
+    assert_graph_revealed_and_clean(&mut app, "close_saved_tabs 保留固定 COMMITS");
+
+    // 6) 活动标签仍是文本时关闭其他标签（COMMITS 被关掉）不应清掉文本
+    //    查找栏：settle 只在 COMMITS 成为活动标签时生效。
+    let (_tmp, mut app, _notes) = notes_commits_tabs_with_transients();
+    app.close_other_tabs(0);
+    assert!(!app.editor.commit_graph_view, "保留的 notes.txt 仍活动");
+    assert!(app.editor_find.is_some(), "文本查找栏不应被误清");
+    assert_eq!(app.editor.tab_count(), 1);
+
+    // 7) 固定的 notes.txt 让 Close Others 提前走到 removed == 0 返回，但
+    //    close_others 已将 active 切到 COMMITS：提前返回前也必须清理文本
+    //    临态并同步状态，notes.txt 仍保留。
+    let (_tmp, mut app, notes) = pinned_notes_commits_for_close_others("one\ntwo\n");
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), crate::vim::VimMode::Insert);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::SUPER);
+    assert!(app.editor_find.is_some());
+    seed_editor_transients_for_commit_graph(&mut app, &notes);
+    app.editor.dirty = false;
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.close_other_tabs(commits_idx);
+    assert_eq!(
+        app.editor.tab_count(),
+        2,
+        "固定的 notes.txt 与 COMMITS 都应保留"
+    );
+    assert!(app.editor.is_pinned(0), "notes.txt 仍固定");
+    assert_eq!(app.status, "No other tabs to close");
+    assert_graph_revealed_and_clean(&mut app, "固定 notes 时 Close Others 提前返回");
+}
+
+/// 固定 notes.txt 后 `close_other_tabs(COMMITS)` 不关闭任何标签也会把活动
+/// 页切到 COMMITS（提前返回路径）；返回 app 与 notes 路径。
+fn pinned_notes_commits_for_close_others(
+    content: &str,
+) -> (tempfile::TempDir, App, PathBuf) {
+    let (tmp, mut app) = commit_filter_app();
+    app.vim.enabled = true;
+    let notes = tmp.path().join("pinned-notes.txt");
+    std::fs::write(&notes, content).unwrap();
+    app.editor.open_pinned(&notes).unwrap();
+    app.focus = Pane::Editor;
+    app.focus_pane(Pane::Editor);
+    app.open_commit_graph_in_editor();
+    assert!(app.editor.commit_graph_view);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+    app.toggle_tab_pin(0);
+    assert!(app.editor.is_pinned(0));
+    assert!(
+        !app.editor.commit_graph_view,
+        "固定后 notes.txt 仍是活动标签"
+    );
+    (tmp, app, notes)
+}
+
+/// `:s///c` 交互确认或 Visual Block 多光标 Insert 中关闭标签使 COMMITS 成为
+/// 活动页：与 Vim mode 无关的临态（确认、块插入、多光标记录）也要清掉，
+/// 旧确认不能吞键或把替换应用到 COMMITS，切回文本后正文未变且为 Normal。
+#[test]
+fn closing_tabs_revealing_commit_graph_clears_vim_confirm_and_block_insert() {
+    use crate::vim::VimMode;
+
+    // 1) `:s///c` 交互确认：Vim 此时已是 Normal，仍须清除确认状态。
+    let (_tmp, mut app, _notes) = pinned_notes_commits_for_close_others("foo foo\n");
+    app.vim_run_ex("%s/foo/bar/gc");
+    assert!(
+        app.vim_substitute_confirm.is_some(),
+        "setup: `:s///c` 进入交互确认"
+    );
+    assert_eq!(app.status, "replace with bar (y/n/a/q/l)");
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.close_other_tabs(commits_idx);
+    assert!(
+        app.editor.commit_graph_view,
+        "固定 notes 时 Close Others 切到 COMMITS"
+    );
+    assert!(
+        app.vim_substitute_confirm.is_none(),
+        "切到 COMMITS 后 `:s///c` 确认必须清除"
+    );
+    assert_graph_revealed_and_clean(&mut app, "`:s///c` 确认中关闭标签");
+    // 旧的 y 回答不能继续确认，也不能改动 COMMITS 编辑缓冲。
+    let graph_lines = app.editor.lines.clone();
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(app.editor.commit_graph_view);
+    assert!(app.vim_substitute_confirm.is_none());
+    assert_eq!(app.editor.lines, graph_lines, "y 不应改动 COMMITS 缓冲");
+    // 切回保留的 notes.txt：替换未应用，确认不重现，Vim 为 Normal。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.lines, vec!["foo foo"]);
+    assert!(app.vim_substitute_confirm.is_none());
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // 2) Visual Block `I` 多光标 Insert（vim_block_insert）：关闭标签后
+    //    退出 Insert、清块插入标记，旧文本标签的多光标经既有归一路径折叠。
+    let (_tmp, mut app, _notes) = pinned_notes_commits_for_close_others("abcd\n1234\n");
+    press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+    assert_eq!(app.vim.mode(), VimMode::VisualBlock);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('I'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert!(app.vim_block_insert, "setup: Visual Block I 进入多光标插入");
+    assert!(app.editor.has_multi_cursor(), "setup: 存在多个块插入光标");
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.close_other_tabs(commits_idx);
+    assert!(app.editor.commit_graph_view);
+    assert!(
+        !app.vim_block_insert,
+        "切到 COMMITS 后 Visual Block 插入标记必须清除"
+    );
+    assert_graph_revealed_and_clean(&mut app, "Visual Block INSERT 中关闭标签");
+    // 切回保留的 notes.txt：Normal，首键归一化折叠旧多光标，正文未变。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert!(!app.vim_block_insert);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        !app.editor.has_multi_cursor(),
+        "切回文本后的首个按键应折叠旧块多光标"
+    );
+    assert_eq!(app.editor.lines, vec!["abcd", "1234"]);
+    assert_eq!(app.vim.mode(), VimMode::Normal);
 }

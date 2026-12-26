@@ -530,6 +530,7 @@ mod tests {
             refs: Vec::new(),
             summary: format!("commit {i}"),
             author: String::from("t"),
+            timestamp: 0,
             age_secs: 0,
         }
     }

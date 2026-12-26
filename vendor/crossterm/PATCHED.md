@@ -1,7 +1,7 @@
 # crossterm 0.29.0, patched for croft
 
 This is the crates.io release of [crossterm](https://github.com/crossterm-rs/crossterm)
-0.29.0, MIT, with four changes. croft builds it from here through
+0.29.0, MIT, with five changes. croft builds it from here through
 [patch.crates-io] in its own `Cargo.toml`.
 
 Its `Cargo.toml`, `src/`, `examples/`, `README.md` and `LICENSE` are copied from
@@ -83,9 +83,22 @@ timeout and pending ESC ESC deadline are honoured (a zero timeout returns
 promptly). It also reports tty EOF and non-`WouldBlock` read errors instead of
 spinning on a closed descriptor.
 
+## The fifth change: xterm modifyOtherKeys sequences reach the app
+
+Terminals using xterm's `modifyOtherKeys=2` mode encode a modified key as
+`CSI 27;<modifier>;<keycode>~` (for example Alt+Enter as `CSI 27;3;13~` and
+Ctrl+Enter as `CSI 27;5;13~`). Published crossterm's `~`-terminated table only
+understands the fixed special-key numbers (`CSI 3~`, `CSI 1;2~`, ...), so
+these sequences failed parsing and were dropped before reaching the app.
+`parse_csi_special_key_code` now decodes `27;<modifier>;<key>~` for Enter,
+Tab, Esc, Backspace and printable ASCII (`27;<modifier>;<codepoint>~`, for
+example Ctrl+Alt+G as `27;7;103~`), keeping the modifier bits and lock state,
+so modified Enter and modified letter chords are delivered as the
+corresponding key events.
+
 `cargo test --manifest-path vendor/crossterm/Cargo.toml --lib` runs the
 patch's tests among the crate's own.
 
 Drop this copy and the `[patch.crates-io]` entry once upstream crossterm parses
 modified F3, `CSI 31~` as Shift+F7, the kitty F1–F12 functional codes, Meta-prefixed SS3/CSI
-Alt keys, and exposes XTWINOPS cell-size reports.
+Alt keys, xterm `modifyOtherKeys` sequences, and exposes XTWINOPS cell-size reports.

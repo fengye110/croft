@@ -6,6 +6,7 @@ pub mod codeql;
 pub mod command_palette;
 pub mod commit_branch_popup;
 pub mod commit_filter;
+pub mod commit_find;
 pub mod commit_graph;
 pub mod commit_settings;
 pub mod completion_popup;

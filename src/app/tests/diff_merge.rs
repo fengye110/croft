@@ -2416,6 +2416,32 @@ fn working_compare_git_sources_and_missing_files_open_with_empty_side() {
         }
     );
 
+    // WorkingTree 模式：左栏是 commit 版本，右栏是 working 同路径文件。
+    let working_mode = CommitDetailMode::WorkingTree {
+        hash: second.clone(),
+        short: String::from("two"),
+    };
+    let working_pair =
+        crate::app::commit_detail_working_compare(&root, &working_mode, "new.txt", Some("old.txt"));
+    assert_eq!(working_pair.left.label, PathBuf::from("old.txt @ two"));
+    assert_eq!(
+        working_pair.left.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: second.clone(),
+            rel: String::from("old.txt"),
+        }
+    );
+    assert_eq!(
+        working_pair.right.label,
+        PathBuf::from("new.txt @ working tree")
+    );
+    assert_eq!(working_pair.right.working_path, root.join("new.txt"));
+    assert_eq!(
+        working_pair.right.source,
+        DiffSideSource::File(root.join("new.txt"))
+    );
+
     // 模拟历史详情 diff：工作区已删除 old.txt；点击 ◧ 读取父版本 old.txt
     // （v1），working 缺失时递归创建 0 字节文件。
     app.editor.open_working_compare_tab(
@@ -2730,6 +2756,226 @@ fn deleted_file_view_compares_with_working_tree_as_empty() {
     assert!(diff.left_lines.is_empty() && diff.right_lines.is_empty());
 }
 
+/// 标题栏 `↗` 打开 working 文件图标：右侧路径优先、左侧兜底；存在时直接
+/// 打开为普通编辑标签不弹窗；都不存在时弹确认创建弹窗，N 取消不触碰磁盘，
+/// Enter 确认后递归创建缺失父目录与 0 字节文件并打开。没有 working 目标的
+/// diff 不显示该图标。
+#[test]
+fn open_file_icon_opens_existing_working_file_or_confirms_recursive_create() {
+    use crate::widgets::diff::DiffSource;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("nested/deep/right.txt");
+    std::fs::create_dir_all(right.parent().unwrap()).unwrap();
+    std::fs::write(&left, "alpha\nleft\n").unwrap();
+    std::fs::write(&right, "alpha\nright\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_diff(&left, &right).unwrap();
+    app.focus = Pane::Editor;
+
+    let click_open = |app: &mut App, rect: Rect| {
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            rect.x,
+            rect.y,
+        ));
+    };
+    draw(&mut app, 160, 40);
+    let open_btn = app.editor.diff_open_file_button;
+    assert!(
+        open_btn.width > 0,
+        "宽 TwoFiles diff 标题栏应画出 ↗ 打开文件图标"
+    );
+    assert!(
+        open_btn.x < app.editor.diff_compare_left_button.x,
+        "↗ 应画在 ◧ ◨ 左侧"
+    );
+    assert_eq!(
+        app.ui_tooltip_at(open_btn.x, open_btn.y),
+        Some("Open file in working tree")
+    );
+    assert_eq!(
+        app.editor.diff.as_ref().unwrap().working_open_paths(),
+        vec![right.clone(), left.clone()]
+    );
+
+    // 1) 两侧都存在：右侧优先打开，不弹创建窗。
+    let tabs = app.editor.tab_count();
+    click_open(&mut app, open_btn);
+    assert_eq!(app.editor.tab_count(), tabs + 1, "打开 working 文件为普通标签");
+    assert_eq!(app.editor.path.as_deref(), Some(right.as_path()));
+    assert_eq!(app.status, "Opened nested/deep/right.txt");
+    assert!(
+        app.pending_diff_open_create.is_none(),
+        "存在文件不应弹创建窗"
+    );
+
+    // 2) 右侧（连同父目录）缺失、左侧存在：回退打开左侧。
+    app.editor.select(0);
+    std::fs::remove_dir_all(tmp.path().join("nested")).unwrap();
+    draw(&mut app, 160, 40);
+    let open_btn = app.editor.diff_open_file_button;
+    click_open(&mut app, open_btn);
+    assert_eq!(app.editor.path.as_deref(), Some(left.as_path()));
+    assert_eq!(app.status, "Opened left.txt");
+    assert!(
+        app.pending_diff_open_create.is_none(),
+        "左侧存在时不应弹创建窗"
+    );
+
+    // 3) 两侧都不存在：弹窗默认右侧优先；N 取消不创建、不打开标签。
+    app.editor.select(0);
+    std::fs::remove_file(&left).unwrap();
+    draw(&mut app, 160, 40);
+    let open_btn = app.editor.diff_open_file_button;
+    click_open(&mut app, open_btn);
+    let pending = app
+        .pending_diff_open_create
+        .as_ref()
+        .expect("目标缺失应弹确认创建弹窗");
+    assert_eq!(pending.path, right);
+    assert_eq!(pending.root.as_path(), tmp.path());
+    assert!(
+        app.status.contains("No file at nested/deep/right.txt"),
+        "{}",
+        app.status
+    );
+    let tabs = app.editor.tab_count();
+    app.handle_key(key(KeyCode::Char('n'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.pending_diff_open_create.is_none(), "N 取消创建");
+    assert_eq!(app.status, "Not created: nested/deep/right.txt");
+    assert!(
+        !right.exists() && !right.parent().unwrap().exists(),
+        "取消不得触碰磁盘"
+    );
+    assert_eq!(app.editor.tab_count(), tabs, "取消不应打开标签");
+
+    // 4) 再点击并 Enter 确认：递归建目录与 0 字节文件并打开。
+    draw(&mut app, 160, 40);
+    let open_btn = app.editor.diff_open_file_button;
+    click_open(&mut app, open_btn);
+    assert!(app.pending_diff_open_create.is_some());
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.pending_diff_open_create.is_none());
+    assert!(right.is_file(), "确认创建应创建文件");
+    assert_eq!(std::fs::metadata(&right).unwrap().len(), 0);
+    assert!(right.parent().unwrap().is_dir(), "缺失父目录应递归创建");
+    assert_eq!(app.editor.path.as_deref(), Some(right.as_path()));
+    assert_eq!(app.status, "Created nested/deep/right.txt");
+
+    // 5) 无 working 目标的 diff（Static 且无显式来源对）不显示 `↗`。
+    app.editor.select(0);
+    if let Some(diff) = app.editor.diff.as_mut() {
+        diff.source = DiffSource::Static;
+        diff.working_compare = None;
+    }
+    draw(&mut app, 160, 40);
+    assert_eq!(
+        app.editor.diff_open_file_button,
+        Rect::default(),
+        "无 working 目标的 diff 不显示开文件图标"
+    );
+    app.open_diff_working_file();
+    assert!(
+        app.status.contains("no file path in this diff"),
+        "{}",
+        app.status
+    );
+}
+
+/// 打开 working 文件图标对不安全路径的拒绝：目标是符号链接（含悬空）时
+/// 直接报错不弹创建窗；父目录是指向仓库外的符号链接时确认创建也会失败，
+/// 不在外部创建文件、不打开标签。
+#[cfg(unix)]
+#[test]
+fn open_file_icon_refuses_symlinked_target_and_parent_on_create() {
+    use crate::widgets::diff::{
+        DiffCompareSide, DiffSideSource, DiffWorkingCompare,
+    };
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    app.focus = Pane::Editor;
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder"),
+        "placeholder\n",
+        &root.join("placeholder.txt"),
+        "",
+        root.clone(),
+    );
+    let set_target = |app: &mut App, target: &Path| {
+        let side = DiffCompareSide {
+            label: PathBuf::from("target.txt"),
+            working_path: target.to_path_buf(),
+            source: DiffSideSource::Text(String::from("left\n")),
+        };
+        app.editor.diff.as_mut().unwrap().working_compare = Some(DiffWorkingCompare {
+            left: side.clone(),
+            right: DiffCompareSide {
+                source: DiffSideSource::Empty,
+                ..side
+            },
+        });
+    };
+    let click_open = |app: &mut App| {
+        draw(app, 160, 40);
+        let rect = app.editor.diff_open_file_button;
+        assert!(rect.width > 0);
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            rect.x,
+            rect.y,
+        ));
+    };
+
+    // 1) 目标本身是悬空符号链接：直接报错，不弹创建窗，外部不创建。
+    let dangling = root.join("dangling.txt");
+    let outside_target = outside.join("should_not_exist.txt");
+    symlink(&outside_target, &dangling).unwrap();
+    set_target(&mut app, &dangling);
+    let tabs = app.editor.tab_count();
+    click_open(&mut app);
+    assert!(
+        app.status.starts_with("Open file failed:")
+            && app.status.contains("is not a regular file"),
+        "{}",
+        app.status
+    );
+    assert!(app.pending_diff_open_create.is_none(), "符号链接目标不应弹创建窗");
+    assert!(!outside_target.exists());
+    assert_eq!(app.editor.tab_count(), tabs);
+
+    // 2) 父目录是指向仓库外的符号链接：缺失目标的点击会弹窗，但确认创建
+    //    被路径校验拒绝，不在外部创建目录/文件。
+    symlink(&outside, root.join("outlink")).unwrap();
+    let via_parent = root.join("outlink/new.txt");
+    set_target(&mut app, &via_parent);
+    click_open(&mut app);
+    assert!(
+        app.pending_diff_open_create.is_some(),
+        "缺失路径应弹确认创建窗"
+    );
+    app.confirm_pending_diff_open_create();
+    assert!(
+        app.status.starts_with("Create file failed:") && app.status.contains("not a real directory"),
+        "{}",
+        app.status
+    );
+    assert!(app.pending_diff_open_create.is_none());
+    assert!(!outside.join("new.txt").exists(), "不得在符号链接父目录外部创建文件");
+    assert_eq!(app.editor.tab_count(), tabs);
+}
+
 /// working 比较的创建与写回拒绝符号链接/越界父目录：目标本身是悬空或有效
 /// 符号链接、父目录是指向仓库外的符号链接时都报错且不在外部创建/改写文件；
 /// 工作区根自身是合法符号链接时仍可递归创建（不误伤 macOS `/var` 一类根）。
@@ -3031,4 +3277,474 @@ fn working_compare_reports_git_and_file_decode_errors_instead_of_empty() {
         app.status
     );
     assert_eq!(app.editor.tab_count(), tabs_before);
+}
+
+/// 点击标题栏中间的 `↔`：命中矩形 hover 显示 `Swap left and right`，
+/// 点击后交换左右标题/内容/commit tips 的悬停归属，再点恢复；交换后
+/// TwoFiles 的打开文件图标仍可用且优先新右侧。
+#[test]
+fn diff_swap_click_exchanges_sides_and_commit_hover_tips() {
+    use crate::widgets::diff::DiffCommitInfo;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    std::fs::write(&left, "alpha\nleft\n").unwrap();
+    std::fs::write(&right, "alpha\nright\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_diff(&left, &right).unwrap();
+    app.focus = Pane::Editor;
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.left_title = Some(String::from("left.txt @ 1111111"));
+        diff.right_title = Some(String::from("right.txt @ 2222222"));
+        diff.commit_infos = vec![
+            DiffCommitInfo {
+                short: String::from("1111111"),
+                message: String::from("old commit"),
+                author: String::from("Alice"),
+                timestamp: 0,
+            },
+            DiffCommitInfo {
+                short: String::from("2222222"),
+                message: String::from("new commit"),
+                author: String::from("Bob"),
+                timestamp: 60,
+            },
+        ];
+    }
+    let click = |app: &mut App, x: u16, y: u16| {
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+    };
+    draw(&mut app, 160, 40);
+    let swap = app.editor.diff_swap_button;
+    assert_eq!((swap.width, swap.height), (1, 1));
+    assert_eq!(
+        app.ui_tooltip_text_at(swap.x, swap.y).as_deref(),
+        Some("Swap left and right")
+    );
+    let hint_for = |app: &App, short: &str| {
+        let (_, rect) = app
+            .editor
+            .diff
+            .as_ref()
+            .unwrap()
+            .commit_hover_regions
+            .iter()
+            .find(|(s, _)| s == short)
+            .unwrap_or_else(|| panic!("标题栏缺少 {short} 的悬停区域"));
+        app.ui_tooltip_text_at(rect.x, rect.y)
+            .map(|c| c.into_owned())
+    };
+    let old_tip = hint_for(&app, "1111111").expect("左侧短号应显示 tips");
+    assert_eq!(
+        old_tip.lines().next(),
+        Some("Author: Alice  Date: 1970-01-01 08:00:00 (+08:00)"),
+        "发送者和时间应合并放第一行：{old_tip:?}"
+    );
+    assert!(
+        old_tip.ends_with("old commit") && !old_tip.contains("\nAuthor:"),
+        "发送者和时间不应再放消息末尾：{old_tip:?}"
+    );
+    let new_tip = hint_for(&app, "2222222").expect("右侧短号应显示 tips");
+    assert!(
+        new_tip.contains("new commit") && new_tip.contains("Author: Bob"),
+        "{new_tip:?}"
+    );
+    assert_eq!(
+        app.diff_commit_hover_hint_at(0, 0),
+        None,
+        "标题栏外不显示 diff commit tips"
+    );
+    assert!(
+        app.ui_tooltip_text_at(0, 0)
+            .is_none_or(|t| !t.contains("Author:")),
+        "标题栏外不显示 commit tips"
+    );
+
+    // 交换：左右路径、文本与标题对换，commit 短号区域跟着新标题移动。
+    click(&mut app, swap.x, swap.y);
+    assert_eq!(app.status, "Swapped diff left and right");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(diff.swapped);
+        assert_eq!(diff.left_path, right);
+        assert_eq!(diff.right_path, left);
+        assert_eq!(diff.left_lines, ["alpha", "right"]);
+        assert_eq!(diff.right_lines, ["alpha", "left"]);
+        assert_eq!(diff.left_title.as_deref(), Some("right.txt @ 2222222"));
+        assert_eq!(diff.right_title.as_deref(), Some("left.txt @ 1111111"));
+    }
+    draw(&mut app, 160, 40);
+    let swap = app.editor.diff_swap_button;
+    assert_eq!(swap.width, 1, "交换后 ↔ 仍可点击");
+    let old_tip = hint_for(&app, "1111111").expect("交换后原左短号仍在标题栏");
+    assert!(
+        old_tip.contains("old commit") && old_tip.contains("Author: Alice"),
+        "交换后 tips 仍对应原 commit：{old_tip:?}"
+    );
+    let new_tip = hint_for(&app, "2222222").expect("交换后原右短号仍在标题栏");
+    assert!(
+        new_tip.contains("new commit") && new_tip.contains("Author: Bob"),
+        "{new_tip:?}"
+    );
+    let regions = &app.editor.diff.as_ref().unwrap().commit_hover_regions;
+    let x_of = |short: &str| {
+        regions
+            .iter()
+            .find(|(s, _)| s == short)
+            .map(|(_, r)| r.x)
+            .unwrap()
+    };
+    assert!(
+        x_of("2222222") < swap.x && swap.x < x_of("1111111"),
+        "交换后右侧 commit 短号移到 ↔ 左边"
+    );
+    // TwoFiles 交换后仍有工作路径且右侧优先为新右（原左文件）。
+    assert_eq!(
+        app.editor.diff.as_ref().unwrap().working_open_paths(),
+        vec![left.clone(), right.clone()]
+    );
+    assert!(app.editor.diff_open_file_button.width > 0);
+
+    // 再点恢复原方向与标题。
+    click(&mut app, swap.x, swap.y);
+    assert_eq!(app.status, "Diff sides restored");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(!diff.swapped);
+        assert_eq!(diff.left_path, left);
+        assert_eq!(diff.right_path, right);
+        assert_eq!(diff.left_lines, ["alpha", "left"]);
+        assert_eq!(diff.left_title.as_deref(), Some("left.txt @ 1111111"));
+    }
+
+    // 标签栏短号 hover：走真实鼠标 Moved 路径（同一 tab 内从左侧文件名滑
+    // 到 commit 短号），验证先显示普通路径 tips，再切换为 commit tips。
+    draw(&mut app, 160, 40);
+    let (start, width) = app.editor.tab_screen_x(0).expect("标签栏已渲染");
+    let tab_y = app.editor.tab_strip_y_for_test();
+    let tones = crate::theme::tones(app.theme).is_some();
+    let (short_x, info) = (start..start + width)
+        .find_map(|x| {
+            app.editor
+                .commit_hover_info_at(0, x, tab_y, tones)
+                .filter(|i| i.short == "1111111")
+                .map(|i| (x, i))
+        })
+        .expect("标签栏短号 1111111 可命中");
+    assert_eq!(info.author, "Alice");
+    let icon_w = if tones { 2 } else { 0 };
+    let name_x = start + 1 + icon_w;
+    assert!(
+        app.editor
+            .commit_hover_info_at(0, name_x, tab_y, tones)
+            .is_none(),
+        "文件名格不是 commit 短号"
+    );
+    app.handle_mouse(mouse(MouseEventKind::Moved, name_x, tab_y));
+    app.tab_tooltip = None;
+    assert!(!app.poll_tab_hover(), "未停留到 HOVER_DELAY 不显示");
+    std::thread::sleep(HOVER_DELAY + std::time::Duration::from_millis(20));
+    assert!(app.poll_tab_hover(), "文件名停留到期后显示路径 tips");
+    let path_tip = app
+        .tab_tooltip
+        .as_ref()
+        .expect("路径 tips 已生成")
+        .lines
+        .join("\n");
+    assert!(
+        !path_tip.contains("Author:"),
+        "文件名上的普通路径 tips 不应是 commit tips：{path_tip:?}"
+    );
+    // 同一 tab 内真实 Moved 到短号：提示类别变化，立即清掉旧路径提示并
+    // 重新计时，停留到期后显示 commit tips。
+    app.handle_mouse(mouse(MouseEventKind::Moved, short_x, tab_y));
+    assert!(
+        app.tab_tooltip.is_none(),
+        "从文件名滑到短号时立即清掉旧的路径提示"
+    );
+    std::thread::sleep(HOVER_DELAY + std::time::Duration::from_millis(20));
+    assert!(
+        app.poll_tab_hover(),
+        "同一 tab 内滑到短号后，停留到期生成 commit tips"
+    );
+    let tip = app
+        .tab_tooltip
+        .as_ref()
+        .expect("标签栏 tips 已生成")
+        .lines
+        .join("\n");
+    assert_eq!(
+        tip.lines().next(),
+        Some("Author: Alice  Date: 1970-01-01 08:00:00 (+08:00)"),
+        "标签栏短号 tips 第一行应是发送者和时间：{tip:?}"
+    );
+    assert!(
+        tip.ends_with("old commit"),
+        "标签栏短号 tips 的消息应在发送者和时间之后：{tip:?}"
+    );
+}
+
+/// 交换后恢复原方向时，右侧工作文件的未保存标记按当前打开的 dirty 文件
+/// 标签重新检测，避免交换期间丢失后放行覆盖未保存内容。
+#[test]
+fn swap_diff_sides_restores_unsaved_flag_from_open_buffer() {
+    use crate::widgets::diff::DiffSource;
+
+    let (tmp, f) = repo_with_seed("one\ntwo\n");
+    let root = tmp.path().to_path_buf();
+    let mut app = App::new(root.clone()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.editor.lines.push(String::from("unsaved"));
+    app.editor.dirty = true;
+    app.editor
+        .open_head_diff_with_text(
+            std::path::PathBuf::from("seed.txt (HEAD)"),
+            "one\ntwo\n",
+            &f,
+            true,
+        )
+        .unwrap();
+    app.tag_open_diff(DiffSource::HeadVsWorking {
+        root: root.clone(),
+        rel: String::from("seed.txt"),
+    });
+    assert!(
+        app.editor.diff.as_ref().unwrap().right_is_unsaved,
+        "打开工作区 diff 时右侧来自未保存 buffer"
+    );
+    app.swap_diff_sides();
+    assert!(app.editor.diff.as_ref().unwrap().swapped);
+    assert!(!app.editor.diff.as_ref().unwrap().right_is_unsaved);
+    app.swap_diff_sides();
+    assert!(!app.editor.diff.as_ref().unwrap().swapped);
+    assert!(
+        app.editor.diff.as_ref().unwrap().right_is_unsaved,
+        "交换回来时重新检测到 dirty 文件标签"
+    );
+
+    // 清除 dirty（保存）后再交换往返：未保存保护不再设置。
+    app.editor.select(0);
+    app.editor.lines.retain(|l| l != "unsaved");
+    app.editor.dirty = false;
+    app.editor.select(1);
+    app.swap_diff_sides();
+    app.swap_diff_sides();
+    assert!(
+        !app.editor.diff.as_ref().unwrap().right_is_unsaved,
+        "dirty 标签保存后交换回来不再标记未保存"
+    );
+}
+
+/// 交换后的非两文件工作区 diff：方向敏感写回全部拒绝并提示先交换回来，
+/// 磁盘不变；刷新保持交换方向并显示新内容；交换回来后写回恢复正常。
+#[test]
+fn swapped_head_diff_blocks_hunk_actions_and_refresh_keeps_direction() {
+    use crate::widgets::diff::DiffSource;
+
+    let (tmp, f) = repo_with_seed("one\ntwo\n");
+    let root = tmp.path().to_path_buf();
+    let mut app = App::new(root.clone()).unwrap();
+    std::fs::write(&f, "one\ntwo\nthree\n").unwrap();
+    app.editor
+        .open_head_diff_with_text(
+            std::path::PathBuf::from("seed.txt (HEAD)"),
+            "one\ntwo\n",
+            &f,
+            true,
+        )
+        .unwrap();
+    app.tag_open_diff(DiffSource::HeadVsWorking {
+        root: root.clone(),
+        rel: String::from("seed.txt"),
+    });
+    app.focus = Pane::Editor;
+    draw(&mut app, 160, 40);
+    app.swap_diff_sides();
+    assert_eq!(app.status, "Swapped diff left and right");
+    let row = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .first_change_row()
+        .expect("工作区差异应有 hunk");
+
+    // 各类写回入口在交换后都被拒绝且不改磁盘。
+    for (what, action) in [
+        ("revert_hunk_at_row", 0),
+        ("revert_hunk_at_caret", 1),
+        ("overwrite_hunk_left_to_right", 2),
+    ] {
+        match action {
+            0 => app.revert_hunk_at_row(row),
+            1 => app.revert_hunk_at_caret(),
+            _ => app.overwrite_hunk_left_to_right(),
+        }
+        assert_eq!(
+            app.status, "Swap the diff sides back before applying hunk actions",
+            "{what} 在交换后应被拒绝"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "one\ntwo\nthree\n",
+            "{what} 不得改写磁盘"
+        );
+    }
+    app.diff_toggle_group_by_seat();
+    assert_eq!(
+        app.status,
+        "Swap the diff sides back before grouping by seat"
+    );
+
+    // WorkingCompare 视图交换后写回同样被拒绝。
+    let wc = tmp.path().join("wc.txt");
+    std::fs::write(&wc, "alpha\nwork\n").unwrap();
+    app.editor.open_working_compare_tab(
+        std::path::PathBuf::from("wc.txt @ aaaaaaa"),
+        "alpha\n",
+        &wc,
+        "alpha\nwork\n",
+        root.clone(),
+    );
+    app.swap_diff_sides();
+    assert!(app.editor.diff.as_ref().unwrap().swapped);
+    let wc_row = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .first_change_row()
+        .expect("WorkingCompare 应有 hunk");
+    app.revert_working_compare_hunk_at_row(wc_row);
+    assert_eq!(
+        app.status,
+        "Swap the diff sides back before applying hunk actions"
+    );
+    assert_eq!(std::fs::read_to_string(&wc).unwrap(), "alpha\nwork\n");
+    // WorkingCompare 交换后外部改写工作文件：刷新同样保持交换方向，新内容在左。
+    rewrite_later(&wc, "alpha\nwork\nchanged\n");
+    assert!(app.refresh_open_diff_views(false, &[], &no_paths()));
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(diff.swapped, "WorkingCompare 刷新后保持交换方向");
+        assert_eq!(diff.left_lines, ["alpha", "work", "changed"]);
+        assert_eq!(diff.right_lines, ["alpha"], "固定左侧内容不变");
+    }
+    // 回到原来的 HeadVsWorking diff 继续验证刷新。
+    app.editor.select(0);
+    draw(&mut app, 160, 40);
+
+    // 外部改写工作文件触发刷新：保持交换方向（工作文件仍在左）并显示新内容。
+    rewrite_later(&f, "one\ntwo\nthree\nfour\n");
+    assert!(app.refresh_open_diff_views(false, &[], &no_paths()));
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(diff.swapped, "刷新后保持交换方向");
+        assert_eq!(diff.left_path, f);
+        assert_eq!(diff.left_lines, ["one", "two", "three", "four"]);
+        assert_eq!(diff.right_lines, ["one", "two"], "右侧仍是 HEAD 标签内容");
+        assert!(matches!(diff.source, DiffSource::HeadVsWorking { .. }));
+    }
+
+    // 交换回来后写回恢复正常。
+    app.swap_diff_sides();
+    assert_eq!(app.status, "Diff sides restored");
+    assert!(!app.editor.diff.as_ref().unwrap().swapped);
+    app.revert_hunk_at_row(0);
+    assert!(
+        app.status.contains("Reverted hunk"),
+        "恢复方向后应允许写回：{}",
+        app.status
+    );
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\ntwo\n");
+}
+
+/// TwoFiles 交换后双向 hunk 覆盖仍按当前左右方向工作：Alt+→ 用当前左
+/// （原右文件）覆盖当前右（原左文件）。
+#[test]
+fn swapped_two_file_diff_overwrites_in_current_direction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    std::fs::write(&left, "alpha\nleft\n").unwrap();
+    std::fs::write(&right, "alpha\nright\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_diff(&left, &right).unwrap();
+    app.focus = Pane::Editor;
+    app.swap_diff_sides();
+    assert!(app.editor.diff.as_ref().unwrap().swapped);
+    app.overwrite_hunk_left_to_right();
+    assert!(
+        app.status.starts_with("Overwrote"),
+        "交换后写回应成功：{}",
+        app.status
+    );
+    assert_eq!(
+        std::fs::read_to_string(&left).unwrap(),
+        "alpha\nright\n",
+        "当前右（原左文件）被当前左（原右文件）的 hunk 覆盖"
+    );
+    assert_eq!(std::fs::read_to_string(&right).unwrap(), "alpha\nright\n");
+}
+
+/// GitCommand（`git diff --staged`）交换后刷新重建仍保持交换方向：新构建的
+/// diff 先按正常左右顺序解析，再交换回来，暂存区内容继续在左、HEAD 在右。
+#[test]
+fn swapped_git_command_diff_refresh_keeps_direction() {
+    use crate::widgets::diff::{DiffSource, GitDiffKind};
+    let (tmp, f) = repo_with_seed("one\ntwo\n");
+    let root = tmp.path().to_path_buf();
+    let mut app = App::new(root.clone()).unwrap();
+    std::fs::write(&f, "one\ntwo\nstaged\n").unwrap();
+    git_ok(&root, &["add", "seed.txt"]);
+    let raw = crate::git::diff_staged(&root).unwrap();
+    app.editor
+        .open_git_diff_side_by_side(std::path::Path::new("git diff --staged"), &raw)
+        .unwrap();
+    app.tag_open_diff(DiffSource::GitCommand {
+        root: root.clone(),
+        kind: GitDiffKind::Staged,
+    });
+    app.focus = Pane::Editor;
+    app.swap_diff_sides();
+    assert!(app.editor.diff.as_ref().unwrap().swapped);
+    {
+        let d = app.editor.diff.as_ref().unwrap();
+        assert!(
+            d.left_lines.iter().any(|l| l == "staged"),
+            "交换后暂存区在左"
+        );
+        assert!(
+            !d.right_lines.iter().any(|l| l == "staged"),
+            "HEAD 在右，不含新增的暂存行"
+        );
+    }
+    // 暂存区再变动后由 git 状态触发重建：方向保持，新内容出现在左侧。
+    rewrite_later(&f, "one\ntwo\nstaged\nextra\n");
+    git_ok(&root, &["add", "seed.txt"]);
+    assert!(app.refresh_open_diff_views(true, &[], &no_paths()));
+    let d = app.editor.diff.as_ref().unwrap();
+    assert!(d.swapped, "GitCommand 刷新后保持交换方向");
+    assert!(
+        d.left_lines.iter().any(|l| l == "extra"),
+        "刷新后新暂存内容出现在左侧：{:?}",
+        d.left_lines
+    );
+    assert!(
+        !d.right_lines.iter().any(|l| l == "extra"),
+        "HEAD 仍在右侧：{:?}",
+        d.right_lines
+    );
+    assert_eq!(d.left_path, PathBuf::new(), "交换后标签在右");
+    assert_eq!(d.right_path, PathBuf::from("git diff --staged"));
+    assert!(matches!(
+        d.source,
+        DiffSource::GitCommand {
+            kind: GitDiffKind::Staged,
+            ..
+        }
+    ));
 }

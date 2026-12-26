@@ -27,10 +27,7 @@ pub(super) const COMMIT_PLACEHOLDER: &str = "Message";
 
 /// The key hints Croft Loch's empty commit field can show at its right edge,
 /// longest first.
-pub(super) const COMMIT_PLACEHOLDER_HINTS: [&str; 2] = [
-    "\u{23ce} commit \u{b7} \u{21e7}\u{23ce} newline",
-    "\u{23ce} commit",
-];
+pub(super) const COMMIT_PLACEHOLDER_HINTS: [&str; 2] = ["\u{23ce} newline", "\u{23ce} line"];
 
 /// The longest key hint that fits beside [`COMMIT_PLACEHOLDER`] in a field
 /// with `text_max` cells of text, at least three cells clear of it, or
@@ -47,10 +44,34 @@ impl SourceControlPanel {
     /// Insert at the caret. A newline starts a new message line (the
     /// commit body); a carriage return counts as one.
     pub fn insert_char(&mut self, c: char) {
+        self.message_scroll_detached = false;
         let c = if c == '\r' { '\n' } else { c };
         let idx = self.byte_index_at_cursor();
         self.message.insert(idx, c);
         self.message_cursor += 1;
+    }
+
+    /// 鼠标滚轮在工作区提交消息输入框上滚动消息内容（正数向后看，负数
+    /// 向前看），不移动光标也不修改消息文本；下一次编辑或光标移动会恢复
+    /// 让光标行重新可见。
+    pub fn scroll_message_by_wheel(&mut self, delta: isize) {
+        if delta == 0 || self.detail.is_some() {
+            return;
+        }
+        let rows = self.last_input_area.height.saturating_sub(2) as usize;
+        if rows == 0 {
+            return;
+        }
+        let lines = self.message.split('\n').count();
+        let max = lines.saturating_sub(rows);
+        if max == 0 {
+            self.message_line_scroll = 0;
+            self.message_scroll_detached = false;
+            return;
+        }
+        let current = self.message_line_scroll as isize;
+        self.message_line_scroll = current.saturating_add(delta).clamp(0, max as isize) as usize;
+        self.message_scroll_detached = true;
     }
 
     /// Insert pasted text at the caret, keeping its line breaks: CRLF and
@@ -80,6 +101,7 @@ impl SourceControlPanel {
     /// Move the caret to `col` (clamped to the line's end) on message line
     /// `line`.
     pub(super) fn set_caret_line_col(&mut self, line: usize, col: usize) {
+        self.message_scroll_detached = false;
         let mut offset = 0;
         for (n, text) in self.message.split('\n').enumerate() {
             let len = text.chars().count();
@@ -113,6 +135,7 @@ impl SourceControlPanel {
     }
 
     pub fn backspace(&mut self) {
+        self.message_scroll_detached = false;
         if self.message_cursor == 0 {
             return;
         }
@@ -136,6 +159,7 @@ impl SourceControlPanel {
     /// Delete the word before the caret (`Ctrl+w` in vim mode), treating
     /// whitespace as the boundary like the prompt and filter fields.
     pub fn backspace_word(&mut self) {
+        self.message_scroll_detached = false;
         if self.message_cursor == 0 {
             return;
         }
@@ -155,6 +179,7 @@ impl SourceControlPanel {
     }
 
     pub fn delete_char(&mut self) {
+        self.message_scroll_detached = false;
         if self.message_cursor >= self.message.chars().count() {
             return;
         }
@@ -168,12 +193,14 @@ impl SourceControlPanel {
     }
 
     pub fn move_cursor_left(&mut self) {
+        self.message_scroll_detached = false;
         if self.message_cursor > 0 {
             self.message_cursor -= 1;
         }
     }
 
     pub fn move_cursor_right(&mut self) {
+        self.message_scroll_detached = false;
         if self.message_cursor < self.message.chars().count() {
             self.message_cursor += 1;
         }
@@ -194,11 +221,13 @@ impl SourceControlPanel {
 
     /// Caret to the start of the whole message (Ctrl+Home).
     pub fn message_start(&mut self) {
+        self.message_scroll_detached = false;
         self.message_cursor = 0;
     }
 
     /// Caret to the end of the whole message (Ctrl+End).
     pub fn message_end(&mut self) {
+        self.message_scroll_detached = false;
         self.message_cursor = self.message.chars().count();
     }
 
@@ -261,6 +290,7 @@ impl SourceControlPanel {
         self.message_cursor = 0;
         self.message_scroll = 0;
         self.message_line_scroll = 0;
+        self.message_scroll_detached = false;
     }
 
     pub fn click_input(&self, x: u16, y: u16) -> bool {

@@ -742,3 +742,117 @@ fn context_menu_and_location_picker_dismiss_on_overlay_switch_or_pane_change() {
         "dismissing a strip's menu must not leave focus on the strip"
     );
 }
+
+/// 菜单项标签超过内容宽度上限时折成多行：菜单宽度受限、续行仍命中同一
+/// 条目，键盘上下键一次跨过整个多行项；菜单被滚动时选中的多行项完整可见。
+#[test]
+fn long_menu_item_wraps_to_multiple_lines() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let dir = tmp.path().to_path_buf();
+    let long_label = String::from(
+        "Show Only This Commit's Branch (feature/alpha-super-long-branch-name, \
+         feature/beta-another-long-branch-name, release/2026-q4-hotfix-branch-name, \
+         topic/long-review-branch-name, upstream/main)",
+    );
+    let mut items: Vec<(String, MenuAction)> = (0..4)
+        .map(|i| (format!("top {i}"), MenuAction::SetLanguage(None)))
+        .collect();
+    items.push((long_label.clone(), MenuAction::SetLanguage(None)));
+    for i in 0..4 {
+        items.push((format!("tail {i}"), MenuAction::SetLanguage(None)));
+    }
+    let mut menu = ContextMenu::flat((40, 8), items, dir);
+    menu.selected = 4;
+    app.context_menu = Some(menu);
+    let screen = draw_screen(&mut app, 120, 40);
+    let rect = app.menu_rect().expect("多行菜单应有矩形");
+    assert!(
+        rect.width <= 52,
+        "菜单内容宽度应限制在 48 + 4 内：{}",
+        rect.width
+    );
+    let lines: Vec<&str> = screen.lines().collect();
+    let title_y = lines
+        .iter()
+        .position(|line| line.contains("Show Only This Commit's Branch"))
+        .unwrap_or_else(|| panic!("屏幕上应有菜单项标题：\n{screen}"));
+    let tail_y = lines
+        .iter()
+        .position(|line| line.contains("upstream/main)"))
+        .unwrap_or_else(|| panic!("折行后最后一项应完整可见：\n{screen}"));
+    assert!(tail_y > title_y, "长分支列表应折到后续行：\n{screen}");
+    for part in [
+        "feature/alpha-super-long-branch-name",
+        "feature/beta-another-long-branch-name",
+        "release/2026-q4-hotfix-branch-name",
+        "topic/long-review-branch-name",
+        "upstream/main)",
+    ] {
+        assert!(screen.contains(part), "折行后不应丢失 {part}：\n{screen}");
+    }
+    assert_eq!(
+        app.menu_item_at(rect.x + 2, title_y as u16),
+        Some(4),
+        "多行项首行应命中该条目"
+    );
+    assert_eq!(
+        app.menu_item_at(rect.x + 2, tail_y as u16),
+        Some(4),
+        "多行项续行也应命中同一条目"
+    );
+
+    // 上下键把折行块视作一个条目，一次跨过全部续行。
+    let selected = |app: &App| app.context_menu.as_ref().unwrap().selected;
+    app.handle_menu_key(key(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(selected(&app), 5, "Down 应一次跨过多行项");
+    app.handle_menu_key(key(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(selected(&app), 4, "Up 应回到多行项");
+
+    // 点击续行执行该项并关闭菜单。
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rect.x + 2,
+        tail_y as u16,
+    ));
+    assert!(app.context_menu.is_none(), "点击多行项续行应执行并关闭菜单");
+
+    // 小终端里菜单超过屏高：选中被压在下面的多行项时，滚动保持整个
+    // 多行块可见，且末行仍命中同一项。
+    let tmp2 = tempfile::tempdir().unwrap();
+    let mut app2 = App::new(tmp2.path().to_path_buf()).unwrap();
+    // 无 surfaces 的主题走枚举面板渲染路径（render_menu_panel），
+    // 默认主题走卡片渲染路径（render_menu_card），两条都要能折行。
+    app2.theme = crate::theme::Theme::BLACK;
+    let mut items2: Vec<(String, MenuAction)> = (0..8)
+        .map(|i| (format!("top {i}"), MenuAction::SetLanguage(None)))
+        .collect();
+    items2.push((long_label, MenuAction::SetLanguage(None)));
+    for i in 0..4 {
+        items2.push((format!("tail {i}"), MenuAction::SetLanguage(None)));
+    }
+    let mut menu2 = ContextMenu::flat((40, 8), items2, tmp2.path().to_path_buf());
+    menu2.selected = 8;
+    app2.context_menu = Some(menu2);
+    let screen2 = draw_screen(&mut app2, 120, 12);
+    let rect2 = app2.menu_rect().expect("小终端菜单应有矩形");
+    assert!(rect2.height <= 12);
+    let block_rows: Vec<u16> = (rect2.y + 1..rect2.y + rect2.height - 1)
+        .filter(|&y| app2.menu_item_at(rect2.x + 2, y) == Some(8))
+        .collect();
+    assert!(
+        block_rows.len() >= 4,
+        "滚动后选中的多行项应完整可见（连续命中同一项）：\n{screen2}"
+    );
+    let tail_y2 = screen2
+        .lines()
+        .position(|line| line.contains("upstream/main)"))
+        .unwrap_or_else(|| panic!("滚动后多行项末行应可见：\n{screen2}")) as u16;
+    assert_eq!(
+        app2.menu_item_at(rect2.x + 2, tail_y2),
+        Some(8),
+        "滚动后多行项末行仍应命中该条目"
+    );
+}

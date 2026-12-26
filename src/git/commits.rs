@@ -4,8 +4,8 @@
 
 use super::*;
 
-/// Commit the way the Commit button, Enter in the message box, Commit &
-/// Push and Commit & Sync do, by VS Code's rule (#965): with anything
+/// Commit the way the Commit button and the Commit & Push / Commit & Sync
+/// actions do, by VS Code's rule (#965): with anything
 /// staged, only the index (`git commit -m`), so hunks staged by hand go in
 /// and the rest stays in the working tree; with nothing staged, every
 /// tracked change (`git commit -am`, VS Code's smart commit). The index is

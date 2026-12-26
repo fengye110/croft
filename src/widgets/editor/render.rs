@@ -622,6 +622,13 @@ impl Widget for &mut Editor {
         if inner.height == 0 {
             return;
         }
+        // COMMITS 视图：内容由 App 在本帧编辑器绘制完成后用共享的
+        // `CommitGraphPanel` 覆盖到 `last_inner`；这里只填主题底色，避免
+        // 空文本路径画出光标、行号或旧内容。
+        if self.commit_graph_view {
+            buf.set_style(inner, Style::default().bg(self.theme.editor_bg()));
+            return;
+        }
         let cbg = canvas_bg(
             crate::iterm2_inline::detect_iterm2_inline_support(),
             self.theme,
@@ -753,6 +760,8 @@ impl Widget for &mut Editor {
                 redo_button,
                 compare_left_button,
                 compare_right_button,
+                open_file_button,
+                swap_button,
                 revert_buttons,
                 overwrite_left_buttons,
                 ruler_marks,
@@ -773,6 +782,8 @@ impl Widget for &mut Editor {
             self.diff_redo_button = redo_button;
             self.diff_compare_left_button = compare_left_button;
             self.diff_compare_right_button = compare_right_button;
+            self.diff_open_file_button = open_file_button;
+            self.diff_swap_button = swap_button;
             self.diff_revert_buttons = revert_buttons;
             self.diff_overwrite_left_buttons = overwrite_left_buttons;
             self.diff_ruler_marks = ruler_marks;
@@ -786,6 +797,8 @@ impl Widget for &mut Editor {
         self.diff_redo_button = Rect::default();
         self.diff_compare_left_button = Rect::default();
         self.diff_compare_right_button = Rect::default();
+        self.diff_open_file_button = Rect::default();
+        self.diff_swap_button = Rect::default();
         self.diff_revert_buttons.clear();
         self.diff_overwrite_left_buttons.clear();
         self.diff_ruler_marks.clear();

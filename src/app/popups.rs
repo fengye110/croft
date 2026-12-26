@@ -28,6 +28,7 @@ pub(super) enum Popup {
     Prompt,
     LocalOpenConfirm,
     DiscardConfirm,
+    DiffOpenCreateConfirm,
     DiscardAllConfirm,
     StashDropConfirm,
     UnsavedScmConfirm,
@@ -51,6 +52,10 @@ pub(super) enum Popup {
     SettingsEditor,
     InputPrompt,
     ListPicker,
+    /// COMMITS 的分支过滤弹层（Filter Branches）。
+    CommitFilter,
+    /// COMMITS j/k 跳转的分支选择弹层。
+    CommitBranch,
     ShortcutsModal,
     ConnectDialog,
     /// An agent's edit proposal.
@@ -64,10 +69,11 @@ pub(super) enum Popup {
 impl Popup {
     /// Every pop-up, in the order the frame paints them. Nothing reads the
     /// order yet.
-    pub(super) const ALL: [Popup; 30] = [
+    pub(super) const ALL: [Popup; 33] = [
         Popup::Prompt,
         Popup::LocalOpenConfirm,
         Popup::DiscardConfirm,
+        Popup::DiffOpenCreateConfirm,
         Popup::DiscardAllConfirm,
         Popup::StashDropConfirm,
         Popup::UnsavedScmConfirm,
@@ -90,6 +96,8 @@ impl Popup {
         Popup::SettingsEditor,
         Popup::InputPrompt,
         Popup::ListPicker,
+        Popup::CommitFilter,
+        Popup::CommitBranch,
         Popup::ShortcutsModal,
         Popup::ConnectDialog,
         Popup::Approval,
@@ -103,6 +111,7 @@ impl Popup {
             Popup::Prompt => app.prompt.is_some(),
             Popup::LocalOpenConfirm => app.pending_local_open.is_some(),
             Popup::DiscardConfirm => app.pending_discard.is_some(),
+            Popup::DiffOpenCreateConfirm => app.pending_diff_open_create.is_some(),
             Popup::DiscardAllConfirm => app.pending_discard_all,
             Popup::StashDropConfirm => app.pending_stash_drop.is_some(),
             Popup::UnsavedScmConfirm => app.pending_unsaved_scm.is_some(),
@@ -125,6 +134,8 @@ impl Popup {
             Popup::SettingsEditor => app.settings_editor.is_some(),
             Popup::InputPrompt => app.input_prompt.is_some(),
             Popup::ListPicker => app.list_picker.is_some(),
+            Popup::CommitFilter => app.commit_filter.is_some(),
+            Popup::CommitBranch => app.commit_branch_popup.is_some(),
             Popup::ShortcutsModal => app.shortcuts_modal.is_some(),
             Popup::ConnectDialog => app.connect_dialog.is_some(),
             Popup::Approval => app.approval_ui.is_some(),
@@ -153,11 +164,14 @@ impl Popup {
             | Popup::BranchPicker
             | Popup::InputPrompt
             | Popup::ListPicker
+            | Popup::CommitFilter
+            | Popup::CommitBranch
             | Popup::ShortcutsModal
             | Popup::ConnectDialog => true,
             Popup::Prompt
             | Popup::LocalOpenConfirm
             | Popup::DiscardConfirm
+            | Popup::DiffOpenCreateConfirm
             | Popup::DiscardAllConfirm
             | Popup::StashDropConfirm
             | Popup::UnsavedScmConfirm

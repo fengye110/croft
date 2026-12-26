@@ -248,6 +248,7 @@ fn key_predicates() -> Vec<(&'static str, KeyPredicate)> {
         is_tree_make_parent_root_key,
         is_explorer_jump_key,
         is_source_control_jump_key,
+        is_open_commits_in_editor_key,
         is_run_debug_jump_key,
         is_remote_jump_key,
         is_extensions_jump_key,

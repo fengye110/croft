@@ -668,6 +668,7 @@ fn a_history_reply_does_not_replace_the_lane_diff() {
         refs: Vec::new(),
         summary: String::from(summary),
         author: String::from("t"),
+        timestamp: crate::git::current_unix_seconds(),
         age_secs: 0,
     };
     app.sidebar_view = SidebarView::SourceControl;
@@ -685,9 +686,7 @@ fn a_history_reply_does_not_replace_the_lane_diff() {
     let shown = |app: &mut App, term: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
         term.draw(|frame| app.render(frame)).unwrap();
         let area = app.commit_graph.last_area;
-        app.commit_graph
-            .commit_at(area.y + 2)
-            .map(|c| c.hash.clone())
+        (area.y..area.bottom()).find_map(|y| app.commit_graph.commit_at(y).map(|c| c.hash.clone()))
     };
     let lane_hash = shown(&mut app, &mut term);
     assert_eq!(

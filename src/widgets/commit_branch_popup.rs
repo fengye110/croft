@@ -589,6 +589,7 @@ mod tests {
             refs: refs.iter().map(|s| s.to_string()).collect(),
             summary: summary.to_string(),
             author: "Tester".to_string(),
+            timestamp: crate::git::current_unix_seconds() - 3600,
             age_secs: 3600,
         }
     }

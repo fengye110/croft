@@ -59,6 +59,7 @@ const CHORDS: &[(&str, &str)] = &[
     ("cmd+alt+c", pl::CMD_OPT_C_HEX),
     ("cmd+alt+m", pl::CMD_OPT_M_HEX),
     ("cmd+alt+f", pl::CMD_OPT_F_HEX),
+    ("cmd+alt+g", pl::CMD_OPT_G_HEX),
     ("cmd+alt+enter", pl::CMD_OPT_ENTER_HEX),
     ("cmd+/", pl::CMD_SLASH_HEX),
     ("cmd+.", pl::CMD_DOT_HEX),
@@ -526,6 +527,8 @@ mod tests {
         assert!(block.contains("keybind = cmd+\\=csi:92;9u"));
         // Go to Bracket: same '\' key with Shift (modifier byte 10).
         assert!(block.contains("keybind = cmd+shift+\\=csi:92;10u"));
+        // Git: Open COMMITS in Editor (Cmd+Opt+G).
+        assert!(block.contains("keybind = cmd+alt+g=csi:103;11u"));
     }
 
     #[test]

@@ -60,6 +60,10 @@ pub(super) enum DiffHistoryKey {
 /// `FixedLeft`, `GitCommand`).
 fn diff_history_key(diff: &crate::widgets::diff::DiffData) -> Option<DiffHistoryKey> {
     use crate::widgets::diff::DiffSource;
+    // 交换左右后方向敏感的 hunk 写回关闭，undo/redo 栈也不属于当前方向。
+    if diff.swapped && !matches!(diff.source, DiffSource::TwoFiles) {
+        return None;
+    }
     match &diff.source {
         DiffSource::TwoFiles => Some(DiffHistoryKey::TwoFiles {
             left_path: diff.left_path.clone(),
@@ -84,6 +88,9 @@ fn diff_history_key(diff: &crate::widgets::diff::DiffData) -> Option<DiffHistory
 /// `FixedLeft` snapshot.
 fn diff_history_key_matches(diff: &crate::widgets::diff::DiffData, key: &DiffHistoryKey) -> bool {
     use crate::widgets::diff::DiffSource;
+    if diff.swapped && !matches!(diff.source, DiffSource::TwoFiles) {
+        return false;
+    }
     match (key, &diff.source) {
         (
             DiffHistoryKey::TwoFiles {
@@ -91,7 +98,13 @@ fn diff_history_key_matches(diff: &crate::widgets::diff::DiffData, key: &DiffHis
                 right_path,
             },
             DiffSource::TwoFiles,
-        ) => *left_path == diff.left_path && *right_path == diff.right_path,
+        ) => {
+            // 两文件 diff 交换左右后只是显示方向互换，写回与 undo 记录按
+            // 绝对路径还原文件内容，同一对文件（左右互换亦算）共享同一个
+            // undo/redo 栈，避免交换后突然不能撤销或丢失已有历史。
+            (*left_path == diff.left_path && *right_path == diff.right_path)
+                || (*left_path == diff.right_path && *right_path == diff.left_path)
+        }
         (
             DiffHistoryKey::HeadVsWorking {
                 root: key_root,
@@ -193,6 +206,19 @@ impl App {
     /// whose diff selection no longer exists is stale. Conversely, when
     /// leaving a diff Visual selection for an editable tab, clear the
     /// leftover mode before any key can act on the text buffer.
+    /// 非文本只读视图（diff 的无效模式、COMMITS）接管时，把文本标签遗留的
+    /// 全部 Vim 临态收口清理：挂起的 remap / 窗口前缀、Insert / Replace 记录、
+    /// Visual Block 多光标与块插入标记、incsearch 预览、`:s///c` 交互确认、
+    /// overwrite 模式，并回到 Normal。先 drop block editor，把旧编辑器登记进
+    /// `vim_block_dirty`，等切回文本标签时折叠它留下的多光标。
+    fn vim_drop_text_view_mode(&mut self) {
+        self.vim_drop_block_editor();
+        self.vim_clear_transient_state(true);
+        if self.vim.mode() != crate::vim::VimMode::Normal || self.vim.has_pending() {
+            self.vim.force_normal();
+        }
+    }
+
     pub(super) fn vim_normalize_for_current_view(&mut self) {
         use VimMode::*;
         // A block dropped while another editor was active leaves its
@@ -220,19 +246,16 @@ impl App {
                 Insert | Replace | VisualBlock => true,
             };
             if invalid {
-                self.vim_drop_block_editor();
-                self.vim.force_normal();
-                self.vim_insert_session = None;
-                self.vim_visual_line = false;
-                self.vim_visual_block = false;
-                self.vim_block_anchor = None;
-                self.vim_block_head = None;
-                self.overwrite_mode = false;
-                self.editor.overwrite = false;
+                self.vim_drop_text_view_mode();
                 if let Some(diff) = self.editor.diff.as_mut() {
                     diff.clear_selection();
                 }
             }
+        } else if self.editor.commit_graph_view {
+            // COMMITS 是非文本视图：关闭文本标签或切换标签使它成为活动页
+            // 时，无条件清掉文本标签遗留的全部 Vim 临态（含 `:s///c` 确认、
+            // 块插入、incsearch、remap 等与 mode 无关的状态），并回到 Normal。
+            self.vim_drop_text_view_mode();
         } else {
             let stale = !self.vim_block_insert
                 && match self.vim.mode() {
@@ -365,7 +388,14 @@ impl App {
         let Some(key) = diff_history_key(diff) else {
             return false;
         };
-        if self.diff_edit_history.key.as_ref() != Some(&key) {
+        // 用 diff_history_key_matches 判断是否同一视图：TwoFiles 交换左右
+        // 后路径顺序相反，但仍属于同一对文件与同一个 undo/redo 栈。
+        if !self
+            .diff_edit_history
+            .key
+            .as_ref()
+            .is_some_and(|old| diff_history_key_matches(diff, old))
+        {
             self.diff_edit_history = DiffEditHistory {
                 key: Some(key),
                 ..DiffEditHistory::default()

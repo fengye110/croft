@@ -46,6 +46,12 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
                 staged: false,
             });
         }
+        Popup::DiffOpenCreateConfirm => {
+            app.pending_diff_open_create = Some(PendingDiffOpenCreate {
+                root: app.workspace_root().to_path_buf(),
+                path: app.workspace_root().join("missing/deep/file.rs"),
+            });
+        }
         Popup::DiscardAllConfirm => app.pending_discard_all = true,
         Popup::StashDropConfirm => {
             app.pending_stash_drop = Some(PendingStashDrop {
@@ -151,6 +157,54 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
                 }],
             ));
         }
+        Popup::CommitFilter => {
+            // 弹层只在 Source Control 可见时保持打开（绘制时没有 SCM 会把它
+            // 关掉）；分支列表给足行数，让弹层覆盖到画面中部。
+            app.show_tree = true;
+            app.sidebar_view = SidebarView::SourceControl;
+            let branches = (0..20)
+                .map(|i| crate::git::GraphBranch {
+                    name: format!("branch-{i:02}"),
+                    full_ref: format!("refs/heads/branch-{i:02}"),
+                    is_remote: false,
+                    age_secs: i * 60,
+                })
+                .collect();
+            app.commit_filter = Some(
+                crate::widgets::commit_filter::CommitFilterPopup::new(branches),
+            );
+        }
+        Popup::CommitBranch => {
+            // 分支选择弹窗只挂在可见的 COMMITS 上；绘制时没有 SCM 会把它
+            // 关掉，因此同样让 Source Control 侧栏可见。
+            app.show_tree = true;
+            app.sidebar_view = SidebarView::SourceControl;
+            let current = crate::git::GraphCommit {
+                hash: String::from("0123456789abcdef0123456789abcdef01234567"),
+                short_hash: String::from("0123456"),
+                parents: Vec::new(),
+                refs: Vec::new(),
+                summary: String::from("merge branch"),
+                author: String::from("Test"),
+                timestamp: 0,
+                age_secs: 0,
+            };
+            let mut child = current.clone();
+            child.hash = String::from("89abcdef0123456789abcdef0123456789abcdef");
+            child.short_hash = String::from("89abcde");
+            child.summary = String::from("child branch");
+            app.commit_branch_popup = Some(
+                crate::widgets::commit_branch_popup::CommitBranchPopup::new(
+                    &current,
+                    true,
+                    vec![crate::widgets::commit_graph::CommitNavTarget {
+                        commit: child,
+                        lane: 0,
+                        is_first_parent: true,
+                    }],
+                ),
+            );
+        }
         Popup::ShortcutsModal => {
             app.shortcuts_modal = Some(crate::widgets::shortcuts::ShortcutsModal::default());
         }
@@ -196,6 +250,7 @@ pub(super) fn close(app: &mut App, p: Popup) {
         Popup::Prompt => app.prompt = None,
         Popup::LocalOpenConfirm => app.pending_local_open = None,
         Popup::DiscardConfirm => app.pending_discard = None,
+        Popup::DiffOpenCreateConfirm => app.pending_diff_open_create = None,
         Popup::DiscardAllConfirm => app.pending_discard_all = false,
         Popup::StashDropConfirm => app.pending_stash_drop = None,
         Popup::UnsavedScmConfirm => app.pending_unsaved_scm = None,
@@ -218,6 +273,8 @@ pub(super) fn close(app: &mut App, p: Popup) {
         Popup::SettingsEditor => app.settings_editor = None,
         Popup::InputPrompt => app.input_prompt = None,
         Popup::ListPicker => app.list_picker = None,
+        Popup::CommitFilter => app.close_commit_filter_popup(),
+        Popup::CommitBranch => app.close_commit_branch_popup(),
         Popup::ShortcutsModal => app.shortcuts_modal = None,
         Popup::ConnectDialog => app.connect_dialog = None,
         Popup::Approval => {
@@ -392,6 +449,7 @@ fn painter(p: Popup) -> &'static str {
         Popup::Prompt => "render_prompt",
         Popup::LocalOpenConfirm => "render_local_open_confirm",
         Popup::DiscardConfirm => "render_discard_confirm",
+        Popup::DiffOpenCreateConfirm => "render_diff_open_create_confirm",
         Popup::DiscardAllConfirm => "render_discard_all_confirm",
         Popup::StashDropConfirm => "render_stash_drop_confirm",
         Popup::UnsavedScmConfirm => "render_unsaved_scm_confirm",
@@ -414,6 +472,8 @@ fn painter(p: Popup) -> &'static str {
         Popup::SettingsEditor => "render_settings_editor",
         Popup::InputPrompt => "render_input_prompt",
         Popup::ListPicker => "render_list_picker",
+        Popup::CommitFilter => "render_commit_filter_popup",
+        Popup::CommitBranch => "render_commit_branch_popup",
         Popup::ShortcutsModal => "render_shortcuts_modal",
         Popup::ConnectDialog => "render_connect_dialog",
         Popup::Approval => "render_approval_popup",
@@ -425,13 +485,15 @@ fn painter(p: Popup) -> &'static str {
 /// The painters the frame calls for things that open next to what they
 /// belong to. Pictures yield to these only where they overlap, so they are
 /// not pop-ups in this sense.
-const BESIDE_THEIR_OWNER: [&str; 7] = [
+const BESIDE_THEIR_OWNER: [&str; 9] = [
     "render_port_toast",
     "render_update_toast",
     "render_zen_hint",
     "render_context_menu",
     "render_editor_find",
     "render_terminal_find",
+    "render_commit_find_popup",
+    "render_commit_settings_popup",
     "render_tour_caption",
 ];
 
@@ -726,6 +788,10 @@ fn typed_text(app: &App) -> Vec<(&'static str, Option<String>)> {
         (
             "branch picker",
             app.branch_picker.as_ref().map(|p| p.query.clone()),
+        ),
+        (
+            "Filter Branches query",
+            app.commit_filter.as_ref().map(|p| p.query.clone()),
         ),
         (
             "Settings search",
@@ -1054,7 +1120,7 @@ fn a_click_behind_a_popup_never_reaches_what_it_covers() {
 #[test]
 fn every_picker_and_setting_value_prompt_close_on_outside_click() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    const PICKERS: [Popup; 9] = [
+    const PICKERS: [Popup; 11] = [
         Popup::FileFinder,
         Popup::CommandPalette,
         Popup::GoToSymbol,
@@ -1064,6 +1130,8 @@ fn every_picker_and_setting_value_prompt_close_on_outside_click() {
         Popup::PathPicker,
         Popup::BranchPicker,
         Popup::ListPicker,
+        Popup::CommitFilter,
+        Popup::CommitBranch,
     ];
     fn last_rect(app: &App, p: Popup) -> Rect {
         match p {
@@ -1076,6 +1144,8 @@ fn every_picker_and_setting_value_prompt_close_on_outside_click() {
             Popup::PathPicker => app.path_picker.as_ref().unwrap().last_rect,
             Popup::BranchPicker => app.branch_picker.as_ref().unwrap().last_rect,
             Popup::ListPicker => app.list_picker.as_ref().unwrap().last_rect,
+            Popup::CommitFilter => app.commit_filter.as_ref().unwrap().last_rect,
+            Popup::CommitBranch => app.commit_branch_popup.as_ref().unwrap().last_rect,
             _ => unreachable!("{p:?} is no picker"),
         }
     }

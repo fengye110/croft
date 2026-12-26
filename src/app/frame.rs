@@ -659,10 +659,15 @@ impl App {
             &mut self.commit_graph.last_area,
             &mut self.commit_graph.last_scrollbar,
             &mut self.commit_graph.filter_area,
+            &mut self.commit_graph.find_area,
             &mut self.commit_graph.settings_area,
+            &mut self.commit_graph.open_editor_area,
         ] {
             *rect = Rect::default();
         }
+        // COMMITS 还有 working_tree 行、标题行与视口行数等命中几何；一并清零，
+        // 确保搬到编辑区后侧栏上一帧的矩形不会残留。
+        self.commit_graph.clear_hit_areas();
         self.dress_host_accents();
         self.expire_ssh_offer();
         self.sync_lane_root_badges();
@@ -947,11 +952,12 @@ impl App {
             self.editor.diff_hunk_hints = self.editor.diff.as_ref().map_or((false, false), |d| {
                 if d.left_is_real_file {
                     (true, true)
-                } else if (d.left_is_git_head
-                    || matches!(
-                        d.source,
-                        crate::widgets::diff::DiffSource::WorkingCompare { .. }
-                    ))
+                } else if !d.swapped
+                    && (d.left_is_git_head
+                        || matches!(
+                            d.source,
+                            crate::widgets::diff::DiffSource::WorkingCompare { .. }
+                        ))
                     && !d.right_is_unsaved
                     && d.text_encoding == encoding_rs::UTF_8
                 {
@@ -1243,10 +1249,14 @@ impl App {
                 self.disable_minimap_image();
                 editor_area
             };
+            // COMMITS 标签页的内容由 App 用共享的提交图状态覆盖绘制到各编辑组
+            // 的内容区（活动组记录命中几何，后台组只读绘制）。
+            self.paint_editor_commit_graph(frame);
             // The history scrubber's view stands in for the live editor's
             // text (#371); the tab strip stays the live one, while the breadcrumbs
             // and Outline follow the commit (see `sync_outline`).
             if paint_history
+                && !self.editor.commit_graph_view
                 && let Some(view) = self.scrub.view.as_mut()
                 && self.editor.last_body.width > 0
             {
@@ -2724,7 +2734,12 @@ impl App {
                 // bare header row overlapping the SCM strip's bottom padding
                 // row (so the strip keeps the full height); boxed themes keep
                 // the two-row bordered bar above the strip's bottom border.
-                let (scm_h, graph_h) = if self.source_control.status.in_repo {
+                // COMMITS 在活动编辑器标签页中显示时，从侧栏隐藏它，把整条
+                // Source Control 空间留给提交框与 CHANGES；编辑区会以同一份
+                // 提交图状态完整绘制 COMMITS。
+                let graph_in_editor = self.commit_graph_in_editor();
+                self.source_control.commits_hidden = graph_in_editor;
+                let (scm_h, graph_h) = if self.source_control.status.in_repo && !graph_in_editor {
                     let soft = crate::theme::tones(side_cx.theme).is_some();
                     let overlap = u16::from(soft);
                     let max_graph = usable_area
@@ -2764,7 +2779,7 @@ impl App {
                     self.commit_graph
                         .draw(side_cx, graph_area, frame.buffer_mut());
                 } else {
-                    self.commit_graph.last_area = Rect::default();
+                    self.commit_graph.clear_hit_areas();
                 }
             }
             SidebarView::Remote => self.remote.draw(side_cx, usable_area, frame.buffer_mut()),
@@ -2791,6 +2806,43 @@ impl App {
             }
         }
         scm_drawn
+    }
+
+    /// 绘制编辑器区各分栏中的 COMMITS 标签页。非活动分栏用 `draw_readonly`
+    /// 只读绘制（不修改命中区域与滚动状态），活动分栏最后用 `draw` 记录本帧
+    /// 的交互几何。
+    fn paint_editor_commit_graph(&mut self, frame: &mut ratatui::Frame) {
+        let pointer = self.pointer_cell;
+        let inactive: Vec<Rect> = self
+            .editor_layout
+            .inactive_groups()
+            .filter(|g| g.commit_graph_view)
+            .map(|g| g.last_inner)
+            .filter(|r| r.width > 0 && r.height > 0)
+            .collect();
+        for rect in inactive {
+            let cx = crate::widgets::view_cx::ViewCx {
+                theme: self.theme,
+                focused: false,
+                pointer,
+            };
+            self.commit_graph
+                .draw_readonly(&cx, rect, frame.buffer_mut());
+        }
+        if self.editor.commit_graph_view
+            && self.editor.last_inner.width > 0
+            && self.editor.last_inner.height > 0
+        {
+            self.commit_graph.has_keys = true;
+            let cx = crate::widgets::view_cx::ViewCx {
+                theme: self.theme,
+                focused: self.focus == Pane::Editor,
+                pointer,
+            };
+            let area = self.editor.last_inner;
+            self.commit_graph
+                .draw_editor(&cx, area, frame.buffer_mut());
+        }
     }
 
     #[cold]
@@ -2839,6 +2891,7 @@ impl App {
             || self.prompt.is_some()
             || self.pending_local_open.is_some()
             || self.pending_discard.is_some()
+            || self.pending_diff_open_create.is_some()
             || self.pending_discard_all
             || self.pending_stash_drop.is_some()
             || self.pending_unsaved_scm.is_some()
@@ -2862,6 +2915,7 @@ impl App {
             || self.command_history_popup.is_some()
             || self.branch_picker.is_some()
             || self.commit_filter.is_some()
+            || self.commit_find.is_some()
             || self.commit_settings.is_some()
             || self.commit_branch_popup.is_some()
             || self.settings_editor.is_some()
@@ -2890,16 +2944,20 @@ impl App {
         }
         if !scm_drawn {
             let closed_filter = self.commit_filter.take().is_some();
+            let closed_find = self.commit_find.take().is_some();
+            if closed_find {
+                self.commit_graph.set_find_active(false);
+            }
             let closed_settings = self.commit_settings.take().is_some();
             let closed_branch = self.commit_branch_popup.take().is_some();
-            if closed_filter || closed_settings || closed_branch {
+            if closed_filter || closed_find || closed_settings || closed_branch {
                 self.overlays.popup_clear.request();
             }
         }
-        self.render_context_menu(frame);
         self.render_prompt(frame);
         self.render_local_open_confirm(frame);
         self.render_discard_confirm(frame);
+        self.render_diff_open_create_confirm(frame);
         self.render_discard_all_confirm(frame);
         self.render_stash_drop_confirm(frame);
         self.render_unsaved_scm_confirm(frame);
@@ -2912,6 +2970,9 @@ impl App {
         self.render_lossy_save_confirm(frame);
         self.render_editor_find(frame);
         self.render_terminal_find(frame);
+        // 右键菜单要盖在查找栏之上：否则查找栏打开时在标签/编辑器右键，
+        // 菜单项文字会被查找栏遮住，无法阅读和准确点击。
+        self.render_context_menu(frame);
         self.render_file_finder(frame);
         self.render_command_palette(frame);
         // Above the pickers a tour step opens (#863), so they never hide
@@ -2939,6 +3000,7 @@ impl App {
             self.render_tour_caption(frame);
         }
         self.render_commit_filter_popup(frame);
+        self.render_commit_find_popup(frame);
         self.render_commit_settings_popup(frame);
         self.render_commit_branch_popup(frame);
         self.render_shortcuts_modal(frame);
@@ -3503,6 +3565,17 @@ impl App {
                 &[yes_no("Y, yes, discard all")],
             ));
         }
+        if let Some(pending) = &self.pending_diff_open_create {
+            return Some(said(
+                "File not in working tree",
+                &[
+                    tr("No such file or directory in the working tree."),
+                    self.status_path(&pending.path),
+                    tr("Create the missing directories and an empty file?"),
+                ],
+                &[yes_no("Y, yes, create")],
+            ));
+        }
         if let Some(pd) = &self.pending_discard {
             let warn = if pd.untracked {
                 "This will permanently delete the file from disk."
@@ -3683,9 +3756,13 @@ impl App {
                 "{name}, Commits, {}",
                 a11y_count(graph.commit_count(), "commit", "commits")
             );
-            let item = graph
-                .selected_commit()
-                .map(|c| format!("{}, by {}, {}", c.summary, c.author, c.short_hash));
+            let item = if graph.selected_working_tree() {
+                Some(String::from("working tree"))
+            } else {
+                graph
+                    .selected_commit()
+                    .map(|c| format!("{}, by {}, {}", c.summary, c.author, c.short_hash))
+            };
             return (focus, item);
         }
         if let Some(detail) = sc.detail.as_ref() {

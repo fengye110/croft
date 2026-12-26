@@ -1771,6 +1771,109 @@ def run_two_file_overwrite_hunks(croft_bin: str) -> None:
                 "the first diff history survived the second view's u / Ctrl+U",
             )
 
+            # 真实点击标题栏中的 ↔ 交换左右后，TwoFiles 的 undo/redo 栈继续
+            # 有效：交换态 u 恢复文件、Ctrl+U 重做，仍保持交换方向；再点 ↔
+            # 恢复方向后同一栈仍可撤销。
+            def click_header_swap(what: str) -> None:
+                header = None
+                for y, row in enumerate(tui.grid):
+                    line = "".join(row)
+                    if (
+                        "\u21b6" in line
+                        and "\u21b7" in line
+                        and "\u2191" in line
+                        and "\u2193" in line
+                    ):
+                        x = next(
+                            (i for i, cell in enumerate(row) if cell == "\u2194"),
+                            None,
+                        )
+                        assert x is not None, f"{what}: diff 标题栏没有 ↔：\n{line}"
+                        header = (x, y)
+                        break
+                assert header is not None, (
+                    f"{what}: diff 标题栏按钮条不在屏幕上：\n{tui.screen_text()}"
+                )
+                x, y = header
+                tui.send(
+                    f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m",
+                    settle=0.5,
+                )
+
+            tui.send(ALT_RIGHT, settle=0.55)
+            wait_file_until(
+                tui,
+                right,
+                lambda s: s == want_right_text,
+                "Alt+Right before swapping the two-file diff",
+            )
+            wait_for(
+                tui,
+                lambda s: has_footer(s, ": 1/5"),
+                "one pending undo entry before swapping",
+            )
+            click_header_swap("swap the two-file diff")
+            wait_for(
+                tui,
+                lambda s: "Swapped diff left and right" in s,
+                "clicking ↔ swaps the two-file diff",
+            )
+            wait_for(
+                tui,
+                lambda s: "right.txt \u2194 left.txt" in s,
+                "swapped tab label puts right.txt on the left",
+            )
+            tui.send(KEY_U, settle=0.55)
+            wait_file_until(
+                tui,
+                right,
+                lambda s: s == right_text,
+                "u at the swapped two-file diff restores right.txt",
+            )
+            wait_for(
+                tui,
+                lambda s: has_footer(s, ": 1/6"),
+                "u at the swapped diff refreshes to : 1/6",
+            )
+            tui.send(CTRL_U_KITTY, settle=0.55)
+            wait_file_until(
+                tui,
+                right,
+                lambda s: s == want_right_text,
+                "Ctrl+U at the swapped diff redoes the overwrite",
+            )
+            wait_for(
+                tui,
+                lambda s: has_footer(s, ": 1/5"),
+                "Ctrl+U at the swapped diff refreshes to : 1/5",
+            )
+            assert "right.txt \u2194 left.txt" in tui.screen_text(), (
+                "undo/redo at the swapped diff must keep the swapped direction"
+            )
+            click_header_swap("restore the two-file diff direction")
+            wait_for(
+                tui,
+                lambda s: "Diff sides restored" in s,
+                "clicking ↔ again restores the two-file diff",
+            )
+            wait_for(
+                tui,
+                lambda s: "left.txt \u2194 right.txt" in s,
+                "restored tab label puts left.txt on the left",
+            )
+            tui.send(KEY_U, settle=0.55)
+            wait_file_until(
+                tui,
+                right,
+                lambda s: s == right_text,
+                "u after restoring the direction restores right.txt",
+            )
+            wait_for(
+                tui,
+                lambda s: has_footer(s, ": 1/6"),
+                "u after restoring the direction refreshes to : 1/6",
+            )
+
             # Turn Vim on in the diff: the footer keeps both Alt overwrite
             # hints and the Alt jump hints.
             tui.send(CTRL_SHIFT_P, settle=0.35)

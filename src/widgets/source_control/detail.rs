@@ -5,7 +5,8 @@
 
 use super::*;
 
-/// Source Control 当前只读查看的对象：单个 commit，或两个 commit 的比较。
+/// Source Control 当前只读查看的对象：单个 commit、两个 commit 的比较，或
+/// 单个 commit 与当前 working tree 的比较。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommitDetailMode {
     Single {
@@ -18,10 +19,16 @@ pub enum CommitDetailMode {
         right: String,
         right_short: String,
     },
+    /// 当前 commit 与 working tree 的比较（差异列表来自 `git diff <hash>`）。
+    WorkingTree {
+        hash: String,
+        short: String,
+    },
 }
 
 impl CommitDetailMode {
-    /// COMMIT 标题右侧与 diff 标签使用的短标识（比较为 `左短 hash..右短 hash`）。
+    /// COMMIT 标题右侧与 diff 标签使用的短标识（比较为 `左短 hash..右短 hash`，
+    /// 与 working tree 比较为 `<短 hash>..working tree`）。
     pub fn short_label(&self) -> String {
         match self {
             Self::Single { short, .. } => short.clone(),
@@ -30,6 +37,7 @@ impl CommitDetailMode {
                 right_short,
                 ..
             } => format!("{left_short}..{right_short}"),
+            Self::WorkingTree { short, .. } => format!("{short}..working tree"),
         }
     }
 }
@@ -43,6 +51,14 @@ pub struct CommitDetailMessage {
     pub text: String,
 }
 
+/// 单个 commit 详情（及与 working tree 比较）在 COMMIT 标题显示的提交人
+/// 与提交时间（Unix 秒，按北京时间显示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetailMeta {
+    pub author: String,
+    pub timestamp: i64,
+}
+
 /// 历史详情视图的数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDetail {
@@ -51,6 +67,8 @@ pub struct CommitDetail {
     pub mode: CommitDetailMode,
     /// 按显示顺序排列的 message：单个 commit 一条，比较两端两条。
     pub messages: Vec<CommitDetailMessage>,
+    /// 单个 commit 的提交人与提交时间；两 commit 比较没有单一来源，为 `None`。
+    pub meta: Option<CommitDetailMeta>,
     /// 该详情中改动的文件列表；顺序沿用 git 输出。
     pub entries: Vec<ChangeEntry>,
 }
@@ -97,6 +115,25 @@ impl CommitDetail {
 }
 
 impl SourceControlPanel {
+    /// 详情只读消息框的完整文本（供悬浮 tips 显示所有消息，不因框高或滚动
+    /// 截断）；非详情态返回 `None`。内容与框内行一致：单个 commit 直接是
+    /// message 原文，比较模式带短 hash 标签并在两条之间留空行。
+    pub fn detail_message_hover_text(&self) -> Option<String> {
+        let detail = self.detail.as_ref()?;
+        let text = detail
+            .message_lines()
+            .into_iter()
+            .map(|line| match line {
+                DetailMessageLine::Label(short) => short,
+                DetailMessageLine::Text(text) => text,
+                DetailMessageLine::Placeholder(text) => text.to_string(),
+                DetailMessageLine::Blank => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(text)
+    }
+
     /// 安装一份已完成加载的历史详情，并重置列表选择与滚动。
     pub fn set_detail(&mut self, detail: CommitDetail) {
         self.detail = Some(detail);

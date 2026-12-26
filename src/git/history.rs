@@ -247,6 +247,9 @@ pub struct GraphCommit {
     pub refs: Vec<String>,
     pub summary: String,
     pub author: String,
+    /// 提交时间（Unix 秒，`%ct`）。COMMITS 行日期与历史详情时间按北京时间
+    /// 显示。
+    pub timestamp: i64,
     /// Seconds elapsed since the commit time, for [`humanize_age`].
     pub age_secs: i64,
 }
@@ -461,6 +464,7 @@ fn graph_stash_commits(root: &Path, now: i64) -> (Vec<GraphCommit>, HashSet<Stri
             refs: vec![stash_name.to_string()],
             summary: summary.to_string(),
             author: author.to_string(),
+            timestamp: ct,
             age_secs: (now - ct).max(0),
         });
     }
@@ -488,6 +492,58 @@ fn filter_graph_refs(
             kept_branches.contains(decoration.as_str())
         });
     }
+}
+
+/// 列出当前指向指定提交的本地与远端分支显示名（与 [`commit_graph_branches`]
+/// 的命名一致：本地 `main`、远端 `origin/main`），排除 `origin/HEAD` 等符号
+/// 引用。这里用 `--points-at` 而不是 `--contains`：COMMITS 图里提交行上的
+/// 分支徽标只来自指向该提交自己的分支；`--contains` 会列出所有以它为祖先
+/// 的后代分支，历史提交就会挂出一长串分支名。没有分支指向该提交（如 stash、
+/// 仅标签或 reflog 可达的提交、历史中间提交）或 git 查询失败时返回空。
+pub fn commit_graph_branches_at(root: &Path, commit: &str) -> Vec<String> {
+    let Some(path_str) = root.to_str() else {
+        return Vec::new();
+    };
+    let points_at = format!("--points-at={commit}");
+    let output = Git::new()
+        .at(path_str)
+        .without_optional_locks()
+        .args([
+            "for-each-ref",
+            points_at.as_str(),
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+        .into_command()
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let full_ref = parts.next()?;
+            let symref = parts.next().unwrap_or_default();
+            if full_ref.is_empty() || !symref.is_empty() || full_ref.ends_with("/HEAD") {
+                return None;
+            }
+            if let Some(name) = full_ref.strip_prefix("refs/heads/") {
+                Some(name.to_string())
+            } else {
+                full_ref
+                    .strip_prefix("refs/remotes/")
+                    .map(ToString::to_string)
+            }
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// [`commit_graph`] 的分支过滤与显示选项版本。返回已按拓扑序排好的提交和
@@ -767,6 +823,7 @@ pub fn parse_commit_graph(out: &str, now: i64) -> Vec<GraphCommit> {
                 refs,
                 summary,
                 author,
+                timestamp: ct,
                 age_secs: (now - ct).max(0),
             })
         })
@@ -778,6 +835,25 @@ pub fn commit_message(root: &Path, hash: &str) -> Result<String, String> {
     run_git(root, &["log", "-1", "--format=%B", hash])
         .map(|m| m.trim().to_string())
         .map_err(|e| e.to_string())
+}
+
+/// `hash` 的完整 message、提交人（`%an`）与提交时间（`%ct`，Unix 秒），供
+/// Source Control 历史详情的 COMMIT 标题与只读消息区一次读取。
+pub fn commit_message_with_meta(
+    root: &Path,
+    hash: &str,
+) -> Result<(String, String, i64), String> {
+    let format = "--format=%an%x1f%ct%x1f%B";
+    let raw = run_git(root, &["log", "-1", "--no-show-signature", format, hash])
+        .map_err(|e| e.to_string())?;
+    let mut parts = raw.splitn(3, '\x1f');
+    let author = parts.next().unwrap_or_default().to_string();
+    let timestamp = parts
+        .next()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let message = parts.next().unwrap_or_default().trim().to_string();
+    Ok((message, author, timestamp))
 }
 
 /// The inline blame's hover card for `hash` (#1556): author and email, the
@@ -818,11 +894,61 @@ pub fn humanize_age(secs_ago: i64) -> String {
     format!("{y} year{} ago", if y == 1 { "" } else { "s" })
 }
 
-pub(super) fn current_unix_seconds() -> i64 {
+/// 当前 Unix 秒。COMMITS 行判断日期是否为当年时取一次使用。
+pub fn current_unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// 将 Unix 秒转为北京时间（UTC+8）的 `(年, 月, 日, 时, 分, 秒)`。
+pub fn beijing_datetime(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
+    let shifted = unix_secs.saturating_add(8 * 3600);
+    let days = shifted.div_euclid(86_400);
+    let seconds_of_day = shifted.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    (
+        year,
+        month,
+        day,
+        seconds_of_day / 3600,
+        (seconds_of_day % 3600) / 60,
+        seconds_of_day % 60,
+    )
+}
+
+/// Unix 天数（1970-01-01 为 0）转公历年月日（Howard Hinnant civil_from_days）。
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year as i32, month as u32, day as u32)
+}
+
+/// COMMITS 行使用的北京时间短日期：当年 `M/D`，非当年 `YYYY/M/D`。
+pub fn commit_date_label(unix_secs: i64, now_unix: i64) -> String {
+    let (year, month, day, ..) = beijing_datetime(unix_secs);
+    let (now_year, ..) = beijing_datetime(now_unix);
+    if year == now_year {
+        format!("{month}/{day}")
+    } else {
+        format!("{year}/{month}/{day}")
+    }
+}
+
+/// 历史详情 COMMIT 标题使用的详细北京时间，沿用 `croft update` 的
+/// `YYYY-MM-DD HH:MM:SS (+08:00)` 格式。
+pub fn commit_datetime_label(unix_secs: i64) -> String {
+    let (year, month, day, hour, minute, second) = beijing_datetime(unix_secs);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} (+08:00)")
 }
 
 /// One paintable rail cell: the glyph and the lane index that colours it.
@@ -966,6 +1092,7 @@ mod graph_tests {
             refs: Vec::new(),
             summary: format!("commit {hash}"),
             author: "vitali87".to_string(),
+            timestamp: 0,
             age_secs: 3600,
         }
     }

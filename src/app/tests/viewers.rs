@@ -1077,7 +1077,7 @@ fn a_sheet_cell_being_typed_into_holds_the_commit() {
     assert!(!app.editor.dirty, "the typed cell is not committed yet");
     app.source_control.message = "bump seed".to_string();
     app.source_control.message_cursor = app.source_control.message.chars().count();
-    app.handle_source_control_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.commit_source_control();
     let pending = app.pending_unsaved_scm.as_ref().expect("the prompt opens");
     assert_eq!(pending.files, vec![csv.clone()]);
     app.handle_key(key(KeyCode::Char('s'), KeyModifiers::NONE))

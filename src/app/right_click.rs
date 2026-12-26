@@ -69,9 +69,10 @@ impl App {
         if rect_contains(self.minimap.img_rect, col, row) {
             return Some(MenuTarget::Minimap);
         }
-        // A COMMITS graph row (#1627): the commit's actions.
-        if self.show_tree
-            && self.sidebar_view == SidebarView::SourceControl
+        // A COMMITS graph row (#1627): the commit's actions. COMMITS 可能在
+        // Source Control 侧栏，也可能在编辑器标签页中。
+        if (self.commit_graph_in_editor()
+            || (self.show_tree && self.sidebar_view == SidebarView::SourceControl))
             && rect_contains(self.commit_graph.last_area, col, row)
             && !rect_contains(self.commit_graph.last_scrollbar, col, row)
             && let Some(commit) = self.commit_graph.commit_at(row)
@@ -161,6 +162,7 @@ impl App {
             && self.editor.diff.is_none()
             && self.editor.sheet.is_none()
             && self.editor.image.is_none()
+            && !self.editor.commit_graph_view
             && let Some(line0) = self.editor.gutter_line_at(col, row)
         {
             return Some(MenuTarget::Gutter(line0));
@@ -173,6 +175,7 @@ impl App {
             && self.editor.diff.is_none()
             && self.editor.sheet.is_none()
             && self.editor.image.is_none()
+            && !self.editor.commit_graph_view
             && let Some((row, col)) = self.editor.buffer_pos_at(col, row)
         {
             return Some(MenuTarget::Text { row, col });
@@ -189,7 +192,11 @@ impl App {
             MenuTarget::Minimap => self.open_minimap_menu(at.0, at.1),
             MenuTarget::Commit(commit) => {
                 let menu = self.commit_graph_menu(at, &commit);
-                self.focus_pane(Pane::Tree);
+                if self.commit_graph_in_editor() {
+                    self.focus_pane(Pane::Editor);
+                } else {
+                    self.focus_pane(Pane::Tree);
+                }
                 self.context_menu = Some(menu);
             }
             // Offered whether or not a navigator is seated, like the
@@ -334,11 +341,23 @@ impl App {
     /// The text's menu at the caret, for an open text tab (a diff, sheet or
     /// picture has none, as for a right-click).
     fn caret_menu_target(&mut self) -> Option<(MenuTarget, (u16, u16))> {
+        if self.editor.commit_graph_view {
+            // 编辑器里的 COMMITS 标签页：菜单键打开当前选中 commit 的菜单。
+            let row = self.commit_graph.selected_row()?;
+            let commit = self.commit_graph.selected_commit()?.clone();
+            let area = self.commit_graph.last_area;
+            let y = row_drawn(area, |y| self.commit_graph.row_index_at(y) == Some(row));
+            return Some((
+                MenuTarget::Commit(commit),
+                (area.x + 2, y.saturating_add(1)),
+            ));
+        }
         let editor = &mut self.editor;
         if editor.tab_count() == 0
             || editor.diff.is_some()
             || editor.sheet.is_some()
             || editor.image.is_some()
+            || editor.commit_graph_view
         {
             return None;
         }

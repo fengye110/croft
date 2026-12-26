@@ -5,7 +5,9 @@
 
 * 点击 COMMITS 中的单个 commit 不再打开 `commit <hash>` 查看标签，而是在
   Source Control 的 COMMIT 区域只读显示完整 message，在 CHANGES 区域显示
-  该 commit 改动的文件；
+  该 commit 改动的文件；展开详情时 COMMIT 标题区域还显示提交人与详细北京
+  时间（UTC+8，合并到标题行，或窄侧栏时提交人在标题行、详细时间紧邻下一
+  行），折叠时保持原标题贴底布局并隐藏详细时间；
 * 在 CHANGES 中点击文件（以及用 Tab 聚焦列表后按 Enter）打开该文件的只读
   side-by-side diffview，标题栏左右分别显示
   `<旧文件名?> @ <父提交真实短 hash> ↔ <文件名> @ <提交短 hash>`（根提交没有
@@ -13,20 +15,21 @@
 * COMMIT 只读区域不能输入文字或触发提交；重命名/删除/新增文件的 diff 正确；
 * 详情态与工作区保持一致的折叠/高度动作：点击 COMMIT 标题或按 `B` 折叠只读
   message 框，点击 CHANGES 标题或按 `Left`/`Right` 折叠/展开文件列表（折叠
-  标题贴底停在 COMMITS 上方），拖动消息框下方分隔条调整 COMMIT 高度且不移动
-  COMMITS；
+  标题贴底停在 COMMITS 上方），拖动消息框下方分隔条调整 COMMIT 高度（可超过
+  旧的 6 行上限，直到为 CHANGES 留出空间）且不移动 COMMITS；
 * 比较两个 commit（Ctrl+点击）后 CHANGES 显示两 commit 间改动的文件，COMMIT
   只读显示两条 message（带各自短 hash），不打开整对 `git diff A..B` 标签；
   点击文件打开 `<路径> @ <左短 hash> ↔ <路径> @ <右短 hash>` 的单文件 diffview；
 * COMMIT 标题右侧的关闭按钮、`Esc`（先退出详情、再切回 Explorer）都能回到
-  工作区 CHANGES 与可编辑提交区；键盘 Up/Down + Enter 可切换查看的 commit；
+  工作区 CHANGES 与可编辑提交区；键盘 Up/Down 在 COMMITS 中移动选中后立即像
+  鼠标点击一样更新 CHANGES 与 COMMIT（无需 Enter）；
 * 多仓库下点击 REPOSITORIES 切到另一仓库时退出旧仓库详情并恢复工作区视图，
   切回主仓库后可再次进入详情；
 * 单文件 diff 加载中按 `Esc` 退出详情时旧回调因 `detail_request` 过期被丢弃，
   不打开旧 diff 标签、不抢焦点；正常加载仍可打开；
-* Compare with Working Tree 的 `Loading git diff <短 hash>` 是独立标签加载（不
-  属于详情上下文）：加载中离开 Source Control 不改写它的状态，完成后仍打开
-  `git diff <短 hash>` 标签；
+* Compare with Working Tree 的 `Loading git diff <短 hash>..working tree` 属于
+  详情加载：加载中离开 Source Control 会退出详情上下文并把状态恢复为
+  `Showing working changes`，过期回调不再打开详情或标签；
 * Vim 开启且详情 Message 获得焦点时 `Ctrl+w` 进入窗口前缀（`Ctrl+w l` 切回
   编辑器），不改写只读 message 或工作区提交草稿。
 
@@ -45,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,6 +58,13 @@ CTRL_SHIFT_S = b"\x1b[115;6u"
 CTRL_SHIFT_E = b"\x1b[101;6u"
 BAR = "\u258e"  # ▎ 比较色条 / 选中行条
 CLOSE = "\u2715"  # ✕
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def beijing_detail_time(timestamp: int) -> str:
+    """历史详情 COMMIT 标题使用的详细北京时间（UTC+8）。"""
+    dt = datetime.fromtimestamp(timestamp, BEIJING_TZ)
+    return dt.strftime("%Y-%m-%d %H:%M:%S") + " (+08:00)"
 
 
 def git(ws: Path, *args: str) -> str:
@@ -70,7 +81,7 @@ def git(ws: Path, *args: str) -> str:
     ).stdout
 
 
-def make_repo(ws: Path) -> dict[str, str]:
+def make_repo(ws: Path) -> dict[str, str | int]:
     (ws / ".home").mkdir()
     git(ws, "init", "-b", "main")
     notes = ws / "notes.txt"
@@ -105,7 +116,18 @@ def make_repo(ws: Path) -> dict[str, str]:
     (ws / "extra.txt").write_text("extra staged\n")
     git(ws, "add", "extra.txt")
     (ws / "untracked.txt").write_text("UNTRACKED_MARKER\n")
-    return {"notes": str(notes), "s1": s1, "s2": s2, "s3": s3}
+    s1_meta = git(ws, "log", "-1", "--format=%an%x1f%ct", s1).strip().split("\x1f")
+    s2_meta = git(ws, "log", "-1", "--format=%an%x1f%ct", s2).strip().split("\x1f")
+    return {
+        "notes": str(notes),
+        "s1": s1,
+        "s2": s2,
+        "s3": s3,
+        "s1_author": s1_meta[0],
+        "s1_ts": int(s1_meta[1]),
+        "s2_author": s2_meta[0],
+        "s2_ts": int(s2_meta[1]),
+    }
 
 
 def wait_for(tui: vt.RealCroftPty, pred, what: str, timeout: float = 8.0) -> str:
@@ -349,6 +371,10 @@ def run() -> None:
         info = make_repo(ws)
         notes = Path(info["notes"])
         s1, s2, s3 = info["s1"], info["s2"], info["s3"]
+        s1_author = str(info["s1_author"])
+        s2_author = str(info["s2_author"])
+        s1_time = beijing_detail_time(int(info["s1_ts"]))
+        s2_time = beijing_detail_time(int(info["s2_ts"]))
         head_before = git(ws, "rev-parse", "HEAD").strip()
         tui = vt.RealCroftPty(
             croft_bin,
@@ -387,8 +413,13 @@ def run() -> None:
                 f"点击单个 commit 不应打开 commit 查看标签：\n{tab_bar(tui)}"
             )
             header, msg_box, changes_box = detail_parts(tui)
-            assert s2 in header and CLOSE in header, (
-                f"详情 COMMIT 标题应显示短 hash 与关闭按钮：\n{header}"
+            assert s2 in header and s2_author in header and CLOSE in header, (
+                f"详情 COMMIT 标题应显示提交人、短 hash 与关闭按钮：\n{header}"
+            )
+            meta_lines = [line.strip() for line in msg_box.splitlines() if line.strip()]
+            assert s2_time in header or (meta_lines and s2_time in meta_lines[0]), (
+                f"详情 COMMIT 标题区域应显示详细北京时间 {s2_time!r}：\n"
+                f"header={header!r}\nmsg_box={msg_box}"
             )
             assert "second subject" in msg_box and "second body line" in msg_box, (
                 f"COMMIT 应只读显示完整 message：\n{msg_box}"
@@ -441,6 +472,9 @@ def run() -> None:
             assert "second body line" not in work, (
                 f"点击 COMMIT 标题应折叠只读消息框：\n{work}"
             )
+            assert s2_time not in work, (
+                f"折叠 COMMIT 后应隐藏详细北京时间行：\n{work}"
+            )
             assert gc["splitter"] is None, gc["rows"]
             assert gc["changes"] == gc["commit_header"] + 1, (
                 "折叠 COMMIT 后 CHANGES 紧接在 COMMIT 标题下：\n" + "\n".join(gc["rows"])
@@ -451,6 +485,9 @@ def run() -> None:
             gu = detail_geometry(tui)
             assert gu["splitter"] is not None and "second body line" in sidebar_text(tui), (
                 "再次点击 COMMIT 标题应展开只读消息框：\n" + "\n".join(gu["rows"])
+            )
+            assert s2_time in sidebar_text(tui), (
+                "再次展开 COMMIT 后应恢复详细北京时间：\n" + "\n".join(gu["rows"])
             )
             assert gu["changes"] == changes_top, gu["rows"]
 
@@ -512,20 +549,21 @@ def run() -> None:
             col1 = g0["left"] + 6
             splitter0 = g0["splitter"]
             changes_before = g0["changes"]
-            # 拖到最大（6 行内容）：3 行 -> 6 行，CHANGES 下移 3 行。
+            # 向下拖 10 行：3 行 -> 13 行内容，突破旧的 6 行上限，CHANGES 下移
+            # 10 行（下方仍有空间）。
             drag_rows(tui, col1, splitter0 + 1, splitter0 + 11)
             tui.pump(0.2)
             g1 = detail_geometry(tui)
-            assert g1["changes"] == changes_before + 3, (
-                f"消息框应增长到 6 行并让 CHANGES 下移 3 行：{g1['changes']} vs "
-                f"{changes_before}\n" + "\n".join(g1["rows"])
+            assert g1["changes"] == changes_before + 10, (
+                f"消息框应增长到 13 行（超过旧 6 行上限）并让 CHANGES 下移 10 行："
+                f"{g1['changes']} vs {changes_before}\n" + "\n".join(g1["rows"])
             )
-            # 向上拖到最小（1 行内容）：6 行 -> 1 行，CHANGES 上移 5 行。
+            # 向上拖到最小（1 行内容）：13 行 -> 1 行，CHANGES 上移 12 行。
             drag_rows(tui, col1, g1["splitter"] + 1, 1)
             tui.pump(0.2)
             g2 = detail_geometry(tui)
-            assert g2["changes"] == g1["changes"] - 5, (
-                f"消息框应缩到 1 行并让 CHANGES 上移 5 行：{g2['changes']} vs "
+            assert g2["changes"] == g1["changes"] - 12, (
+                f"消息框应缩到 1 行并让 CHANGES 上移 12 行：{g2['changes']} vs "
                 f"{g1['changes']}\n" + "\n".join(g2["rows"])
             )
             # 从 1 行向下拖 2 行回到 3 行（与默认内容行数一致）。
@@ -638,14 +676,39 @@ def run() -> None:
                 "详情态回车不应触发提交"
             )
 
-            # 4. COMMITS 键盘 Up/Down + Enter 切换查看的 commit：回到第二个
-            #    commit 后按 Down 选中第一个 commit 再 Enter。
+            # 4. COMMITS 键盘 Up/Down 移动选中后立即像鼠标点击一样更新
+            #    CHANGES 与 COMMIT（无需 Enter）：回到第二个 commit 后按 Down
+            #    立即显示第一提交，再按 Up 立即回到第二提交，再按 Down 回到
+            #    第一提交继续后续检查。
             click_graph_commit(tui, "second subject")
             wait_for(tui, lambda s: f"Showing commit {s2}" in s, "重新进入第二提交详情")
-            tui.send(b"\x1b[B", settle=0.25)
-            tui.send(b"\r", settle=0.5)
-            wait_for(tui, lambda s: f"Showing commit {s1}" in s, f"Enter 查看第一提交（{s1}）")
-            _, msg_box, changes_box = detail_parts(tui)
+            tui.send(b"\x1b[B", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s1}" in s and "first commit" in s,
+                f"Down 立即更新为第一提交详情（{s1}），无需 Enter",
+            )
+            tui.send(b"\x1b[A", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s2}" in s,
+                f"Up 立即更新回第二提交详情（{s2}），无需 Enter",
+            )
+            tui.send(b"\x1b[B", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {s1}" in s,
+                f"再次 Down 立即更新为第一提交详情（{s1}）",
+            )
+            header1, msg_box, changes_box = detail_parts(tui)
+            assert s1 in header1 and s1_author in header1 and CLOSE in header1, (
+                f"第一提交详情 COMMIT 标题应显示提交人、短 hash 与关闭按钮：\n{header1}"
+            )
+            meta_lines1 = [line.strip() for line in msg_box.splitlines() if line.strip()]
+            assert s1_time in header1 or (meta_lines1 and s1_time in meta_lines1[0]), (
+                f"第一提交详情 COMMIT 标题区域应显示详细北京时间 {s1_time!r}：\n"
+                f"header={header1!r}\nmsg_box={msg_box}"
+            )
             assert "first commit" in msg_box, msg_box
             for name in ("gone.txt", "notes.txt", "old.txt", "plan.txt"):
                 assert name in changes_box, f"第一提交 CHANGES 缺少 {name}：\n{changes_box}"
@@ -830,7 +893,8 @@ def run() -> None:
             tui.quit_and_wait()
 
         # 8. 多仓库（REPOSITORIES 行切换）退出旧仓库详情；9. 文件 diff 加载中
-        #    按 Esc 使旧回调过期；Compare with Working Tree 标签加载不被误判。
+        #    按 Esc 使旧回调过期；Compare with Working Tree 加载同样属于详情加载，
+        #    离开视图会使其过期。
         run_repo_switch_scenario(croft_bin, ws, notes, s2)
         run_stale_file_diff_scenario(croft_bin, ws, notes, s1, s2)
         print("Source Control 历史详情真实 PTY 测试通过！")
@@ -937,8 +1001,8 @@ def run_stale_file_diff_scenario(
 ) -> None:
     """点击详情文件后、单文件 diff 尚未返回时按 Esc 退出详情：旧回调必须因
     `detail_request` 过期被丢弃，不打开 diff 标签/不抢焦点；正常加载仍可用。
-    另外验证 Compare with Working Tree 标签的独立加载在离开 Source Control 时
-    不被误判为详情上下文。"""
+    另外验证 Compare with Working Tree 的详情加载在离开 Source Control 时过期，
+    不进入详情或打开旧式标签。"""
     real_git = shutil.which("git")
     assert real_git, "找不到 git"
     wrapper_dir = Path(tempfile.mkdtemp(prefix="croft-git-wrapper-"))
@@ -1025,9 +1089,9 @@ def run_stale_file_diff_scenario(
             assert f"notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
 
             # 关闭详情回到工作区，从 COMMITS 右键发起 Compare with Working Tree。
-            # 它的 `Loading git diff <s1>…`（不含 `..`）不属于详情上下文：加载
-            # 中直接切到 Explorer 不应把状态改成 Showing working changes，完成后
-            # 仍打开 `git diff <s1>` 标签。
+            # 它的 `Loading git diff <s1>..working tree…` 属于详情加载：加载中
+            # 离开 Source Control 会退出详情上下文并把状态恢复为
+            # Showing working changes，过期回调不再进入详情或打开标签。
             click_sidebar_needle(tui, CLOSE)
             wait_for(
                 tui,
@@ -1039,8 +1103,8 @@ def run_stale_file_diff_scenario(
             click_menu_label(tui, "Compare with Working Tree")
             wait_for(
                 tui,
-                lambda s: f"Loading git diff {s1}" in s,
-                "工作区比较标签正在加载（延迟的 git）",
+                lambda s: f"Loading git diff {s1}..working tree" in s,
+                "工作区比较详情正在加载（延迟的 git）",
                 timeout=5.0,
             )
             tui.send(CTRL_SHIFT_E, settle=0.3)
@@ -1049,19 +1113,27 @@ def run_stale_file_diff_scenario(
                 lambda s: "SOURCE CONTROL" not in s,
                 "离开 Source Control 到 Explorer",
             )
-            scr = tui.screen_text()
-            assert f"Loading git diff {s1}" in scr, (
-                f"工作区比较标签加载不应被当作详情上下文改写状态：\n{scr}"
-            )
-            assert "Showing working changes" not in scr, (
-                f"误把工作区比较加载判成详情上下文：\n{scr}"
-            )
             wait_for(
                 tui,
-                lambda s: f"Showing git diff {s1}" in s
-                and f"git diff {s1}" in "\n".join(s.splitlines()[:2]),
-                "工作区比较标签加载完成并打开",
+                lambda s: f"Loading git diff {s1}..working tree" not in s
+                and f"Showing changes {s1}" not in s,
+                "离开 Source Control 后旧详情加载过期，不再改写状态",
                 timeout=10.0,
+            )
+            tui.send(CTRL_SHIFT_S, settle=0.6)
+            wait_for(
+                tui,
+                lambda s: "SOURCE CONTROL" in s and "✓ Commit" in s,
+                "重新回到 Source Control 工作区视图",
+                timeout=10.0,
+            )
+            scr = tui.screen_text()
+            assert f"Showing changes {s1}..working tree" not in scr, (
+                f"过期的 Compare with Working Tree 回调不应进入详情：\n{scr}"
+            )
+            assert f"git diff {s1}" not in "\n".join(scr.splitlines()[:2]), (
+                f"过期的 Compare with Working Tree 回调不应打开旧式 git diff 标签：\n"
+                + "\n".join(scr.splitlines()[:2])
             )
         finally:
             tui.quit_and_wait()

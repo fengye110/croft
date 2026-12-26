@@ -562,6 +562,18 @@ pub fn changes_between_commits(
     ))
 }
 
+/// 某个 commit 与当前 working tree 之间改动的文件列表（`git diff <commit>`），
+/// 包含暂存与未暂存的已跟踪文件修改，未跟踪文件按 git 语义不包含；错误原样
+/// 返回 stderr。
+pub fn changes_against_working_tree(root: &Path, commit: &str) -> Result<Vec<ChangeEntry>, String> {
+    let name_status = diff_text(root, &["diff", "--name-status", "-z", "-M", commit])?;
+    let numstat = diff_text(root, &["diff", "--numstat", "-z", "-M", commit])?;
+    Ok(attach_numstat(
+        parse_name_status_z(&name_status),
+        &parse_numstat(&numstat),
+    ))
+}
+
 /// Parse `git diff --numstat -z` output into a path→(additions, deletions)
 /// map. Each record is `\d+\t\d+\t<path>\0` for a text diff, or
 /// `-\t-\t<path>\0` for a binary file (mapped to (0, 0): there's no

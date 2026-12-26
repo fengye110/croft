@@ -1164,6 +1164,8 @@ impl Editor {
         self.diff_redo_button = Rect::default();
         self.diff_compare_left_button = Rect::default();
         self.diff_compare_right_button = Rect::default();
+        self.diff_open_file_button = Rect::default();
+        self.diff_swap_button = Rect::default();
         self.diff_history_ready = (false, false);
         self.diff_revert_buttons.clear();
         self.diff_overwrite_left_buttons.clear();
@@ -1177,6 +1179,7 @@ impl Editor {
         self.markdown_preview = None;
         self.pr_review = None;
         self.fleet = None;
+        self.commit_graph_view = false;
         self.sarif = None;
         // A page or links landing after the tab moved on are not its.
         self.pdf_jobs = PdfJobs::default();
@@ -1247,6 +1250,7 @@ impl Editor {
             ("markdown preview", self.markdown_preview.is_some()),
             ("PR review", self.pr_review.is_some()),
             ("fleet", self.fleet.is_some()),
+            ("commits", self.commit_graph_view),
             ("SARIF", self.sarif.is_some()),
         ]
         .into_iter()
@@ -1657,6 +1661,7 @@ impl Editor {
             || self.archive.is_some()
             || self.pr_review.is_some()
             || self.fleet.is_some()
+            || self.commit_graph_view
             || self.sarif.is_some()
             // A rendered log's text side is an empty stub, so a save would
             // write one blank line over the file — the #185 truncation class.

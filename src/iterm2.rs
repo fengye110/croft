@@ -43,6 +43,14 @@ const CMD_OPT_M_HEX: &str = "0x1b 0x5b 0x31 0x30 0x39 0x3b 0x31 0x31 0x75";
 /// chord (the relocated "Find..." item uses Cmd+Opt+Ctrl+G).
 const CMD_OPT_F_KEY: &str = "0x66-0x180000-0x3";
 const CMD_OPT_F_HEX: &str = "0x1b 0x5b 0x31 0x30 0x32 0x3b 0x31 0x31 0x75";
+/// `Cmd+Opt+G` -> Git: Open COMMITS in Editor. Modifier mask 0x180000
+/// (Cmd 0x100000 | Opt 0x80000), `kVK_ANSI_G` = 0x5. CSI-u
+/// `ESC [ 103 ; 11 u` (103 = 'g'; modbyte 11 = 1 + Alt(2) + Super(8)) so
+/// crossterm decodes it as ALT|SUPER. iTerm2's `Find Next` menu item was
+/// relocated to Cmd+Opt+G to free Cmd+G, so that item moves again below to
+/// keep this chord free for the GlobalKeyMap forwarder.
+const CMD_OPT_G_KEY: &str = "0x67-0x180000-0x5";
+const CMD_OPT_G_HEX: &str = "0x1b 0x5b 0x31 0x30 0x33 0x3b 0x31 0x31 0x75";
 /// `Cmd+Opt+Return` -> Replace All in the editor find bar. Return reports
 /// character 0xd, mask 0x180000, `kVK_Return` = 0x24. CSI-u
 /// `ESC [ 13 ; 11 u` (modbyte 11 = 1 + Alt(2) + Super(8)) decodes to
@@ -566,6 +574,7 @@ pub(crate) mod payloads {
     pub(crate) const CMD_OPT_C_HEX: &str = super::CMD_OPT_C_HEX;
     pub(crate) const CMD_OPT_M_HEX: &str = super::CMD_OPT_M_HEX;
     pub(crate) const CMD_OPT_F_HEX: &str = super::CMD_OPT_F_HEX;
+    pub(crate) const CMD_OPT_G_HEX: &str = super::CMD_OPT_G_HEX;
     pub(crate) const CMD_OPT_ENTER_HEX: &str = super::CMD_OPT_ENTER_HEX;
     pub(crate) const CMD_OPT_RIGHT_HEX: &str = super::CMD_OPT_RIGHT_HEX;
     pub(crate) const CMD_OPT_UP_HEX: &str = super::CMD_OPT_UP_HEX;
@@ -714,7 +723,11 @@ pub fn apply_croft_key_settings(plist: &mut Value) -> Result<(), ITerm2Error> {
         "Split Horizontally with Same Profile",
         "@~D".to_string(),
     );
-    set_string(menu, "Find Next", "@~g".to_string());
+    // Cmd+Opt+G 留给 croft 的 Git: Open COMMITS in Editor 转发器，因此
+    // 把原先重定位到 Cmd+Opt+G 的 Find Next 再移到 Cmd+Opt+Ctrl+N
+    // （@~^n，未被其他重定位或 croft 使用）。Find Previous 仍在
+    // Cmd+Opt+Shift+G，与本转发器（排除 Shift）不冲突。
+    set_string(menu, "Find Next", "@~^n".to_string());
     set_string(menu, "Find Previous", "@~G".to_string());
     set_string(menu, "Jump to Selection", "@~y".to_string());
     // Relocate File > Print off Cmd+P so croft's Quick Open finder can
@@ -866,6 +879,7 @@ pub fn apply_croft_key_settings(plist: &mut Value) -> Result<(), ITerm2Error> {
         (CMD_OPT_C_KEY, CMD_OPT_C_HEX),
         (CMD_OPT_M_KEY, CMD_OPT_M_HEX),
         (CMD_OPT_F_KEY, CMD_OPT_F_HEX),
+        (CMD_OPT_G_KEY, CMD_OPT_G_HEX),
         (CMD_OPT_ENTER_KEY, CMD_OPT_ENTER_HEX),
         (CTRL_SHIFT_J_KEY, CTRL_SHIFT_J_HEX),
         (CMD_F12_KEY, CMD_F12_HEX),
@@ -1390,6 +1404,7 @@ mod tests {
             ("Cmd+Opt+C", CMD_OPT_C_KEY, CMD_OPT_C_HEX),
             ("Cmd+Opt+M", CMD_OPT_M_KEY, CMD_OPT_M_HEX),
             ("Cmd+Opt+F", CMD_OPT_F_KEY, CMD_OPT_F_HEX),
+            ("Cmd+Opt+G", CMD_OPT_G_KEY, CMD_OPT_G_HEX),
             ("Cmd+Opt+Return", CMD_OPT_ENTER_KEY, CMD_OPT_ENTER_HEX),
             ("Ctrl+Shift+J", CTRL_SHIFT_J_KEY, CTRL_SHIFT_J_HEX),
             ("Cmd+F12", CMD_F12_KEY, CMD_F12_HEX),
@@ -1482,7 +1497,7 @@ mod tests {
             ("Undo", "@~z"),
             ("Split Vertically with Same Profile", "@~d"),
             ("Split Horizontally with Same Profile", "@~D"),
-            ("Find Next", "@~g"),
+            ("Find Next", "@~^n"),
             ("Find Previous", "@~G"),
             ("Jump to Selection", "@~y"),
             (PRINT_MENU_KEY, PRINT_MENU_EQUIV),

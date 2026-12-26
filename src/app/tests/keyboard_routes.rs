@@ -36,6 +36,9 @@ enum Route {
     /// One of Source Control's Tab stops, where the arrows and `Enter`
     /// reach the item.
     Stop(KeyStop),
+    /// A direct key chord handled by Source Control's keyboard dispatch
+    /// (Shift-free function keys, or Esc to leave the commit detail).
+    Keys(&'static str),
 }
 
 /// Source Control's controls, by the panel field that records where a
@@ -68,6 +71,9 @@ const SCM_CONTROLS: &[(&str, Route)] = &[
         "commit_header_area",
         Route::Command("git_toggle_commit_box"),
     ),
+    ("detail_close_area", Route::Keys("Esc")),
+    ("changes_prev_btn", Route::Keys("F2")),
+    ("changes_next_btn", Route::Keys("F3")),
 ];
 
 /// Hit areas the panel records that are not controls of their own.
@@ -90,6 +96,7 @@ fn describe(route: Route) -> String {
     match route {
         Route::Command(id) => format!("command `{id}`"),
         Route::Stop(stop) => format!("the {stop:?} Tab stop"),
+        Route::Keys(keys) => format!("the {keys} key"),
     }
 }
 
