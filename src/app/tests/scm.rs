@@ -5778,6 +5778,7 @@ fn commit_graph_context_menu_actions_branch_tag_cherry_pick_revert_and_detach() 
         .into_iter()
         .filter(|l| *l != "---")
         .collect();
+    let copy_hash_label = format!("Copy Commit Hash ({fix_crash})");
     assert_eq!(
         labels,
         [
@@ -5787,7 +5788,7 @@ fn commit_graph_context_menu_actions_branch_tag_cherry_pick_revert_and_detach() 
             "Create Branch Here...",
             "Create Tag Here...",
             "Reset Current Branch to Here",
-            "Copy Commit Hash",
+            copy_hash_label.as_str(),
             "Copy Commit Message",
             "Compare with Working Tree",
             "Select for Compare",
@@ -5842,6 +5843,33 @@ fn commit_graph_context_menu_actions_branch_tag_cherry_pick_revert_and_detach() 
     wait_for_git_net(&mut app);
     assert_eq!(git_stdout(p, &["rev-parse", "HEAD"]), fix_crash);
     assert_eq!(git_stdout(p, &["branch", "--show-current"]), "");
+}
+
+/// Copy Commit Hash 的菜单标签走 `Copy Commit Hash ({})` 翻译模板，替换后
+/// 括号里保留该 commit 的真实完整 hash。
+#[test]
+fn commit_graph_copy_hash_label_translates_with_the_full_commit_hash() {
+    let tmp = commit_actions_repo();
+    let p = tmp.path();
+    let fix_crash = git_stdout(p, &["rev-parse", "feature~1"]);
+    let mut app = commit_graph_app(p);
+    let catalog = r#"{"Copy Commit Hash ({})": "Commit-Hash kopieren ({})"}"#;
+    let label = crate::i18n::with_test_catalog(catalog, || {
+        right_click_commit(&mut app, "fix crash on empty input");
+        app.context_menu
+            .as_ref()
+            .expect("右键打开 commit 菜单")
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuEntry::Item { label, .. } if label.contains(&fix_crash) => {
+                    Some(label.clone())
+                }
+                _ => None,
+            })
+            .expect("菜单里有带完整 hash 的 Copy Commit Hash 项")
+    });
+    assert_eq!(label, format!("Commit-Hash kopieren ({fix_crash})"));
 }
 
 /// #1627: a cherry-pick that conflicts stops with `CHERRY_PICK_HEAD`, so

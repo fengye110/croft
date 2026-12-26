@@ -12,7 +12,7 @@ New File goes in <ws>
     Mixed (keep changes unstaged)  =>  CommitAction { action: Reset(Mixed), hash: "<id>", short: "<id>" }
     Hard (discard changes)  =>  CommitAction { action: Reset(Hard), hash: "<id>", short: "<id>" }
   ---
-  Copy Commit Hash  =>  CommitAction { action: CopyHash, hash: "<id>", short: "<id>" }
+  Copy Commit Hash (<id>)  =>  CommitAction { action: CopyHash, hash: "<id>", short: "<id>" }
   Copy Commit Message  =>  CommitAction { action: CopyMessage, hash: "<id>", short: "<id>" }
   ---
   Compare with Working Tree  =>  CommitAction { action: CompareWithWorkingTree, hash: "<id>", short: "<id>" }

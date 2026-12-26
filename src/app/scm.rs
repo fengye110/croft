@@ -6158,7 +6158,15 @@ impl App {
                 ],
             },
             MenuEntry::Separator,
-            item("Copy Commit Hash", CommitAction::CopyHash),
+            MenuEntry::Item {
+                // 括号里给出该 commit 的真实完整 commit 号，便于确认要复制的是哪个提交。
+                label: crate::i18n::tr("Copy Commit Hash ({})").replace("{}", &commit.hash),
+                action: MenuAction::CommitAction {
+                    action: CommitAction::CopyHash,
+                    hash: commit.hash.clone(),
+                    short: commit.short_hash.clone(),
+                },
+            },
             item("Copy Commit Message", CommitAction::CopyMessage),
             MenuEntry::Separator,
             item(

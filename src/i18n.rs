@@ -295,7 +295,7 @@ pub const TRANSLATABLE: &[&str] = &[
     "Compare with Selected ({})",
     "Compare with Working Tree",
     "Copy",
-    "Copy Commit Hash",
+    "Copy Commit Hash ({})",
     "Copy Commit Message",
     "Copy as Expression",
     "Copy Call Stack",
