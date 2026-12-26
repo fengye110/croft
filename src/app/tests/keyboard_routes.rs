@@ -74,6 +74,7 @@ const SCM_CONTROLS: &[(&str, Route)] = &[
     ("detail_close_area", Route::Keys("Esc")),
     ("changes_prev_btn", Route::Keys("F2")),
     ("changes_next_btn", Route::Keys("F3")),
+    ("changes_view_btn", Route::Keys("T")),
 ];
 
 /// Hit areas the panel records that are not controls of their own.

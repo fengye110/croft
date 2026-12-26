@@ -44,6 +44,17 @@ impl SourceControlPanel {
             self.selected_change = None;
         }
         self.multi_selection = multi_selection;
+        // Tree 模式下选中的目录在刷新后若已不存在（目录下不再有条目），清掉
+        // 目录选中，避免选中一个看不见的目录。
+        if let Some((section, dir)) = self.selected_dir.clone() {
+            let exists = self
+                .entries
+                .iter()
+                .any(|e| e.kind.section() == section && path_under_dir(&e.path, &dir));
+            if !exists {
+                self.selected_dir = None;
+            }
+        }
         self.settle_keys();
     }
 
@@ -68,6 +79,7 @@ impl SourceControlPanel {
             return 0;
         }
         self.multi_selection = (0..self.entries.len()).collect();
+        self.selected_dir = None;
         if self.selected_change.is_none() && !self.entries.is_empty() {
             self.selected_change = Some(0);
         }
@@ -92,12 +104,37 @@ impl SourceControlPanel {
         }
         self.keys = KeyStop::List;
         if self.selected_change.is_none()
-            && let Some(&first) = self.entry_order().first()
+            && self.selected_dir.is_none()
+            && let Some(first) = selectable_lines(&self.list_layout()).first().cloned()
         {
-            self.select_only(first);
+            self.select_workspace_line(&first);
         }
         self.reveal_selected();
         true
+    }
+
+    /// 把 tree 布局里的一行设为工作区当前选中行（文件或目录）。
+    pub(super) fn select_workspace_line(&mut self, line: &ListLine) {
+        match line {
+            ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => self.select_only(*idx),
+            ListLine::Dir { section, path, .. } => {
+                self.selected_change = None;
+                self.multi_selection.clear();
+                self.selected_dir = Some((*section, path.clone()));
+            }
+            ListLine::Header(_) => {}
+        }
+    }
+
+    /// 工作区当前选中的行（文件或目录）；两者互斥。
+    pub(super) fn active_workspace_line(&self) -> Option<ActiveChangeLine> {
+        if let Some((section, path)) = &self.selected_dir {
+            return Some(ActiveChangeLine::Dir {
+                section: *section,
+                path: path.clone(),
+            });
+        }
+        self.selected_change.map(ActiveChangeLine::Entry)
     }
 
     /// Move the selection one row up or down the list as it is drawn
@@ -109,38 +146,55 @@ impl SourceControlPanel {
         if self.detail.is_some() {
             return self.detail_move_selection(up);
         }
-        let order = self.entry_order();
-        let pos = self
-            .selected_change
-            .and_then(|s| order.iter().position(|&i| i == s));
+        let order = selectable_lines(&self.list_layout());
+        let active = self.active_workspace_line();
+        let pos = active.as_ref().and_then(|active| {
+            order
+                .iter()
+                .position(|line| line_matches_active(line, active))
+        });
         let next = match pos {
             None => {
+                // 当前选中行被折叠隐藏（如整个 section 折叠）：按 section 顺序
+                // 找相邻可见 section 的第一行/最后一行。
                 let rank = |section: ChangeSection| match section {
                     ChangeSection::Conflicts => 0u8,
                     ChangeSection::Staged => 1,
                     ChangeSection::Changes => 2,
                     ChangeSection::Untracked => 3,
                 };
-                let rank_of = |i: usize| self.entries.get(i).map(|e| rank(e.kind.section()));
-                let current = self.selected_change.and_then(rank_of);
+                let rank_of = |line: &ListLine| match line {
+                    ListLine::Header(_) => None,
+                    ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => self
+                        .entries
+                        .get(*idx)
+                        .map(|e| rank(e.kind.section())),
+                    ListLine::Dir { section, .. } => Some(rank(*section)),
+                };
+                let current = active.as_ref().and_then(|active| match active {
+                    ActiveChangeLine::Entry(idx) => {
+                        self.entries.get(*idx).map(|e| rank(e.kind.section()))
+                    }
+                    ActiveChangeLine::Dir { section, .. } => Some(rank(*section)),
+                });
                 let nearest = |wanted: &dyn Fn(u8) -> bool| {
                     order
                         .iter()
-                        .find(|&&i| rank_of(i).is_some_and(wanted))
-                        .copied()
+                        .find(|line| rank_of(line).is_some_and(wanted))
+                        .cloned()
                 };
                 match current {
-                    Some(c) if up => nearest(&|r| r < c).or_else(|| order.first().copied()),
-                    Some(c) => nearest(&|r| r > c).or_else(|| order.last().copied()),
-                    None => order.first().copied(),
+                    Some(c) if up => nearest(&|r| r < c).or_else(|| order.first().cloned()),
+                    Some(c) => nearest(&|r| r > c).or_else(|| order.last().cloned()),
+                    None => order.first().cloned(),
                 }
             }
             Some(0) if up => return false,
-            Some(p) if up => order.get(p - 1).copied(),
-            Some(p) => order.get(p + 1).copied(),
+            Some(p) if up => order.get(p - 1).cloned(),
+            Some(p) => order.get(p + 1).cloned(),
         };
-        if let Some(idx) = next {
-            self.select_only(idx);
+        if let Some(line) = next {
+            self.select_workspace_line(&line);
             self.reveal_selected();
         }
         true
@@ -152,13 +206,16 @@ impl SourceControlPanel {
             .into_iter()
             .filter_map(|line| match line {
                 ListLine::Entry(i) => Some(i),
-                ListLine::Header(_) => None,
+                ListLine::TreeEntry { idx, .. } => Some(idx),
+                ListLine::Header(_) | ListLine::Dir { .. } => None,
             })
             .collect()
     }
 
     /// 逻辑列表顺序的条目索引：按作画 section 顺序排列，不受 section 折叠
-    /// 影响。Diff 的跨文件 hunk 导航按它找下一个/上一个差异文件。
+    /// 影响；tree 模式下每个 section 内按完整展开的目录树深度优先顺序，
+    /// 与列表中“上一个/下一个文件”的实际显示顺序一致。Diff 的跨文件 hunk
+    /// 导航按它找下一个/上一个差异文件。
     pub fn logical_entry_order(&self) -> Vec<usize> {
         let mut out = Vec::with_capacity(self.entries.len());
         for section in [
@@ -167,9 +224,17 @@ impl SourceControlPanel {
             ChangeSection::Changes,
             ChangeSection::Untracked,
         ] {
-            for (i, entry) in self.entries.iter().enumerate() {
-                if entry.kind.section() == section {
-                    out.push(i);
+            let indices: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.kind.section() == section)
+                .map(|(i, _)| i)
+                .collect();
+            match self.changes_view {
+                ChangesListView::Flat => out.extend(indices),
+                ChangesListView::Tree => {
+                    out.extend(tree_entry_order(&self.entries, indices));
                 }
             }
         }
@@ -181,26 +246,33 @@ impl SourceControlPanel {
     /// 时使用；越界索引被忽略。
     pub fn select_change_reveal(&mut self, idx: usize) {
         if self.detail.is_some() {
-            let len = self
+            let Some(path) = self
                 .detail
                 .as_ref()
-                .map_or(0, |detail| detail.entries.len());
-            if idx >= len {
+                .and_then(|detail| detail.entries.get(idx))
+                .map(|e| e.path.clone())
+            else {
                 return;
-            }
+            };
             self.detail_selected = Some(idx);
+            self.detail_selected_dir = None;
+            self.expand_tree_ancestors(ChangeSection::Changes, &path);
             self.detail_reveal_selected();
             return;
         }
         if idx >= self.entries.len() {
             return;
         }
+        let path = self.entries[idx].path.clone();
+        let section = self.entries[idx].kind.section();
         self.select_only(idx);
+        self.expand_tree_ancestors(section, &path);
         self.reveal_selected();
     }
 
     pub(super) fn select_only(&mut self, idx: usize) {
         self.selected_change = Some(idx);
+        self.selected_dir = None;
         self.multi_selection.clear();
         self.multi_selection.insert(idx);
     }
@@ -210,16 +282,19 @@ impl SourceControlPanel {
     /// drawn line and leaves the scroll alone.
     pub(super) fn reveal_selected(&mut self) {
         let (lines, _, viewport) = self.visible_list_layout();
-        let Some(line) = self
-            .selected_change
-            .and_then(|s| lines.iter().position(|l| *l == ListLine::Entry(s)))
+        let Some(active) = self.active_workspace_line() else {
+            return;
+        };
+        let Some(line) = lines
+            .iter()
+            .position(|l| line_matches_active(l, &active))
         else {
             return;
         };
         if viewport == 0 {
             return;
         }
-        let top = match line.checked_sub(1).map(|l| lines[l]) {
+        let top = match line.checked_sub(1).map(|l| &lines[l]) {
             Some(ListLine::Header(_)) => line - 1,
             _ => line,
         };
@@ -246,8 +321,28 @@ impl SourceControlPanel {
         // scrolled row by offset.
         let line_idx = self.scroll + row;
         match open.get(line_idx)? {
-            ListLine::Entry(idx) => Some(*idx),
-            ListLine::Header(_) => None,
+            ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => Some(*idx),
+            _ => None,
+        }
+    }
+
+    /// Tree 模式下 `y` 落在的目录行（工作区或历史详情）；非目录行返回 None。
+    pub fn dir_at_y(&self, y: u16) -> Option<(ChangeSection, String)> {
+        if self.detail.is_some() {
+            return self.detail_dir_at_y(y);
+        }
+        if y < self.last_list_area.y || y >= self.last_list_area.y + self.last_list_area.height {
+            return None;
+        }
+        let (open, _, open_h) = self.visible_list_layout();
+        let row = (y - self.last_list_area.y) as usize;
+        if row >= open_h {
+            return None; // 贴底的折叠标题不是目录行
+        }
+        let line_idx = self.scroll + row;
+        match open.get(line_idx)? {
+            ListLine::Dir { section, path, .. } => Some((*section, path.clone())),
+            _ => None,
         }
     }
 
@@ -280,13 +375,13 @@ impl SourceControlPanel {
             let offset = row - open_h;
             return match folded.get(start + offset)? {
                 ListLine::Header(section) => Some(*section),
-                ListLine::Entry(_) => None,
+                _ => None,
             };
         }
         let line_idx = self.scroll + row;
         match open.get(line_idx)? {
             ListLine::Header(section) => Some(*section),
-            ListLine::Entry(_) => None,
+            _ => None,
         }
     }
 
@@ -373,8 +468,9 @@ impl SourceControlPanel {
     }
 
     /// Compute the visual layout of the change list as a flat sequence of
-    /// rows in section order: section headers and entry rows. Used for
-    /// selection order and the panel's natural height.
+    /// rows in section order: section headers and entry rows (or, in tree
+    /// view, directory rows and indented entries). Used for selection order
+    /// and the panel's natural height.
     pub(super) fn list_layout(&self) -> Vec<ListLine> {
         let mut out = Vec::new();
         for section in [
@@ -383,18 +479,25 @@ impl SourceControlPanel {
             ChangeSection::Changes,
             ChangeSection::Untracked,
         ] {
-            let mut any = false;
-            let open = !self.collapsed_sections.contains(&section);
-            for (i, entry) in self.entries.iter().enumerate() {
-                if entry.kind.section() == section {
-                    if !any {
-                        out.push(ListLine::Header(section));
-                        any = true;
-                    }
-                    if open {
-                        out.push(ListLine::Entry(i));
-                    }
-                }
+            let indices: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.kind.section() == section)
+                .map(|(i, _)| i)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            out.push(ListLine::Header(section));
+            if !self.collapsed_sections.contains(&section) {
+                out.extend(change_list_lines(
+                    self.changes_view,
+                    section,
+                    &self.entries,
+                    indices,
+                    &self.collapsed_change_dirs,
+                ));
             }
         }
         out
@@ -429,23 +532,27 @@ impl SourceControlPanel {
             ChangeSection::Changes,
             ChangeSection::Untracked,
         ] {
-            let mut any = false;
-            let is_folded = folded.contains(&section);
-            for (i, entry) in self.entries.iter().enumerate() {
-                if entry.kind.section() != section {
-                    continue;
-                }
-                if !any {
-                    if is_folded {
-                        pinned.push(ListLine::Header(section));
-                    } else {
-                        open.push(ListLine::Header(section));
-                    }
-                    any = true;
-                }
-                if !is_folded {
-                    open.push(ListLine::Entry(i));
-                }
+            let indices: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.kind.section() == section)
+                .map(|(i, _)| i)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            if folded.contains(&section) {
+                pinned.push(ListLine::Header(section));
+            } else {
+                open.push(ListLine::Header(section));
+                open.extend(change_list_lines(
+                    self.changes_view,
+                    section,
+                    &self.entries,
+                    indices,
+                    &self.collapsed_change_dirs,
+                ));
             }
         }
         (open, pinned)
@@ -462,10 +569,22 @@ impl SourceControlPanel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ListLine {
     Header(ChangeSection),
+    /// 平铺模式下的文件行（entries 索引）。
     Entry(usize),
+    /// Tree 模式下的目录行：`section`/`path` 唯一标识，`depth` 为缩进层级，
+    /// `open` 为当前是否展开。
+    Dir {
+        section: ChangeSection,
+        path: String,
+        name: String,
+        depth: usize,
+        open: bool,
+    },
+    /// Tree 模式下的文件行：`idx` 为 entries 索引，`depth` 为缩进层级。
+    TreeEntry { idx: usize, depth: usize },
 }
 
 pub(super) fn section_label(section: ChangeSection) -> &'static str {

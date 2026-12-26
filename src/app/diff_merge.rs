@@ -2287,25 +2287,29 @@ impl App {
     }
 
     /// 历史详情态（单个 commit / 两个 commit 比较）下，当前详情文件 diff
-    /// 到达首/尾 hunk 后切到详情 CHANGES 列表里相邻的文件：列表顺序即
-    /// `detail.entries` 顺序；目标文件在后台读取，成功后停在它的第一个/
-    /// 最后一个 hunk；没有相邻文件时保持不动。
+    /// 到达首/尾 hunk 后切到详情 CHANGES 列表里相邻的文件：顺序与 F2/F3
+    /// 相同（tree 模式按目录树深度优先顺序，平铺按 `detail.entries` 原序）；
+    /// 目标文件在后台读取，成功后停在它的第一个/最后一个 hunk；没有相邻
+    /// 文件时保持不动。
     fn jump_detail_change_to_adjacent_file(&mut self, forward: bool) {
         let Some(current) = self.current_detail_diff_entry() else {
             return;
         };
-        let target = {
-            let Some(detail) = self.source_control.detail.as_ref() else {
-                return;
-            };
-            let len = detail.entries.len();
-            if forward {
-                (current + 1..len).find(|&idx| self.is_detail_nav_entry(idx))
-            } else {
-                (0..current)
-                    .rev()
-                    .find(|&idx| self.is_detail_nav_entry(idx))
-            }
+        let order = self.source_control.logical_detail_entry_order();
+        let Some(pos) = order.iter().position(|&idx| idx == current) else {
+            return;
+        };
+        let target = if forward {
+            order[pos + 1..]
+                .iter()
+                .copied()
+                .find(|&idx| self.is_detail_nav_entry(idx))
+        } else {
+            order[..pos]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| self.is_detail_nav_entry(idx))
         };
         let Some(entry_idx) = target else {
             return;

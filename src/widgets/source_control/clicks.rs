@@ -76,6 +76,12 @@ impl SourceControlPanel {
         rect_hit(self.changes_next_btn, x, y)
     }
 
+    /// True when (x, y) lands on the CHANGES header's view-mode toggle icon
+    /// (flat / tree; the list's `t` key does the same).
+    pub fn click_changes_view_toggle(&self, x: u16, y: u16) -> bool {
+        rect_hit(self.changes_view_btn, x, y)
+    }
+
     pub fn click_button(&self, x: u16, y: u16) -> bool {
         rect_hit(self.last_button_area, x, y)
     }

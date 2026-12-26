@@ -69,6 +69,7 @@ impl SourceControlPanel {
         self.header_more_btn = Rect::default();
         self.changes_prev_btn = Rect::default();
         self.changes_next_btn = Rect::default();
+        self.changes_view_btn = Rect::default();
         // Frame-truth (#103): a zero-sized frame must not leave last
         // frame's repository rows clickable.
         self.repo_row_areas.clear();
@@ -583,19 +584,21 @@ impl SourceControlPanel {
             return;
         }
 
-        let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
         let end = (self.scroll + viewport).min(total);
         // Open-section rows scroll in the upper region; folded-section
         // headers sit in the bottom rows of the list area, right above
         // COMMITS, leaving the rows above them to the area above.
         let mut draws: Vec<(u16, ListLine)> = Vec::with_capacity(viewport + folded_visible);
         for idx in self.scroll..end {
-            draws.push((list_area.y + (idx - self.scroll) as u16, open_lines[idx]));
+            draws.push((
+                list_area.y + (idx - self.scroll) as u16,
+                open_lines[idx].clone(),
+            ));
         }
         let pinned_start = folded_lines.len() - folded_visible;
         let pinned_y = list_area.y + viewport as u16;
         for (offset, line) in folded_lines[pinned_start..].iter().enumerate() {
-            draws.push((pinned_y + offset as u16, *line));
+            draws.push((pinned_y + offset as u16, line.clone()));
         }
         for (row_y, line) in draws {
             match line {
@@ -706,208 +709,322 @@ impl SourceControlPanel {
                             ));
                         }
                     }
-                    // CHANGES 标题行右侧留出 `↑ ↓` 切换文件按钮的位置：
-                    // 标题、计数与增删统计不得画进按钮区域。
-                    let changes_arrows = section == ChangeSection::Changes && row_width >= 12;
-                    let header_w = if changes_arrows {
+                    // CHANGES 标题行右侧留出显示方式切换 icon 与 `↑ ↓` 切换
+                    // 文件按钮的位置：标题、计数与增删统计不得画进按钮区域。
+                    // 宽 15 列起三个按钮都画；12..15 列只画 ↑ ↓。
+                    let changes_buttons = section == ChangeSection::Changes && row_width >= 12;
+                    let changes_with_toggle = changes_buttons && row_width >= 15;
+                    let header_w = if changes_with_toggle {
+                        row_width.saturating_sub(7)
+                    } else if changes_buttons {
                         row_width.saturating_sub(5)
                     } else {
                         row_width
                     };
                     buf.set_line(list_area.x, row_y, &Line::from(header_spans), header_w);
-                    if changes_arrows {
-                        let (prev, next) = paint_changes_file_arrows(buf, cx, header_rect);
+                    if changes_buttons {
+                        let (toggle, prev, next) = paint_changes_header_buttons(
+                            buf,
+                            cx,
+                            header_rect,
+                            self.changes_view,
+                        );
+                        self.changes_view_btn = toggle;
                         self.changes_prev_btn = prev;
                         self.changes_next_btn = next;
                     }
                 }
-                ListLine::Entry(entry_idx) => {
-                    let entry = &self.entries[entry_idx];
+                ListLine::Dir {
+                    section,
+                    path,
+                    name,
+                    depth,
+                    open,
+                } => {
                     let row_rect = Rect {
                         x: list_area.x,
                         y: row_y,
                         width: row_width,
                         height: 1,
                     };
-                    let is_primary = self.selected_change == Some(entry_idx);
-                    let is_in_multi = self.multi_selection.contains(&entry_idx);
-                    // Multi-selected rows all carry the VS Code list-active
-                    // blue bg so a Cmd+A → Cmd+S sweep makes its scope
-                    // visible; the primary row (the one driving the diff)
-                    // keeps the brightest tone, secondary rows a slightly
-                    // dimmer one so the user still sees which file the
-                    // editor is bound to.
-                    //
-                    // Croft Loch: the one selected-row anatomy (band plus the
-                    // accent bar in the pane's left padding column, greyed
-                    // while the list does not have the keyboard), and a
-                    // softer tint of the band for the rest of a multi-row
-                    // selection instead of the legacy navy.
-                    if let Some(t) = tones
-                        && is_primary
-                    {
-                        crate::widgets::surface::paint_selected_row(
-                            buf,
-                            Rect {
-                                x: area.x,
-                                width: row_width.saturating_add(list_area.x - area.x),
-                                ..row_rect
-                            },
-                            t,
-                            t.chrome,
-                            cx.focused && self.keys == KeyStop::List,
-                        );
-                    }
-                    let row_bg = if is_primary {
-                        tones.is_none().then_some(selected_bg)
-                    } else if is_in_multi {
-                        Some(match tones {
-                            Some(t) => crate::gradient::rgb_color(crate::gradient::lerp_rgb(
-                                t.chrome, t.accent, 0.12,
-                            )),
-                            None => cx.theme.ui(Color::Rgb(0x1f, 0x3a, 0x5c)),
-                        })
-                    } else {
-                        crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
+                    let selected = self
+                        .selected_dir
+                        .as_ref()
+                        .is_some_and(|(sel_section, sel_path)| {
+                            *sel_section == section && sel_path == &path
+                        });
+                    let full_row_rect = Rect {
+                        x: area.x,
+                        width: row_width.saturating_add(list_area.x.saturating_sub(area.x)),
+                        ..row_rect
                     };
-                    let is_selected = is_primary;
-                    if let Some(bg) = row_bg {
-                        let row_bg_style = Style::default().bg(bg);
-                        for rx in 0..row_rect.width {
-                            buf[(row_rect.x + rx, row_rect.y)]
-                                .set_symbol(" ")
-                                .set_style(row_bg_style);
-                        }
-                    }
-                    let path_str = entry.path.as_str();
-                    let is_dir = path_str.ends_with('/');
-                    let icon = if is_dir {
-                        icons::FOLDER_CLOSED
-                    } else {
-                        let basename = std::path::Path::new(path_str)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| path_str.to_string());
-                        let suffix = std::path::Path::new(&basename)
-                            .extension()
-                            .map(|e| format!(".{}", e.to_string_lossy()))
-                            .unwrap_or_default();
-                        icons::for_path(&basename, &suffix)
-                    };
-                    let badge = entry.kind.badge();
-                    let badge_str = badge.to_string();
-                    let badge_w: u16 = 1;
-                    let row_padding: u16 = 1;
-                    let badge_x = row_rect
-                        .x
-                        .saturating_add(row_rect.width.saturating_sub(badge_w + row_padding));
-                    let mut badge_style = Style::default()
-                        .fg(badge_color(entry.kind, cx.theme))
-                        .add_modifier(Modifier::BOLD);
-                    let mut icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
-                    let mut path_style = Style::default().fg(cx.theme.ui(Color::White));
-                    if let Some(bg) = row_bg {
-                        badge_style = badge_style.bg(bg);
-                        icon_style = icon_style.bg(bg);
-                        path_style = path_style.bg(bg);
-                    }
-                    if row_rect.width > badge_w + row_padding + 4 {
-                        buf.set_string(badge_x, row_y, badge_str.as_str(), badge_style);
-                    }
-                    let icon_x = row_rect.x + 1;
-                    buf.set_string(icon_x, row_y, icon.glyph.to_string(), icon_style);
-                    let text_x = icon_x + 2;
-                    // Reserve a 4-cell strip before the badge for inline
-                    // action icons on the selected row. An unstaged row
-                    // gets [discard][gap][stage]; a staged row gets the
-                    // single [unstage] minus, mirroring VS Code (staged
-                    // changes only offer Unstage; the Changes section
-                    // offers Discard + Stage).
-                    let is_staged = entry.kind.section() == ChangeSection::Staged;
-                    let text_w_unreserved = badge_x.saturating_sub(text_x).saturating_sub(1);
-                    let show_actions = is_selected && text_w_unreserved > ROW_ACTIONS_WIDTH;
-                    let text_w_reserved = if show_actions { ROW_ACTIONS_WIDTH } else { 0 };
-                    let text_w = text_w_unreserved.saturating_sub(text_w_reserved);
-                    if let Some(t) = tones
-                        && text_w > 0
-                    {
-                        // Croft Loch: the file name in body text, then its
-                        // folder in the muted ink, as VS Code lists changes,
-                        // so the eye finds the file before the path.
-                        let trimmed = path_str.trim_end_matches('/');
-                        let (dir, name) = match trimmed.rsplit_once('/') {
-                            Some((dir, name)) if !is_dir => (Some(dir), name),
-                            _ => (None, path_str),
-                        };
-                        let mut spans = vec![Span::styled(name, path_style.fg(t.text()))];
-                        if let Some(dir) = dir {
-                            spans.push(Span::styled(format!(" {dir}"), path_style.fg(t.muted())));
-                        }
-                        buf.set_line(text_x, row_y, &Line::from(spans), text_w);
-                    } else if text_w > 0 {
-                        let path_para = Paragraph::new(path_str).style(path_style);
-                        path_para.render(
-                            Rect {
-                                x: text_x,
-                                y: row_y,
-                                width: text_w,
-                                height: 1,
-                            },
-                            buf,
-                        );
-                    }
-                    if show_actions {
-                        let action_fg = tones.map_or_else(
-                            || cx.theme.ui(Color::Rgb(0xd4, 0xd9, 0xe2)),
-                            |t| t.text(),
-                        );
-                        let mut action_style = Style::default().fg(action_fg);
-                        if let Some(bg) = row_bg {
-                            action_style = action_style.bg(bg);
-                        }
-                        let cell = |x: u16| Rect {
-                            x,
-                            y: row_y,
-                            width: 1,
-                            height: 1,
-                        };
-                        if is_staged {
-                            let unstage_x = badge_x - 2;
-                            buf.set_string(
-                                unstage_x,
-                                row_y,
-                                UNSTAGE_GLYPH.to_string(),
-                                action_style,
-                            );
-                            self.last_row_actions = Some(RowActionAreas {
-                                entry_idx,
-                                discard: Rect::default(),
-                                stage: Rect::default(),
-                                unstage: cell(unstage_x),
-                            });
-                        } else {
-                            let discard_x = badge_x - 4;
-                            let stage_x = badge_x - 2;
-                            buf.set_string(
-                                discard_x,
-                                row_y,
-                                DISCARD_GLYPH.to_string(),
-                                action_style,
-                            );
-                            buf.set_string(stage_x, row_y, STAGE_GLYPH.to_string(), action_style);
-                            self.last_row_actions = Some(RowActionAreas {
-                                entry_idx,
-                                discard: cell(discard_x),
-                                stage: cell(stage_x),
-                                unstage: Rect::default(),
-                            });
-                        }
-                    }
+                    paint_change_dir_row(
+                        buf,
+                        cx,
+                        row_rect,
+                        full_row_rect,
+                        &name,
+                        depth,
+                        open,
+                        selected,
+                        cx.focused && self.keys == KeyStop::List,
+                    );
+                }
+                ListLine::Entry(entry_idx) => {
+                    let entry = self.entries[entry_idx].clone();
+                    self.paint_change_entry_row(
+                        buf,
+                        cx,
+                        area.x,
+                        list_area,
+                        row_width,
+                        row_y,
+                        entry_idx,
+                        &entry,
+                        None,
+                    );
+                }
+                ListLine::TreeEntry { idx, depth } => {
+                    let entry = self.entries[idx].clone();
+                    self.paint_change_entry_row(
+                        buf,
+                        cx,
+                        area.x,
+                        list_area,
+                        row_width,
+                        row_y,
+                        idx,
+                        &entry,
+                        Some(depth),
+                    );
                 }
             }
         }
         if let Some(metrics) = scrollbar_metrics {
             scrollbar::render_vertical_on_chrome(buf, metrics, cx.focused, cx.theme);
+        }
+    }
+
+    /// 画一条 CHANGES 文件行（工作区与历史详情共用）：选中/多选/悬停背景、
+    /// 文件图标、名称与右侧状态徽章；工作区选中行还画 stage/unstage/discard
+    /// 动作图标。`tree_depth` 为 Some 时按 tree 模式缩进并只显示文件名。
+    #[allow(clippy::too_many_arguments)]
+    fn paint_change_entry_row(
+        &mut self,
+        buf: &mut Buffer,
+        cx: &ViewCx,
+        panel_x: u16,
+        list_area: Rect,
+        row_width: u16,
+        row_y: u16,
+        entry_idx: usize,
+        entry: &ChangeEntry,
+        tree_depth: Option<usize>,
+    ) {
+        let tones = crate::theme::tones(cx.theme);
+        let in_detail = self.detail.is_some();
+        let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
+        let row_rect = Rect {
+            x: list_area.x,
+            y: row_y,
+            width: row_width,
+            height: 1,
+        };
+        let is_primary = if in_detail {
+            self.detail_selected == Some(entry_idx)
+        } else {
+            self.selected_change == Some(entry_idx)
+        };
+        let is_in_multi = !in_detail && self.multi_selection.contains(&entry_idx);
+        // Multi-selected rows all carry the VS Code list-active blue bg so a
+        // Cmd+A → Cmd+S sweep makes its scope visible; the primary row (the
+        // one driving the diff) keeps the brightest tone, secondary rows a
+        // slightly dimmer one so the user still sees which file the editor
+        // is bound to.
+        //
+        // Croft Loch: the one selected-row anatomy (band plus the accent bar
+        // in the pane's left padding column, greyed while the list does not
+        // have the keyboard), and a softer tint of the band for the rest of a
+        // multi-row selection instead of the legacy navy.
+        if let Some(t) = tones
+            && is_primary
+        {
+            crate::widgets::surface::paint_selected_row(
+                buf,
+                Rect {
+                    x: panel_x,
+                    width: row_width.saturating_add(list_area.x.saturating_sub(panel_x)),
+                    ..row_rect
+                },
+                t,
+                t.chrome,
+                cx.focused && self.keys == KeyStop::List,
+            );
+        }
+        let row_bg = if is_primary {
+            tones.is_none().then_some(selected_bg)
+        } else if is_in_multi {
+            Some(match tones {
+                Some(t) => crate::gradient::rgb_color(crate::gradient::lerp_rgb(
+                    t.chrome, t.accent, 0.12,
+                )),
+                None => cx.theme.ui(Color::Rgb(0x1f, 0x3a, 0x5c)),
+            })
+        } else {
+            crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
+        };
+        let is_selected = is_primary;
+        if let Some(bg) = row_bg {
+            let row_bg_style = Style::default().bg(bg);
+            for rx in 0..row_rect.width {
+                buf[(row_rect.x + rx, row_rect.y)]
+                    .set_symbol(" ")
+                    .set_style(row_bg_style);
+            }
+        }
+        let path_str = entry.path.as_str();
+        let is_dir = path_str.ends_with('/');
+        let icon = if is_dir {
+            icons::FOLDER_CLOSED
+        } else {
+            let basename = std::path::Path::new(path_str)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path_str.to_string());
+            let suffix = std::path::Path::new(&basename)
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            icons::for_path(&basename, &suffix)
+        };
+        let badge = entry.kind.badge();
+        let badge_str = badge.to_string();
+        let badge_w: u16 = 1;
+        let row_padding: u16 = 1;
+        let badge_x = row_rect
+            .x
+            .saturating_add(row_rect.width.saturating_sub(badge_w + row_padding));
+        let mut badge_style = Style::default()
+            .fg(badge_color(entry.kind, cx.theme))
+            .add_modifier(Modifier::BOLD);
+        let mut icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
+        let mut path_style = Style::default().fg(cx.theme.ui(Color::White));
+        if let Some(bg) = row_bg {
+            badge_style = badge_style.bg(bg);
+            icon_style = icon_style.bg(bg);
+            path_style = path_style.bg(bg);
+        }
+        if row_rect.width > badge_w + row_padding + 4 {
+            buf.set_string(badge_x, row_y, badge_str.as_str(), badge_style);
+        }
+        // Tree 模式下文件行比平铺多缩进：目录行在 depth 处画折叠箭头，
+        // 文件图标与同级目录的文件夹图标对齐（箭头 + 空格占 2 列）。
+        let icon_x = row_rect.x.saturating_add(1).saturating_add(
+            tree_depth.map_or(0, |depth| {
+                (depth as u16).saturating_mul(2).saturating_add(2)
+            }),
+        );
+        if icon_x < badge_x {
+            buf.set_string(icon_x, row_y, icon.glyph.to_string(), icon_style);
+        }
+        let text_x = icon_x.saturating_add(2);
+        // Reserve a 4-cell strip before the badge for inline action icons on
+        // the selected row. An unstaged row gets [discard][gap][stage]; a
+        // staged row gets the single [unstage] minus, mirroring VS Code
+        // (staged changes only offer Unstage; the Changes section offers
+        // Discard + Stage).
+        let is_staged = entry.kind.section() == ChangeSection::Staged;
+        let text_w_unreserved = badge_x.saturating_sub(text_x).saturating_sub(1);
+        let show_actions = !in_detail && is_selected && text_w_unreserved > ROW_ACTIONS_WIDTH;
+        let text_w_reserved = if show_actions { ROW_ACTIONS_WIDTH } else { 0 };
+        let text_w = text_w_unreserved.saturating_sub(text_w_reserved);
+        if let Some(t) = tones
+            && text_w > 0
+        {
+            let mut spans = Vec::new();
+            if tree_depth.is_some() {
+                spans.push(Span::styled(
+                    entry_basename(path_str).to_string(),
+                    path_style.fg(t.text()),
+                ));
+            } else {
+                // Croft Loch: the file name in body text, then its folder in
+                // the muted ink, as VS Code lists changes, so the eye finds
+                // the file before the path.
+                let trimmed = path_str.trim_end_matches('/');
+                let (dir, name) = match trimmed.rsplit_once('/') {
+                    Some((dir, name)) if !is_dir => (Some(dir), name),
+                    _ => (None, path_str),
+                };
+                spans.push(Span::styled(name.to_string(), path_style.fg(t.text())));
+                if let Some(dir) = dir {
+                    spans.push(Span::styled(format!(" {dir}"), path_style.fg(t.muted())));
+                }
+            }
+            buf.set_line(text_x, row_y, &Line::from(spans), text_w);
+        } else if text_w > 0 {
+            let label = if tree_depth.is_some() {
+                entry_basename(path_str).to_string()
+            } else {
+                path_str.to_string()
+            };
+            let path_para = Paragraph::new(label).style(path_style);
+            path_para.render(
+                Rect {
+                    x: text_x,
+                    y: row_y,
+                    width: text_w,
+                    height: 1,
+                },
+                buf,
+            );
+        }
+        if show_actions {
+            let action_fg = tones.map_or_else(
+                || cx.theme.ui(Color::Rgb(0xd4, 0xd9, 0xe2)),
+                |t| t.text(),
+            );
+            let mut action_style = Style::default().fg(action_fg);
+            if let Some(bg) = row_bg {
+                action_style = action_style.bg(bg);
+            }
+            let cell = |x: u16| Rect {
+                x,
+                y: row_y,
+                width: 1,
+                height: 1,
+            };
+            if is_staged {
+                let unstage_x = badge_x - 2;
+                buf.set_string(
+                    unstage_x,
+                    row_y,
+                    UNSTAGE_GLYPH.to_string(),
+                    action_style,
+                );
+                self.last_row_actions = Some(RowActionAreas {
+                    entry_idx,
+                    discard: Rect::default(),
+                    stage: Rect::default(),
+                    unstage: cell(unstage_x),
+                });
+            } else {
+                let discard_x = badge_x - 4;
+                let stage_x = badge_x - 2;
+                buf.set_string(
+                    discard_x,
+                    row_y,
+                    DISCARD_GLYPH.to_string(),
+                    action_style,
+                );
+                buf.set_string(stage_x, row_y, STAGE_GLYPH.to_string(), action_style);
+                self.last_row_actions = Some(RowActionAreas {
+                    entry_idx,
+                    discard: cell(discard_x),
+                    stage: cell(stage_x),
+                    unstage: Rect::default(),
+                });
+            }
         }
     }
 
@@ -1170,7 +1287,14 @@ impl SourceControlPanel {
         if list_area.width == 0 || list_area.height == 0 {
             return;
         }
-        let entries = &detail.entries;
+        let entries = detail.entries.clone();
+        let detail_lines = change_list_lines(
+            self.changes_view,
+            ChangeSection::Changes,
+            &entries,
+            0..entries.len(),
+            &self.collapsed_change_dirs,
+        );
         if entries.is_empty() {
             buf.set_stringn(
                 list_area.x,
@@ -1245,8 +1369,14 @@ impl SourceControlPanel {
             height: 1,
         };
         let changes_hovered = crate::widgets::hover::contains(changes_header, cx.pointer);
-        let changes_arrows = changes_header.width >= 12;
-        let header_body = if changes_arrows {
+        let changes_buttons = changes_header.width >= 12;
+        let changes_with_toggle = changes_buttons && changes_header.width >= 15;
+        let header_body = if changes_with_toggle {
+            Rect {
+                width: changes_header.width.saturating_sub(7),
+                ..changes_header
+            }
+        } else if changes_buttons {
             Rect {
                 width: changes_header.width.saturating_sub(5),
                 ..changes_header
@@ -1263,8 +1393,10 @@ impl SourceControlPanel {
             tail,
             changes_hovered,
         );
-        if changes_arrows {
-            let (prev, next) = paint_changes_file_arrows(buf, cx, changes_header);
+        if changes_buttons {
+            let (toggle, prev, next) =
+                paint_changes_header_buttons(buf, cx, changes_header, self.changes_view);
+            self.changes_view_btn = toggle;
             self.changes_prev_btn = prev;
             self.changes_next_btn = next;
         }
@@ -1280,8 +1412,9 @@ impl SourceControlPanel {
         if rows_area.height == 0 {
             return;
         }
+        let line_count = detail_lines.len();
         let viewport = rows_area.height as usize;
-        let max_scroll = entries.len().saturating_sub(viewport);
+        let max_scroll = line_count.saturating_sub(viewport);
         if self.detail_scroll > max_scroll {
             self.detail_scroll = max_scroll;
         }
@@ -1293,7 +1426,7 @@ impl SourceControlPanel {
         };
         let scrollbar_metrics = scrollbar::vertical_metrics(
             scrollbar_area,
-            entries.len(),
+            line_count,
             viewport,
             self.detail_scroll,
         );
@@ -1303,110 +1436,62 @@ impl SourceControlPanel {
         let row_width = list_area
             .width
             .saturating_sub(u16::from(scrollbar_metrics.is_some()));
-        let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
-        let end = (self.detail_scroll + viewport).min(entries.len());
-        for (offset, entry) in entries[self.detail_scroll..end].iter().enumerate() {
-            let idx = self.detail_scroll + offset;
+        let end = (self.detail_scroll + viewport).min(line_count);
+        for (offset, line) in detail_lines[self.detail_scroll..end].iter().enumerate() {
             let row_y = rows_area.y + offset as u16;
-            let row_rect = Rect {
-                x: list_area.x,
-                y: row_y,
-                width: row_width,
-                height: 1,
-            };
-            let is_selected = self.detail_selected == Some(idx);
-            if let Some(t) = tones
-                && is_selected
-            {
-                crate::widgets::surface::paint_selected_row(
-                    buf,
-                    Rect {
+            match line {
+                ListLine::Dir {
+                    path,
+                    name,
+                    depth,
+                    open,
+                    ..
+                } => {
+                    let row_rect = Rect {
+                        x: list_area.x,
+                        y: row_y,
+                        width: row_width,
+                        height: 1,
+                    };
+                    let selected = self.detail_selected_dir.as_deref() == Some(path.as_str());
+                    let full_row_rect = Rect {
                         x: self.last_area.x,
                         width: row_width
                             .saturating_add(list_area.x.saturating_sub(self.last_area.x)),
                         ..row_rect
-                    },
-                    t,
-                    t.chrome,
-                    cx.focused && self.keys == KeyStop::List,
-                );
-            }
-            let row_bg = if is_selected {
-                tones.is_none().then_some(selected_bg)
-            } else {
-                crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
-            };
-            if let Some(bg) = row_bg {
-                let row_bg_style = Style::default().bg(bg);
-                for rx in 0..row_rect.width {
-                    buf[(row_rect.x + rx, row_rect.y)]
-                        .set_symbol(" ")
-                        .set_style(row_bg_style);
+                    };
+                    paint_change_dir_row(
+                        buf,
+                        cx,
+                        row_rect,
+                        full_row_rect,
+                        name,
+                        *depth,
+                        *open,
+                        selected,
+                        cx.focused && self.keys == KeyStop::List,
+                    );
                 }
-            }
-            let path_str = entry.path.as_str();
-            let is_dir = path_str.ends_with('/');
-            let icon = if is_dir {
-                icons::FOLDER_CLOSED
-            } else {
-                let basename = std::path::Path::new(path_str)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path_str.to_string());
-                let suffix = std::path::Path::new(&basename)
-                    .extension()
-                    .map(|e| format!(".{}", e.to_string_lossy()))
-                    .unwrap_or_default();
-                icons::for_path(&basename, &suffix)
-            };
-            let badge = entry.kind.badge();
-            let badge_str = badge.to_string();
-            let badge_w: u16 = 1;
-            let row_padding: u16 = 1;
-            let badge_x = row_rect
-                .x
-                .saturating_add(row_rect.width.saturating_sub(badge_w + row_padding));
-            let mut badge_style = Style::default()
-                .fg(badge_color(entry.kind, cx.theme))
-                .add_modifier(Modifier::BOLD);
-            let mut icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
-            let mut path_style = Style::default().fg(cx.theme.ui(Color::White));
-            if let Some(bg) = row_bg {
-                badge_style = badge_style.bg(bg);
-                icon_style = icon_style.bg(bg);
-                path_style = path_style.bg(bg);
-            }
-            if row_rect.width > badge_w + row_padding + 4 {
-                buf.set_string(badge_x, row_y, badge_str.as_str(), badge_style);
-            }
-            let icon_x = row_rect.x + 1;
-            buf.set_string(icon_x, row_y, icon.glyph.to_string(), icon_style);
-            let text_x = icon_x + 2;
-            let text_w = badge_x.saturating_sub(text_x).saturating_sub(1);
-            if let Some(t) = tones
-                && text_w > 0
-            {
-                let trimmed = path_str.trim_end_matches('/');
-                let (dir, name) = match trimmed.rsplit_once('/') {
-                    Some((dir, name)) if !is_dir => (Some(dir), name),
-                    _ => (None, path_str),
-                };
-                let mut spans = vec![Span::styled(name, path_style.fg(t.text()))];
-                if let Some(dir) = dir {
-                    spans.push(Span::styled(format!(" {dir}"), path_style.fg(t.muted())));
+                ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => {
+                    let tree_depth = match line {
+                        ListLine::TreeEntry { depth, .. } => Some(*depth),
+                        _ => None,
+                    };
+                    if let Some(entry) = entries.get(*idx).cloned() {
+                        self.paint_change_entry_row(
+                            buf,
+                            cx,
+                            self.last_area.x,
+                            list_area,
+                            row_width,
+                            row_y,
+                            *idx,
+                            &entry,
+                            tree_depth,
+                        );
+                    }
                 }
-                buf.set_line(text_x, row_y, &Line::from(spans), text_w);
-            } else if text_w > 0 {
-                let path_para = Paragraph::new(path_str).style(path_style);
-                path_para.render(
-                    Rect {
-                        x: text_x,
-                        y: row_y,
-                        width: text_w,
-                        height: 1,
-                    },
-                    buf,
-                );
+                ListLine::Header(_) => {}
             }
         }
         if let Some(metrics) = scrollbar_metrics {
@@ -1562,12 +1647,25 @@ fn paint_message_splitter(
     splitter_rect
 }
 
-/// 在 CHANGES 标题行右侧绘制 `↑ ↓` 切换文件按钮（与 diff 标题栏的变更
-/// 导航箭头同形），返回 `(prev, next)` 命中矩形。行宽不足 12 列时不画，
-/// 两个矩形都为空。
-fn paint_changes_file_arrows(buf: &mut Buffer, cx: &ViewCx, row: Rect) -> (Rect, Rect) {
+/// CHANGES 标题行“平铺 / tree”显示方式切换图标：`F`（Flat）表示平铺列表，
+/// `T`（Tree）表示 tree（均为字母，不依赖特殊字体/私有区字符）。
+/// 按钮上画的是点击后将切换到的目标视图：平铺模式显示 `T`（切到 tree），
+/// tree 模式显示 `F`（切回平铺列表）。
+pub(super) const CHANGES_FLAT_ICON: char = 'F';
+pub(super) const CHANGES_TREE_ICON: char = 'T';
+
+/// 在 CHANGES 标题行右侧绘制显示方式切换 icon 与 `↑ ↓` 切换文件按钮
+/// （与 diff 标题栏的变更导航箭头同形），返回 `(toggle, prev, next)` 命中
+/// 矩形。行宽不足 12 列时不画（三个都为空）；12..15 列只画 `↑ ↓`
+/// （toggle 为空，与旧行为兼容）；15 列起三个都画。
+fn paint_changes_header_buttons(
+    buf: &mut Buffer,
+    cx: &ViewCx,
+    row: Rect,
+    view: ChangesListView,
+) -> (Rect, Rect, Rect) {
     if row.width < 12 || row.height == 0 {
-        return (Rect::default(), Rect::default());
+        return (Rect::default(), Rect::default(), Rect::default());
     }
     let next_x = row.right().saturating_sub(2);
     let prev_x = next_x.saturating_sub(2);
@@ -1597,5 +1695,102 @@ fn paint_changes_file_arrows(buf: &mut Buffer, cx: &ViewCx, row: Rect) -> (Rect,
     };
     buf.set_string(prev_x, row.y, "\u{2191}", style_for(prev));
     buf.set_string(next_x, row.y, "\u{2193}", style_for(next));
-    (prev, next)
+    if row.width < 15 {
+        return (Rect::default(), prev, next);
+    }
+    let toggle_x = prev_x.saturating_sub(2);
+    let toggle = Rect {
+        x: toggle_x,
+        y: row.y,
+        width: 1,
+        height: 1,
+    };
+    // 图标表示点击后的目标视图：平铺态指向 tree，tree 态指向平铺列表。
+    let glyph = match view {
+        ChangesListView::Flat => CHANGES_TREE_ICON,
+        ChangesListView::Tree => CHANGES_FLAT_ICON,
+    };
+    buf.set_string(toggle_x, row.y, glyph.to_string(), style_for(toggle));
+    (toggle, prev, next)
+}
+
+/// Tree 模式下的目录行（工作区与历史详情共用）：按 `depth` 缩进，画折叠
+/// 箭头、打开/关闭文件夹图标与目录名，并处理选中/悬停背景。
+#[allow(clippy::too_many_arguments)]
+fn paint_change_dir_row(
+    buf: &mut Buffer,
+    cx: &ViewCx,
+    row_rect: Rect,
+    full_row_rect: Rect,
+    name: &str,
+    depth: usize,
+    open: bool,
+    selected: bool,
+    list_has_focus: bool,
+) {
+    let tones = crate::theme::tones(cx.theme);
+    let selected_bg = cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78));
+    let row_bg = if selected {
+        if let Some(t) = tones {
+            crate::widgets::surface::paint_selected_row(
+                buf,
+                full_row_rect,
+                t,
+                t.chrome,
+                list_has_focus,
+            );
+            None
+        } else {
+            Some(selected_bg)
+        }
+    } else {
+        crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
+    };
+    if let Some(bg) = row_bg {
+        let style = Style::default().bg(bg);
+        for rx in 0..row_rect.width {
+            let cell = &mut buf[(row_rect.x + rx, row_rect.y)];
+            cell.set_symbol(" ");
+            cell.set_style(style);
+        }
+    }
+    let chev = crate::widgets::surface::chevron(cx.theme, open);
+    let icon = if open {
+        icons::FOLDER_OPEN
+    } else {
+        icons::FOLDER_CLOSED
+    };
+    let hovered = crate::widgets::hover::contains(row_rect, cx.pointer);
+    let (chev_fg, name_fg) = match tones {
+        Some(t) => (
+            if hovered { t.text() } else { t.muted() },
+            if selected || hovered { t.strong() } else { t.text() },
+        ),
+        None => (
+            cx.theme.ui(Color::Rgb(0xb0, 0xb8, 0xc8)),
+            cx.theme.ui(Color::White),
+        ),
+    };
+    let mut chev_style = Style::default().fg(chev_fg);
+    let mut icon_style = Style::default().fg(cx.theme.icon_fg(icon.color));
+    let mut name_style = Style::default().fg(name_fg);
+    if let Some(bg) = row_bg {
+        chev_style = chev_style.bg(bg);
+        icon_style = icon_style.bg(bg);
+        name_style = name_style.bg(bg);
+    }
+    let base_x = row_rect
+        .x
+        .saturating_add(1)
+        .saturating_add((depth as u16).saturating_mul(2));
+    let avail = row_rect.right().saturating_sub(base_x);
+    if avail == 0 {
+        return;
+    }
+    let line = Line::from(vec![
+        Span::styled(format!("{chev} "), chev_style),
+        Span::styled(format!("{} ", icon.glyph), icon_style),
+        Span::styled(name.to_string(), name_style),
+    ]);
+    buf.set_line(base_x, row_rect.y, &line, avail);
 }

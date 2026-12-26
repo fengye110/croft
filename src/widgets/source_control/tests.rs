@@ -2946,3 +2946,477 @@ fn detail_message_wheel_entry_ignores_workspace_scroll_helper() {
     p.scroll_detail_message(-100);
     assert_eq!(p.detail_message_scroll, 0);
 }
+
+/// 路径辅助函数边界：目录本身、目录内路径、前缀相似但非子目录、
+/// 空目录名，以及祖先目录层级。
+#[test]
+fn change_tree_path_helpers_edge_cases() {
+    assert!(path_under_dir("docs/README.md", "docs"));
+    assert!(path_under_dir("docs/guide/intro.md", "docs/guide"));
+    assert!(path_under_dir("docs/", "docs"));
+    assert!(path_under_dir("docs", "docs"));
+    assert!(!path_under_dir("docs2/x", "docs"), "前缀相似但不是子目录");
+    assert!(!path_under_dir("README.md", "docs"));
+    assert!(!path_under_dir("docs", ""), "空目录名不匹配任何路径");
+
+    assert_eq!(
+        ancestor_dirs("docs/guide/intro.md"),
+        vec![String::from("docs"), String::from("docs/guide")]
+    );
+    assert!(ancestor_dirs("root.txt").is_empty());
+    assert_eq!(
+        ancestor_dirs("notes/"),
+        Vec::<String>::new(),
+        "顶层目录条目没有祖先"
+    );
+    assert_eq!(ancestor_dirs("a/b/"), vec![String::from("a")]);
+    assert_eq!(entry_basename("docs/guide/intro.md"), "intro.md");
+    assert_eq!(entry_basename("notes/"), "notes");
+    assert_eq!(entry_basename("root.txt"), "root.txt");
+}
+
+/// CHANGES tree 布局：目录按名称升序且排在文件前，同目录内文件保持输入
+/// 顺序；逻辑顺序（F2/F3）与完整展开的树显示顺序一致，折叠目录只隐藏
+/// 布局行而不改变逻辑顺序。
+#[test]
+fn changes_tree_layout_orders_dirs_and_matches_logical_order() {
+    use crate::git::ChangeSection;
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("root.txt", ChangeKind::Modified),
+            change("src/app/main.rs", ChangeKind::Modified),
+            change("docs/guide/intro.md", ChangeKind::Modified),
+            change("docs/README.md", ChangeKind::Modified),
+            change("src/lib.rs", ChangeKind::Modified),
+            change("z.txt", ChangeKind::StagedModified),
+        ],
+    );
+    // 平铺：section 顺序（Staged 在 Changes 前）+ 原始条目顺序。
+    assert_eq!(p.logical_entry_order(), vec![5, 0, 1, 2, 3, 4]);
+
+    p.set_changes_view(ChangesListView::Tree);
+    // tree：Staged 只有顶层 z.txt；Changes 内 docs/guide/intro.md →
+    // docs/README.md → src/app/main.rs → src/lib.rs → root.txt。
+    assert_eq!(p.logical_entry_order(), vec![5, 2, 3, 1, 4, 0]);
+
+    let dir_paths: Vec<(String, usize, bool)> = p
+        .list_layout()
+        .iter()
+        .filter_map(|line| match line {
+            ListLine::Dir {
+                path, depth, open, ..
+            } => Some((path.clone(), *depth, *open)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dir_paths,
+        vec![
+            (String::from("docs"), 0, true),
+            (String::from("docs/guide"), 1, true),
+            (String::from("src"), 0, true),
+            (String::from("src/app"), 1, true),
+        ]
+    );
+    let tree_entries: Vec<(usize, usize)> = p
+        .list_layout()
+        .iter()
+        .filter_map(|line| match line {
+            ListLine::TreeEntry { idx, depth } => Some((*idx, *depth)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tree_entries,
+        vec![(5, 0), (2, 2), (3, 1), (1, 2), (4, 1), (0, 0)]
+    );
+
+    // 折叠 docs 后子树从布局隐藏，但逻辑顺序不受折叠影响。
+    p.collapse_change_dir(ChangeSection::Changes, "docs");
+    let visible: Vec<(usize, usize)> = p
+        .list_layout()
+        .iter()
+        .filter_map(|line| match line {
+            ListLine::TreeEntry { idx, depth } => Some((*idx, *depth)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visible, vec![(5, 0), (1, 2), (4, 1), (0, 0)]);
+    assert_eq!(p.logical_entry_order(), vec![5, 2, 3, 1, 4, 0]);
+
+    // 折叠 section 后逻辑顺序仍按 section + tree 顺序，不丢条目。
+    p.collapse_section(ChangeSection::Staged);
+    assert_eq!(p.logical_entry_order(), vec![5, 2, 3, 1, 4, 0]);
+}
+
+/// tree 下上下移动经过目录行和文件行；折叠子目录时若选中项在子树内，
+/// 选中改落目录行；切回平铺时目录折算为该目录下第一个文件；切到 tree
+/// 时展开选中文件的祖先目录。
+#[test]
+fn changes_tree_selection_move_collapse_and_view_switch_conversion() {
+    use crate::git::ChangeSection;
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("root.txt", ChangeKind::Modified),
+            change("src/app/main.rs", ChangeKind::Modified),
+            change("docs/guide/intro.md", ChangeKind::Modified),
+            change("docs/README.md", ChangeKind::Modified),
+            change("src/lib.rs", ChangeKind::Modified),
+        ],
+    );
+    p.set_changes_view(ChangesListView::Tree);
+    // 选中 docs/guide/intro.md；向上经过 docs/guide 与 docs 目录行到达首行。
+    p.select_only(2);
+    assert!(p.move_selection(true));
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("docs/guide")))
+    );
+    assert_eq!(p.selected_change, None);
+    assert!(p.move_selection(true));
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("docs")))
+    );
+    assert!(
+        !p.move_selection(true),
+        "首行目录再向上到达列表开头，返回 false 交给调用方"
+    );
+    // 向下依次经过 docs/guide 目录 → intro.md → README.md → src 目录 →
+    // src/app 目录 → main.rs → lib.rs → root.txt。
+    let steps = [
+        (Some("docs/guide"), None),
+        (None, Some(2)),
+        (None, Some(3)),
+        (Some("src"), None),
+        (Some("src/app"), None),
+        (None, Some(1)),
+        (None, Some(4)),
+        (None, Some(0)),
+    ];
+    for (dir, entry) in steps {
+        assert!(p.move_selection(false));
+        assert_eq!(
+            p.selected_dir,
+            dir.map(|d| (ChangeSection::Changes, d.to_string()))
+        );
+        assert_eq!(p.selected_change, entry);
+        assert_eq!(p.selected_dir.is_some(), entry.is_none(), "文件/目录选中互斥");
+    }
+    assert!(p.move_selection(false), "末行向下保持不动但返回 true");
+    assert_eq!(p.selected_change, Some(0));
+
+    // 选中 docs 目录折叠后仍在目录行；子目录不可见，向下跳过隐藏子树到 src。
+    p.select_change_dir(ChangeSection::Changes, "docs");
+    p.toggle_change_dir(ChangeSection::Changes, "docs");
+    assert!(p.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("docs")))
+    );
+    assert!(!p.dir_visible(ChangeSection::Changes, "docs/guide"));
+    assert!(p.dir_visible(ChangeSection::Changes, "docs"));
+    assert!(p.move_selection(false));
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("src")))
+    );
+
+    // 展开 docs 后选中 docs/guide/intro.md 再折叠 docs：选中改为 docs 目录行。
+    p.expand_change_dir(ChangeSection::Changes, "docs");
+    p.select_only(2);
+    p.collapse_change_dir(ChangeSection::Changes, "docs");
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("docs")))
+    );
+    assert_eq!(p.selected_change, None);
+    assert!(!p.dir_visible(ChangeSection::Changes, "docs/guide"));
+
+    // 折叠整个 CHANGES section 后连目录行也不再可见。
+    p.collapse_section(ChangeSection::Changes);
+    assert!(!p.dir_visible(ChangeSection::Changes, "docs"));
+    p.expand_section(ChangeSection::Changes);
+    assert!(p.dir_visible(ChangeSection::Changes, "docs"));
+
+    // tree 切回平铺：选中的 docs 目录折算为该目录下第一个文件
+    // （entries 原始顺序 idx 2），多选同步到该文件。
+    p.expand_change_dir(ChangeSection::Changes, "docs");
+    p.select_change_dir(ChangeSection::Changes, "docs");
+    p.set_changes_view(ChangesListView::Flat);
+    assert_eq!(p.selected_change, Some(2));
+    assert_eq!(p.selected_dir, None);
+    assert_eq!(p.multi_selection.iter().copied().collect::<Vec<_>>(), vec![2]);
+
+    // 在平铺下折叠 src；选中 src/lib.rs 后切回 tree，应展开其祖先目录
+    // src，使选中文件在树中可见。
+    p.collapse_change_dir(ChangeSection::Changes, "src");
+    assert!(p.change_dir_collapsed(ChangeSection::Changes, "src"));
+    p.select_only(4);
+    p.set_changes_view(ChangesListView::Tree);
+    assert!(!p.change_dir_collapsed(ChangeSection::Changes, "src"));
+    assert!(p.dir_visible(ChangeSection::Changes, "src"));
+    assert_eq!(p.selected_change, Some(4));
+    assert_eq!(p.selected_dir, None);
+}
+
+/// 详情 CHANGES 也跟随 tree 显示方式：目录/文件行走查、目录选中与折叠、
+/// 折叠整个 CHANGES 后目录不可见；切回平铺时详情目录折算为第一个文件；
+/// 切到 tree 时展开选中详情文件的祖先目录。
+#[test]
+fn detail_tree_layout_selection_collapse_and_view_conversion() {
+    use crate::git::ChangeSection;
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("work.txt", ChangeKind::Modified)],
+    );
+    p.set_detail(detail_fixture(
+        vec![("abc1234", "subject")],
+        &[
+            ("root.txt", ChangeKind::CommittedModified),
+            ("src/app/main.rs", ChangeKind::CommittedModified),
+            ("docs/guide/intro.md", ChangeKind::CommittedModified),
+            ("docs/README.md", ChangeKind::CommittedModified),
+            ("src/lib.rs", ChangeKind::CommittedModified),
+        ],
+    ));
+    assert_eq!(
+        p.logical_detail_entry_order(),
+        vec![0, 1, 2, 3, 4],
+        "平铺按 detail.entries 原序"
+    );
+    p.set_changes_view(ChangesListView::Tree);
+    assert_eq!(p.logical_detail_entry_order(), vec![2, 3, 1, 4, 0]);
+
+    // 重新装载同一条目列表（仍保持 tree）后，详情焦点进入列表时无选中，
+    // 选中第一行 docs 目录行。
+    let saved = p.detail.clone().unwrap();
+    p.set_detail(saved);
+    assert!(p.focus_list());
+    assert_eq!(p.keys, KeyStop::List);
+    assert_eq!(p.detail_selected_dir.as_deref(), Some("docs"));
+    assert_eq!(p.detail_selected, None);
+
+    // 向下依次经过 docs/guide 目录 → intro.md → README.md → src 目录 →
+    // src/app 目录 → main.rs → lib.rs → root.txt。
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected_dir.as_deref(), Some("docs/guide"));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected, Some(2));
+    assert_eq!(p.detail_selected_dir, None);
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected, Some(3));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected_dir.as_deref(), Some("src"));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected_dir.as_deref(), Some("src/app"));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected, Some(1));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected, Some(4));
+    assert!(p.move_selection(false));
+    assert_eq!(p.detail_selected, Some(0));
+    assert!(
+        p.move_selection(false),
+        "详情 tree 末行向下保持不动但返回 true"
+    );
+    assert_eq!(p.detail_selected, Some(0));
+
+    // 选中 docs/guide/intro.md 后折叠 docs：选中改为 docs 目录行。
+    p.detail_selected = Some(2);
+    p.detail_selected_dir = None;
+    p.collapse_change_dir(ChangeSection::Changes, "docs");
+    assert_eq!(p.detail_selected_dir.as_deref(), Some("docs"));
+    assert_eq!(p.detail_selected, None);
+    assert!(p.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    assert!(!p.dir_visible(ChangeSection::Changes, "docs/guide"));
+    assert!(p.dir_visible(ChangeSection::Changes, "docs"));
+    // 折叠整个 CHANGES 后目录也不可见。
+    p.collapse_section(ChangeSection::Changes);
+    assert!(!p.dir_visible(ChangeSection::Changes, "docs"));
+    p.expand_section(ChangeSection::Changes);
+    assert!(p.dir_visible(ChangeSection::Changes, "docs"));
+
+    // tree 切回平铺：选中的 docs 目录折算为详情 entries 中该目录下第一个
+    // 文件（idx 2）。
+    p.set_changes_view(ChangesListView::Flat);
+    assert_eq!(p.detail_selected, Some(2));
+    assert_eq!(p.detail_selected_dir, None);
+
+    // 平铺下折叠 src，再选中 src/lib.rs（idx 4）切到 tree：祖先目录 src 展开。
+    p.collapse_change_dir(ChangeSection::Changes, "src");
+    p.detail_selected = Some(4);
+    p.set_changes_view(ChangesListView::Tree);
+    assert!(!p.change_dir_collapsed(ChangeSection::Changes, "src"));
+    assert!(p.dir_visible(ChangeSection::Changes, "src"));
+    assert_eq!(p.detail_selected, Some(4));
+
+    // 切换详情清掉目录选中；退出详情也清掉。
+    p.detail_selected_dir = Some(String::from("docs"));
+    p.set_detail(detail_fixture(
+        vec![("def5678", "next")],
+        &[("docs/a.md", ChangeKind::CommittedModified)],
+    ));
+    assert_eq!(p.detail_selected_dir, None);
+    p.detail_selected_dir = Some(String::from("docs"));
+    p.clear_detail();
+    assert_eq!(p.detail_selected_dir, None);
+}
+
+/// 工作区刷新后选中的目录若仍存在则保留，若目录下已没有条目则清除。
+#[test]
+fn changes_tree_refresh_keeps_or_clears_selected_dir() {
+    use crate::git::ChangeSection;
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("docs/README.md", ChangeKind::Modified),
+            change("root.txt", ChangeKind::Modified),
+        ],
+    );
+    p.set_changes_view(ChangesListView::Tree);
+    p.select_change_dir(ChangeSection::Changes, "docs");
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![
+            change("docs/guide/intro.md", ChangeKind::Modified),
+            change("root.txt", ChangeKind::Modified),
+        ],
+    );
+    assert_eq!(
+        p.selected_dir,
+        Some((ChangeSection::Changes, String::from("docs"))),
+        "目录下仍有新文件时保留选中"
+    );
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("root.txt", ChangeKind::Modified)],
+    );
+    assert_eq!(p.selected_dir, None, "目录消失后清除选中");
+}
+
+/// CHANGES 标题行右侧显示方式图标：按钮表示点击后的目标视图——平铺
+/// 画 tree 图标 `T`、tree 画平铺图标 `F`，位于 `↑` 左侧；
+/// 宽 15 列起三按钮都画，12..15 列只画 `↑ ↓`，更窄都不画（命中区为空）。
+#[test]
+fn changes_header_toggle_icon_hit_rect_and_width_thresholds() {
+    assert_eq!(CHANGES_FLAT_ICON, 'F', "平铺图标为 F");
+    assert_eq!(CHANGES_TREE_ICON, 'T', "tree 图标为 T");
+    let cx = ViewCx::default();
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("a.txt", ChangeKind::Modified)],
+    );
+    // 默认平铺：按钮指向 tree，画 T。
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let toggle = p.changes_view_btn;
+    let prev = p.changes_prev_btn;
+    let next = p.changes_next_btn;
+    assert_eq!((toggle.width, prev.width, next.width), (1, 1, 1));
+    assert_eq!(
+        buf[(toggle.x, toggle.y)].symbol(),
+        CHANGES_TREE_ICON.to_string().as_str()
+    );
+    assert_eq!(buf[(prev.x, prev.y)].symbol(), "\u{2191}");
+    assert_eq!(buf[(next.x, next.y)].symbol(), "\u{2193}");
+    assert_eq!(toggle.x + 2, prev.x, "切换图标空一格在 ↑ 左侧");
+    assert_eq!(prev.x + 2, next.x, "↑ 与 ↓ 空一格");
+    assert!(p.click_changes_view_toggle(toggle.x, toggle.y));
+    assert!(!p.click_changes_view_toggle(prev.x, prev.y));
+    assert!(p.click_changes_prev(prev.x, prev.y));
+    assert!(p.click_changes_next(next.x, next.y));
+
+    // 切到 tree 后同一位置画平铺图标 F，命中区仍可点。
+    p.toggle_changes_view();
+    let buf = render_panel(&mut p, &cx, 40, 30);
+    let toggle_tree = p.changes_view_btn;
+    assert_eq!(
+        buf[(toggle_tree.x, toggle_tree.y)].symbol(),
+        CHANGES_FLAT_ICON.to_string().as_str()
+    );
+    assert_eq!(toggle_tree, toggle, "两种模式的切换图标占同一位置");
+    assert!(p.click_changes_view_toggle(toggle_tree.x, toggle_tree.y));
+
+    // 宽度阈值：以列表绘制宽度（这里的单条目无滚动条，等于 last_list_area
+    // 宽度）为准，>=15 三按钮；12..15 仅 ↑↓；<12 全无。
+    for width in 10..=25u16 {
+        let _ = render_panel(&mut p, &cx, width, 30);
+        let w = p.last_list_area.width;
+        let got = (
+            p.changes_view_btn.width,
+            p.changes_prev_btn.width,
+            p.changes_next_btn.width,
+        );
+        if w >= 15 {
+            assert_eq!(got, (1, 1, 1), "列表宽度 {w} 应显示三个按钮");
+        } else if w >= 12 {
+            assert_eq!(got, (0, 1, 1), "列表宽度 {w} 只显示 ↑ ↓");
+        } else {
+            assert_eq!(got, (0, 0, 0), "列表宽度 {w} 不显示按钮");
+        }
+    }
+}
+
+/// 详情态 CHANGES 标题行同样绘制切换图标与 `↑ ↓`（宽 15 列起），并可通过
+/// dir_at_y 命中目录行、通过 entry_at_y 命中文件行（tree 下只显示文件名）。
+#[test]
+fn detail_tree_renders_dir_rows_and_click_hit_testing() {
+    let cx = ViewCx::default();
+    let mut p = SourceControlPanel::new();
+    p.set_status(
+        dummy_status_with_branch("main"),
+        vec![change("work.txt", ChangeKind::Modified)],
+    );
+    p.set_detail(detail_fixture(
+        vec![("abc1234", "subject")],
+        &[
+            ("docs/guide/intro.md", ChangeKind::CommittedModified),
+            ("docs/README.md", ChangeKind::CommittedModified),
+            ("root.txt", ChangeKind::CommittedModified),
+        ],
+    ));
+    p.set_changes_view(ChangesListView::Tree);
+    let buf = render_panel(&mut p, &cx, 60, 34);
+    assert_eq!(p.changes_view_btn.width, 1, "详情态绘制切换图标");
+    assert_eq!(p.changes_prev_btn.width, 1);
+    assert_eq!(p.changes_next_btn.width, 1);
+    assert_eq!(
+        buf[(p.changes_view_btn.x, p.changes_view_btn.y)].symbol(),
+        CHANGES_FLAT_ICON.to_string().as_str(),
+        "详情 tree 模式下按钮指向平铺列表，画 F"
+    );
+
+    // 详情 CHANGES 列表从标题下一行起：第一行 docs 目录、下一行 docs/guide
+    // 目录、第三行 intro.md 文件。
+    let list = p.last_list_area;
+    let rows_y = list.y + 1;
+    assert_eq!(p.dir_at_y(rows_y).map(|(_, path)| path), Some(String::from("docs")));
+    assert_eq!(
+        p.dir_at_y(rows_y + 1).map(|(_, path)| path),
+        Some(String::from("docs/guide"))
+    );
+    assert_eq!(p.entry_at_y(rows_y), None, "目录行不命中文件条目");
+    assert_eq!(p.entry_at_y(rows_y + 2), Some(0), "文件行命中其条目索引");
+    // 目录折叠后 intro.md 行消失，原本第三行落空。
+    p.collapse_change_dir(ChangeSection::Changes, "docs");
+    let buf = render_panel(&mut p, &cx, 60, 34);
+    let screen = buffer_to_string(&buf);
+    assert!(!screen.contains("intro.md"), "折叠 docs 后隐藏其下文件");
+    assert!(!screen.contains("README.md"));
+    assert!(screen.contains("root.txt"));
+    let list = p.last_list_area;
+    assert_eq!(
+        p.dir_at_y(list.y + 1).map(|(_, path)| path),
+        Some(String::from("docs")),
+        "折叠后 docs 目录行仍在"
+    );
+    assert_eq!(p.entry_at_y(list.y + 1), None);
+    assert_eq!(p.entry_at_y(list.y + 2), Some(2), "root.txt 上移一行");
+}

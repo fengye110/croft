@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 
 mod buttons;
 mod change_list;
+mod change_tree;
 mod clicks;
 mod commit_menu;
 mod detail;
@@ -26,6 +27,8 @@ pub use buttons::primary_button_colors;
 pub use buttons::render_button;
 use buttons::*;
 use change_list::*;
+pub use change_tree::ChangesListView;
+use change_tree::*;
 use clicks::*;
 pub use commit_menu::CommitMenuItem;
 pub use detail::{CommitDetail, CommitDetailMessage, CommitDetailMeta, CommitDetailMode};
@@ -106,6 +109,8 @@ pub struct SourceControlPanel {
     pub detail: Option<CommitDetail>,
     /// 详情文件列表当前选中的条目索引。
     pub detail_selected: Option<usize>,
+    /// Tree 模式下详情文件列表选中的目录路径（与 `detail_selected` 互斥）。
+    pub detail_selected_dir: Option<String>,
     /// 详情文件列表顶部可见的文件索引。
     pub detail_scroll: usize,
     /// 详情文件列表（CHANGES 区域）是否被用户折叠；折叠后只保留标题和
@@ -155,6 +160,11 @@ pub struct SourceControlPanel {
     /// Change-list sections the user folded: their header still draws with
     /// its counts and diffstat, their rows hide from `list_layout`.
     pub collapsed_sections: BTreeSet<ChangeSection>,
+    /// CHANGES 文件列表显示方式：平铺或按目录嵌套的 tree；工作区与历史
+    /// 详情共用，默认平铺。
+    pub changes_view: ChangesListView,
+    /// Tree 模式下折叠的目录，按 `(section, 目录路径)` 记录；默认全部展开。
+    pub collapsed_change_dirs: BTreeSet<(ChangeSection, String)>,
     pub last_button_area: Rect,
     /// Hit-test rect for the chevron split-button that opens the Commit
     /// dropdown (Commit & Push, Push, View …). Empty when the panel is in
@@ -189,6 +199,9 @@ pub struct SourceControlPanel {
     /// Drives the row-highlight bg so the user can tell at a glance
     /// which entry the editor is showing the diff for.
     pub selected_change: Option<usize>,
+    /// Tree 模式下工作区在 CHANGES 列表中选中的目录（与 `selected_change`
+    /// 互斥）；切回平铺时折算为该目录下第一个文件。
+    pub selected_dir: Option<(ChangeSection, String)>,
     /// Indices of all rows currently selected (multi-select). Always
     /// includes `selected_change` when that is `Some`. Cmd+A populates this
     /// with every entry; a plain click resets it to the single clicked row.
@@ -234,6 +247,9 @@ pub struct SourceControlPanel {
     pub changes_prev_btn: Rect,
     /// CHANGES 标题行右侧“下一个文件”的命中区域（F3 同效）。
     pub changes_next_btn: Rect,
+    /// CHANGES 标题行右侧“平铺 / tree 显示方式切换”图标的命中区域（列表
+    /// 焦点按 `t` 同效）。
+    pub changes_view_btn: Rect,
 }
 
 impl SourceControlPanel {
@@ -250,6 +266,7 @@ impl SourceControlPanel {
             entries: Vec::new(),
             detail: None,
             detail_selected: None,
+            detail_selected_dir: None,
             detail_scroll: 0,
             detail_changes_collapsed: false,
             detail_message_scroll: 0,
@@ -267,6 +284,8 @@ impl SourceControlPanel {
             commit_header_area: Rect::default(),
             last_message_splitter: Rect::default(),
             collapsed_sections: BTreeSet::new(),
+            changes_view: ChangesListView::Flat,
+            collapsed_change_dirs: BTreeSet::new(),
             last_button_area: Rect::default(),
             last_commit_caret_area: Rect::default(),
             last_list_area: Rect::default(),
@@ -278,6 +297,7 @@ impl SourceControlPanel {
             inline_hero_image_active: false,
             scroll: 0,
             selected_change: None,
+            selected_dir: None,
             multi_selection: BTreeSet::new(),
             keys: KeyStop::Message,
             repo_cursor: 0,
@@ -291,6 +311,7 @@ impl SourceControlPanel {
             commits_hidden: false,
             changes_prev_btn: Rect::default(),
             changes_next_btn: Rect::default(),
+            changes_view_btn: Rect::default(),
         }
     }
 }

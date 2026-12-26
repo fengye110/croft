@@ -384,6 +384,16 @@ impl App {
                 if rect_contains(self.source_control.header_refresh_btn, col, row) {
                     return Some("Refresh");
                 }
+                if rect_contains(self.source_control.changes_view_btn, col, row) {
+                    return Some(match self.source_control.changes_view {
+                        crate::widgets::source_control::ChangesListView::Flat => {
+                            "Switch CHANGES to tree view"
+                        }
+                        crate::widgets::source_control::ChangesListView::Tree => {
+                            "Switch CHANGES to flat list"
+                        }
+                    });
+                }
                 if rect_contains(self.source_control.changes_prev_btn, col, row) {
                     return Some("Previous file in CHANGES (F2)");
                 }
@@ -3274,6 +3284,10 @@ impl App {
                         self.close_commit_detail();
                         return;
                     }
+                    if self.source_control.click_changes_view_toggle(m.column, m.row) {
+                        self.source_control.toggle_changes_view();
+                        return;
+                    }
                     if self.source_control.click_changes_prev(m.column, m.row) {
                         self.step_source_control_change_file(false);
                         return;
@@ -3331,6 +3345,12 @@ impl App {
                     }
                     if let Some(idx) = self.source_control.click_unstage_action(m.column, m.row) {
                         self.unstage_source_control_entry(idx);
+                        return;
+                    }
+                    if let Some((section, path)) = self.source_control.dir_at_y(m.row) {
+                        self.source_control.keys = KeyStop::List;
+                        self.source_control
+                            .toggle_change_dir_selected(section, &path);
                         return;
                     }
                     if let Some(section) = self.source_control.section_header_at_y(m.row) {

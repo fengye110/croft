@@ -1123,17 +1123,13 @@ impl App {
         }
     }
 
-    /// CHANGES 文件列表顺序（工作区按显示 section 顺序，历史详情按
-    /// `detail.entries` 顺序）。同一文件同时有 staged / unstaged 两条时
-    /// 两条都保留，与列表逐行切换一致。
+    /// CHANGES 文件列表顺序：工作区与历史详情都随当前显示方式——平铺按
+    /// 逻辑行序（section 顺序 + 原始行序 / `detail.entries` 原序），tree
+    /// 按目录树完整展开的深度优先顺序（与列表显示顺序一致）。同一文件同时
+    /// 有 staged / unstaged 两条时两条都保留，与列表逐行切换一致。
     fn source_control_change_file_order(&self) -> Vec<usize> {
         if self.source_control.detail.is_some() {
-            let len = self
-                .source_control
-                .detail
-                .as_ref()
-                .map_or(0, |detail| detail.entries.len());
-            (0..len).collect()
+            self.source_control.logical_detail_entry_order()
         } else {
             self.source_control.logical_entry_order()
         }
@@ -1347,13 +1343,33 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
         let selected = self.source_control.detail_selected;
+        let selected_dir = self
+            .source_control
+            .detail_selected_dir
+            .clone()
+            .filter(|path| {
+                !has_mod && self.source_control.dir_visible(ChangeSection::Changes, path)
+            });
         let sc = &mut self.source_control;
         match (key.code, selected) {
             (KeyCode::BackTab, _) => self.step_source_control_keys(false),
             (KeyCode::Tab, _) => self.step_source_control_keys(true),
             (KeyCode::Char('r'), _) if !has_mod => self.refresh_source_control_from_key(),
-            (KeyCode::Left, _) if !has_mod => sc.collapse_section(ChangeSection::Changes),
-            (KeyCode::Right, _) if !has_mod => sc.expand_section(ChangeSection::Changes),
+            (KeyCode::Char('t'), _) if !has_mod => sc.toggle_changes_view(),
+            (KeyCode::Left, _) if !has_mod => {
+                if let Some(path) = selected_dir.as_deref() {
+                    sc.collapse_change_dir(ChangeSection::Changes, path);
+                } else {
+                    sc.collapse_section(ChangeSection::Changes);
+                }
+            }
+            (KeyCode::Right, _) if !has_mod => {
+                if let Some(path) = selected_dir.as_deref() {
+                    sc.expand_change_dir(ChangeSection::Changes, path);
+                } else {
+                    sc.expand_section(ChangeSection::Changes);
+                }
+            }
             (KeyCode::Up, _) if !has_mod => {
                 if !sc.move_selection(true) {
                     sc.keys = KeyStop::Message;
@@ -1364,6 +1380,11 @@ impl App {
             }
             (KeyCode::Down, _) if !has_mod => {
                 sc.move_selection(false);
+            }
+            (KeyCode::Enter, _) if !has_mod && selected_dir.is_some() => {
+                if let Some(path) = selected_dir.as_deref() {
+                    sc.toggle_change_dir(ChangeSection::Changes, path);
+                }
             }
             (KeyCode::Enter, Some(idx)) if !has_mod && sc.entry_visible(idx) => {
                 self.open_commit_detail_entry(idx);
@@ -1406,6 +1427,13 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
         let selected = self.source_control.selected_change.filter(|_| !has_mod);
+        let selected_dir = self
+            .source_control
+            .selected_dir
+            .clone()
+            .filter(|(section, path)| {
+                !has_mod && self.source_control.dir_visible(*section, path)
+            });
         let section = selected
             .and_then(|i| self.source_control.entries.get(i))
             .map(|e| e.kind.section());
@@ -1422,25 +1450,32 @@ impl App {
             (KeyCode::BackTab, _) => self.step_source_control_keys(false),
             (KeyCode::Tab, _) => self.step_source_control_keys(true),
             (KeyCode::Char('r'), _) => self.refresh_source_control_from_key(),
+            (KeyCode::Char('t'), _) if !has_mod => sc.toggle_changes_view(),
             (KeyCode::Left, _) if !has_mod => {
-                if let Some(section) = section {
+                if let Some((dir_section, path)) = selected_dir.as_ref() {
+                    sc.collapse_change_dir(*dir_section, path);
+                } else if let Some(section) = section {
                     sc.collapse_section(section);
                 }
             }
             (KeyCode::Right, _) if !has_mod => {
-                let target = section.or_else(|| {
-                    const ORDER: [ChangeSection; 4] = [
-                        ChangeSection::Conflicts,
-                        ChangeSection::Staged,
-                        ChangeSection::Changes,
-                        ChangeSection::Untracked,
-                    ];
-                    ORDER
-                        .into_iter()
-                        .find(|s| sc.collapsed_sections.contains(s))
-                });
-                if let Some(section) = target {
-                    sc.expand_section(section);
+                if let Some((dir_section, path)) = selected_dir.as_ref() {
+                    sc.expand_change_dir(*dir_section, path);
+                } else {
+                    let target = section.or_else(|| {
+                        const ORDER: [ChangeSection; 4] = [
+                            ChangeSection::Conflicts,
+                            ChangeSection::Staged,
+                            ChangeSection::Changes,
+                            ChangeSection::Untracked,
+                        ];
+                        ORDER
+                            .into_iter()
+                            .find(|s| sc.collapsed_sections.contains(s))
+                    });
+                    if let Some(section) = target {
+                        sc.expand_section(section);
+                    }
                 }
             }
             (KeyCode::Up, _) => {
@@ -1453,6 +1488,11 @@ impl App {
             }
             (KeyCode::Down, _) => {
                 sc.move_selection(false);
+            }
+            (KeyCode::Enter, _) if !has_mod && selected_dir.is_some() => {
+                if let Some((dir_section, path)) = selected_dir.as_ref() {
+                    sc.toggle_change_dir(*dir_section, path);
+                }
             }
             (KeyCode::Enter, Some(idx)) if visible => self.open_source_control_entry(idx),
             (KeyCode::Char(' ' | 's'), Some(idx)) if visible && !staged => {
@@ -3369,7 +3409,9 @@ impl App {
         let mode = detail.mode.clone();
         let token = self.source_control.detail_request();
         let previous_selected = self.source_control.detail_selected;
+        let previous_selected_dir = self.source_control.detail_selected_dir.clone();
         self.source_control.detail_selected = Some(entry_idx);
+        self.source_control.detail_selected_dir = None;
         let path = entry.path;
         let old_path = entry.old_path;
         let label = format!("{path} @ {}", mode.short_label());
@@ -3515,6 +3557,7 @@ impl App {
                     Err(e) => {
                         if jump.is_some() {
                             app.source_control.detail_selected = previous_selected;
+                            app.source_control.detail_selected_dir = previous_selected_dir;
                         }
                         let why = app.git_error_line(&label, &e);
                         app.status = format!("{error_prefix}: {why}");
@@ -3561,6 +3604,7 @@ impl App {
             return;
         };
         self.source_control.selected_change = Some(entry_idx);
+        self.source_control.selected_dir = None;
         // Porcelain paths are toplevel-relative (#139): join and HEAD-read
         // against the repo root, never the workspace root.
         let abs = scm_root.join(&entry.path);

@@ -138,6 +138,7 @@ impl SourceControlPanel {
     pub fn set_detail(&mut self, detail: CommitDetail) {
         self.detail = Some(detail);
         self.detail_selected = None;
+        self.detail_selected_dir = None;
         self.detail_scroll = 0;
         self.detail_message_scroll = 0;
         self.detail_close_area = Rect::default();
@@ -151,6 +152,7 @@ impl SourceControlPanel {
     pub fn clear_detail(&mut self) {
         self.detail = None;
         self.detail_selected = None;
+        self.detail_selected_dir = None;
         self.detail_scroll = 0;
         self.detail_changes_collapsed = false;
         self.detail_message_scroll = 0;
@@ -172,9 +174,50 @@ impl SourceControlPanel {
         self.detail_request
     }
 
-    /// 详情列表当前顶部的滚动位置对应的文件条目。
-    pub(super) fn detail_entry_at_y(&self, y: u16) -> Option<usize> {
-        let detail = self.detail.as_ref()?;
+    /// 详情 CHANGES 列表的布局行（平铺为文件行；tree 为目录/缩进文件行）。
+    pub(super) fn detail_change_lines(&self) -> Vec<ListLine> {
+        let Some(detail) = self.detail.as_ref() else {
+            return Vec::new();
+        };
+        change_list_lines(
+            self.changes_view,
+            ChangeSection::Changes,
+            &detail.entries,
+            0..detail.entries.len(),
+            &self.collapsed_change_dirs,
+        )
+    }
+
+    /// 详情列表当前选中的行（文件或 tree 目录）。
+    fn detail_active_line(&self) -> Option<ActiveChangeLine> {
+        if let Some(path) = &self.detail_selected_dir {
+            return Some(ActiveChangeLine::Dir {
+                section: ChangeSection::Changes,
+                path: path.clone(),
+            });
+        }
+        self.detail_selected.map(ActiveChangeLine::Entry)
+    }
+
+    /// 把 tree 布局里的一行设为详情列表当前选中行。
+    fn select_detail_line(&mut self, line: &ListLine) {
+        match line {
+            ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => {
+                self.detail_selected = Some(*idx);
+                self.detail_selected_dir = None;
+            }
+            ListLine::Dir { path, .. } => {
+                self.detail_selected = None;
+                self.detail_selected_dir = Some(path.clone());
+            }
+            ListLine::Header(_) => {}
+        }
+    }
+
+    /// 详情列表当前顶部滚动位置上的可点击行坐标计算：返回 `area` 内 `y`
+    /// 对应的布局行索引。
+    fn detail_line_index_at_y(&self, y: u16) -> Option<usize> {
+        self.detail.as_ref()?;
         if self.detail_changes_collapsed {
             return None;
         }
@@ -189,8 +232,27 @@ impl SourceControlPanel {
         if row >= viewport {
             return None;
         }
-        let idx = self.detail_scroll + row;
-        (idx < detail.entries.len()).then_some(idx)
+        Some(self.detail_scroll + row)
+    }
+
+    /// 详情列表当前顶部的滚动位置对应的文件条目。
+    pub(super) fn detail_entry_at_y(&self, y: u16) -> Option<usize> {
+        let line_idx = self.detail_line_index_at_y(y)?;
+        let lines = self.detail_change_lines();
+        match lines.get(line_idx)? {
+            ListLine::Entry(idx) | ListLine::TreeEntry { idx, .. } => Some(*idx),
+            _ => None,
+        }
+    }
+
+    /// 详情 tree 列表里 `y` 落在的目录行；非目录行返回 None。
+    pub(super) fn detail_dir_at_y(&self, y: u16) -> Option<(ChangeSection, String)> {
+        let line_idx = self.detail_line_index_at_y(y)?;
+        let lines = self.detail_change_lines();
+        match lines.get(line_idx)? {
+            ListLine::Dir { section, path, .. } => Some((*section, path.clone())),
+            _ => None,
+        }
     }
 
     /// 详情态把键盘交给文件列表：空列表不接手，有文件时选中第一行。
@@ -206,8 +268,16 @@ impl SourceControlPanel {
         if self.detail_changes_collapsed {
             return true;
         }
-        if self.detail_selected.is_none_or(|idx| idx >= len) {
-            self.detail_selected = Some(0);
+        if self.detail_selected.is_some_and(|idx| idx >= len) {
+            self.detail_selected = None;
+        }
+        if self.detail_selected.is_none() && self.detail_selected_dir.is_none() {
+            if let Some(first) = selectable_lines(&self.detail_change_lines())
+                .first()
+                .cloned()
+            {
+                self.select_detail_line(&first);
+            }
         }
         self.detail_reveal_selected();
         true
@@ -227,21 +297,29 @@ impl SourceControlPanel {
         if self.detail_changes_collapsed {
             return true;
         }
-        let current = self.detail_selected.filter(|&idx| idx < len);
-        let next = match (current, up) {
-            (None, _) => 0,
-            (Some(0), true) => return false,
-            (Some(idx), true) => idx - 1,
-            (Some(idx), false) => (idx + 1).min(len - 1),
+        let order = selectable_lines(&self.detail_change_lines());
+        let active = self.detail_active_line();
+        let pos = active.as_ref().and_then(|active| {
+            order
+                .iter()
+                .position(|line| line_matches_active(line, active))
+        });
+        let next = match pos {
+            None => order.first().cloned(),
+            Some(0) if up => return false,
+            Some(pos) if up => order.get(pos - 1).cloned(),
+            Some(pos) => order.get(pos + 1).cloned(),
         };
-        self.detail_selected = Some(next);
-        self.detail_reveal_selected();
+        if let Some(line) = next {
+            self.select_detail_line(&line);
+            self.detail_reveal_selected();
+        }
         true
     }
 
     /// 让详情列表的选中行滚入可见区域（CHANGES 标题固定在列表顶部）。
     pub(super) fn detail_reveal_selected(&mut self) {
-        let Some(selected) = self.detail_selected else {
+        let Some(active) = self.detail_active_line() else {
             return;
         };
         if self.detail_changes_collapsed {
@@ -252,16 +330,21 @@ impl SourceControlPanel {
         if viewport == 0 {
             return;
         }
-        if selected < self.detail_scroll {
-            self.detail_scroll = selected;
-        } else if selected >= self.detail_scroll + viewport {
-            self.detail_scroll = selected + 1 - viewport;
+        let lines = self.detail_change_lines();
+        let Some(pos) = lines
+            .iter()
+            .position(|line| line_matches_active(line, &active))
+        else {
+            return;
+        };
+        if pos < self.detail_scroll {
+            self.detail_scroll = pos;
+        } else if pos >= self.detail_scroll + viewport {
+            self.detail_scroll = pos + 1 - viewport;
         }
-        let len = self
-            .detail
-            .as_ref()
-            .map_or(0, |detail| detail.entries.len());
-        self.detail_scroll = self.detail_scroll.min(len.saturating_sub(viewport));
+        self.detail_scroll = self
+            .detail_scroll
+            .min(lines.len().saturating_sub(viewport));
     }
 
     /// 详情文件列表向上滚动 `rows` 行。
@@ -277,10 +360,7 @@ impl SourceControlPanel {
         if self.detail_changes_collapsed {
             return;
         }
-        let len = self
-            .detail
-            .as_ref()
-            .map_or(0, |detail| detail.entries.len());
+        let len = self.detail_change_lines().len();
         let viewport = self.last_list_area.height.saturating_sub(1) as usize;
         let max = len.saturating_sub(viewport);
         self.detail_scroll = (self.detail_scroll + rows).min(max);
@@ -291,10 +371,7 @@ impl SourceControlPanel {
         if self.detail_changes_collapsed {
             return false;
         }
-        let len = self
-            .detail
-            .as_ref()
-            .map_or(0, |detail| detail.entries.len());
+        let len = self.detail_change_lines().len();
         let viewport = self.last_list_area.height.saturating_sub(1) as usize;
         let Some(metrics) =
             scrollbar::vertical_metrics(self.last_scrollbar, len, viewport, self.detail_scroll)

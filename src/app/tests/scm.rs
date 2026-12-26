@@ -16548,3 +16548,472 @@ fn closing_tabs_revealing_commit_graph_clears_vim_confirm_and_block_insert() {
     assert_eq!(app.editor.lines, vec!["abcd", "1234"]);
     assert_eq!(app.vim.mode(), VimMode::Normal);
 }
+
+/// 构造一个真实仓库：4 个有改动的文件，平铺 entries 顺序与 tree 深度优先
+/// 显示顺序刻意不同（tree 顺序：docs/guide/intro.md → docs/README.md →
+/// src/app/main.rs → root.txt；平铺顺序：root.txt → docs/README.md →
+/// src/app/main.rs → docs/guide/intro.md）。每个文件有两个 hunk，供 F2/F3
+/// 与跨文件 hunk 导航测试使用。
+fn scm_tree_repo_app() -> (tempfile::TempDir, App, String, String) {
+    use crate::git::{ChangeEntry, ChangeKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    let files = [
+        "root.txt",
+        "docs/README.md",
+        "src/app/main.rs",
+        "docs/guide/intro.md",
+    ];
+    for name in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text: String = (1..=12).map(|i| format!("{name} line {i:02}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "base"]);
+    for name in files {
+        let mut lines: Vec<String> = (1..=12).map(|i| format!("{name} line {i:02}")).collect();
+        lines[1] = format!("{name} EDITED 02");
+        lines[9] = format!("{name} EDITED 10");
+        let path = root.join(name);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    }
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "change all"]);
+    let hash = git_ok(root, &["rev-parse", "HEAD"]);
+    let short = git_ok(root, &["rev-parse", "--short", "HEAD"]);
+    // 工作区再次修改（每个文件两个 hunk），让 CHANGES 非空。
+    for name in files {
+        let mut lines: Vec<String> = (1..=12).map(|i| format!("{name} line {i:02}")).collect();
+        lines[1] = format!("{name} EDITED 02");
+        lines[5] = format!("{name} WORK 06");
+        lines[9] = format!("{name} EDITED 10");
+        let path = root.join(name);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    }
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.show_tree = true;
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.status.in_repo = true;
+    app.source_control.status.branch = Some("main".into());
+    app.source_control.entries = vec![
+        ChangeEntry {
+            path: "root.txt".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "docs/README.md".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "src/app/main.rs".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "docs/guide/intro.md".into(),
+            kind: ChangeKind::Modified,
+            ..Default::default()
+        },
+    ];
+    (tmp, app, hash, short)
+}
+
+/// 工作区 tree 模式下 F2/F3 按目录树显示顺序切换文件（不是平铺的 entries
+/// 原序）；平铺模式保持原顺序；tree 下列表焦点 `t` 切换显示方式（修饰键
+/// 不触发）、Enter/Left/Right 折叠展开目录、折叠隐藏的目录不响应按键，
+/// 文件行 Enter 打开 diff。
+#[test]
+fn source_control_tree_f2_f3_follow_display_order_and_list_keys() {
+    use crate::git::ChangeSection;
+    use crate::widgets::source_control::ChangesListView;
+    let (_tmp, mut app, _hash, _short) = scm_tree_repo_app();
+    let rel = |app: &App| -> Option<String> {
+        match &app.editor.diff.as_ref()?.source {
+            crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. } => Some(rel.clone()),
+            _ => None,
+        }
+    };
+
+    // 平铺：F3 从无选中按 entries 原序 root.txt → docs/README.md →
+    // src/app/main.rs → docs/guide/intro.md；F2 反向。
+    app.focus = Pane::Editor;
+    let flat = [
+        (Some(0), "root.txt"),
+        (Some(1), "docs/README.md"),
+        (Some(2), "src/app/main.rs"),
+        (Some(3), "docs/guide/intro.md"),
+    ];
+    for (idx, path) in flat {
+        press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+        assert_eq!(app.source_control.selected_change, idx);
+        assert_eq!(rel(&app).as_deref(), Some(path));
+    }
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(3),
+        "平铺末尾 F3 不回绕"
+    );
+
+    // 切到 tree 并清掉选中：F3 按 tree 深度优先顺序 docs/guide/intro.md →
+    // docs/README.md → src/app/main.rs → root.txt；F2 反向。
+    app.source_control.set_changes_view(ChangesListView::Tree);
+    app.source_control.selected_change = None;
+    let tree = [
+        (Some(3), "docs/guide/intro.md"),
+        (Some(1), "docs/README.md"),
+        (Some(2), "src/app/main.rs"),
+        (Some(0), "root.txt"),
+    ];
+    for (idx, path) in tree {
+        press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+        assert_eq!(app.source_control.selected_change, idx);
+        assert_eq!(rel(&app).as_deref(), Some(path), "tree F3 顺序");
+        assert_eq!(app.focus, Pane::Editor, "F3 不移动焦点");
+    }
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(0),
+        "tree 末尾 F3 不回绕"
+    );
+    for (idx, path) in [
+        (Some(2), "src/app/main.rs"),
+        (Some(1), "docs/README.md"),
+        (Some(3), "docs/guide/intro.md"),
+    ] {
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+        assert_eq!(app.source_control.selected_change, idx);
+        assert_eq!(rel(&app).as_deref(), Some(path), "tree F2 反向顺序");
+    }
+    press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(
+        app.source_control.selected_change,
+        Some(3),
+        "tree 开头 F2 不回绕"
+    );
+
+    // 列表焦点 `t` 在平铺 / tree 间切换；Ctrl/Alt + t 不切换
+    // （Super+t 在上层由全局终端拆分快捷键接管，到不了列表处理器）。
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::List;
+    app.source_control.set_changes_view(ChangesListView::Flat);
+    app.source_control.selected_change = Some(0);
+    app.source_control.selected_dir = None;
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert_eq!(app.source_control.changes_view, ChangesListView::Tree);
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert_eq!(app.source_control.changes_view, ChangesListView::Flat);
+    // 只测能到达 SCM 列表处理器的修饰键：SUPER+t（Cmd+T）在上层就被
+    // 全局终端拆分快捷键拦截并会启动真实 shell，根本到不了这里的
+    // `!has_mod` 判断，也不应在单元测试里触发终端子进程。
+    for mods in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        press(&mut app, KeyCode::Char('t'), mods);
+        assert_eq!(
+            app.source_control.changes_view,
+            ChangesListView::Flat,
+            "t + {mods:?} 不应切换显示方式"
+        );
+    }
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert_eq!(app.source_control.changes_view, ChangesListView::Tree);
+
+    // Enter 在选中目录上折叠/展开。
+    app.source_control.selected_change = None;
+    app.source_control.selected_dir =
+        Some((ChangeSection::Changes, String::from("docs")));
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    // Left 折叠、Right 展开选中的目录。
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert!(app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert!(!app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+
+    // 把 docs 折叠后，选中被隐藏的子目录 docs/guide：Enter/Left/Right 都不应
+    // 改变其折叠状态，也不应误折叠其他 section。
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert!(app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    app.source_control.selected_dir =
+        Some((ChangeSection::Changes, String::from("docs/guide")));
+    for code in [KeyCode::Enter, KeyCode::Left, KeyCode::Right] {
+        press(&mut app, code, KeyModifiers::NONE);
+        assert!(
+            !app.source_control
+                .change_dir_collapsed(ChangeSection::Changes, "docs/guide"),
+            "{code:?} 不应影响被折叠隐藏的目录"
+        );
+    }
+    assert!(app.source_control.change_dir_collapsed(ChangeSection::Changes, "docs"));
+    assert!(
+        !app.source_control
+            .section_collapsed(ChangeSection::Changes),
+        "隐藏目录上的 Right 不应折叠整个 section"
+    );
+
+    // 展开 docs 后，文件行 Enter 正常打开 diff。
+    app.source_control.expand_change_dir(ChangeSection::Changes, "docs");
+    app.source_control.selected_dir = None;
+    app.source_control.selected_change = Some(1); // docs/README.md
+    app.source_control.keys = KeyStop::List;
+    app.focus = Pane::Tree;
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(rel(&app).as_deref(), Some("docs/README.md"));
+    assert_eq!(app.focus, Pane::Editor);
+}
+
+/// CHANGES 标题行的切换图标点击与 tooltip 文案（平铺 `Switch CHANGES to
+/// tree view` / tree `Switch CHANGES to flat list`），以及点击 tree 目录行
+/// 选中并折叠/展开、点击文件行打开 diff。
+#[test]
+fn changes_view_icon_click_tooltip_and_directory_row_click() {
+    use crate::widgets::source_control::ChangesListView;
+    let (_tmp, mut app, _hash, _short) = scm_tree_repo_app();
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Message;
+    draw(&mut app, 120, 40);
+    let btn = app.source_control.changes_view_btn;
+    assert_eq!(btn.width, 1, "宽侧栏应绘制切换图标");
+    assert_eq!(
+        app.source_control.changes_view,
+        ChangesListView::Flat,
+        "默认平铺"
+    );
+    assert_eq!(
+        app.ui_tooltip_text_at(btn.x, btn.y).as_deref(),
+        Some("Switch CHANGES to tree view")
+    );
+
+    // 点击图标切到 tree；tooltip 文案随当前模式变化。
+    left_click(&mut app, btn.x, btn.y);
+    assert_eq!(app.source_control.changes_view, ChangesListView::Tree);
+    draw(&mut app, 120, 40);
+    let btn_tree = app.source_control.changes_view_btn;
+    assert_eq!(
+        app.ui_tooltip_text_at(btn_tree.x, btn_tree.y).as_deref(),
+        Some("Switch CHANGES to flat list")
+    );
+
+    // 找到 docs 目录行并点击：选中 docs 且折叠。
+    let list = app.source_control.last_list_area;
+    let docs_y = (list.y..list.y + list.height)
+        .find(|&y| {
+            app.source_control
+                .dir_at_y(y)
+                .is_some_and(|(_, path)| path == "docs")
+        })
+        .expect("tree 下应能命中 docs 目录行");
+    left_click(&mut app, list.x + 4, docs_y);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    assert_eq!(
+        app.source_control.selected_dir,
+        Some((
+            crate::git::ChangeSection::Changes,
+            String::from("docs")
+        ))
+    );
+    assert!(app
+        .source_control
+        .change_dir_collapsed(crate::git::ChangeSection::Changes, "docs"));
+    assert!(app.source_control.entry_at_y(docs_y).is_none());
+
+    // 再次点击同一 docs 行展开，选中仍是 docs。
+    draw(&mut app, 120, 40);
+    let list = app.source_control.last_list_area;
+    let docs_y = (list.y..list.y + list.height)
+        .find(|&y| {
+            app.source_control
+                .dir_at_y(y)
+                .is_some_and(|(_, path)| path == "docs")
+        })
+        .expect("折叠后 docs 目录行仍可见");
+    left_click(&mut app, list.x + 4, docs_y);
+    assert!(!app
+        .source_control
+        .change_dir_collapsed(crate::git::ChangeSection::Changes, "docs"));
+    assert_eq!(
+        app.source_control.selected_dir,
+        Some((
+            crate::git::ChangeSection::Changes,
+            String::from("docs")
+        ))
+    );
+
+    // 点击 tree 下的文件行（docs/README.md，entries idx 1）打开其 diff。
+    draw(&mut app, 120, 40);
+    let list = app.source_control.last_list_area;
+    let readme_y = (list.y..list.y + list.height)
+        .find(|&y| app.source_control.entry_at_y(y) == Some(1))
+        .expect("tree 下应能命中 docs/README.md 文件行");
+    left_click(&mut app, list.x + 4, readme_y);
+    assert_eq!(app.source_control.keys, KeyStop::List);
+    assert_eq!(app.source_control.selected_change, Some(1));
+    assert_eq!(app.source_control.selected_dir, None);
+    assert!(
+        matches!(
+            &app.editor.diff.as_ref().map(|d| &d.source),
+            Some(crate::widgets::diff::DiffSource::HeadVsWorking { rel, .. })
+                if rel == "docs/README.md"
+        ),
+        "点击 tree 文件行应打开对应 diff"
+    );
+}
+
+/// 历史详情 tree 模式下 F2/F3 与跨文件 hunk 跳转都按详情目录树顺序
+/// （docs/guide/intro.md → docs/README.md → src/app/main.rs → root.txt 及
+/// 反向），而不是平铺 `detail.entries` 原序；折叠 docs 不影响 F2/F3 的
+/// 遍历顺序，且 F2/F3 选中被折叠文件时会展开其祖先目录。
+#[test]
+fn commit_detail_tree_f2_f3_and_hunk_jump_follow_tree_order() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::command_palette::Command;
+    use crate::widgets::source_control::{
+        ChangesListView, CommitDetail, CommitDetailMessage, CommitDetailMode,
+    };
+    let (_tmp, mut app, hash, short) = scm_tree_repo_app();
+    let entries = vec![
+        ChangeEntry {
+            path: "root.txt".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "docs/README.md".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "src/app/main.rs".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+        ChangeEntry {
+            path: "docs/guide/intro.md".into(),
+            kind: ChangeKind::CommittedModified,
+            ..Default::default()
+        },
+    ];
+    app.source_control.set_detail(CommitDetail {
+        root: app.workspace_root().to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: hash.clone(),
+            short: short.clone(),
+        },
+        messages: vec![CommitDetailMessage {
+            short: short.clone(),
+            text: String::from("change all"),
+        }],
+        meta: None,
+        entries,
+    });
+    app.source_control.set_changes_view(ChangesListView::Tree);
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::List;
+    app.source_control.detail_selected = None;
+    app.source_control.detail_selected_dir = None;
+
+    let status = format!("Showing docs/guide/intro.md @ {short}");
+    // F3：无选中从 tree 顺序第一个 intro.md 开始，依次 README、main、root。
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(3));
+    finish_git_view(&mut app, "详情 tree F3 intro.md");
+    assert_eq!(app.status, status);
+    assert_eq!(app.focus, Pane::Tree, "详情 F3 不移动焦点");
+    for (idx, path) in [
+        (1, "docs/README.md"),
+        (2, "src/app/main.rs"),
+        (0, "root.txt"),
+    ] {
+        press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+        assert_eq!(app.source_control.detail_selected, Some(idx));
+        finish_git_view(&mut app, "详情 tree F3 下一个文件");
+        assert_eq!(app.status, format!("Showing {path} @ {short}"));
+    }
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(0), "详情末尾不回绕");
+    assert!(app.git_view_job.is_none(), "末尾不应发起新的加载");
+    // F2 反向：root → main → README → intro。
+    for (idx, path) in [
+        (2, "src/app/main.rs"),
+        (1, "docs/README.md"),
+        (3, "docs/guide/intro.md"),
+    ] {
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+        assert_eq!(app.source_control.detail_selected, Some(idx));
+        finish_git_view(&mut app, "详情 tree F2 上一个文件");
+        assert_eq!(app.status, format!("Showing {path} @ {short}"));
+    }
+    press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(3), "详情开头不回绕");
+    assert!(app.git_view_job.is_none());
+
+    // 折叠 docs 后 F2/F3 遍历顺序不变：从 docs/README.md 按 F3 到
+    // src/app/main.rs（平铺顺序会到 docs/guide/intro.md），再按 F2 回到
+    // README.md 并展开 docs 使选中行可见。
+    app.source_control
+        .collapse_change_dir(crate::git::ChangeSection::Changes, "docs");
+    app.source_control.detail_selected = Some(1);
+    press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(2));
+    finish_git_view(&mut app, "折叠 docs 后详情 F3 到 main.rs");
+    assert_eq!(app.status, format!("Showing src/app/main.rs @ {short}"));
+    press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(app.source_control.detail_selected, Some(1));
+    finish_git_view(&mut app, "折叠 docs 后详情 F2 回 README.md");
+    assert_eq!(app.status, format!("Showing docs/README.md @ {short}"));
+    assert!(
+        !app.source_control
+            .change_dir_collapsed(crate::git::ChangeSection::Changes, "docs"),
+        "F2/F3 选中被折叠文件时应展开祖先目录"
+    );
+
+    // 打开 intro.md 并定位到最后一个 hunk，next_change 应跨到 tree 顺序
+    // 下一个 README.md（平铺顺序下 intro.md 是末尾，不会跨文件），停在
+    // 其首个 hunk；再 previous_change 回到 intro.md 的最后一个 hunk。
+    app.open_source_control_entry(3);
+    finish_git_view(&mut app, "打开详情 tree intro.md diff");
+    assert_eq!(app.status, status);
+    let last = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .hunk_starts()
+        .last()
+        .copied()
+        .expect("intro.md 有两个 hunk");
+    app.editor
+        .diff
+        .as_mut()
+        .unwrap()
+        .jump_to_change_row(last);
+    let pos = |app: &App| {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        d.hunk_position_at(d.action_row())
+    };
+    app.run_command(Command::from_id("next_change").expect("next_change id"));
+    finish_git_view(&mut app, "详情 tree 跨文件 next_change 到 README.md");
+    assert_eq!(
+        app.source_control.detail_selected,
+        Some(1),
+        "跨文件 hunk 跳转应选 tree 顺序下一个 README.md"
+    );
+    assert_eq!(app.status, format!("Showing docs/README.md @ {short}"));
+    assert_eq!(pos(&app), (1, 2), "正向跨文件停在目标首个 hunk");
+    app.run_command(Command::from_id("previous_change").expect("previous_change id"));
+    finish_git_view(&mut app, "详情 tree 跨文件 previous_change 回 intro.md");
+    assert_eq!(
+        app.source_control.detail_selected,
+        Some(3),
+        "反向跨文件 hunk 跳转应回 tree 顺序上一个 intro.md"
+    );
+    assert_eq!(app.status, status);
+    assert_eq!(pos(&app), (2, 2), "反向跨文件停在目标最后一个 hunk");
+}
