@@ -1065,6 +1065,10 @@ impl App {
             self.handle_commit_settings_key(key);
             return Ok(());
         }
+        if self.commit_branch_popup.is_some() {
+            self.handle_commit_branch_popup_key(key);
+            return Ok(());
+        }
         if self.input_prompt.is_some() {
             self.handle_input_prompt_key(key);
             return Ok(());

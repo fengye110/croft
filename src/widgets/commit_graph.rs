@@ -52,6 +52,19 @@ pub fn lane_color(lane: usize) -> Color {
     LANE_COLORS[lane % LANE_COLORS.len()]
 }
 
+/// COMMITS 列表的滚动模式，用来区分 j/k 导航的居中留白与普通滚动。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollMode {
+    /// 普通状态：`scroll` 不超过正常最大滚动（最后一行贴底）。
+    Normal,
+    /// j/k 导航选中居中：每次绘制都按当前可见高度把选中行固定在垂直中央
+    /// （终端尺寸变化时同样保持居中），允许越过正常末尾在下方留白。
+    Centered,
+    /// 用户从居中位置手动滚入尾部留白区：允许在留白区上下回滚，但不强制
+    /// 把选中行拉回中央；回到正常滚动范围后转为 `Normal`。
+    TailPadded,
+}
+
 pub struct CommitGraphPanel {
     pub collapsed: bool,
     /// Height the user dragged the COMMITS top edge to. `None` sizes the
@@ -64,6 +77,7 @@ pub struct CommitGraphPanel {
     /// show "No commits" instead of spinning on "Loading".
     loaded: bool,
     scroll: usize,
+    scroll_mode: ScrollMode,
     /// COMMITS has the keys (#871): set before each draw from Source
     /// Control's key stop, which holds it. Its selected row then shows the
     /// focused band.
@@ -108,6 +122,7 @@ impl CommitGraphPanel {
             rows: Vec::new(),
             loaded: false,
             scroll: 0,
+            scroll_mode: ScrollMode::Normal,
             has_keys: false,
             selected: None,
             compare_anchor: None,
@@ -142,6 +157,7 @@ impl CommitGraphPanel {
         self.loaded = true;
         if !same_tip {
             self.scroll = 0;
+            self.scroll_mode = ScrollMode::Normal;
         }
         // The picked commit stays picked where it went; a row that left
         // the history (a reset, a rebase) leaves nothing picked. 比较的
@@ -221,6 +237,9 @@ impl CommitGraphPanel {
     pub fn select(&mut self, index: usize) {
         self.compare_peer = None;
         self.bump_compare_epoch();
+        // 普通选择回到正常滚动范围，退出 j/k 导航留下的尾部署中留白。
+        self.scroll = self.scroll.min(self.max_scroll());
+        self.scroll_mode = ScrollMode::Normal;
         let Some(last) = self.rows.len().checked_sub(1) else {
             self.selected = None;
             return;
@@ -233,6 +252,19 @@ impl CommitGraphPanel {
         } else if index >= self.scroll + page {
             self.scroll = index + 1 - page;
         }
+    }
+
+    /// 选中 `index` 并让该行固定在 COMMITS 可见区垂直中央；靠近历史末尾时
+    /// 允许滚动越过正常末尾，在下方留白，仍把选中行放在窗口中间（j/k 分支
+    /// 导航用）。
+    pub fn select_centered(&mut self, index: usize) {
+        self.select(index);
+        let Some(selected) = self.selected else {
+            return;
+        };
+        let view = usize::from(self.viewport_rows.max(1));
+        self.scroll = selected.saturating_sub(view / 2);
+        self.scroll_mode = ScrollMode::Centered;
     }
 
     /// Move the pick `delta` rows, from the first row when nothing is picked.
@@ -279,6 +311,7 @@ impl CommitGraphPanel {
         self.rows.clear();
         self.loaded = false;
         self.scroll = 0;
+        self.scroll_mode = ScrollMode::Normal;
         self.selected = None;
         self.filter_names.clear();
         self.filter_active = false;
@@ -315,17 +348,54 @@ impl CommitGraphPanel {
     }
 
     pub fn scroll_down(&mut self, n: usize) {
-        self.scroll = (self.scroll + n).min(self.max_scroll());
+        let max = self.max_scroll();
+        let cap = if self.scroll_mode == ScrollMode::Normal {
+            max
+        } else {
+            // 居中/尾部留白时允许向下滚回留白上限（选中行居中位置），普通
+            // 到底状态仍以正常最大滚动为上限，不会滚出空白。
+            max.max(self.center_scroll_cap())
+        };
+        if self.scroll >= cap {
+            return;
+        }
+        self.scroll = (self.scroll + n).min(cap);
+        self.normalize_scroll_mode_after_manual_scroll();
     }
 
     pub fn scroll_up(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
         self.scroll = self.scroll.saturating_sub(n);
+        self.normalize_scroll_mode_after_manual_scroll();
     }
 
     fn max_scroll(&self) -> usize {
         self.rows
             .len()
             .saturating_sub(self.viewport_rows.max(1) as usize)
+    }
+
+    /// 让选中行位于可见区垂直中央的滚动位置；顶部历史不足半屏时夹到 0。
+    fn center_scroll_cap(&self) -> usize {
+        let view = usize::from(self.viewport_rows.max(1));
+        self.selected
+            .map(|selected| selected.saturating_sub(view / 2))
+            .unwrap_or(0)
+    }
+
+    /// 手动滚动后更新模式：尾部留白中保持 `TailPadded` 以允许回滚，回到
+    /// 正常滚动范围则回到 `Normal`；`Centered` 一旦被用户滚动打破即退出。
+    fn normalize_scroll_mode_after_manual_scroll(&mut self) {
+        if self.scroll_mode == ScrollMode::Normal {
+            return;
+        }
+        self.scroll_mode = if self.scroll > self.max_scroll() {
+            ScrollMode::TailPadded
+        } else {
+            ScrollMode::Normal
+        };
     }
 
     pub fn scroll_to_bar_y(&mut self, y: u16) -> bool {
@@ -340,6 +410,7 @@ impl CommitGraphPanel {
         let target = scrollbar::scroll_for_y(metrics, y);
         let moved = target != self.scroll;
         self.scroll = target;
+        self.scroll_mode = ScrollMode::Normal;
         moved
     }
 
@@ -377,6 +448,87 @@ impl CommitGraphPanel {
             .and_then(|i| self.rows.get(i))
             .map(|r| &r.commit)
     }
+
+    /// 当前选中提交沿图谱分支相邻的候选：`older` 为 true 时朝较早方向
+    /// （父提交），否则朝较新方向（子提交）。返回按图谱 lane 从左到右排列、
+    /// 且只包含当前图中存在的提交；同提交重复出现只保留一次。
+    pub fn adjacent_commits(&self, older: bool) -> Vec<CommitNavTarget> {
+        let Some(current_row) = self.selected else {
+            return Vec::new();
+        };
+        let Some(current) = self.rows.get(current_row) else {
+            return Vec::new();
+        };
+        let mut targets: Vec<CommitNavTarget> = Vec::new();
+        if older {
+            for (idx, parent_hash) in current.commit.parents.iter().enumerate() {
+                let Some(parent_row) = self.rows.iter().find(|r| &r.commit.hash == parent_hash)
+                else {
+                    continue;
+                };
+                if targets
+                    .iter()
+                    .any(|t: &CommitNavTarget| t.commit.hash == parent_row.commit.hash)
+                {
+                    continue;
+                }
+                targets.push(CommitNavTarget {
+                    commit: parent_row.commit.clone(),
+                    lane: current
+                        .parent_lanes
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(current.node_lane),
+                    is_first_parent: idx == 0,
+                });
+            }
+        } else {
+            for row in &self.rows {
+                if !row.commit.parents.iter().any(|p| p == &current.commit.hash) {
+                    continue;
+                }
+                if targets
+                    .iter()
+                    .any(|t: &CommitNavTarget| t.commit.hash == row.commit.hash)
+                {
+                    continue;
+                }
+                targets.push(CommitNavTarget {
+                    commit: row.commit.clone(),
+                    lane: row.node_lane,
+                    is_first_parent: false,
+                });
+            }
+        }
+        targets.sort_by_key(|t| t.lane);
+        targets
+    }
+
+    /// 按 hash 选中提交并居中显示；hash 不在当前图中时保持原选择并返回
+    /// false。
+    pub fn select_hash_centered(&mut self, hash: &str) -> bool {
+        let Some(index) = self.row_of_hash(hash) else {
+            return false;
+        };
+        self.select_centered(index);
+        true
+    }
+
+    /// 测试用：当前滚动顶部对应的图行下标。
+    #[cfg(test)]
+    pub fn scroll_offset(&self) -> usize {
+        self.scroll
+    }
+}
+
+/// COMMITS 图沿分支方向跳转的一个候选目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitNavTarget {
+    pub commit: GraphCommit,
+    /// 候选分支在 COMMITS 图中的 lane，用于按显示顺序排序和取同一颜色。
+    pub lane: usize,
+    /// 是否为当前 merge 提交的主父（`commit.parents[0]`）。
+    pub is_first_parent: bool,
 }
 
 impl Default for CommitGraphPanel {
@@ -388,7 +540,7 @@ impl Default for CommitGraphPanel {
 /// Strip a decoration down to its badge text: `HEAD -> main` reads `main`,
 /// `tag: v1.0` reads `v1.0`. Returns the text plus whether it is a tag and
 /// whether it is the HEAD ref.
-fn badge_of(decoration: &str) -> (&str, bool, bool) {
+pub(crate) fn badge_of(decoration: &str) -> (&str, bool, bool) {
     if let Some(name) = decoration.strip_prefix("HEAD -> ") {
         (name, false, true)
     } else if let Some(name) = decoration.strip_prefix("tag: ") {
@@ -573,7 +725,31 @@ impl CommitGraphPanel {
             return;
         }
 
-        self.scroll = self.scroll.min(self.max_scroll());
+        let max = self.max_scroll();
+        match self.scroll_mode {
+            ScrollMode::Centered => {
+                if self.selected.is_some() {
+                    // j/k 居中：按当前可见高度重新计算，终端尺寸变化后仍把
+                    // 选中行保持在窗口中央（尾部下方留白）。
+                    self.scroll = self.center_scroll_cap();
+                } else {
+                    self.scroll_mode = ScrollMode::Normal;
+                    self.scroll = self.scroll.min(max);
+                }
+            }
+            ScrollMode::TailPadded => {
+                let cap = max.max(self.center_scroll_cap());
+                self.scroll = self.scroll.min(cap);
+                if self.scroll <= max {
+                    self.scroll_mode = ScrollMode::Normal;
+                }
+            }
+            ScrollMode::Normal => {
+                // 普通状态始终夹回正常最大滚动，终端变高后不会残留之前的
+                // 贴底位置或 j/k 留白偏移。
+                self.scroll = self.scroll.min(max);
+            }
+        }
         let bar = scrollbar::vertical_metrics(
             Rect {
                 x: inner.x + inner.width.saturating_sub(1),
@@ -1257,5 +1433,270 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `adjacent_commits` 沿父/子方向找相邻提交，按图谱 lane 从左到右排列，
+    /// 主父标记准确，并跳过不在当前图中的父提交；`select_hash_centered` 按
+    /// hash 选中。
+    #[test]
+    fn adjacent_commits_follow_branch_lanes_and_skip_missing_rows() {
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(layout_graph(vec![
+            commit("m", &["a", "b"]),
+            commit("a", &["r"]),
+            commit("b", &["r"]),
+            commit("r", &[]),
+        ]));
+        p.select(0); // m
+        let older = p.adjacent_commits(true);
+        assert_eq!(
+            older
+                .iter()
+                .map(|t| t.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(older[0].lane, 0);
+        assert!(older[0].is_first_parent);
+        assert_eq!(older[1].lane, 1);
+        assert!(!older[1].is_first_parent);
+        assert!(p.adjacent_commits(false).is_empty(), "m 没有子提交");
+
+        // r 是 a、b 的共同父：较新方向列出两个子分支（按 lane 从左到右）。
+        p.select(3);
+        let newer = p.adjacent_commits(false);
+        assert_eq!(
+            newer
+                .iter()
+                .map(|t| t.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(newer[0].lane, 0);
+        assert_eq!(newer[1].lane, 1);
+        assert!(newer.iter().all(|t| !t.is_first_parent));
+        assert!(p.adjacent_commits(true).is_empty(), "r 没有父提交");
+
+        // 中间提交单父/单子各自直接返回。
+        p.select(1); // a
+        assert_eq!(p.adjacent_commits(true)[0].commit.hash, "r");
+        assert_eq!(p.adjacent_commits(false)[0].commit.hash, "m");
+
+        // 合流到左侧 lane 的额外父也按 lane 排序：x 期待 b，m 的主父 a 在
+        // 右侧 lane 1，第二父 b 合流到左侧 lane 0，所以 b 排在 a 前，但 a
+        // 仍带主父标记。
+        let mut junction = CommitGraphPanel::new();
+        junction.set_rows(layout_graph(vec![
+            commit("x", &["b"]),
+            commit("m", &["a", "b"]),
+            commit("b", &["r"]),
+            commit("a", &["r"]),
+            commit("r", &[]),
+        ]));
+        junction.select(1); // m
+        let older = junction.adjacent_commits(true);
+        assert_eq!(
+            older
+                .iter()
+                .map(|t| t.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "a"]
+        );
+        assert_eq!(older[0].lane, 0);
+        assert!(!older[0].is_first_parent);
+        assert_eq!(older[1].lane, 1);
+        assert!(older[1].is_first_parent);
+
+        // 父提交不在当前图中（过滤/截断）时跳过。
+        let mut filtered = CommitGraphPanel::new();
+        filtered.set_rows(layout_graph(vec![commit("m", &["a", "b"])]));
+        filtered.select(0);
+        assert!(filtered.adjacent_commits(true).is_empty());
+
+        // select_hash_centered 找到目标并选中；hash 不在图中时返回 false 且
+        // 不改选择。
+        let mut scroll = CommitGraphPanel::new();
+        let rows = (0..30)
+            .map(|i| commit(&format!("c{i}"), &[]))
+            .collect::<Vec<_>>();
+        scroll.set_rows(layout_graph(rows));
+        scroll.select(0);
+        assert!(scroll.select_hash_centered("c25"));
+        assert_eq!(
+            scroll.selected_commit().map(|c| c.hash.as_str()),
+            Some("c25")
+        );
+        assert!(!scroll.select_hash_centered("missing"));
+        assert_eq!(
+            scroll.selected_commit().map(|c| c.hash.as_str()),
+            Some("c25")
+        );
+    }
+
+    /// j/k 导航调用的 `select_centered` 把选中行固定在可见区垂直中央；
+    /// 到历史末尾时允许越过正常最大滚动、下方留白，不贴最后一行；普通
+    /// 滚动/选择恢复正常的滚动范围。
+    #[test]
+    fn select_centered_keeps_selection_in_window_middle_even_at_tail() {
+        let mut p = CommitGraphPanel::new();
+        let many: Vec<GraphCommit> = (0..40).map(|i| commit(&format!("c{i}"), &[])).collect();
+        p.set_rows(layout_graph(many));
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 12,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        let view = usize::from(p.viewport_rows);
+        let half = view / 2;
+        assert!(view >= 4, "测试视口应足够容纳多行，实际 {view}");
+
+        // 中段：选中行滚动到可见区正中。
+        assert!(p.select_hash_centered("c20"));
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("c20"));
+        assert_eq!(p.scroll, 20 - half);
+        assert!(p.scroll <= p.max_scroll(), "中段未越过正常最大滚动");
+
+        // 尾部：仍保持选中行在窗口中间，允许 scroll 超过 max_scroll。
+        assert!(p.select_hash_centered("c39"));
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("c39"));
+        assert_eq!(p.scroll, 39 - half);
+        assert!(
+            p.scroll > p.max_scroll(),
+            "尾部署中应越过正常最大滚动：scroll={} max={}",
+            p.scroll,
+            p.max_scroll()
+        );
+        let mut tail = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut tail);
+        assert_eq!(p.scroll, 39 - half, "绘制时保留下方留白，不回夹到底部");
+        let selected_y = p.first_row_y + half as u16;
+        assert_eq!(p.selected_row(), Some(39));
+        assert_eq!(
+            p.row_index_at(selected_y),
+            Some(39),
+            "选中行应画在可见区中间行"
+        );
+        assert!(
+            p.row_index_at(selected_y + 1).is_none(),
+            "选中行下方应是留白，不是更旧的提交"
+        );
+
+        // 尾部居中时向下滚不会回跳；向上滚逐步收回留白，再向下滚能回到
+        // 居中位置，不会卡在留白区间；留白期间绘制也不会弹回。
+        p.scroll_down(3);
+        assert_eq!(p.scroll, 39 - half, "向下滚到底保持不跳");
+        p.scroll_up(3);
+        assert_eq!(p.scroll, 39 - half - 3, "向上滚从留白位置平滑回退");
+        let mut padded = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut padded);
+        assert_eq!(p.scroll, 39 - half - 3, "留白绘制保留手动回退位置");
+        p.scroll_down(3);
+        assert_eq!(
+            p.scroll,
+            39 - half,
+            "留白区间再向下滚应回到居中位置，不能无响应"
+        );
+
+        // 向上滚出留白、回到正常范围后，向下滚不越过正常底部。
+        p.scroll_up(100);
+        assert_eq!(p.scroll, 0);
+        p.scroll_down(100);
+        assert_eq!(p.scroll, p.max_scroll(), "退出留白后向下滚不滚出空白");
+
+        // 普通选择退出居中留白，回到正常滚动范围并对齐末尾。
+        assert!(p.select_hash_centered("c39"));
+        p.select(35);
+        assert_eq!(p.scroll, p.max_scroll());
+        assert_eq!(p.selected_row(), Some(35));
+        p.select(39);
+        assert_eq!(p.scroll, p.max_scroll(), "普通选择贴底对齐");
+
+        // 顶部不足半屏时受上边界限制停在顶部。
+        p.select_centered(2);
+        assert_eq!(p.scroll, 0);
+
+        // 不存在的 hash 不改选择与滚动。
+        assert!(p.select_hash_centered("c39"));
+        let before = p.scroll;
+        assert!(!p.select_hash_centered("missing"));
+        assert_eq!(p.selected_row(), Some(39));
+        assert_eq!(p.scroll, before);
+    }
+
+    /// 可见区高度变化（终端 resize）时：普通选择不残留旧贴底偏移（夹回
+    /// 正常最大滚动）；j/k 居中状态按新视口重新计算，保持选中行居中。
+    #[test]
+    fn viewport_resize_resets_normal_scroll_and_recenters_navigation() {
+        let mut p = CommitGraphPanel::new();
+        let many: Vec<GraphCommit> = (0..40).map(|i| commit(&format!("c{i}"), &[])).collect();
+        p.set_rows(layout_graph(many));
+        let short = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 12,
+        };
+        let tall = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 50,
+        };
+        let mut buf_short = Buffer::empty(short);
+        p.draw(&ViewCx::default(), short, &mut buf_short);
+        let short_view = usize::from(p.viewport_rows);
+        assert!(short_view < 40, "短视口应可滚动，实际 {short_view}");
+
+        // 普通选择到末尾：贴底，scroll = 正常最大滚动。
+        p.select(39);
+        assert_eq!(p.scroll, 40 - short_view);
+        assert_eq!(p.scroll, p.max_scroll());
+
+        // 视口变高到能装下全部行：普通状态夹回 0，顶部最新提交仍在首行。
+        let mut buf_tall = Buffer::empty(tall);
+        p.draw(&ViewCx::default(), tall, &mut buf_tall);
+        let tall_view = usize::from(p.viewport_rows);
+        assert!(tall_view >= 40, "高视口应容纳全部 40 行，实际 {tall_view}");
+        assert_eq!(p.max_scroll(), 0);
+        assert_eq!(
+            p.scroll, 0,
+            "普通选择在 resize 后不应残留贴底偏移或尾部空白"
+        );
+        assert_eq!(p.row_index_at(p.first_row_y), Some(0), "最新提交仍在首行");
+
+        // j/k 居中状态：视口变高后按新视口保持选中行居中（下方留白）。
+        assert!(p.select_hash_centered("c39"));
+        assert_eq!(p.scroll, 39 - tall_view / 2);
+        let mut tall_center = Buffer::empty(tall);
+        p.draw(&ViewCx::default(), tall, &mut tall_center);
+        assert_eq!(
+            p.scroll,
+            39 - tall_view / 2,
+            "居中状态在变高后的视口仍保持选中居中"
+        );
+        assert_eq!(
+            p.row_index_at(p.first_row_y + (tall_view / 2) as u16),
+            Some(39),
+            "选中行在大视口可见区中间行"
+        );
+
+        // 视口再变矮：居中状态按新可见高度重新计算（不沿用旧偏移）。
+        let mut buf_short_again = Buffer::empty(short);
+        p.draw(&ViewCx::default(), short, &mut buf_short_again);
+        let short_view_again = usize::from(p.viewport_rows);
+        assert_eq!(short_view_again, short_view);
+        assert_eq!(
+            p.scroll,
+            39 - short_view_again / 2,
+            "居中状态在 resize 后按新视口重新居中"
+        );
+        assert_eq!(
+            p.row_index_at(p.first_row_y + (short_view_again / 2) as u16),
+            Some(39),
+            "选中行在变矮后的视口仍位于中间行"
+        );
     }
 }

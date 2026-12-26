@@ -1351,6 +1351,10 @@ impl App {
             self.handle_commit_settings_mouse(m);
             return;
         }
+        if self.commit_branch_popup.is_some() {
+            self.handle_commit_branch_popup_mouse(m);
+            return;
+        }
         // A click on a find bar (in the editor or over a terminal) puts the
         // caret of the row it lands on, before the pane under it sees it.
         if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))

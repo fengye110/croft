@@ -833,6 +833,11 @@ pub type RailCell = (char, usize);
 pub struct GraphRow {
     pub commit: GraphCommit,
     pub cells: Vec<RailCell>,
+    /// 该提交节点（`●`）所在的 lane。
+    pub node_lane: usize,
+    /// 每个父提交在图上延伸到的 lane（与 `commit.parents` 一一对应）：
+    /// 主父继承节点 lane，merge 的额外父使用展开或合流后的 lane。
+    pub parent_lanes: Vec<usize>,
 }
 
 /// Lay the topo-ordered commit list (newest first) out into lanes.
@@ -872,10 +877,14 @@ pub fn layout_graph(commits: Vec<GraphCommit>) -> Vec<GraphRow> {
         for &i in &closing {
             lanes[i] = None;
         }
+        let mut parent_lanes: Vec<usize> = Vec::with_capacity(c.parents.len());
+        if !c.parents.is_empty() {
+            parent_lanes.push(node_lane);
+        }
         let mut opening: Vec<usize> = Vec::new();
         for p in c.parents.iter().skip(1) {
-            match lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
-                Some(i) => opening.push(i),
+            let lane = match lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
+                Some(i) => i,
                 None => {
                     let i = match lanes.iter().position(|l| l.is_none()) {
                         // Prefer a free slot right of the node so merge rails
@@ -887,9 +896,11 @@ pub fn layout_graph(commits: Vec<GraphCommit>) -> Vec<GraphRow> {
                         }
                     };
                     lanes[i] = Some(p.clone());
-                    opening.push(i);
+                    i
                 }
-            }
+            };
+            opening.push(lane);
+            parent_lanes.push(lane);
         }
         let width = lanes.len().max(before.len());
         let mut span_min = node_lane;
@@ -930,7 +941,12 @@ pub fn layout_graph(commits: Vec<GraphCommit>) -> Vec<GraphRow> {
         while cells.last().is_some_and(|(ch, _)| *ch == ' ') {
             cells.pop();
         }
-        rows.push(GraphRow { commit: c, cells });
+        rows.push(GraphRow {
+            commit: c,
+            cells,
+            node_lane,
+            parent_lanes,
+        });
         while lanes.last().is_some_and(|l| l.is_none()) {
             lanes.pop();
         }
@@ -1051,5 +1067,33 @@ mod graph_tests {
                 "●│", // b lands on lane 0; lane 1 still awaits a (not listed)
             ]
         );
+    }
+
+    /// 每行记录节点 lane 与每个父提交的 lane：merge 第 2 父展开到右侧新 lane；
+    /// 合流到既有 lane 时记录合流后的 lane（可能位于节点左侧）。
+    #[test]
+    fn rows_record_node_lane_and_each_parent_lane() {
+        let rows = layout_graph(vec![
+            commit("m", &["a", "b"]),
+            commit("a", &["r"]),
+            commit("b", &["r"]),
+            commit("r", &[]),
+        ]);
+        assert_eq!(rows[0].node_lane, 0);
+        assert_eq!(rows[0].parent_lanes, vec![0, 1]);
+        assert_eq!(rows[1].node_lane, 0);
+        assert_eq!(rows[1].parent_lanes, vec![0]);
+        assert_eq!(rows[2].node_lane, 1);
+        assert_eq!(rows[2].parent_lanes, vec![1]);
+        assert_eq!(rows[3].node_lane, 0);
+        assert!(rows[3].parent_lanes.is_empty());
+
+        let rows = layout_graph(vec![
+            commit("x", &["b"]),
+            commit("m", &["a", "b"]),
+            commit("b", &[]),
+        ]);
+        assert_eq!(rows[1].node_lane, 1);
+        assert_eq!(rows[1].parent_lanes, vec![1, 0], "b 合流到左侧 lane 0");
     }
 }

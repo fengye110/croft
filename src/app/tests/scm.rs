@@ -12041,3 +12041,360 @@ fn commit_filter_state_resets_off_source_control_and_on_repo_switch() {
     assert!(app.commit_graph_options.show_reflogs);
     assert!(app.commit_graph_options.first_parent);
 }
+
+/// 构造 j/k 导航测试用的提交图：m 是 a、b 的 merge；r 是 a、b 的共同父
+/// （较新方向有两条子分支）；a 只有一个父/一个子 b 之外的兄弟关系。
+fn commit_nav_graph_commit(hash: &str, parents: &[&str], summary: &str) -> crate::git::GraphCommit {
+    crate::git::GraphCommit {
+        hash: hash.to_string(),
+        short_hash: hash.chars().take(7).collect(),
+        parents: parents.iter().map(|p| p.to_string()).collect(),
+        refs: Vec::new(),
+        summary: summary.to_string(),
+        author: "Tester".to_string(),
+        age_secs: 3600,
+    }
+}
+
+/// 给测试 App 装入固定图：行 0=m(merge a,b)，行 1=a(r)，行 2=b(r)，行 3=r。
+fn install_commit_nav_graph(app: &mut App) {
+    let commits = vec![
+        commit_nav_graph_commit("m0000000", &["a0000000", "b0000000"], "merge"),
+        commit_nav_graph_commit("a0000000", &["r0000000"], "main branch"),
+        commit_nav_graph_commit("b0000000", &["r0000000"], "feature branch"),
+        commit_nav_graph_commit("r0000000", &[], "root"),
+    ];
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+}
+
+#[test]
+fn commit_graph_jk_navigates_branches_and_picks_merge_or_fork_choices() {
+    let (_tmp, mut app) = commit_filter_app();
+    install_commit_nav_graph(&mut app);
+    app.commit_graph.select(0);
+    draw(&mut app, 110, 44);
+
+    // COMMITS 折叠时不响应 j/k。
+    app.commit_graph.collapsed = true;
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "折叠时 j 不打开弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+    app.commit_graph.collapsed = false;
+
+    // merge 节点按 j：较早方向弹出两父分支弹窗，按 lane 从左到右排列。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    {
+        let popup = app
+            .commit_branch_popup
+            .as_ref()
+            .expect("merge 节点按 j 应打开分支选择弹窗");
+        assert!(popup.older);
+        assert_eq!(popup.title(), "选择要前往的分支（Merge 节点）");
+        assert_eq!(
+            popup
+                .choices
+                .iter()
+                .map(|c| c.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a0000000", "b0000000"]
+        );
+        assert_eq!(popup.choices[0].lane, 0);
+        assert!(popup.choices[0].is_first_parent);
+        assert_eq!(popup.choices[1].lane, 1);
+        assert!(!popup.choices[1].is_first_parent);
+        assert_eq!(popup.selected, 0);
+    }
+
+    // 弹窗内 j/k 与 ↑↓ 循环移动；Ctrl+J 不生效；其他按键不穿透到 COMMITS。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_branch_popup.as_ref().unwrap().selected,
+        1,
+        "首项向上循环到最后一项"
+    );
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none(), "弹窗内 f 不应打开过滤弹层");
+    assert!(app.commit_branch_popup.is_some());
+
+    // Esc 取消：弹窗关闭，选中保持 merge 提交。
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+
+    // 重开弹窗，j 选第 2 个分支后 Enter 确认跳到 b。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "确认后关闭弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("b0000000")
+    );
+
+    // b 只有一个子提交 m：按 k 直接跳到 m，不弹窗。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "单子提交 k 不弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+    // m 没有子提交：按 k 保持不动。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+
+    // 共同父 r：按 j 无父提交不动；按 k 在较新方向打开分叉弹窗（a、b）。
+    app.commit_graph.select(3);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "根提交 j 不弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("r0000000")
+    );
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    {
+        let popup = app
+            .commit_branch_popup
+            .as_ref()
+            .expect("分叉节点按 k 应打开分支选择弹窗");
+        assert!(!popup.older);
+        assert_eq!(popup.title(), "选择要前往的分支（分叉节点）");
+        assert_eq!(
+            popup
+                .choices
+                .iter()
+                .map(|c| c.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a0000000", "b0000000"]
+        );
+        assert_eq!(popup.choices[0].lane, 0);
+        assert_eq!(popup.choices[1].lane, 1);
+        assert!(popup.choices.iter().all(|c| !c.is_first_parent));
+    }
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("b0000000")
+    );
+
+    // 单父提交 a 按 j 直接到 r，不弹窗。
+    app.commit_graph.select(1);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_none(), "单父提交 j 不弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("r0000000")
+    );
+}
+
+#[test]
+fn commit_graph_branch_popup_mouse_controls_and_popup_cleanup() {
+    let (_tmp, mut app) = commit_filter_app();
+    install_commit_nav_graph(&mut app);
+    app.commit_graph.select(0);
+    draw(&mut app, 110, 44);
+
+    // 打开弹窗并渲染以填充命中区域。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let (second_rect, cancel_rect, confirm_rect) = {
+        let popup = app.commit_branch_popup.as_ref().unwrap();
+        assert_eq!(popup.last_choice_rects.len(), 2);
+        (
+            popup.last_choice_rects[1].1,
+            popup.last_cancel,
+            popup.last_confirm,
+        )
+    };
+    assert_ne!(cancel_rect, Rect::default());
+    assert_ne!(confirm_rect, Rect::default());
+
+    // 点击第 2 张卡片切换选中；点击取消按钮关闭且不改选中。
+    left_click(
+        &mut app,
+        second_rect.x + second_rect.width / 2,
+        second_rect.y + 1,
+    );
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 1);
+    left_click(
+        &mut app,
+        cancel_rect.x + cancel_rect.width / 2,
+        cancel_rect.y,
+    );
+    assert!(app.commit_branch_popup.is_none(), "点击取消关闭弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+
+    // 重新打开，点击第 2 张卡片后点击确认跳转按钮：跳到 b。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    left_click(
+        &mut app,
+        second_rect.x + second_rect.width / 2,
+        second_rect.y + 1,
+    );
+    let confirm_rect = app.commit_branch_popup.as_ref().unwrap().last_confirm;
+    left_click(
+        &mut app,
+        confirm_rect.x + confirm_rect.width / 2,
+        confirm_rect.y,
+    );
+    assert!(app.commit_branch_popup.is_none(), "点击确认跳转关闭弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("b0000000")
+    );
+
+    // 点击弹窗外部关闭，不改选中。
+    app.commit_graph.select(0);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    left_click(&mut app, 0, 0);
+    assert!(app.commit_branch_popup.is_none(), "点击弹窗外部关闭弹窗");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some("m0000000")
+    );
+
+    // 滚轮在候选项之间循环移动。
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let rect = app.commit_branch_popup.as_ref().unwrap().last_rect;
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::ScrollDown,
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2,
+    ));
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 1);
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::ScrollUp,
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2,
+    ));
+    assert_eq!(app.commit_branch_popup.as_ref().unwrap().selected, 0);
+
+    // 打开过滤/设置弹层或切仓库时互斥清理分支弹窗。
+    app.open_commit_filter_popup();
+    assert!(
+        app.commit_branch_popup.is_none(),
+        "打开过滤弹层应关闭分支弹窗"
+    );
+    assert!(app.commit_filter.is_some());
+    app.close_commit_filter_popup();
+
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_some());
+    app.open_commit_settings_popup();
+    assert!(
+        app.commit_branch_popup.is_none(),
+        "打开设置弹层应关闭分支弹窗"
+    );
+    assert!(app.commit_settings.is_some());
+    app.close_commit_settings_popup();
+
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_some());
+    app.reset_commit_graph_filter();
+    assert!(
+        app.commit_branch_popup.is_none(),
+        "换仓库/重置过滤应关闭分支弹窗"
+    );
+
+    // 离开 Source Control 绘制时清理仍打开的分支弹窗。
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.show_tree = true;
+    install_commit_nav_graph(&mut app);
+    app.commit_graph.select(0);
+    app.source_control.keys = KeyStop::Commits;
+    draw(&mut app, 110, 44);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.commit_branch_popup.is_some());
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.show_tree = true;
+    let screen = draw_screen(&mut app, 110, 44);
+    assert!(
+        app.commit_branch_popup.is_none(),
+        "离开 Source Control 后关闭分支弹窗"
+    );
+    assert!(
+        !screen.contains('\u{2387}'),
+        "屏幕不应残留分支弹窗：\n{screen}"
+    );
+}
+
+/// j/k 导航后的选中提交固定在 COMMITS 可见区垂直居中：中段正常居中，
+/// 导航到历史末尾的根提交时下方留白、不贴最后一行。
+#[test]
+fn commit_graph_jk_navigation_centers_selected_commit_including_tail() {
+    let (_tmp, mut app) = commit_filter_app();
+    let commits: Vec<_> = (0..40)
+        .map(|i| {
+            let hash = format!("c{i:06}");
+            let parent = format!("c{:06}", i + 1);
+            if i == 39 {
+                commit_nav_graph_commit(&hash, &[], &format!("C{i}"))
+            } else {
+                commit_nav_graph_commit(&hash, &[&parent], &format!("C{i}"))
+            }
+        })
+        .collect();
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.source_control.keys = KeyStop::Commits;
+
+    // 中段：c20 按 j 到 c21，选中行位于可见区正中。
+    app.commit_graph.select(20);
+    draw(&mut app, 110, 44);
+    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    assert!(view >= 4, "COMMITS 应显示可滚动可见区，实际高度 {view}");
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    assert_eq!(app.commit_graph.selected_row(), Some(21));
+    assert_eq!(
+        app.commit_graph.scroll_offset(),
+        21 - view / 2,
+        "中段选中行应居中"
+    );
+
+    // 尾部：c38 按 j 到根 c39，居中滚动越过正常最大滚动，下方留白。
+    app.commit_graph.select(38);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    draw(&mut app, 110, 44);
+    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    assert_eq!(app.commit_graph.selected_row(), Some(39));
+    assert_eq!(
+        app.commit_graph.scroll_offset(),
+        39 - view / 2,
+        "尾部署中不留最后一行"
+    );
+    assert!(
+        app.commit_graph.scroll_offset() > 40 - view,
+        "尾部署中应越过正常最大滚动：scroll={} max={}",
+        app.commit_graph.scroll_offset(),
+        40 - view
+    );
+}

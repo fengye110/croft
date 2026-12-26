@@ -2859,6 +2859,7 @@ impl App {
             || self.branch_picker.is_some()
             || self.commit_filter.is_some()
             || self.commit_settings.is_some()
+            || self.commit_branch_popup.is_some()
             || self.settings_editor.is_some()
             || self.input_prompt.is_some()
             || self.list_picker.is_some()
@@ -2886,7 +2887,8 @@ impl App {
         if !scm_drawn {
             let closed_filter = self.commit_filter.take().is_some();
             let closed_settings = self.commit_settings.take().is_some();
-            if closed_filter || closed_settings {
+            let closed_branch = self.commit_branch_popup.take().is_some();
+            if closed_filter || closed_settings || closed_branch {
                 self.overlays.popup_clear.request();
             }
         }
@@ -2934,6 +2936,7 @@ impl App {
         }
         self.render_commit_filter_popup(frame);
         self.render_commit_settings_popup(frame);
+        self.render_commit_branch_popup(frame);
         self.render_shortcuts_modal(frame);
         self.render_connect_dialog(frame);
         // The startup unsupported-terminal nudge renders last so it sits above

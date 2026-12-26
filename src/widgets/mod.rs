@@ -4,6 +4,7 @@ pub mod branch_picker;
 pub mod captures;
 pub mod codeql;
 pub mod command_palette;
+pub mod commit_branch_popup;
 pub mod commit_filter;
 pub mod commit_graph;
 pub mod commit_settings;

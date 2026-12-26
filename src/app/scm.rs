@@ -1768,6 +1768,8 @@ impl App {
             KeyCode::BackTab => self.step_source_control_keys(false),
             KeyCode::Up if open => graph.move_selection(-1),
             KeyCode::Down if open => graph.move_selection(1),
+            KeyCode::Char('j') if open => self.commit_graph_navigate(true),
+            KeyCode::Char('k') if open => self.commit_graph_navigate(false),
             KeyCode::PageUp if open => {
                 let page = graph.page() as isize;
                 graph.move_selection(-page);
@@ -1890,11 +1892,14 @@ impl App {
 
     /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
     pub(super) fn reset_commit_graph_filter(&mut self) {
-        let had_popup = self.commit_filter.is_some() || self.commit_settings.is_some();
+        let had_popup = self.commit_filter.is_some()
+            || self.commit_settings.is_some()
+            || self.commit_branch_popup.is_some();
         self.commit_graph_options.unselected.clear();
         self.commit_graph_branches.clear();
         self.commit_filter = None;
         self.commit_settings = None;
+        self.commit_branch_popup = None;
         self.sync_commit_graph_header();
         if had_popup {
             self.overlays.popup_clear.request();
@@ -1913,6 +1918,7 @@ impl App {
         }
         self.close_scm_menus();
         self.commit_settings = None;
+        self.commit_branch_popup = None;
         // 点击过滤入口（或按 F）时展开被折叠的 COMMITS，让过滤结果和提交图
         // 一起显示出来。
         self.commit_graph.collapsed = false;
@@ -1946,6 +1952,7 @@ impl App {
         }
         self.close_scm_menus();
         self.commit_filter = None;
+        self.commit_branch_popup = None;
         self.commit_settings = Some(crate::widgets::commit_settings::CommitSettingsPopup::new());
         self.overlays.popup_clear.request();
         self.overlays.activity.mark_dirty();
@@ -2261,6 +2268,156 @@ impl App {
         }
     }
 
+    /// COMMITS 图的 j/k 分支导航：`older` 为 true（j）沿当前提交的父提交去
+    /// 较旧方向，否则（k）沿子提交去较新方向。单候选直接跳转；merge/分叉
+    /// 节点有多个候选时打开分支选择弹窗；没有候选时保持不动。跳转后选中
+    /// 提交在 COMMITS 可见区内垂直居中。
+    pub(super) fn commit_graph_navigate(&mut self, older: bool) {
+        if self.sidebar_view != SidebarView::SourceControl
+            || !self.show_tree
+            || self.commit_graph.collapsed
+        {
+            return;
+        }
+        let Some(current) = self.commit_graph.selected_commit().cloned() else {
+            return;
+        };
+        let targets = self.commit_graph.adjacent_commits(older);
+        match targets.as_slice() {
+            [] => {}
+            [only] => {
+                self.close_commit_branch_popup();
+                self.commit_graph.select_hash_centered(&only.commit.hash);
+            }
+            _ => {
+                self.open_commit_branch_popup(&current, older, targets);
+            }
+        }
+    }
+
+    fn open_commit_branch_popup(
+        &mut self,
+        current: &crate::git::GraphCommit,
+        older: bool,
+        choices: Vec<crate::widgets::commit_graph::CommitNavTarget>,
+    ) {
+        self.close_scm_menus();
+        self.commit_filter = None;
+        self.commit_settings = None;
+        self.commit_branch_popup = Some(
+            crate::widgets::commit_branch_popup::CommitBranchPopup::new(current, older, choices),
+        );
+        self.overlays.popup_clear.request();
+        self.overlays.activity.mark_dirty();
+        self.overlays.welcome.mark_dirty();
+        self.overlays.hero.mark_dirty();
+        self.invalidate_editor_image_layouts();
+    }
+
+    pub(super) fn close_commit_branch_popup(&mut self) {
+        if self.commit_branch_popup.take().is_some() {
+            self.overlays.popup_clear.request();
+            self.overlays.activity.mark_dirty();
+            self.overlays.welcome.mark_dirty();
+            self.overlays.hero.mark_dirty();
+            self.invalidate_editor_image_layouts();
+        }
+    }
+
+    fn commit_branch_popup_confirm(&mut self) {
+        let Some(hash) = self
+            .commit_branch_popup
+            .as_ref()
+            .and_then(|p| p.selected_choice().map(|c| c.commit.hash.clone()))
+        else {
+            self.close_commit_branch_popup();
+            return;
+        };
+        self.close_commit_branch_popup();
+        self.commit_graph.select_hash_centered(&hash);
+    }
+
+    /// COMMITS 分支选择弹窗的键盘处理：j/k 或 ↑↓ 循环切换候选，Enter 确认
+    /// 跳转，Esc 取消。
+    pub(super) fn handle_commit_branch_popup_key(&mut self, key: KeyEvent) {
+        let blocked = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        match key.code {
+            KeyCode::Esc => self.close_commit_branch_popup(),
+            KeyCode::Enter => self.commit_branch_popup_confirm(),
+            KeyCode::Up => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(-1);
+                }
+            }
+            KeyCode::Down => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(1);
+                }
+            }
+            KeyCode::Char('j' | 'J') if !blocked => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(1);
+                }
+            }
+            KeyCode::Char('k' | 'K') if !blocked => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(-1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// COMMITS 分支选择弹窗的鼠标处理：点击卡片选中候选，点击确认/取消按钮
+    /// 执行对应操作，点击弹窗外部取消，滚轮循环切换候选。
+    pub(super) fn handle_commit_branch_popup_mouse(&mut self, m: MouseEvent) {
+        let Some(popup) = self.commit_branch_popup.as_ref() else {
+            return;
+        };
+        let inside = crate::widgets::hover::contains(popup.last_rect, Some((m.column, m.row)));
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right)
+                if !inside =>
+            {
+                self.close_commit_branch_popup();
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (confirm, cancel, choice) = {
+                    let Some(p) = self.commit_branch_popup.as_ref() else {
+                        return;
+                    };
+                    (
+                        p.click_confirm(m.column, m.row),
+                        p.click_cancel(m.column, m.row),
+                        p.choice_at(m.column, m.row),
+                    )
+                };
+                if confirm {
+                    self.commit_branch_popup_confirm();
+                } else if cancel {
+                    self.close_commit_branch_popup();
+                } else if let Some(idx) = choice
+                    && let Some(p) = self.commit_branch_popup.as_mut()
+                {
+                    p.selected = idx;
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(1);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if let Some(p) = self.commit_branch_popup.as_mut() {
+                    p.move_selection(-1);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 计算锚定在 COMMITS 区域旁边、尽量不盖住左侧栏的弹层矩形。
     /// 侧栏左边时向右展开，侧栏在右边时向左展开，始终裁剪在屏幕内。
     fn commit_popup_rect(&self, full: Rect, width: u16, height: u16) -> Rect {
@@ -2352,6 +2509,28 @@ impl App {
         }
     }
 
+    /// 绘制 COMMITS j/k 分支选择弹窗：水平、垂直都居中于整个终端。
+    pub(super) fn render_commit_branch_popup(&mut self, frame: &mut ratatui::Frame) {
+        let full = frame.area();
+        let Some(choice_count) = self
+            .commit_branch_popup
+            .as_ref()
+            .map(|popup| popup.choices.len())
+        else {
+            return;
+        };
+        let rect = crate::widgets::commit_branch_popup::popup_rect(full, choice_count);
+        if let Some(popup) = self.commit_branch_popup.as_mut() {
+            crate::widgets::commit_branch_popup::render_commit_branch_popup(
+                popup,
+                rect,
+                frame.buffer_mut(),
+                self.theme,
+                self.pointer_cell,
+            );
+        }
+    }
+
     /// 鼠标悬停在过滤摘要或齿轮上时显示 tooltip：过滤生效时展示完整已选
     /// 分支名（不截断、自动折行），否则给出入口名称与快捷键。
     pub(super) fn render_commit_graph_tooltip(&mut self, frame: &mut ratatui::Frame) {
@@ -2361,6 +2540,7 @@ impl App {
         if self.popup_open()
             || self.commit_filter.is_some()
             || self.commit_settings.is_some()
+            || self.commit_branch_popup.is_some()
         {
             return;
         }

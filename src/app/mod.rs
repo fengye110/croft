@@ -1626,6 +1626,8 @@ pub struct App {
     pub commit_filter: Option<crate::widgets::commit_filter::CommitFilterPopup>,
     /// 打开的 COMMITS Settings 设置弹层。
     pub commit_settings: Option<crate::widgets::commit_settings::CommitSettingsPopup>,
+    /// 打开的 COMMITS j/k 分支跳转弹层（merge/分叉节点多分支选择）。
+    pub commit_branch_popup: Option<crate::widgets::commit_branch_popup::CommitBranchPopup>,
     /// The COMMITS section's fetch in flight, if one is: background `git log
     /// --topo-order` plus the lane layout. Its reply is tagged by the root it
     /// describes, so a stale reply after a Make Root is ignored on drain.
@@ -4201,6 +4203,7 @@ impl App {
             commit_graph_branches: Vec::new(),
             commit_filter: None,
             commit_settings: None,
+            commit_branch_popup: None,
             graph_revspec: None,
             graph_fetch: None,
             graph_refetch_queued: false,
