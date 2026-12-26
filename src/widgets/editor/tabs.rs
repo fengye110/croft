@@ -678,11 +678,16 @@ impl EditorTabs {
     pub fn tab_full_path(&self, idx: usize) -> Option<String> {
         let e = self.editors.get(idx)?;
         if let Some(diff) = e.diff.as_ref() {
-            let l = diff.left_path.to_string_lossy().into_owned();
-            let r_is_real = diff.right_path != Path::new("/dev/null")
-                && !diff.right_path.as_os_str().is_empty();
-            if r_is_real {
-                let r = diff.right_path.to_string_lossy().into_owned();
+            let l = diff
+                .left_title
+                .clone()
+                .unwrap_or_else(|| diff.left_path.to_string_lossy().into_owned());
+            let r = diff.right_title.clone().or_else(|| {
+                let r_is_real = diff.right_path != Path::new("/dev/null")
+                    && !diff.right_path.as_os_str().is_empty();
+                r_is_real.then(|| diff.right_path.to_string_lossy().into_owned())
+            });
+            if let Some(r) = r {
                 return Some(format!("{l} \u{2194} {r}"));
             }
             return Some(l);
@@ -1287,6 +1292,69 @@ impl EditorTabs {
         self.editors[self.active].focused = false;
         self.active = pos;
         Ok(())
+    }
+
+    /// 打开“所选侧内容 ↔ working 目录同路径文件”的 diff 视图。左侧文本固定为
+    /// 调用方读好的版本内容，右侧是 `right_path`（可在外部变化后刷新，也可
+    /// 由左侧 hunk 写回）。新视图不继承原 diff 的显式比较来源：标题栏图标
+    /// 始终按当前显示的两栏推导（左 = 当前左栏快照，右 = current working 文件）。
+    /// `guard_root` 是允许创建/写回 working 文件的仓库/工作区根。
+    pub fn open_working_compare_tab(
+        &mut self,
+        left_label: PathBuf,
+        left_text: &str,
+        right_path: &Path,
+        right_text: &str,
+        guard_root: PathBuf,
+    ) {
+        let left_lines: Vec<String> = left_text.lines().map(str::to_string).collect();
+        let right_lines: Vec<String> = right_text.lines().map(str::to_string).collect();
+        let mut data = crate::widgets::diff::DiffData::build_with_byte_check(
+            left_label.clone(),
+            right_path.to_path_buf(),
+            left_lines,
+            right_lines,
+            Some(left_text),
+            Some(right_text),
+        );
+        data.set_whitespace_mode(self.diff_ws_default);
+        if let Some(row) = data.first_change_row() {
+            data.center_on_row_at_render(row);
+        }
+        data.left_is_real_file = false;
+        data.left_is_git_head = false;
+        data.right_is_unsaved = false;
+        data.source = crate::widgets::diff::DiffSource::WorkingCompare {
+            left_text: left_text.to_string(),
+            root: guard_root,
+        };
+        data.stamp_sides();
+        let mut e = Editor::new();
+        e.focused = self.editors[self.active].focused;
+        e.preview = false;
+        e.path = Some(right_path.to_path_buf());
+        e.diff = Some(data);
+        if self.is_blank_initial() {
+            self.replace_tab(self.active, e);
+            return;
+        }
+        if let Some(idx) = self.editors.iter().position(|tab| {
+            tab.diff.as_ref().is_some_and(|d| {
+                matches!(
+                    d.source,
+                    crate::widgets::diff::DiffSource::WorkingCompare { .. }
+                ) && d.left_path == left_label
+                    && d.right_path == right_path
+            })
+        }) {
+            self.replace_tab(idx, e);
+            self.select(idx);
+            return;
+        }
+        let pos = self.active + 1;
+        self.editors.insert(pos, e);
+        self.editors[self.active].focused = false;
+        self.active = pos;
     }
 
     /// Open a side-by-side comparison diff tab beside the active tab (never
@@ -2329,6 +2397,10 @@ pub struct TabTitle<'a> {
     pub untitled: Option<usize>,
     /// The two sides of a diff tab.
     pub diff: Option<(&'a Path, &'a Path)>,
+    /// Diff 两侧优先显示的标题（例如 commit 详情单文件 diff 的
+    /// `file @ parent` 与 `file @ commit`）；`None` 时按路径文件名显示。
+    pub diff_left_title: Option<&'a str>,
+    pub diff_right_title: Option<&'a str>,
     /// A merge editor: `Some(true)` for a proposal's scratch copy.
     pub merge: Option<bool>,
     /// A symbol tab's symbol (#369).
@@ -2340,13 +2412,13 @@ pub struct TabTitle<'a> {
 
 impl<'a> TabTitle<'a> {
     pub fn of(e: &'a Editor) -> Self {
+        let diff = e.diff.as_ref();
         Self {
             path: e.path.as_deref(),
             untitled: e.untitled,
-            diff: e
-                .diff
-                .as_ref()
-                .map(|d| (d.left_path.as_path(), d.right_path.as_path())),
+            diff: diff.map(|d| (d.left_path.as_path(), d.right_path.as_path())),
+            diff_left_title: diff.and_then(|d| d.left_title.as_deref()),
+            diff_right_title: diff.and_then(|d| d.right_title.as_deref()),
             merge: e.merge.as_ref().map(|m| m.proposal_from.is_some()),
             symbol: e.symbol_view.as_ref().map(|v| v.name.as_str()),
             write_protected: e.write_protected,
@@ -2359,21 +2431,26 @@ impl<'a> TabTitle<'a> {
     /// tab of a same-named file.
     pub fn label(&self) -> String {
         if let Some((left, right)) = self.diff {
-            let l = left
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| left.to_string_lossy().into_owned());
+            let l = self.diff_left_title.map(str::to_string).unwrap_or_else(|| {
+                left.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| left.to_string_lossy().into_owned())
+            });
             // Synthetic single-sided diffs (deletion view, raw `git diff`
             // text view) leave `right_path` empty / `/dev/null` so the tab
             // label collapses to just the left label instead of trailing a
             // misleading "↔ null".
             let r_is_real =
                 right != std::path::Path::new("/dev/null") && !right.as_os_str().is_empty();
-            if r_is_real {
-                let r = right
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| right.to_string_lossy().into_owned());
+            let r = self.diff_right_title.map(str::to_string).or_else(|| {
+                r_is_real.then(|| {
+                    right
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| right.to_string_lossy().into_owned())
+                })
+            });
+            if let Some(r) = r {
                 return format!("{l} \u{2194} {r}");
             }
             return l;
@@ -2425,6 +2502,8 @@ pub struct TabTitleInputs {
     path: Option<PathBuf>,
     untitled: Option<usize>,
     diff: Option<(PathBuf, PathBuf)>,
+    diff_left_title: Option<String>,
+    diff_right_title: Option<String>,
     merge: Option<bool>,
     symbol: Option<String>,
     write_protected: bool,
@@ -2438,6 +2517,8 @@ impl From<TabTitle<'_>> for TabTitleInputs {
             path: t.path.map(Path::to_path_buf),
             untitled: t.untitled,
             diff: t.diff.map(|(l, r)| (l.to_path_buf(), r.to_path_buf())),
+            diff_left_title: t.diff_left_title.map(str::to_string),
+            diff_right_title: t.diff_right_title.map(str::to_string),
             merge: t.merge,
             symbol: t.symbol.map(str::to_string),
             write_protected: t.write_protected,
@@ -2452,6 +2533,8 @@ impl PartialEq<TabTitle<'_>> for TabTitleInputs {
         self.path.as_deref() == t.path
             && self.untitled == t.untitled
             && self.diff.as_ref().map(|(l, r)| (l.as_path(), r.as_path())) == t.diff
+            && self.diff_left_title.as_deref() == t.diff_left_title
+            && self.diff_right_title.as_deref() == t.diff_right_title
             && self.merge == t.merge
             && self.symbol.as_deref() == t.symbol
             && self.write_protected == t.write_protected

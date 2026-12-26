@@ -941,6 +941,7 @@ fn diff_change_navigation_switches_adjacent_history_detail_files() {
     git_ok(root, &["commit", "-q", "-m", "DETAIL"]);
     let hash = git_ok(root, &["rev-parse", "HEAD"]);
     let short = hash[..7].to_string();
+    let parent_short = git_ok(root, &["rev-parse", "--short", "HEAD^1"]);
 
     let mut app = App::new(root.to_path_buf()).unwrap();
     app.set_sidebar_view(SidebarView::SourceControl);
@@ -988,6 +989,13 @@ fn diff_change_navigation_switches_adjacent_history_detail_files() {
     app.open_source_control_entry(0);
     finish_git_view(&mut app, "the first detail file diff");
     assert_eq!(label(&app), format!("detail_a.txt @ {short}"));
+    {
+        let d = app.editor.diff.as_ref().expect("diff open");
+        let expected_left = format!("detail_a.txt @ {parent_short}");
+        let expected_right = format!("detail_a.txt @ {short}");
+        assert_eq!(d.left_title.as_deref(), Some(expected_left.as_str()));
+        assert_eq!(d.right_title.as_deref(), Some(expected_right.as_str()));
+    }
     assert_eq!(app.source_control.detail_selected, Some(0));
     let last = app
         .editor
@@ -1041,6 +1049,94 @@ fn diff_change_navigation_switches_adjacent_history_detail_files() {
     assert!(app.git_view_job.is_none(), "详情开头不应发起新的加载");
     assert_eq!(pos(&app), (1, 2));
     assert_eq!(app.source_control.detail_selected, Some(0));
+}
+
+/// 历史详情打开重命名文件 diff：左侧标题用旧路径，右侧标题用新路径，
+/// 两侧各自带对应 commit 短 hash。
+#[test]
+fn commit_detail_renamed_file_diff_titles_use_old_and_new_paths() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::source_control::{CommitDetail, CommitDetailMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    std::fs::write(root.join("old_name.txt"), "alpha\nbeta\n").unwrap();
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "BASE"]);
+    git_ok(root, &["mv", "old_name.txt", "new_name.txt"]);
+    git_ok(root, &["commit", "-q", "-m", "RENAME"]);
+    let hash = git_ok(root, &["rev-parse", "HEAD"]);
+    let short = hash[..7].to_string();
+    let parent_short = git_ok(root, &["rev-parse", "--short", "HEAD^1"]);
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.set_detail(CommitDetail {
+        root: root.to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: hash.clone(),
+            short: short.clone(),
+        },
+        messages: Vec::new(),
+        entries: vec![ChangeEntry {
+            path: "new_name.txt".into(),
+            old_path: Some("old_name.txt".into()),
+            kind: ChangeKind::CommittedRenamed,
+            ..Default::default()
+        }],
+    });
+    app.open_source_control_entry(0);
+    finish_git_view(&mut app, "the renamed detail file diff");
+    let diff = app.editor.diff.as_ref().expect("renamed diff open");
+    let expected_left = format!("old_name.txt @ {parent_short}");
+    let expected_right = format!("new_name.txt @ {short}");
+    assert_eq!(diff.left_title.as_deref(), Some(expected_left.as_str()));
+    assert_eq!(diff.right_title.as_deref(), Some(expected_right.as_str()));
+}
+
+/// 根提交没有父版本：历史详情单文件 diff 左侧标题显示 `/dev/null`，
+/// 右侧显示该根提交的短 hash。
+#[test]
+fn commit_detail_root_commit_diff_left_title_is_dev_null() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::source_control::{CommitDetail, CommitDetailMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_init_with_identity(root);
+    std::fs::create_dir_all(root.join("src/deep")).unwrap();
+    std::fs::write(root.join("src/deep/root.txt"), "alpha\n").unwrap();
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-q", "-m", "ROOT"]);
+    let hash = git_ok(root, &["rev-parse", "HEAD"]);
+    let short = hash[..7].to_string();
+
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.set_sidebar_view(SidebarView::SourceControl);
+    app.source_control.set_detail(CommitDetail {
+        root: root.to_path_buf(),
+        mode: CommitDetailMode::Single {
+            hash: hash.clone(),
+            short: short.clone(),
+        },
+        messages: Vec::new(),
+        entries: vec![ChangeEntry {
+            path: "src/deep/root.txt".into(),
+            kind: ChangeKind::CommittedAdded,
+            ..Default::default()
+        }],
+    });
+    app.open_source_control_entry(0);
+    finish_git_view(&mut app, "the root commit file diff");
+    let diff = app.editor.diff.as_ref().expect("root diff open");
+    assert_eq!(
+        diff.left_title.as_deref(),
+        Some("root.txt @ /dev/null"),
+        "深层路径标题只显示文件名，避免把 commit 号挤出标题栏"
+    );
+    let right = format!("root.txt @ {short}");
+    assert_eq!(diff.right_title.as_deref(), Some(right.as_str()));
 }
 
 /// Shared ritual for the hunk-staging tests: a real repo whose committed
@@ -6224,6 +6320,10 @@ fn commit_graph_menu_compares_with_working_tree_and_between_commits() {
         "{:?}",
         file_diff.right_lines
     );
+    let expected_left = format!("f.txt @ {}", second.short_hash);
+    let expected_right = format!("f.txt @ {}", third.short_hash);
+    assert_eq!(file_diff.left_title.as_deref(), Some(expected_left.as_str()));
+    assert_eq!(file_diff.right_title.as_deref(), Some(expected_right.as_str()));
     assert_eq!(file_diff.source, DiffSource::Static);
 
     // 基准仍选中：右键基准显示 Unselect for Compare；右键其他行仍有
@@ -6710,6 +6810,7 @@ fn commit_detail_folds_resizes_and_opens_single_file_diff() {
     let p = tmp.path();
     let mut app = commit_graph_app(p);
     let second = commit_row_at(&mut app, "second commit").1;
+    let parent_short = git_ok(p, &["rev-parse", "--short", &format!("{}^1", second.hash)]);
     click_commit_row(&mut app, "second commit", KeyModifiers::NONE);
     finish_git_view(&mut app, "the second commit detail");
     draw(&mut app, 110, 44);
@@ -6831,6 +6932,10 @@ fn commit_detail_folds_resizes_and_opens_single_file_diff() {
         "{:?}",
         diff.right_lines
     );
+    let expected_left = format!("f.txt @ {parent_short}");
+    let expected_right = format!("f.txt @ {}", second.short_hash);
+    assert_eq!(diff.left_title.as_deref(), Some(expected_left.as_str()));
+    assert_eq!(diff.right_title.as_deref(), Some(expected_right.as_str()));
     assert_eq!(diff.source, DiffSource::Static);
     assert!(
         app.source_control.detail.is_some(),

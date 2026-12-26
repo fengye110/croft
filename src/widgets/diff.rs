@@ -83,9 +83,51 @@ pub enum DiffSource {
     FixedLeft { left_text: String },
     /// Two real files (`left_path`, `right_path`), both re-read from disk.
     TwoFiles,
+    /// 从标题栏的比较图标打开的视图：左侧是固定的历史/快照文本，右侧是
+    /// working 目录中的同一个文件。只有右侧会随磁盘变化重建；右侧可以
+    /// 由左侧 hunk 写回。`root` 是打开时确定的仓库/工作区根，用于校验
+    /// 缺失 working 文件的创建与写回不得经由符号链接越出根目录。
+    WorkingCompare { left_text: String, root: PathBuf },
     /// A raw `git diff` re-run in `root`; the whole view is rebuilt from
     /// the command's output.
     GitCommand { root: PathBuf, kind: GitDiffKind },
+}
+
+/// 某一侧内容的来源，用于“把该侧文件与 working 目录中的同路径文件比较”。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffSideSource {
+    /// 从磁盘读取该文件；不存在时按 0 字节处理。
+    File(PathBuf),
+    /// 读取 git 中某个版本的路径；该版本确实没有这个路径时按 0 字节处理，
+    /// 非 UTF-8 内容或 git 读取失败则报错。
+    Git {
+        root: PathBuf,
+        rev: String,
+        rel: String,
+    },
+    /// 已持有的固定文本。
+    Text(String),
+    /// 该侧不存在（按 0 字节处理）。
+    Empty,
+}
+
+/// 单个 diff 侧与 working 目录同路径文件比较所需的信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffCompareSide {
+    /// 打开比较视图时左栏显示的标签。
+    pub label: PathBuf,
+    /// working 目录中的同路径文件（缺失时递归建目录并创建 0 字节文件）。
+    pub working_path: PathBuf,
+    /// 该侧内容从哪里读取。
+    pub source: DiffSideSource,
+}
+
+/// 标题栏左右两个“与 working 目录比较”图标所需的显式来源（用于 git patch
+/// 文本等无法从路径直接推导两侧版本的 diff，以及工作区删除视图）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffWorkingCompare {
+    pub left: DiffCompareSide,
+    pub right: DiffCompareSide,
 }
 
 /// Which `git diff` a [`DiffSource::GitCommand`] view shows.
@@ -225,6 +267,15 @@ pub struct DiffData {
     /// How to rebuild this view when a side changes (#471). `Static` for
     /// builders that have nothing to re-read; the openers overwrite it.
     pub source: DiffSource,
+    /// 标题栏比较图标的显式来源；`None` 时由 [`DiffSource`] 推导
+    /// （`TwoFiles`/`HeadVsWorking`/`FixedLeft`/`WorkingCompare` 可推导，
+    /// `Static`/`GitCommand` 无图标）。
+    pub working_compare: Option<DiffWorkingCompare>,
+    /// 标签页/diff 标题栏优先显示的左右名称（例如 commit 详情单文件 patch
+    /// 的 `file @ parent` 与 `file @ commit`）。`None` 时按左右路径文件名
+    /// 显示；左右路径本身仍保留给跳转和条目匹配使用。
+    pub left_title: Option<String>,
+    pub right_title: Option<String>,
     /// Who typed each line of the RIGHT side (#349), for the group-by-seat
     /// lens: the working tree's provenance map, keyed on the same 0-based
     /// line index `DiffRow`'s `right` carries. Empty for every diff whose
@@ -334,7 +385,93 @@ pub const INTRALINE_REMOVED_BG: (u8, u8, u8) = (0x8c, 0x2f, 0x2f);
 /// VS Code's `diffEditor.insertedTextBackground`.
 pub const INTRALINE_ADDED_BG: (u8, u8, u8) = (0x2f, 0x7a, 0x45);
 
+/// 可作为“working 目录中同路径文件”的真实文件路径：空路径与 `/dev/null`
+/// 不是文件。
+fn is_compare_file_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path != Path::new("/dev/null")
+}
+
 impl DiffData {
+    /// 当前视图指定侧是否可与 working 目录中的同路径文件比较。
+    pub fn can_compare_with_working(&self, side: DiffSide) -> bool {
+        if self.working_compare.is_some() {
+            return true;
+        }
+        match &self.source {
+            DiffSource::TwoFiles => {
+                let path = match side {
+                    DiffSide::Left => &self.left_path,
+                    DiffSide::Right => &self.right_path,
+                };
+                is_compare_file_path(path)
+            }
+            DiffSource::HeadVsWorking { .. } => match side {
+                DiffSide::Left => true,
+                DiffSide::Right => is_compare_file_path(&self.right_path),
+            },
+            DiffSource::FixedLeft { .. } | DiffSource::WorkingCompare { .. } => {
+                is_compare_file_path(&self.right_path)
+            }
+            DiffSource::Static | DiffSource::GitCommand { .. } => false,
+        }
+    }
+
+    /// 标题栏是否显示左右两个“与 working 目录比较”图标。两侧都有来源时
+    /// 才显示，避免只显示半边而误导用户。
+    pub fn shows_working_compare_buttons(&self) -> bool {
+        self.can_compare_with_working(DiffSide::Left)
+            && self.can_compare_with_working(DiffSide::Right)
+    }
+
+    /// 指定侧与 working 目录同路径文件比较所需的来源与路径；不可用时
+    /// 返回 `None`。
+    pub fn working_compare_side(&self, side: DiffSide) -> Option<DiffCompareSide> {
+        if let Some(compare) = &self.working_compare {
+            return Some(match side {
+                DiffSide::Left => compare.left.clone(),
+                DiffSide::Right => compare.right.clone(),
+            });
+        }
+        let file_side = |path: &Path| {
+            is_compare_file_path(path).then(|| DiffCompareSide {
+                label: path.to_path_buf(),
+                working_path: path.to_path_buf(),
+                source: DiffSideSource::File(path.to_path_buf()),
+            })
+        };
+        match &self.source {
+            DiffSource::TwoFiles => match side {
+                DiffSide::Left => file_side(&self.left_path),
+                DiffSide::Right => file_side(&self.right_path),
+            },
+            DiffSource::HeadVsWorking { root, rel } => match side {
+                DiffSide::Left => Some(DiffCompareSide {
+                    label: self.left_path.clone(),
+                    working_path: root.join(rel),
+                    source: DiffSideSource::Git {
+                        root: root.clone(),
+                        rev: String::from("HEAD"),
+                        rel: rel.clone(),
+                    },
+                }),
+                DiffSide::Right => file_side(&self.right_path),
+            },
+            DiffSource::FixedLeft { left_text } | DiffSource::WorkingCompare { left_text, .. } => {
+                match side {
+                    DiffSide::Left => {
+                        is_compare_file_path(&self.right_path).then(|| DiffCompareSide {
+                            label: self.left_path.clone(),
+                            working_path: self.right_path.clone(),
+                            source: DiffSideSource::Text(left_text.clone()),
+                        })
+                    }
+                    DiffSide::Right => file_side(&self.right_path),
+                }
+            }
+            DiffSource::Static | DiffSource::GitCommand { .. } => None,
+        }
+    }
+
     pub fn build(
         left_path: PathBuf,
         right_path: PathBuf,
@@ -394,6 +531,9 @@ impl DiffData {
         };
         Self {
             source: DiffSource::Static,
+            working_compare: None,
+            left_title: None,
+            right_title: None,
             seats: crate::provenance::Provenance::new(),
             group_by_seat: false,
             left_stamp: None,
@@ -441,6 +581,9 @@ impl DiffData {
             .collect();
         Self {
             source: DiffSource::Static,
+            working_compare: None,
+            left_title: None,
+            right_title: None,
             seats: crate::provenance::Provenance::new(),
             group_by_seat: false,
             left_stamp: None,
@@ -507,6 +650,9 @@ impl DiffData {
             rows.push(DiffRow::Equal { left: 0, right: 0 });
             return Self {
                 source: DiffSource::Static,
+                working_compare: None,
+                left_title: None,
+                right_title: None,
                 seats: crate::provenance::Provenance::new(),
                 group_by_seat: false,
                 left_stamp: None,
@@ -643,6 +789,9 @@ impl DiffData {
         flush(&mut pending_remove, &mut pending_add, &mut rows);
         Self {
             source: DiffSource::Static,
+            working_compare: None,
+            left_title: None,
+            right_title: None,
             seats: crate::provenance::Provenance::new(),
             group_by_seat: false,
             left_stamp: None,
@@ -1846,6 +1995,9 @@ impl DiffData {
         };
         self.left_is_git_head = old.left_is_git_head;
         self.left_is_real_file = old.left_is_real_file;
+        self.working_compare = old.working_compare.clone();
+        self.left_title = old.left_title.clone();
+        self.right_title = old.right_title.clone();
         // The lens survives, its MAP does not (#349): the map is keyed on
         // line indices the rebuilt rows have renumbered, so carrying it
         // would credit whatever now sits at those lines. The app reloads it
@@ -3550,6 +3702,196 @@ mod tests {
         d.start_selection(DiffSide::Left, 0, 5);
         d.extend_selection_to(0, 8);
         assert_eq!(d.selection_occurrence_needle(), None);
+    }
+
+    /// 标题栏“左/右文件与 working 比较”图标来源按 diff 来源推导：
+    /// TwoFiles 两侧取各自路径；HeadVsWorking 左取 git HEAD；FixedLeft 左取
+    /// 内嵌快照；Static / GitCommand 不提供；WorkingCompare 只使用显式保存
+    /// 的来源对；`/dev/null` 与空路径视为不可比较。
+    #[test]
+    fn working_compare_sources_derive_for_each_diff_source() {
+        let build = || {
+            DiffData::build(
+                PathBuf::from("l"),
+                PathBuf::from("r"),
+                vec![String::from("a")],
+                vec![String::from("b")],
+            )
+        };
+
+        // Static: 无来源。
+        let mut d = build();
+        assert!(matches!(d.source, DiffSource::Static));
+        assert!(!d.can_compare_with_working(DiffSide::Left));
+        assert!(!d.shows_working_compare_buttons());
+        assert_eq!(d.working_compare_side(DiffSide::Left), None);
+        assert_eq!(d.working_compare_side(DiffSide::Right), None);
+
+        // TwoFiles: 两侧都以该侧路径作为 working 同路径文件。
+        d.source = DiffSource::TwoFiles;
+        assert!(d.shows_working_compare_buttons());
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left),
+            Some(DiffCompareSide {
+                label: PathBuf::from("l"),
+                working_path: PathBuf::from("l"),
+                source: DiffSideSource::File(PathBuf::from("l")),
+            })
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right),
+            Some(DiffCompareSide {
+                label: PathBuf::from("r"),
+                working_path: PathBuf::from("r"),
+                source: DiffSideSource::File(PathBuf::from("r")),
+            })
+        );
+
+        // `/dev/null`（以及空路径）不是文件：该侧不可比较，整对图标隐藏。
+        d.right_path = PathBuf::from("/dev/null");
+        assert!(!d.can_compare_with_working(DiffSide::Right));
+        assert_eq!(d.working_compare_side(DiffSide::Right), None);
+        assert!(!d.shows_working_compare_buttons());
+        d.right_path = PathBuf::new();
+        assert!(!d.can_compare_with_working(DiffSide::Right));
+        d.right_path = PathBuf::from("r");
+
+        // HeadVsWorking: 左侧读 git HEAD，右侧是 working 文件本身。
+        d.left_path = PathBuf::from("a.txt (HEAD)");
+        d.right_path = PathBuf::from("/repo/a.txt");
+        d.source = DiffSource::HeadVsWorking {
+            root: PathBuf::from("/repo"),
+            rel: String::from("a.txt"),
+        };
+        assert!(d.shows_working_compare_buttons());
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left),
+            Some(DiffCompareSide {
+                label: PathBuf::from("a.txt (HEAD)"),
+                working_path: PathBuf::from("/repo/a.txt"),
+                source: DiffSideSource::Git {
+                    root: PathBuf::from("/repo"),
+                    rev: String::from("HEAD"),
+                    rel: String::from("a.txt"),
+                },
+            })
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right),
+            Some(DiffCompareSide {
+                label: PathBuf::from("/repo/a.txt"),
+                working_path: PathBuf::from("/repo/a.txt"),
+                source: DiffSideSource::File(PathBuf::from("/repo/a.txt")),
+            })
+        );
+        // HeadVsWorking 的右侧是明确文件，但为空/`/dev/null` 时右图标不可用。
+        d.right_path = PathBuf::from("/dev/null");
+        assert!(!d.shows_working_compare_buttons());
+
+        // FixedLeft: 左侧复用内嵌文本快照，右侧是 working 文件。
+        let mut d = build();
+        d.left_path = PathBuf::from("Saved snapshot");
+        d.right_path = PathBuf::from("/repo/a.txt");
+        d.source = DiffSource::FixedLeft {
+            left_text: String::from("snapshot"),
+        };
+        assert!(d.shows_working_compare_buttons());
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left),
+            Some(DiffCompareSide {
+                label: PathBuf::from("Saved snapshot"),
+                working_path: PathBuf::from("/repo/a.txt"),
+                source: DiffSideSource::Text(String::from("snapshot")),
+            })
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right),
+            Some(DiffCompareSide {
+                label: PathBuf::from("/repo/a.txt"),
+                working_path: PathBuf::from("/repo/a.txt"),
+                source: DiffSideSource::File(PathBuf::from("/repo/a.txt")),
+            })
+        );
+
+        // GitCommand: 多文件 patch 文本，没有单一文件两侧。
+        d.source = DiffSource::GitCommand {
+            root: PathBuf::from("/repo"),
+            kind: GitDiffKind::Staged,
+        };
+        assert!(!d.can_compare_with_working(DiffSide::Left));
+        assert!(!d.shows_working_compare_buttons());
+        assert_eq!(d.working_compare_side(DiffSide::Left), None);
+        assert_eq!(d.working_compare_side(DiffSide::Right), None);
+
+        // WorkingCompare: 始终按当前显示的两栏推导：左 = 当前左栏快照文本，
+        // 右 = working 同路径文件（不继承原 diff 的其他版本来源）。
+        d.left_path = PathBuf::from("l");
+        d.right_path = PathBuf::from("r");
+        d.source = DiffSource::WorkingCompare {
+            left_text: String::from("left"),
+            root: PathBuf::from("/repo"),
+        };
+        assert!(d.shows_working_compare_buttons());
+        assert!(d.can_compare_with_working(DiffSide::Left));
+        assert!(d.can_compare_with_working(DiffSide::Right));
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left),
+            Some(DiffCompareSide {
+                label: PathBuf::from("l"),
+                working_path: PathBuf::from("r"),
+                source: DiffSideSource::Text(String::from("left")),
+            })
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right),
+            Some(DiffCompareSide {
+                label: PathBuf::from("r"),
+                working_path: PathBuf::from("r"),
+                source: DiffSideSource::File(PathBuf::from("r")),
+            })
+        );
+        // 右栏路径为空或 `/dev/null` 时整对图标隐藏。
+        let mut no_working = build();
+        no_working.source = DiffSource::WorkingCompare {
+            left_text: String::from("left"),
+            root: PathBuf::from("/repo"),
+        };
+        no_working.right_path = PathBuf::from("/dev/null");
+        assert!(!no_working.shows_working_compare_buttons());
+        assert_eq!(no_working.working_compare_side(DiffSide::Left), None);
+        assert_eq!(no_working.working_compare_side(DiffSide::Right), None);
+
+        // 有显式来源对时（如 commit 详情 git patch 文本 diff）沿用保存的
+        // 左右来源，整对保留原视图的两个版本。
+        let pair = DiffWorkingCompare {
+            left: DiffCompareSide {
+                label: PathBuf::from("a @ h^1"),
+                working_path: PathBuf::from("/repo/a"),
+                source: DiffSideSource::Empty,
+            },
+            right: DiffCompareSide {
+                label: PathBuf::from("a @ h"),
+                working_path: PathBuf::from("/repo/a"),
+                source: DiffSideSource::Empty,
+            },
+        };
+        d.working_compare = Some(pair.clone());
+        assert!(d.shows_working_compare_buttons());
+        assert!(d.can_compare_with_working(DiffSide::Left));
+        assert!(d.can_compare_with_working(DiffSide::Right));
+        assert_eq!(
+            d.working_compare_side(DiffSide::Left),
+            Some(pair.left.clone())
+        );
+        assert_eq!(
+            d.working_compare_side(DiffSide::Right),
+            Some(pair.right.clone())
+        );
+
+        // 重建视图时比较来源对随视图状态保留。
+        let mut fresh = build();
+        fresh.carry_view_from(&d);
+        assert_eq!(fresh.working_compare, Some(pair));
     }
 
     /// The centre seam's stored width clamps to leave a text cell on both

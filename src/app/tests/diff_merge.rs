@@ -2068,3 +2068,967 @@ fn a_pending_format_save_writes_the_buffer_behind_a_compare_with_saved_diff() {
         .expect("the buffer tab is still open");
     assert!(!buffer.dirty, "the buffer was saved");
 }
+
+/// 标题栏 `◧` / `◨` 两个比较图标的真实鼠标路由：TwoFiles diff 两侧各自与
+/// working 同路径文件比较，打开新的 `WorkingCompare` 标签；新标签的图标按
+/// 当前显示的两栏推导（左 = 当前快照，右 = 当前 working 文件），不沿用原
+/// diff 的其他版本；同一视图重复点击复用标签；working 变化时右侧刷新而左侧
+/// 快照不变。
+#[test]
+fn compare_icons_open_working_views_from_a_two_file_diff() {
+    use crate::widgets::diff::{DiffSide, DiffSideSource, DiffSource};
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    std::fs::write(&left, "alpha\nbeta\n").unwrap();
+    std::fs::write(&right, "alpha\nBETA\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_diff(&left, &right).unwrap();
+    app.focus = Pane::Editor;
+
+    draw(&mut app, 160, 40);
+    let left_btn = app.editor.diff_compare_left_button;
+    let right_btn = app.editor.diff_compare_right_button;
+    assert!(
+        left_btn.width > 0 && right_btn.width > 0,
+        "宽 diff 标题栏应画出 ◧ ◨ 两个比较图标"
+    );
+    assert_eq!(
+        app.ui_tooltip_at(left_btn.x, left_btn.y),
+        Some("Compare left file with working tree")
+    );
+    assert_eq!(
+        app.ui_tooltip_at(right_btn.x, right_btn.y),
+        Some("Compare right file with working tree")
+    );
+
+    // 点击 ◧：比较左侧文件与 working 中同路径的 left.txt。
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        left_btn.x,
+        left_btn.y,
+    ));
+    assert_eq!(app.editor.tab_count(), 2, "打开新的比较标签，不覆盖原 diff");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+        assert_eq!(diff.left_path, left);
+        assert_eq!(diff.right_path, left);
+        assert_eq!(diff.left_lines, ["alpha", "beta"]);
+        assert_eq!(diff.right_lines, ["alpha", "beta"]);
+        assert!(
+            diff.working_compare.is_none(),
+            "新视图不沿用原 diff 的显式来源"
+        );
+        // 图标来源按当前两栏推导：左 = 当前左栏快照，右 = working 文件。
+        assert_eq!(
+            diff.working_compare_side(DiffSide::Left),
+            Some(crate::widgets::diff::DiffCompareSide {
+                label: left.clone(),
+                working_path: left.clone(),
+                source: DiffSideSource::Text(String::from("alpha\nbeta\n")),
+            })
+        );
+        assert_eq!(
+            diff.working_compare_side(DiffSide::Right),
+            Some(crate::widgets::diff::DiffCompareSide {
+                label: left.clone(),
+                working_path: left.clone(),
+                source: DiffSideSource::File(left.clone()),
+            })
+        );
+    }
+
+    // 新视图标题栏同样画出比较图标；在其上点击 ◨ 比较的是当前右栏
+    // （working 的 left.txt）与 working 自身，按标签复用当前视图。
+    draw(&mut app, 160, 40);
+    assert!(app.editor.diff_compare_left_button.width > 0);
+    assert!(app.editor.diff_compare_right_button.width > 0);
+    let new_right_btn = app.editor.diff_compare_right_button;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        new_right_btn.x,
+        new_right_btn.y,
+    ));
+    assert_eq!(app.editor.tab_count(), 2, "当前两栏相同的比较复用现有视图");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_path, left);
+        assert_eq!(diff.right_path, left);
+        assert_eq!(diff.left_lines, ["alpha", "beta"]);
+        assert_eq!(diff.right_lines, ["alpha", "beta"]);
+    }
+
+    // 回到原 TwoFiles diff 点 ◨：打开左侧为 right.txt 的比较标签。
+    app.editor.select(0);
+    draw(&mut app, 160, 40);
+    let orig_right_btn = app.editor.diff_compare_right_button;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        orig_right_btn.x,
+        orig_right_btn.y,
+    ));
+    assert_eq!(app.editor.tab_count(), 3);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_path, right);
+        assert_eq!(diff.right_path, right);
+        assert_eq!(diff.left_lines, ["alpha", "BETA"]);
+        assert_eq!(diff.right_lines, ["alpha", "BETA"]);
+    }
+
+    // 重复打开同一个 (左标签, working 路径) 复用现有标签。
+    draw(&mut app, 160, 40);
+    let again_btn = app.editor.diff_compare_right_button;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        again_btn.x,
+        again_btn.y,
+    ));
+    assert_eq!(app.editor.tab_count(), 3, "同来源的比较视图复用标签");
+
+    // working 文件在磁盘上变化：WorkingCompare 右侧刷新，左快照保持不变。
+    std::fs::write(&right, "alpha\nBETA\ngamma\n").unwrap();
+    assert!(app.refresh_open_diff_views(
+        false,
+        &[],
+        &std::collections::BTreeSet::from([right.clone()]),
+    ));
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert_eq!(diff.left_lines, ["alpha", "BETA"], "左栏保持打开时的快照");
+    assert_eq!(diff.right_lines, ["alpha", "BETA", "gamma"]);
+    assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+
+    // 切回最初的 TwoFiles 标签：来源不受影响，标题栏两个图标仍在。
+    app.editor.select(0);
+    draw(&mut app, 160, 40);
+    assert!(matches!(
+        app.editor.diff.as_ref().unwrap().source,
+        DiffSource::TwoFiles
+    ));
+    assert!(app.editor.diff_compare_left_button.width > 0);
+}
+
+/// WorkingCompare 视图把左侧 hunk 写回右侧 working 文件：目标缺失时递归
+/// 建目录并创建 0 字节文件后写入；`u` / `Ctrl+U` 撤销重做；磁盘外部变化、
+/// 非 UTF-8 或右侧未保存时拒绝覆盖；无变化行时提示。
+#[test]
+fn working_compare_revert_hunk_creates_missing_file_and_supports_undo_redo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let working = tmp.path().join("nested/deep/tracked.txt");
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.focus = Pane::Editor;
+    app.editor.open_working_compare_tab(
+        PathBuf::from("tracked.txt @ abc"),
+        "alpha\nbeta\n",
+        &working,
+        "",
+        tmp.path().to_path_buf(),
+    );
+    let first_hunk = |app: &App| {
+        app.editor
+            .diff
+            .as_ref()
+            .unwrap()
+            .first_change_row()
+            .expect("视图中应有变化 hunk")
+    };
+
+    app.revert_working_compare_hunk_at_row(first_hunk(&app));
+    assert!(working.parent().unwrap().is_dir(), "缺失的父目录应递归创建");
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "alpha\nbeta\n");
+    assert_eq!(app.status, "Reverted hunk in tracked.txt");
+    assert_eq!(app.diff_history_status(), (true, false));
+
+    // u 撤销回 0 字节（视图右侧也回到空、重新出现 hunk），Ctrl+U 重做。
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "");
+    assert_eq!(app.status, "Undid: revert hunk in tracked.txt");
+    assert_eq!(app.diff_history_status(), (false, true));
+
+    // 磁盘被外部改写：视图有变化 hunk 时拒绝覆盖，保留外部内容。
+    std::fs::write(&working, "external\n").unwrap();
+    app.revert_working_compare_hunk_at_row(first_hunk(&app));
+    assert!(app.status.contains("changed on disk"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "external\n");
+    // 恢复成与视图右侧一致后，Ctrl+U 仍可重做上次写回。
+    std::fs::write(&working, "").unwrap();
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "alpha\nbeta\n");
+    assert_eq!(app.status, "Redid: revert hunk in tracked.txt");
+
+    // 再撤销回到有 hunk 的状态，检查其它守卫。
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "");
+
+    // 右侧未保存：拒绝写回。
+    app.editor.diff.as_mut().unwrap().right_is_unsaved = true;
+    app.revert_working_compare_hunk_at_row(first_hunk(&app));
+    assert_eq!(
+        app.status,
+        "Save the file first: hunk actions apply to the file on disk"
+    );
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "");
+    app.editor.diff.as_mut().unwrap().right_is_unsaved = false;
+
+    // 非 UTF-8 diff：拒绝写回。
+    app.editor.diff.as_mut().unwrap().text_encoding = encoding_rs::WINDOWS_1252;
+    app.revert_working_compare_hunk_at_row(first_hunk(&app));
+    assert!(app.status.contains("UTF-8 files only"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "");
+    app.editor.diff.as_mut().unwrap().text_encoding = encoding_rs::UTF_8;
+
+    // 两侧一致的视图没有变化 hunk：提示，不改磁盘。
+    let same = tmp.path().join("same.txt");
+    app.editor.open_working_compare_tab(
+        PathBuf::from("same.txt"),
+        "alpha\n",
+        &same,
+        "alpha\n",
+        tmp.path().to_path_buf(),
+    );
+    app.revert_working_compare_hunk_at_row(0);
+    assert_eq!(app.status, "No change hunk at the cursor");
+    assert!(!same.exists(), "无变化 hunk 时不应创建或改写文件");
+    assert_eq!(std::fs::read_to_string(&working).unwrap(), "");
+}
+
+/// `commit_detail_working_compare` 为 commit 详情 diff 生成真实 Git 版本来源
+/// （单 commit 父版本/本版本、两 commit 比较左右端，重命名时左侧用旧路径）；
+/// 点击图标沿来源读取历史内容，缺失版本按 0 字节；working 文件缺失时递归
+/// 创建；显式 File/Text/Empty 来源与读取错误也按相同语义处理。
+#[test]
+fn working_compare_git_sources_and_missing_files_open_with_empty_side() {
+    use crate::widgets::diff::{
+        DiffCompareSide, DiffSide, DiffSideSource, DiffSource, DiffWorkingCompare,
+    };
+    use crate::widgets::source_control::CommitDetailMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let mut app = App::new(root.clone()).unwrap();
+    app.focus = Pane::Editor;
+
+    // 当前 diff 不存在比较来源（Static 且无显式 pair）时报错，不打开新视图。
+    app.editor.open_working_compare_tab(
+        PathBuf::from("string snapshot"),
+        "left\n",
+        &root.join("new.txt"),
+        "right\n",
+        root.clone(),
+    );
+    {
+        let diff = app.editor.diff.as_mut().unwrap();
+        diff.source = DiffSource::Static;
+        diff.working_compare = None;
+    }
+    let tabs_before = app.editor.tab_count();
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert_eq!(
+        app.status,
+        "Compare with working tree needs a single-file diff"
+    );
+    assert_eq!(app.editor.tab_count(), tabs_before);
+
+    // 真实 git 仓库：第一提交 old.txt，第二提交改名为 new.txt。
+    git_init(&root);
+    std::fs::write(root.join("old.txt"), "v1\n").unwrap();
+    git_ok(&root, &["add", "old.txt"]);
+    git_ok(&root, &["commit", "-m", "one", "--quiet"]);
+    let first = git_stdout(&root, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::remove_file(root.join("old.txt")).unwrap();
+    std::fs::write(root.join("new.txt"), "v2\n").unwrap();
+    git_ok(&root, &["add", "-A"]);
+    git_ok(&root, &["commit", "-m", "two", "--quiet"]);
+    let second = git_stdout(&root, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let mode = CommitDetailMode::Single {
+        hash: second.clone(),
+        short: String::from("two"),
+    };
+    let parent_short = git_stdout(&root, &["rev-parse", "--short", &format!("{second}^1")])
+        .trim()
+        .to_string();
+    let pair = crate::app::commit_detail_working_compare(&root, &mode, "new.txt", Some("old.txt"));
+    assert_eq!(
+        pair.left.label,
+        PathBuf::from(format!("old.txt @ {parent_short}")),
+        "左标题显示父提交的真实短 hash，而不是 two^1"
+    );
+    assert_eq!(pair.left.working_path, root.join("old.txt"));
+    assert_eq!(
+        pair.left.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: format!("{second}^1"),
+            rel: String::from("old.txt"),
+        }
+    );
+    assert_eq!(pair.right.label, PathBuf::from("new.txt @ two"));
+    assert_eq!(pair.right.working_path, root.join("new.txt"));
+    assert_eq!(
+        pair.right.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: second.clone(),
+            rel: String::from("new.txt"),
+        }
+    );
+    // 空 old_path 回退到当前路径；Compare 模式左右分别用左右 commit 版本。
+    let empty_old = crate::app::commit_detail_working_compare(&root, &mode, "new.txt", Some(""));
+    assert_eq!(
+        empty_old.left.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: format!("{second}^1"),
+            rel: String::from("new.txt"),
+        }
+    );
+    let compare_mode = CommitDetailMode::Compare {
+        left: first.clone(),
+        left_short: String::from("one"),
+        right: second.clone(),
+        right_short: String::from("two"),
+    };
+    let compare_pair =
+        crate::app::commit_detail_working_compare(&root, &compare_mode, "new.txt", Some("old.txt"));
+    assert_eq!(compare_pair.left.label, PathBuf::from("old.txt @ one"));
+    assert_eq!(
+        compare_pair.left.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: first.clone(),
+            rel: String::from("old.txt"),
+        }
+    );
+    assert_eq!(compare_pair.right.label, PathBuf::from("new.txt @ two"));
+    assert_eq!(
+        compare_pair.right.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: second.clone(),
+            rel: String::from("new.txt"),
+        }
+    );
+
+    // 模拟历史详情 diff：工作区已删除 old.txt；点击 ◧ 读取父版本 old.txt
+    // （v1），working 缺失时递归创建 0 字节文件。
+    app.editor.open_working_compare_tab(
+        PathBuf::from("new.txt @ two"),
+        "v2\n",
+        &root.join("new.txt"),
+        "v2\n",
+        root.clone(),
+    );
+    let orig_tab = app.editor.active_index();
+    app.editor.diff.as_mut().unwrap().working_compare = Some(pair.clone());
+    assert!(!root.join("old.txt").exists());
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert_eq!(std::fs::read_to_string(root.join("old.txt")).unwrap(), "");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(
+            diff.left_path,
+            PathBuf::from(format!("old.txt @ {parent_short}"))
+        );
+        assert_eq!(diff.right_path, root.join("old.txt"));
+        assert_eq!(diff.left_lines, ["v1"], "从 git 版本读取真实旧文件内容");
+        assert!(
+            diff.right_lines.is_empty(),
+            "缺失的 working 文件按 0 字节处理"
+        );
+        assert!(matches!(diff.source, DiffSource::WorkingCompare { .. }));
+        assert!(
+            diff.working_compare.is_none(),
+            "新视图不继承原 diff 的显式版本来源"
+        );
+    }
+
+    // 切回原 diff 点击 ◨ 读取提交版本 new.txt 并与工作区 new.txt 比较。
+    app.editor.select(orig_tab);
+    app.compare_diff_side_with_working(DiffSide::Right);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_path, PathBuf::from("new.txt @ two"));
+        assert_eq!(diff.right_path, root.join("new.txt"));
+        assert_eq!(diff.left_lines, ["v2"]);
+        assert_eq!(diff.right_lines, ["v2"]);
+        assert!(diff.working_compare.is_none());
+    }
+
+    // 在这个 commit ↔ working 视图里再点 ◧：应比较当前左栏（提交版本 v2
+    // 的快照）与最新 working 内容（v3），而不是原 diff 的父版本 v1；
+    // 相同 (标签, working 路径) 复用当前标签。
+    std::fs::write(root.join("new.txt"), "v3\n").unwrap();
+    let tabs_before = app.editor.tab_count();
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert_eq!(app.editor.tab_count(), tabs_before, "同标签复用比较视图");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_path, PathBuf::from("new.txt @ two"));
+        assert_eq!(diff.right_path, root.join("new.txt"));
+        assert_eq!(
+            diff.left_lines,
+            ["v2"],
+            "左栏保持当前视图快照，而不是跳到父版本 v1"
+        );
+        assert_eq!(diff.right_lines, ["v3"], "右栏读取 working 最新内容");
+        assert_eq!(
+            diff.working_compare_side(DiffSide::Left),
+            Some(DiffCompareSide {
+                label: PathBuf::from("new.txt @ two"),
+                working_path: root.join("new.txt"),
+                source: DiffSideSource::Text(String::from("v2\n")),
+            })
+        );
+    }
+    std::fs::write(root.join("new.txt"), "v2\n").unwrap();
+
+    // 第一提交是根提交（无父版本）且树里没有 new.txt：左来源为 Empty（不报
+    // 无法解析 rev 的错误），右来源从 Git 读取该路径缺失 → 按 0 字节处理；
+    // working 中的现有 new.txt 保持不变。
+    let mode_missing = CommitDetailMode::Single {
+        hash: first.clone(),
+        short: String::from("one"),
+    };
+    let missing_pair =
+        crate::app::commit_detail_working_compare(&root, &mode_missing, "new.txt", None);
+    assert_eq!(missing_pair.left.source, DiffSideSource::Empty);
+    assert_eq!(
+        missing_pair.left.label,
+        PathBuf::from("new.txt @ /dev/null"),
+        "根提交没有父版本，左侧标签不指向不存在的 hash^1"
+    );
+    assert_eq!(missing_pair.right.label, PathBuf::from("new.txt @ one"));
+    assert_eq!(
+        missing_pair.right.source,
+        DiffSideSource::Git {
+            root: root.clone(),
+            rev: first.clone(),
+            rel: String::from("new.txt"),
+        }
+    );
+    app.editor.open_working_compare_tab(
+        PathBuf::from("new.txt @ one"),
+        "",
+        &root.join("new.txt"),
+        "v2\n",
+        root.clone(),
+    );
+    let missing_tab = app.editor.active_index();
+    app.editor.diff.as_mut().unwrap().working_compare = Some(missing_pair);
+    app.compare_diff_side_with_working(DiffSide::Left);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(diff.left_lines.is_empty(), "不存在的 git 版本按 0 字节处理");
+        assert_eq!(diff.right_lines, ["v2"], "working 文件已有内容保持不变");
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "v2\n"
+        );
+    }
+    // 切回原 diff 点击 ◨：Git 该提交树里没有 new.txt（路径缺失，而非读取
+    // 错误）→ 左栏仍按 0 字节处理。
+    app.editor.select(missing_tab);
+    app.compare_diff_side_with_working(DiffSide::Right);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert!(
+            diff.left_lines.is_empty(),
+            "该 git 版本确实没有此路径时按 0 字节处理"
+        );
+        assert_eq!(diff.right_lines, ["v2"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "v2\n"
+        );
+    }
+
+    // 显式 File(NotFound) 来源：空内容 + 递归创建缺失目录与 0 字节文件。
+    let missing = root.join("a/b/c/missing.txt");
+    let explicit = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("missing.txt"),
+            working_path: missing.clone(),
+            source: DiffSideSource::File(missing.clone()),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("snapshot"),
+            working_path: missing.clone(),
+            source: DiffSideSource::Empty,
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder"),
+        "placeholder\n",
+        &root.join("new.txt"),
+        "v2\n",
+        root.clone(),
+    );
+    app.editor.diff.as_mut().unwrap().working_compare = Some(explicit);
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        missing.is_file() && missing.parent().unwrap().is_dir(),
+        "递归创建缺失父目录与 0 字节文件"
+    );
+    assert_eq!(std::fs::metadata(&missing).unwrap().len(), 0);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_path, PathBuf::from("missing.txt"));
+        assert!(diff.left_lines.is_empty());
+        assert!(diff.right_lines.is_empty());
+    }
+
+    // Text 来源固定文本 + 缺失 working 文件也创建 0 字节。
+    let text_working = root.join("text_working.txt");
+    let text_pair = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("saved snapshot"),
+            working_path: text_working.clone(),
+            source: DiffSideSource::Text(String::from("snapshot\n")),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("text_working.txt"),
+            working_path: text_working.clone(),
+            source: DiffSideSource::File(text_working.clone()),
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder2"),
+        "placeholder\n",
+        &root.join("new.txt"),
+        "v2\n",
+        root.clone(),
+    );
+    app.editor.diff.as_mut().unwrap().working_compare = Some(text_pair);
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert_eq!(std::fs::read_to_string(&text_working).unwrap(), "");
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_lines, ["snapshot"]);
+        assert!(diff.right_lines.is_empty());
+    }
+
+    // 读取该侧遇到非 NotFound 错误（路径是目录）：报错且不打开新视图。
+    let dir_path = root.join("a");
+    let err_pair = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: dir_path.clone(),
+            working_path: root.join("elsewhere.txt"),
+            source: DiffSideSource::File(dir_path.clone()),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("r"),
+            working_path: root.join("elsewhere.txt"),
+            source: DiffSideSource::Empty,
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("error-left"),
+        "left\n",
+        &root.join("elsewhere.txt"),
+        "",
+        root.clone(),
+    );
+    app.editor.diff.as_mut().unwrap().working_compare = Some(err_pair);
+    let tabs_before = app.editor.tab_count();
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status
+            .starts_with("Compare with working tree failed: reading"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.editor.tab_count(), tabs_before);
+
+    // working 路径是目录（不是可写文件）：报错且不打开新视图。
+    let dir_working_pair = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("saved snapshot"),
+            working_path: dir_path.clone(),
+            source: DiffSideSource::Text(String::from("snapshot\n")),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("r"),
+            working_path: dir_path.clone(),
+            source: DiffSideSource::Empty,
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("error-working"),
+        "left\n",
+        &root.join("elsewhere.txt"),
+        "",
+        root.clone(),
+    );
+    app.editor.diff.as_mut().unwrap().working_compare = Some(dir_working_pair);
+    let tabs_before = app.editor.tab_count();
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status.starts_with("Compare with working tree failed:")
+            && app.status.contains(&dir_path.display().to_string()),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.editor.tab_count(), tabs_before);
+}
+
+/// Source Control 的工作区删除文件打开 unified 删除视图时，也带上左侧 Git
+/// HEAD / 右侧空（0 字节）的比较来源：标题栏图标可见；点击 ◨ 按 0 字节打开
+/// 并在 working 中重新创建 0 字节文件。
+#[test]
+fn deleted_file_view_compares_with_working_tree_as_empty() {
+    use crate::git::{ChangeEntry, ChangeKind};
+    use crate::widgets::diff::{DiffSide, DiffSideSource};
+
+    let (tmp, seed) = repo_with_seed("one\ntwo\n");
+    let root = tmp.path().to_path_buf();
+    std::fs::remove_file(&seed).unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    app.focus = Pane::Editor;
+    app.source_control.entries = vec![ChangeEntry {
+        path: String::from("seed.txt"),
+        kind: ChangeKind::Deleted,
+        ..Default::default()
+    }];
+    app.open_source_control_entry_in(&root, 0);
+    {
+        let diff = app.editor.diff.as_ref().expect("删除视图已打开");
+        assert!(diff.shows_working_compare_buttons());
+        let pair = diff
+            .working_compare
+            .as_ref()
+            .expect("删除视图带 working 比较来源");
+        assert_eq!(
+            pair.left.source,
+            DiffSideSource::Git {
+                root: root.clone(),
+                rev: String::from("HEAD"),
+                rel: String::from("seed.txt"),
+            }
+        );
+        assert_eq!(pair.right.source, DiffSideSource::Empty);
+        assert_eq!(pair.left.working_path, root.join("seed.txt"));
+        assert_eq!(pair.right.working_path, root.join("seed.txt"));
+    }
+    draw(&mut app, 160, 40);
+    assert!(app.editor.diff_compare_left_button.width > 0);
+    assert!(app.editor.diff_compare_right_button.width > 0);
+
+    // 点击 ◨（右侧为空版本）：左栏为空，working 缺失文件被创建为 0 字节。
+    app.compare_diff_side_with_working(DiffSide::Right);
+    assert!(root.join("seed.txt").is_file());
+    assert_eq!(std::fs::metadata(root.join("seed.txt")).unwrap().len(), 0);
+    let diff = app.editor.diff.as_ref().unwrap();
+    assert_eq!(diff.left_path, PathBuf::from("seed.txt"));
+    assert_eq!(diff.right_path, root.join("seed.txt"));
+    assert!(diff.left_lines.is_empty() && diff.right_lines.is_empty());
+}
+
+/// working 比较的创建与写回拒绝符号链接/越界父目录：目标本身是悬空或有效
+/// 符号链接、父目录是指向仓库外的符号链接时都报错且不在外部创建/改写文件；
+/// 工作区根自身是合法符号链接时仍可递归创建（不误伤 macOS `/var` 一类根）。
+#[cfg(unix)]
+#[test]
+fn working_compare_blocks_symlink_targets_and_accepts_symlinked_root() {
+    use crate::widgets::diff::{DiffCompareSide, DiffSide, DiffSideSource, DiffWorkingCompare};
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    app.focus = Pane::Editor;
+
+    // 1) 目标是悬空 symlink（指向仓库外）：点击图标打开比较时报错，不在外部
+    //    创建目标文件，也不打开新视图。
+    let dangling = root.join("dangling.txt");
+    let outside_target = outside.join("should_not_exist.txt");
+    symlink(&outside_target, &dangling).unwrap();
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder"),
+        "placeholder\n",
+        &root.join("placeholder.txt"),
+        "",
+        root.clone(),
+    );
+    let tabs = app.editor.tab_count();
+    app.editor.diff.as_mut().unwrap().working_compare = Some(DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("dangling.txt"),
+            working_path: dangling.clone(),
+            source: DiffSideSource::Text(String::from("left\n")),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("dangling.txt"),
+            working_path: dangling.clone(),
+            source: DiffSideSource::Empty,
+        },
+    });
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status.starts_with("Compare with working tree failed:")
+            && app.status.contains("is not a regular file"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !outside_target.exists(),
+        "不得跟随悬空符号链接在外部创建文件"
+    );
+    assert_eq!(app.editor.tab_count(), tabs);
+
+    // 2) 父目录是指向仓库外的 symlink：缺失目标不得在仓库外创建。
+    symlink(&outside, root.join("outlink")).unwrap();
+    let via_parent = root.join("outlink/new.txt");
+    app.editor.diff.as_mut().unwrap().working_compare = Some(DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("new.txt"),
+            working_path: via_parent.clone(),
+            source: DiffSideSource::Text(String::from("left\n")),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("new.txt"),
+            working_path: via_parent.clone(),
+            source: DiffSideSource::Empty,
+        },
+    });
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status.starts_with("Compare with working tree failed:")
+            && app.status.contains("is not a real directory"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !outside.join("new.txt").exists(),
+        "不得经过符号链接父目录在仓库外创建文件"
+    );
+    assert_eq!(app.editor.tab_count(), tabs);
+
+    // 3) 写回 hunk 拒绝 symlink 目标，且不改写其指向的外部文件内容。
+    let outside_file = outside.join("target.txt");
+    std::fs::write(&outside_file, "outside\n").unwrap();
+    let symlink_file = root.join("write_link.txt");
+    symlink(&outside_file, &symlink_file).unwrap();
+    app.editor.open_working_compare_tab(
+        PathBuf::from("left"),
+        "left\n",
+        &symlink_file,
+        "outside\n",
+        root.clone(),
+    );
+    let row = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .first_change_row()
+        .expect("左侧与右侧不同应有 hunk");
+    app.revert_working_compare_hunk_at_row(row);
+    assert!(
+        app.status.starts_with("Revert hunk failed:")
+            && app.status.contains("is not a regular file"),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_file).unwrap(),
+        "outside\n",
+        "不得经符号链接改写外部文件"
+    );
+
+    // 4) 写回缺失目标时父目录是 symlink：拒绝，不在外部创建新文件。
+    let missing_via_link = root.join("outlink/write.txt");
+    app.editor.open_working_compare_tab(
+        PathBuf::from("left"),
+        "left\n",
+        &missing_via_link,
+        "",
+        root.clone(),
+    );
+    let row = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .first_change_row()
+        .expect("左侧与空右侧不同应有 hunk");
+    app.revert_working_compare_hunk_at_row(row);
+    assert!(
+        app.status.starts_with("Revert hunk failed:")
+            && app.status.contains("is not a real directory"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !outside.join("write.txt").exists(),
+        "不得经符号链接父目录在仓库外创建写回目标"
+    );
+
+    // 5) 合法的符号链接工作区根：允许递归创建目录与 0 字节文件后写回。
+    let real_ws = tmp.path().join("real_ws");
+    std::fs::create_dir(&real_ws).unwrap();
+    let link_ws = tmp.path().join("link_ws");
+    symlink(&real_ws, &link_ws).unwrap();
+    let ok_target = link_ws.join("nested/ok.txt");
+    app.editor.open_working_compare_tab(
+        PathBuf::from("missing"),
+        "alpha\n",
+        &ok_target,
+        "",
+        link_ws.clone(),
+    );
+    let row = app
+        .editor
+        .diff
+        .as_ref()
+        .unwrap()
+        .first_change_row()
+        .expect("左侧与空右侧不同应有 hunk");
+    app.revert_working_compare_hunk_at_row(row);
+    assert_eq!(app.status, "Reverted hunk in ok.txt");
+    assert_eq!(
+        std::fs::read_to_string(real_ws.join("nested/ok.txt")).unwrap(),
+        "alpha\n",
+        "合法符号链接根下仍应递归创建并写回"
+    );
+}
+
+/// Git 侧读取必须区分“该版本确实没有此路径”（按 0 字节）与真实错误：
+/// 非 UTF-8 历史内容、无法解析的版本和存在但不可解码的 File 源都会报错，
+/// 不打开空内容的比较视图，也不会在写回时误清空 working 文件。
+#[test]
+fn working_compare_reports_git_and_file_decode_errors_instead_of_empty() {
+    use crate::widgets::diff::{DiffCompareSide, DiffSide, DiffSideSource, DiffWorkingCompare};
+    use crate::widgets::source_control::CommitDetailMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    git_init(&root);
+    let bin = root.join("bin.txt");
+    std::fs::write(&bin, [b'a', 0xff, b'\n']).unwrap();
+    git_ok(&root, &["add", "bin.txt"]);
+    git_ok(&root, &["commit", "-m", "bin", "--quiet"]);
+    std::fs::write(&bin, "v2\n").unwrap();
+    git_ok(&root, &["add", "bin.txt"]);
+    git_ok(&root, &["commit", "-m", "text", "--quiet"]);
+    let second = git_stdout(&root, &["rev-parse", "HEAD"]).trim().to_string();
+    // working 当前是有效 UTF-8，但先保持与第二提交内容一致；验证读取失败时
+    // 磁盘不被修改。
+    std::fs::write(&bin, "v2\n").unwrap();
+
+    let mut app = App::new(root.clone()).unwrap();
+    app.focus = Pane::Editor;
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder"),
+        "placeholder\n",
+        &bin,
+        "v2\n",
+        root.clone(),
+    );
+    let tabs = app.editor.tab_count();
+    let mode = CommitDetailMode::Single {
+        hash: second.clone(),
+        short: String::from("two"),
+    };
+    let pair = crate::app::commit_detail_working_compare(&root, &mode, "bin.txt", None);
+
+    // 点击 ◧：读取父版本（非 UTF-8 二进制内容）→ 报错，不打开空内容视图。
+    app.editor.diff.as_mut().unwrap().working_compare = Some(pair.clone());
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status
+            .starts_with("Compare with working tree failed: reading bin.txt at"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("not valid UTF-8"), "{}", app.status);
+    assert_eq!(app.editor.tab_count(), tabs);
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), "v2\n");
+
+    // 点击 ◨：读取合法的提交版本 → 正常打开比较。
+    app.compare_diff_side_with_working(DiffSide::Right);
+    assert_eq!(app.editor.tab_count(), tabs + 1);
+    {
+        let diff = app.editor.diff.as_ref().unwrap();
+        assert_eq!(diff.left_lines, ["v2"]);
+        assert_eq!(diff.right_lines, ["v2"]);
+    }
+
+    // 无法解析的 Git 版本属于真实错误，而不是“该版本无此路径”的 0 字节。
+    let bad_rev_pair = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("bin.txt @ dead"),
+            working_path: bin.clone(),
+            source: DiffSideSource::Git {
+                root: root.clone(),
+                rev: String::from("0000000000000000000000000000000000000000"),
+                rel: String::from("bin.txt"),
+            },
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("bin.txt"),
+            working_path: bin.clone(),
+            source: DiffSideSource::Empty,
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder2"),
+        "placeholder\n",
+        &bin,
+        "v2\n",
+        root.clone(),
+    );
+    let tabs_before = app.editor.tab_count();
+    app.editor.diff.as_mut().unwrap().working_compare = Some(bad_rev_pair);
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status
+            .starts_with("Compare with working tree failed: reading bin.txt at"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.editor.tab_count(), tabs_before);
+
+    // 存在但非 UTF-8 的 File 源：同样报错，不打开视图。
+    let bad_file = root.join("bad_bytes.bin");
+    std::fs::write(&bad_file, [b'a', 0xff, b'\n']).unwrap();
+    let bad_file_pair = DiffWorkingCompare {
+        left: DiffCompareSide {
+            label: PathBuf::from("bad_bytes.bin"),
+            working_path: bad_file.clone(),
+            source: DiffSideSource::File(bad_file.clone()),
+        },
+        right: DiffCompareSide {
+            label: PathBuf::from("r"),
+            working_path: bad_file.clone(),
+            source: DiffSideSource::Empty,
+        },
+    };
+    app.editor.open_working_compare_tab(
+        PathBuf::from("placeholder3"),
+        "placeholder\n",
+        &bin,
+        "v2\n",
+        root.clone(),
+    );
+    let tabs_before = app.editor.tab_count();
+    app.editor.diff.as_mut().unwrap().working_compare = Some(bad_file_pair);
+    app.compare_diff_side_with_working(DiffSide::Left);
+    assert!(
+        app.status
+            .starts_with("Compare with working tree failed: reading")
+            && app.status.contains("not valid UTF-8"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.editor.tab_count(), tabs_before);
+}

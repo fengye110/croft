@@ -15,7 +15,7 @@
 * 右键其他 commit 出现 `Compare with Selected (<基准短 hash>)`，执行后进入
   两个 commit 的比较详情：COMMIT 只读显示左右两条 message，CHANGES 列出
   `git diff <基准> <右键>` 改动的文件，不打开整对 diff 标签；点击文件才打开
-  `notes.txt @ <基准短 hash>..<右键短 hash>` 的单文件 diffview，两个 commit
+  `notes.txt @ <基准短 hash> ↔ notes.txt @ <右键短 hash>` 的单文件 diffview，两个 commit
   均高亮，基准保留可继续用于下一次比较；
 * Ctrl+点击另一行立即以当前选中为左、点击行为右进入比较详情，选中行不变，
   不打开第二行的补丁，选中行成为新的基准，点击行作次级高亮；普通点击
@@ -460,7 +460,11 @@ def run() -> None:
                 f"点击比较结果文件打开 notes.txt diff（@ {s2}..{s3}）",
             )
             scr = tui.screen_text()
-            assert f"notes.txt @ {s2}..{s3}" in tab_bar(tui), tab_bar(tui)
+            assert f"notes.txt @ {s2} \u2194 notes.txt @ {s3}" in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert f"notes.txt @ {s2}" in diff_header and f"notes.txt @ {s3}" in diff_header, (
+                "比较单文件 diff 标题栏左右应显示各自的 commit 短 hash：\n" + diff_header
+            )
             assert f"git diff {s2}..{s3}" not in tab_bar(tui), tab_bar(tui)
             assert "+ third" in scr, (
                 f"notes.txt 的比较 diff 应显示新增的 third：\n{scr}"

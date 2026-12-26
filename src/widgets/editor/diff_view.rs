@@ -609,10 +609,18 @@ pub(super) fn paint_diff_filler(buf: &mut Buffer, x0: u16, x1: u16, y: u16, inks
 /// qualifier after it (`main.rs (HEAD)` is `main.rs` and ` (HEAD)`), which
 /// a `surfaces` header mutes.
 pub(super) fn split_diff_label(label: &str) -> (&str, &str) {
-    match label.rfind(" (") {
-        Some(i) if label.ends_with(')') && i > 0 => label.split_at(i),
-        _ => (label, ""),
+    if let Some(i) = label.rfind(" (")
+        && label.ends_with(')')
+        && i > 0
+    {
+        return label.split_at(i);
     }
+    if let Some(i) = label.rfind(" @ ")
+        && i > 0
+    {
+        return label.split_at(i);
+    }
+    (label, "")
 }
 
 /// The notes a diff header adds after the file names: the lenses it is
@@ -645,9 +653,11 @@ pub(super) fn diff_header_notes(diff: &crate::widgets::diff::DiffData) -> Vec<St
 /// too narrow for two columns, or a diff with one side, they run on from
 /// the left. The text stops short of the `↶ ↷` history and `↑ ↓` nav
 /// buttons, which are muted at rest (history glyphs faint with nothing to
-/// undo/redo), and strong on a faint chip under the pointer. Returns the
-/// buttons' hit rects in `(prev, next, undo, redo)` order, the same cells
-/// the boxed header gives them.
+/// undo/redo), and strong on a faint chip under the pointer. `show_compare`
+/// adds the two working-tree compare icons left of the history pair when the
+/// pane is wide enough. Returns the buttons' hit rects in `(prev, next, undo,
+/// redo, compare_left, compare_right)` order, the same cells the boxed header
+/// gives them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_surface_diff_header(
     buf: &mut Buffer,
@@ -659,7 +669,8 @@ pub(super) fn paint_surface_diff_header(
     columns: Option<(u16, u16, u16)>,
     pointer: Option<(u16, u16)>,
     history_ready: (bool, bool),
-) -> (Rect, Rect, Rect, Rect) {
+    show_compare: bool,
+) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     let y = inner.y;
     let chrome = t.chrome();
     buf.set_style(
@@ -669,9 +680,12 @@ pub(super) fn paint_surface_diff_header(
     for x in inner.x..inner.right() {
         buf[(x, y)].set_symbol(" ");
     }
-    let (prev, next, undo, redo) = paint_diff_header_buttons(inner, chrome, buf, history_ready);
+    let (prev, next, undo, redo, compare_left, compare_right) =
+        paint_diff_header_buttons(inner, chrome, buf, history_ready, show_compare);
     // The header's text stops a cell before the leftmost button strip.
-    let text_end = if undo.width > 0 {
+    let text_end = if compare_left.width > 0 {
+        compare_left.x.saturating_sub(2)
+    } else if undo.width > 0 {
         undo.x.saturating_sub(2)
     } else if prev.width > 0 {
         prev.x.saturating_sub(2)
@@ -733,6 +747,8 @@ pub(super) fn paint_surface_diff_header(
         }
     }
     for (button, ready) in [
+        (compare_left, true),
+        (compare_right, true),
         (prev, true),
         (next, true),
         (undo, history_ready.0),
@@ -753,7 +769,7 @@ pub(super) fn paint_surface_diff_header(
         cell.set_style(style);
         cell.modifier.remove(Modifier::BOLD);
     }
-    (prev, next, undo, redo)
+    (prev, next, undo, redo, compare_left, compare_right)
 }
 
 /// One hint in the surface diff footer: its full `(keys, words)` form,
@@ -1136,18 +1152,34 @@ fn diff_ruler_color(
     }
 }
 
+/// `render_diff` 的命中区域返回值：`(prev, next, undo, redo, compare_left,
+/// compare_right)` 六个标题栏按钮矩形，后接缝隙 `→` / `←` 按钮与右侧
+/// 概览标尺标记的 `(rect, hunk row)` 列表。
+pub(super) type DiffRenderHits = (
+    Rect,
+    Rect,
+    Rect,
+    Rect,
+    Rect,
+    Rect,
+    Vec<(Rect, usize)>,
+    Vec<(Rect, usize)>,
+    Vec<(Rect, usize)>,
+);
+
 /// Returns the hit-test rects of the header buttons in `(prev, next, undo,
-/// redo)` order, plus the seam's `→` revert-block buttons and `←`
-/// overwrite-left buttons as `(rect, hunk row)` pairs for the visible
-/// hunks, plus the right-hand overview ruler's hunk markers as `(rect, hunk
-/// row)` pairs. A rect is `Rect::default()` when the header was too narrow
-/// to allocate it. `pointer` is the screen cell under the mouse, which
-/// lifts a button (and the hint, seam button or ruler marker) under it.
-/// `hunk_hints` is `(left_to_right, right_to_left)`: each true advertises
-/// that Alt overwrite-hunk chord in the footer for a direction the diff
-/// supports, independent of Vim mode. `history_ready` is `(can_undo,
-/// can_redo)` for the header's `↶ ↷` buttons. `overview_ruler` gates the
-/// right-hand hunk marker lane (the editor's View: Toggle Overview Ruler).
+/// redo, compare_left, compare_right)` order, plus the seam's `→`
+/// revert-block buttons and `←` overwrite-left buttons as `(rect, hunk row)`
+/// pairs for the visible hunks, plus the right-hand overview ruler's hunk
+/// markers as `(rect, hunk row)` pairs. A rect is `Rect::default()` when the
+/// header was too narrow to allocate it. `pointer` is the screen cell under
+/// the mouse, which lifts a button (and the hint, seam button or ruler
+/// marker) under it. `hunk_hints` is `(left_to_right, right_to_left)`: each
+/// true advertises that Alt overwrite-hunk chord in the footer for a
+/// direction the diff supports, independent of Vim mode. `history_ready` is
+/// `(can_undo, can_redo)` for the header's `↶ ↷` buttons. `overview_ruler`
+/// gates the right-hand hunk marker lane (the editor's View: Toggle Overview
+/// Ruler).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_diff(
     diff: &mut crate::widgets::diff::DiffData,
@@ -1159,15 +1191,7 @@ pub(super) fn render_diff(
     hunk_hints: (bool, bool),
     history_ready: (bool, bool),
     overview_ruler: bool,
-) -> (
-    Rect,
-    Rect,
-    Rect,
-    Rect,
-    Vec<(Rect, usize)>,
-    Vec<(Rect, usize)>,
-    Vec<(Rect, usize)>,
-) {
+) -> DiffRenderHits {
     use crate::diff::DiffRow;
     // Background fill so the diff sits on a clean canvas (see [`canvas_bg`]).
     let bg_style = Style::default().bg(bg);
@@ -1183,6 +1207,8 @@ pub(super) fn render_diff(
             Rect::default(),
             Rect::default(),
             Rect::default(),
+            Rect::default(),
+            Rect::default(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1192,13 +1218,15 @@ pub(super) fn render_diff(
     // takes its colours when `poll_highlights` lands them.
     diff.colour_syntax(Some(HIGHLIGHT_INLINE_BUDGET));
     if diff.unified {
-        let (prev, next, undo, redo) =
+        let (prev, next, undo, redo, compare_left, compare_right) =
             render_unified_deletion(diff, inner, buf, bg, theme, pointer, history_ready);
         return (
             prev,
             next,
             undo,
             redo,
+            compare_left,
+            compare_right,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1209,14 +1237,17 @@ pub(super) fn render_diff(
     let content = diff_content_rect(diff, inner, overview_ruler);
     let ruler_x = (content.width < inner.width).then(|| inner.x + content.width);
     let content_right = content.right();
-    let left_name = diff
-        .left_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| diff.left_path.display().to_string());
+    let left_name = diff.left_title.clone().unwrap_or_else(|| {
+        diff.left_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| diff.left_path.display().to_string())
+    });
     let right_is_real = diff.right_path != std::path::Path::new("/dev/null")
         && !diff.right_path.as_os_str().is_empty();
-    let right_name = if right_is_real {
+    let right_name = if let Some(title) = diff.right_title.as_ref() {
+        Some(title.clone())
+    } else if right_is_real {
         Some(
             diff.right_path
                 .file_name()
@@ -1245,8 +1276,16 @@ pub(super) fn render_diff(
     let seam_x = geo.seam_x;
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
+    let show_compare = diff.shows_working_compare_buttons();
 
-    let (prev_arrow, next_arrow, undo_button, redo_button) = if let Some(t) = tones {
+    let (
+        prev_arrow,
+        next_arrow,
+        undo_button,
+        redo_button,
+        compare_left_button,
+        compare_right_button,
+    ) = if let Some(t) = tones {
         let columns = (half >= 8).then_some((l_text_x, seam_x, r_text_x));
         paint_surface_diff_header(
             buf,
@@ -1258,6 +1297,7 @@ pub(super) fn render_diff(
             columns,
             pointer,
             history_ready,
+            show_compare,
         )
     } else {
         let header = match (&right_name, diff.bytes_differ_but_lines_equal) {
@@ -1301,7 +1341,7 @@ pub(super) fn render_diff(
             buf[(x, inner.y)].set_symbol(" ");
         }
         buf.set_string(inner.x, inner.y, &header, head_style);
-        paint_diff_header_buttons(inner, head_bg, buf, history_ready)
+        paint_diff_header_buttons(inner, head_bg, buf, history_ready, show_compare)
     };
 
     let body_top = inner.y + 1;
@@ -1313,6 +1353,8 @@ pub(super) fn render_diff(
             next_arrow,
             undo_button,
             redo_button,
+            compare_left_button,
+            compare_right_button,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1324,6 +1366,8 @@ pub(super) fn render_diff(
             next_arrow,
             undo_button,
             redo_button,
+            compare_left_button,
+            compare_right_button,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1701,7 +1745,11 @@ pub(super) fn render_diff(
     // acts on that hunk's recorded row immediately (no confirm dialog).
     let mut revert_buttons = Vec::new();
     let mut overwrite_left_buttons = Vec::new();
-    let can_revert = diff.left_is_git_head
+    let can_revert = (diff.left_is_git_head
+        || matches!(
+            diff.source,
+            crate::widgets::diff::DiffSource::WorkingCompare { .. }
+        ))
         && !diff.right_is_unsaved
         && diff.text_encoding == encoding_rs::UTF_8;
     let can_overwrite_left = diff.left_is_real_file
@@ -1834,6 +1882,8 @@ pub(super) fn render_diff(
             next_arrow,
             undo_button,
             redo_button,
+            compare_left_button,
+            compare_right_button,
             revert_buttons,
             overwrite_left_buttons,
             ruler_marks,
@@ -1874,6 +1924,8 @@ pub(super) fn render_diff(
         next_arrow,
         undo_button,
         redo_button,
+        compare_left_button,
+        compare_right_button,
         revert_buttons,
         overwrite_left_buttons,
         ruler_marks,
@@ -2060,11 +2112,13 @@ pub(super) fn char_at_cell_from(text: &str, skip: usize, cell: usize) -> usize {
     i.max(skip) + cell.saturating_sub(at)
 }
 
-/// Paint the diff header's right-hand button strip: `↶ ↷` undo/redo hunk
-/// edits, then `↑ ↓` previous/next change. Returns `(prev, next, undo,
-/// redo)` hit-test rects (empty when the pane is too narrow). The arrow
-/// positions are unchanged from the earlier two-glyph strip; a pane at
-/// least 15 cells wide also gets the undo/redo pair on their left. When the
+/// Paint the diff header's right-hand button strip: optional `◧ ◨` working
+/// compare icons, `↶ ↷` undo/redo hunk edits, then `↑ ↓` previous/next change.
+/// Returns `(prev, next, undo, redo, compare_left, compare_right)` hit-test
+/// rects (empty when the pane is too narrow). The arrow positions are unchanged
+/// from the earlier two-glyph strip; a pane at least 15 cells wide also gets
+/// the undo/redo pair on their left, and when `show_compare` is set a pane at
+/// least 19 cells wide gets the two compare icons left of history. When the
 /// pane is 11–14 cells wide only the arrows are painted; narrower panes get
 /// none. `history_ready` dims `↶` / `↷` when their stack is empty.
 pub(super) fn paint_diff_header_buttons(
@@ -2072,7 +2126,8 @@ pub(super) fn paint_diff_header_buttons(
     head_bg: Color,
     buf: &mut Buffer,
     history_ready: (bool, bool),
-) -> (Rect, Rect, Rect, Rect) {
+    show_compare: bool,
+) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     let y = inner.y;
     let strip_right = inner.x + inner.width;
     let rect = |x: u16| Rect {
@@ -2085,9 +2140,9 @@ pub(super) fn paint_diff_header_buttons(
         .fg(Color::White)
         .bg(head_bg)
         .add_modifier(Modifier::BOLD);
-    // Reserve the full strip " ↶ ↷ ↑  ↓  " (11 cells) when there is room
-    // plus a usable title margin; otherwise fall back to the original
-    // 7-cell arrow strip.
+    // Reserve the full strip " ◧ ◨ ↶ ↷ ↑  ↓  " when the compare icons are
+    // shown, " ↶ ↷ ↑  ↓  " otherwise, always keeping a usable title margin;
+    // fall back to the original 7-cell arrow strip on narrower panes.
     if inner.width >= 15 {
         let prev_x = strip_right - 6;
         let next_x = strip_right - 3;
@@ -2107,10 +2162,33 @@ pub(super) fn paint_diff_header_buttons(
         buf.set_string(redo_x, y, "\u{21b7}", history_style(history_ready.1));
         buf.set_string(prev_x, y, "\u{2191}", arrow_style);
         buf.set_string(next_x, y, "\u{2193}", arrow_style);
-        return (rect(prev_x), rect(next_x), rect(undo_x), rect(redo_x));
+        if show_compare && inner.width >= 19 {
+            let compare_right_x = undo_x - 2;
+            let compare_left_x = compare_right_x - 2;
+            buf.set_string(compare_left_x, y, "\u{25e7}", arrow_style);
+            buf.set_string(compare_right_x, y, "\u{25e8}", arrow_style);
+            return (
+                rect(prev_x),
+                rect(next_x),
+                rect(undo_x),
+                rect(redo_x),
+                rect(compare_left_x),
+                rect(compare_right_x),
+            );
+        }
+        return (
+            rect(prev_x),
+            rect(next_x),
+            rect(undo_x),
+            rect(redo_x),
+            Rect::default(),
+            Rect::default(),
+        );
     }
     if inner.width < 11 {
         return (
+            Rect::default(),
+            Rect::default(),
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -2121,14 +2199,21 @@ pub(super) fn paint_diff_header_buttons(
     let next_x = strip_right - 3;
     buf.set_string(prev_x, y, "\u{2191}", arrow_style);
     buf.set_string(next_x, y, "\u{2193}", arrow_style);
-    (rect(prev_x), rect(next_x), Rect::default(), Rect::default())
+    (
+        rect(prev_x),
+        rect(next_x),
+        Rect::default(),
+        Rect::default(),
+        Rect::default(),
+        Rect::default(),
+    )
 }
 
 /// One-column unified diff for a deleted file. Every visible row is a
 /// `Removed` row painted with a red band, `-` sign, and the HEAD line
 /// number in the gutter — visually identical to `git diff` for a
 /// removed file, but rendered inside the editor pane. Returns the
-/// header-arrow hit rects the same way `render_diff` does so the click
+/// header-button hit rects the same way `render_diff` does so the click
 /// handler can navigate deletion-view changes too.
 pub(super) fn render_unified_deletion(
     diff: &mut crate::widgets::diff::DiffData,
@@ -2138,7 +2223,7 @@ pub(super) fn render_unified_deletion(
     theme: crate::theme::Theme,
     pointer: Option<(u16, u16)>,
     history_ready: (bool, bool),
-) -> (Rect, Rect, Rect, Rect) {
+) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
     use crate::diff::DiffRow;
     let name = diff
         .left_path
@@ -2147,7 +2232,15 @@ pub(super) fn render_unified_deletion(
         .unwrap_or_else(|| diff.left_path.display().to_string());
     let inks = diff_inks(theme);
     let tones = crate::theme::tones(theme);
-    let (prev_arrow, next_arrow, undo_button, redo_button) = if let Some(t) = tones {
+    let show_compare = diff.shows_working_compare_buttons();
+    let (
+        prev_arrow,
+        next_arrow,
+        undo_button,
+        redo_button,
+        compare_left_button,
+        compare_right_button,
+    ) = if let Some(t) = tones {
         let note = [String::from("deleted (HEAD \u{2192} /dev/null)")];
         paint_surface_diff_header(
             buf,
@@ -2159,6 +2252,7 @@ pub(super) fn render_unified_deletion(
             None,
             pointer,
             history_ready,
+            show_compare,
         )
     } else {
         let header = format!(" diff: {name}  \u{2022} deleted (HEAD \u{2192} /dev/null) ");
@@ -2176,6 +2270,7 @@ pub(super) fn render_unified_deletion(
             theme.ui(Color::Rgb(0x6b, 0x1f, 0x1f)),
             buf,
             history_ready,
+            show_compare,
         )
     };
 
@@ -2184,7 +2279,14 @@ pub(super) fn render_unified_deletion(
     let body_height = geo.body_height;
     let status_y = inner.y + inner.height - 1;
     if body_height == 0 {
-        return (prev_arrow, next_arrow, undo_button, redo_button);
+        return (
+            prev_arrow,
+            next_arrow,
+            undo_button,
+            redo_button,
+            compare_left_button,
+            compare_right_button,
+        );
     }
     let gutter = geo.left_gutter;
     let sign_x = geo.unified_sign_x;
@@ -2338,7 +2440,14 @@ pub(super) fn render_unified_deletion(
             ],
             &hunk_count,
         );
-        return (prev_arrow, next_arrow, undo_button, redo_button);
+        return (
+            prev_arrow,
+            next_arrow,
+            undo_button,
+            redo_button,
+            compare_left_button,
+            compare_right_button,
+        );
     }
     let status = format!(
         " {visible_first}\u{2013}{visible_last} of {total}  \u{00b7}  every line removed at HEAD  \u{00b7}  \u{2191}/\u{2193} PgUp/PgDn to scroll "
@@ -2356,7 +2465,14 @@ pub(super) fn render_unified_deletion(
             .fg(theme.ui(Color::Gray))
             .bg(theme.ui(Color::Rgb(0x14, 0x18, 0x22))),
     );
-    (prev_arrow, next_arrow, undo_button, redo_button)
+    (
+        prev_arrow,
+        next_arrow,
+        undo_button,
+        redo_button,
+        compare_left_button,
+        compare_right_button,
+    )
 }
 
 impl Editor {

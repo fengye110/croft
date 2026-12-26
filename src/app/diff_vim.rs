@@ -31,11 +31,12 @@ pub(super) struct DiffEdit {
 }
 
 /// What identifies the diff view an undo/redo stack belongs to. Only the
-/// two views whose hunk actions rewrite a file on disk (`TwoFiles` and
-/// Source Control's `HeadVsWorking`) have a key. Keeping this small matters:
-/// `diff_history_status` runs every frame, while other sources — notably
-/// `FixedLeft`, which embeds the whole left snapshot — may hold large text
-/// and must never be cloned into a key or stack comparison.
+/// views whose hunk actions rewrite a file on disk (`TwoFiles`, Source
+/// Control's `HeadVsWorking`, and the fixed-left working compare view) have
+/// a key. Keeping this small matters: `diff_history_status` runs every frame,
+/// while other sources — notably `FixedLeft`, which embeds the whole left
+/// snapshot — may hold large text and must never be cloned into a key or
+/// stack comparison.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum DiffHistoryKey {
     TwoFiles {
@@ -45,6 +46,10 @@ pub(super) enum DiffHistoryKey {
     HeadVsWorking {
         root: std::path::PathBuf,
         rel: String,
+        left_path: std::path::PathBuf,
+        right_path: std::path::PathBuf,
+    },
+    WorkingCompare {
         left_path: std::path::PathBuf,
         right_path: std::path::PathBuf,
     },
@@ -63,6 +68,10 @@ fn diff_history_key(diff: &crate::widgets::diff::DiffData) -> Option<DiffHistory
         DiffSource::HeadVsWorking { root, rel } => Some(DiffHistoryKey::HeadVsWorking {
             root: root.clone(),
             rel: rel.clone(),
+            left_path: diff.left_path.clone(),
+            right_path: diff.right_path.clone(),
+        }),
+        DiffSource::WorkingCompare { .. } => Some(DiffHistoryKey::WorkingCompare {
             left_path: diff.left_path.clone(),
             right_path: diff.right_path.clone(),
         }),
@@ -100,6 +109,13 @@ fn diff_history_key_matches(diff: &crate::widgets::diff::DiffData, key: &DiffHis
                 && *left_path == diff.left_path
                 && *right_path == diff.right_path
         }
+        (
+            DiffHistoryKey::WorkingCompare {
+                left_path,
+                right_path,
+            },
+            DiffSource::WorkingCompare { .. },
+        ) => *left_path == diff.left_path && *right_path == diff.right_path,
         _ => false,
     }
 }

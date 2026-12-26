@@ -7,7 +7,9 @@
   Source Control 的 COMMIT 区域只读显示完整 message，在 CHANGES 区域显示
   该 commit 改动的文件；
 * 在 CHANGES 中点击文件（以及用 Tab 聚焦列表后按 Enter）打开该文件的只读
-  side-by-side diffview，标签为 `<路径> @ <短 hash>`；
+  side-by-side diffview，标题栏左右分别显示
+  `<旧文件名?> @ <父提交真实短 hash> ↔ <文件名> @ <提交短 hash>`（根提交没有
+  父版本，左侧显示 `/dev/null`；深层路径只显示文件名，commit 号不被截断）；
 * COMMIT 只读区域不能输入文字或触发提交；重命名/删除/新增文件的 diff 正确；
 * 详情态与工作区保持一致的折叠/高度动作：点击 COMMIT 标题或按 `B` 折叠只读
   message 框，点击 CHANGES 标题或按 `Left`/`Right` 折叠/展开文件列表（折叠
@@ -15,7 +17,7 @@
   COMMITS；
 * 比较两个 commit（Ctrl+点击）后 CHANGES 显示两 commit 间改动的文件，COMMIT
   只读显示两条 message（带各自短 hash），不打开整对 `git diff A..B` 标签；
-  点击文件打开 `<路径> @ A..B` 的单文件 diffview；
+  点击文件打开 `<路径> @ <左短 hash> ↔ <路径> @ <右短 hash>` 的单文件 diffview；
 * COMMIT 标题右侧的关闭按钮、`Esc`（先退出详情、再切回 Explorer）都能回到
   工作区 CHANGES 与可编辑提交区；键盘 Up/Down + Enter 可切换查看的 commit；
 * 多仓库下点击 REPOSITORIES 切到另一仓库时退出旧仓库详情并恢复工作区视图，
@@ -548,8 +550,13 @@ def run() -> None:
                 lambda s: f"Showing notes.txt @ {s2}" in s,
                 f"点击 notes.txt 打开单文件 diff（@ {s2}）",
             )
-            assert f"notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
+            assert f"notes.txt @ {s1} \u2194 notes.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
             assert f"commit {s2}" not in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert f"notes.txt @ {s1}" in diff_header and f"notes.txt @ {s2}" in diff_header, (
+                "单文件 diff 标题栏左右应分别显示父提交真实短 hash 与提交短 hash：\n"
+                + diff_header
+            )
             assert "+ second" in tui.screen_text(), (
                 "第二提交的单文件 diff 应显示新增的 second 行：\n" + tui.screen_text()
             )
@@ -562,6 +569,15 @@ def run() -> None:
             )
             assert "diff --git a/old.txt b/renamed.txt" in tui.screen_text(), (
                 "重命名文件的 diff 应保留旧路径与新路径：\n" + tui.screen_text()
+            )
+            assert f"old.txt @ {s1} \u2194 renamed.txt @ {s2}" in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert (
+                f"old.txt @ {s1}" in diff_header
+                and f"renamed.txt @ {s2}" in diff_header
+            ), (
+                "重名单文件 diff 标题栏左侧应显示旧文件名与父提交短 hash，"
+                "右侧显示新文件名与提交短 hash：\n" + diff_header
             )
 
             click_detail_change(tui, "gone.txt")
@@ -636,6 +652,24 @@ def run() -> None:
             for name in ("new.txt", "renamed.txt", "extra.txt", "untracked.txt"):
                 assert name not in changes_box, changes_box
             assert f"commit {s1}" not in tab_bar(tui), tab_bar(tui)
+
+            # 根提交没有父版本：打开其文件 diff，左侧标题为 /dev/null，右侧为
+            # 该提交的短 hash。
+            click_detail_change(tui, "notes.txt")
+            wait_for(
+                tui,
+                lambda s: f"Showing notes.txt @ {s1}" in s,
+                f"打开根提交 notes.txt diff（@ {s1}）",
+            )
+            assert f"notes.txt @ /dev/null \u2194 notes.txt @ {s1}" in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert (
+                "notes.txt @ /dev/null" in diff_header
+                and f"notes.txt @ {s1}" in diff_header
+            ), (
+                "根提交单文件 diff 左侧应显示 /dev/null，右侧显示提交短 hash：\n"
+                + diff_header
+            )
 
             # 5. 点击 COMMIT 标题右侧关闭按钮退出详情，恢复工作区 CHANGES 与输入框。
             lines = tui.screen_text().splitlines()
@@ -745,7 +779,11 @@ def run() -> None:
                 lambda s: f"Showing notes.txt @ {s1}..{s3}" in s,
                 f"点击比较文件打开 diff（@ {s1}..{s3}）",
             )
-            assert f"notes.txt @ {s1}..{s3}" in tab_bar(tui), tab_bar(tui)
+            assert f"notes.txt @ {s1} \u2194 notes.txt @ {s3}" in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert f"notes.txt @ {s1}" in diff_header and f"notes.txt @ {s3}" in diff_header, (
+                "比较单文件 diff 标题栏左右应显示各自的 commit 短 hash：\n" + diff_header
+            )
             assert f"git diff {s1}..{s3}" not in tab_bar(tui), tab_bar(tui)
             editor_screen = tui.screen_text()
             assert "+ second" in editor_screen and "+ third" in editor_screen, (
@@ -760,6 +798,15 @@ def run() -> None:
             )
             assert "diff --git a/old.txt b/renamed.txt" in tui.screen_text(), (
                 tui.screen_text()
+            )
+            assert f"old.txt @ {s1} \u2194 renamed.txt @ {s3}" in tab_bar(tui), tab_bar(tui)
+            diff_header = tui.screen_text().splitlines()[2]
+            assert (
+                f"old.txt @ {s1}" in diff_header
+                and f"renamed.txt @ {s3}" in diff_header
+            ), (
+                "比较中的重名单文件 diff 标题栏左侧应显示旧文件名与左提交短 hash，"
+                "右侧显示新文件名与右提交短 hash：\n" + diff_header
             )
 
             # 退出比较详情，验证工作区恢复。

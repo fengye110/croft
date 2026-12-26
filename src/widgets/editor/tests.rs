@@ -12410,6 +12410,79 @@ fn diff_tabs_open_replace_or_insert_labels_and_full_path_tooltips() {
         tab_label(&git.editors[git.active_index()]),
         "git diff master"
     );
+
+    // Commit 详情单文件 diff 带显式左右标题：标签与 tooltip 同时显示两侧。
+    let mut detail = EditorTabs::new();
+    detail
+        .open_git_diff_side_by_side(
+            Path::new("notes.txt @ abc1234"),
+            "diff --git a/notes.txt b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+        )
+        .unwrap();
+    let idx = detail.active_index();
+    {
+        let diff = detail.editors[idx].diff.as_mut().unwrap();
+        diff.left_title = Some(String::from("notes.txt @ 0001111"));
+        diff.right_title = Some(String::from("notes.txt @ abc1234"));
+    }
+    assert_eq!(
+        tab_label(&detail.editors[idx]),
+        "notes.txt @ 0001111 \u{2194} notes.txt @ abc1234"
+    );
+    assert_eq!(
+        detail.tab_full_path(idx).as_deref(),
+        Some("notes.txt @ 0001111 \u{2194} notes.txt @ abc1234")
+    );
+}
+
+/// Commit 详情单文件 diff 的左右标题同时画在标题栏两栏上，而不是只显示
+/// 单侧路径。
+#[test]
+fn diff_header_renders_explicit_side_titles() {
+    let mut t = EditorTabs::new();
+    t.open_git_diff_side_by_side(
+        Path::new("notes.txt @ abc1234"),
+        "diff --git a/notes.txt b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )
+    .unwrap();
+    let idx = t.active_index();
+    t.editors[idx].theme = crate::theme::Theme::LOCH;
+    {
+        let diff = t.editors[idx].diff.as_mut().unwrap();
+        diff.left_title = Some(String::from("notes.txt @ 0001111"));
+        diff.right_title = Some(String::from("notes.txt @ abc1234"));
+    }
+    let area = Rect::new(0, 0, 100, 10);
+    let mut buf = Buffer::empty(area);
+    ratatui::widgets::Widget::render(&mut t.editors[idx], area, &mut buf);
+    let inner = t.editors[idx].last_inner;
+    let header = row_text(&buf, inner.y, inner.x, inner.x + inner.width);
+    assert!(
+        header.contains("notes.txt @ 0001111")
+            && header.contains("notes.txt @ abc1234")
+            && header.contains('\u{2194}'),
+        "标题栏左右都应显示带 commit 号的标题：{header:?}"
+    );
+}
+
+#[test]
+fn split_diff_label_splits_revision_qualifier() {
+    assert_eq!(
+        super::diff_view::split_diff_label("notes.txt @ abc1234"),
+        ("notes.txt", " @ abc1234")
+    );
+    assert_eq!(
+        super::diff_view::split_diff_label("notes.txt @ 0001111"),
+        ("notes.txt", " @ 0001111")
+    );
+    assert_eq!(
+        super::diff_view::split_diff_label("notes.txt (HEAD)"),
+        ("notes.txt", " (HEAD)")
+    );
+    assert_eq!(
+        super::diff_view::split_diff_label("plain.txt"),
+        ("plain.txt", "")
+    );
 }
 
 /// Diff header paints clickable `↑`/`↓` navigation arrows at the right edge
@@ -12431,6 +12504,22 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
         ed.diff_undo_button.width > 0 && ed.diff_redo_button.width > 0,
         "a wide header paints the ↶ ↷ history buttons left of ↑ ↓"
     );
+    assert!(
+        ed.diff_compare_left_button.width > 0 && ed.diff_compare_right_button.width > 0,
+        "a wide TwoFiles header paints the ◧ ◨ working compare icons"
+    );
+    assert_eq!(
+        buf[(ed.diff_compare_left_button.x, ed.diff_compare_left_button.y)].symbol(),
+        "\u{25e7}"
+    );
+    assert_eq!(
+        buf[(
+            ed.diff_compare_right_button.x,
+            ed.diff_compare_right_button.y
+        )]
+            .symbol(),
+        "\u{25e8}"
+    );
     assert_eq!(
         buf[(ed.diff_prev_arrow.x, ed.diff_prev_arrow.y)].symbol(),
         "\u{2191}"
@@ -12448,6 +12537,8 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
         "\u{21b7}"
     );
     assert_eq!(ed.diff_prev_arrow.y, ed.diff_next_arrow.y);
+    assert!(ed.diff_compare_left_button.x < ed.diff_compare_right_button.x);
+    assert!(ed.diff_compare_right_button.x < ed.diff_undo_button.x);
     assert!(ed.diff_undo_button.x < ed.diff_redo_button.x);
     assert!(ed.diff_redo_button.x < ed.diff_prev_arrow.x);
     assert!(ed.diff_prev_arrow.x < ed.diff_next_arrow.x);
@@ -12475,6 +12566,8 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
     plain.diff_next_arrow = Rect::new(32, 0, 1, 1);
     plain.diff_undo_button = Rect::new(26, 0, 1, 1);
     plain.diff_redo_button = Rect::new(28, 0, 1, 1);
+    plain.diff_compare_left_button = Rect::new(22, 0, 1, 1);
+    plain.diff_compare_right_button = Rect::new(24, 0, 1, 1);
     plain.diff_revert_buttons = vec![(Rect::new(34, 2, 1, 1), 1)];
     plain.diff_overwrite_left_buttons = vec![(Rect::new(36, 2, 1, 1), 1)];
     plain.diff_ruler_marks = vec![(Rect::new(37, 2, 1, 1), 0)];
@@ -12485,9 +12578,13 @@ fn diff_header_arrows_populate_and_clear_on_non_diff_render() {
             plain.diff_prev_arrow,
             plain.diff_next_arrow,
             plain.diff_undo_button,
-            plain.diff_redo_button
+            plain.diff_redo_button,
+            plain.diff_compare_left_button,
+            plain.diff_compare_right_button
         ),
         (
+            Rect::default(),
+            Rect::default(),
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -12550,7 +12647,7 @@ fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
     t.editors[i].pointer = None;
 
     // Direct strip painting at the width thresholds.
-    let paint = |w: u16| {
+    let paint = |w: u16, show_compare: bool| {
         let area = Rect::new(0, 0, w, 1);
         let mut b = Buffer::empty(area);
         let rects = super::diff_view::paint_diff_header_buttons(
@@ -12558,34 +12655,64 @@ fn diff_header_undo_redo_buttons_dim_ready_and_hide_on_narrow_panes() {
             Color::Black,
             &mut b,
             (true, true),
+            show_compare,
         );
         let text: String = (0..w).map(|x| b[(x, 0)].symbol()).collect();
         (rects, text)
     };
-    let ((prev, next, undo, redo), text) = paint(15);
+    let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(15, false);
     assert!(prev.width > 0 && next.width > 0);
     assert!(undo.width > 0 && redo.width > 0);
+    assert!(compare_left.width == 0 && compare_right.width == 0);
     assert_eq!(text.matches('\u{21b6}').count(), 1);
     assert_eq!(text.matches('\u{21b7}').count(), 1);
     assert_eq!(text.matches('\u{2191}').count(), 1);
     assert_eq!(text.matches('\u{2193}').count(), 1);
     for w in [14, 11] {
-        let ((prev, next, undo, redo), text) = paint(w);
+        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, false);
         assert!(prev.width > 0 && next.width > 0, "w={w}");
         assert!(
             undo.width == 0 && redo.width == 0,
             "w={w}: the history pair hides before the arrows"
         );
+        assert!(compare_left.width == 0 && compare_right.width == 0, "w={w}");
         assert!(!text.contains('\u{21b6}') && !text.contains('\u{21b7}'), "w={w}");
         assert!(text.contains('\u{2191}') && text.contains('\u{2193}'), "w={w}");
     }
     for w in [10, 8] {
-        let ((prev, next, undo, redo), text) = paint(w);
+        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, false);
         assert!(
-            prev.width == 0 && next.width == 0 && undo.width == 0 && redo.width == 0,
+            prev.width == 0
+                && next.width == 0
+                && undo.width == 0
+                && redo.width == 0
+                && compare_left.width == 0
+                && compare_right.width == 0,
             "w={w}: too narrow for any header button"
         );
         assert!(!text.contains('\u{2191}') && !text.contains('\u{2193}'), "w={w}");
+    }
+
+    // Working compare pair: shown with history/arrows only when requested and
+    // the pane is wide enough for both icons plus the title margin.
+    let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(19, true);
+    assert!(prev.width > 0 && next.width > 0 && undo.width > 0 && redo.width > 0);
+    assert!(compare_left.width > 0 && compare_right.width > 0);
+    assert_eq!(text.matches('\u{25e7}').count(), 1);
+    assert_eq!(text.matches('\u{25e8}').count(), 1);
+    assert!(compare_left.x < compare_right.x && compare_right.x < undo.x);
+    for w in [18, 15] {
+        let ((prev, next, undo, redo, compare_left, compare_right), text) = paint(w, true);
+        assert!(prev.width > 0 && next.width > 0, "w={w}");
+        assert!(undo.width > 0 && redo.width > 0, "w={w}");
+        assert!(
+            compare_left.width == 0 && compare_right.width == 0,
+            "w={w}: compare pair hides before the history/arrow strip"
+        );
+        assert!(
+            !text.contains('\u{25e7}') && !text.contains('\u{25e8}'),
+            "w={w}"
+        );
     }
 }
 
@@ -12903,7 +13030,15 @@ fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
     // the buttons cover the header's ↔ and stay intact.
     let undo = ed.diff_undo_button;
     let redo = ed.diff_redo_button;
+    let compare_left = ed.diff_compare_left_button;
+    let compare_right = ed.diff_compare_right_button;
     assert!(undo.width > 0 && redo.width > 0, "wide pane paints ↶ ↷");
+    assert!(
+        compare_left.width > 0 && compare_right.width > 0,
+        "wide pane paints ◧ ◨"
+    );
+    assert_eq!(buf[(compare_left.x, compare_left.y)].symbol(), "\u{25e7}");
+    assert_eq!(buf[(compare_right.x, compare_right.y)].symbol(), "\u{25e8}");
     assert_eq!(buf[(undo.x, undo.y)].symbol(), "\u{21b6}");
     assert_eq!(buf[(redo.x, redo.y)].symbol(), "\u{21b7}");
     assert_eq!(buf[(geo_max.seam_x, inner.y)].symbol(), "\u{21b6}");
@@ -12914,7 +13049,7 @@ fn diff_header_labels_clip_at_the_dragged_seam_and_arrows() {
         !max_header.contains("a_very_long_right_file_name.txt"),
         "the narrow right column's label is truncated or omitted, not run into the arrows: {max_header:?}"
     );
-    for x in undo.x.saturating_sub(2)..undo.x {
+    for x in compare_left.x.saturating_sub(2)..compare_left.x {
         assert_eq!(
             buf[(x, inner.y)].symbol(),
             " ",

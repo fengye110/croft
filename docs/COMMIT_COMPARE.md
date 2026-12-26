@@ -18,8 +18,11 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
   增删行数；重命名条目保留旧路径 `old_path`。标题显示文件数与总增删统计。
 * 点击文件行或聚焦文件列表按 `Enter`：后台执行
   `git show --format= -m --first-parent -M <hash> -- <old_path?> <path>`，
-  打开只读 side-by-side diff 标签页 `<路径> @ <短 hash>`（重命名同时传旧、
-  新路径）。重复打开同一文件复用已有标签页；标签为静态 `DiffSource::Static`。
+  打开只读 side-by-side diff 标签页，标题左右分别显示
+  `<旧文件名?> @ <父提交真实短 hash>` 与 `<文件名> @ <短 hash>`（根提交没有
+  父版本，左侧显示 `/dev/null`；重命名同时传旧、新路径，标题只显示文件名，
+  避免深层路径把 commit 号挤出可见宽度）。重复打开同一文件复用已有标签页；
+  标签为静态 `DiffSource::Static`。
 * 已删除文件、新增文件同样用该路径打开对应版本的 diff。
 
 ## 比较两个 commit
@@ -49,8 +52,8 @@ diffview。不再为单个 commit 打开整份补丁标签页，也不再为两�
   **比较详情态**：
   * COMMIT 只读显示两条 message，每条前带各自短 hash 标签、两条之间空一行；
     标题右侧显示 `<左短 hash>..<右短 hash>`。
-  * CHANGES 列出两 commit 之间的差异文件；点击文件打开
-    `<路径> @ <左短 hash>..<右短 hash>` 的单文件只读 diff
+  * CHANGES 列出两 commit 之间的差异文件；点击文件打开左右标题分别为
+    `<旧文件名?> @ <左短 hash>` 与 `<文件名> @ <右短 hash>` 的单文件只读 diff
     （`git diff -M <left> <right> -- <old_path?> <path>`）。
   * 状态栏显示 `Showing changes <左短>..<右短>`；不自动打开整对 diff 标签。
   * 成功进入详情后把右键 commit 设为 peer 高亮，基准保持不变，两个 commit

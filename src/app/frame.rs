@@ -947,7 +947,11 @@ impl App {
             self.editor.diff_hunk_hints = self.editor.diff.as_ref().map_or((false, false), |d| {
                 if d.left_is_real_file {
                     (true, true)
-                } else if d.left_is_git_head
+                } else if (d.left_is_git_head
+                    || matches!(
+                        d.source,
+                        crate::widgets::diff::DiffSource::WorkingCompare { .. }
+                    ))
                     && !d.right_is_unsaved
                     && d.text_encoding == encoding_rs::UTF_8
                 {

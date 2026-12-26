@@ -121,6 +121,12 @@ impl App {
         // seam's hunk buttons (`→` revert, `←` overwrite-left) name the Alt
         // chord that does the same action.
         if self.editor.diff.is_some() {
+            if rect_contains(self.editor.diff_compare_left_button, col, row) {
+                return Some("Compare left file with working tree");
+            }
+            if rect_contains(self.editor.diff_compare_right_button, col, row) {
+                return Some("Compare right file with working tree");
+            }
             if rect_contains(self.editor.diff_undo_button, col, row) {
                 return Some("Undo hunk edit (u)");
             }
@@ -3656,6 +3662,18 @@ impl App {
                     // click on the ‹ / › glyph jumps to prev/next change
                     // instead of anchoring a selection at the header row.
                     if self.editor.diff.is_some() {
+                        if rect_contains(self.editor.diff_compare_left_button, m.column, m.row) {
+                            self.compare_diff_side_with_working(
+                                crate::widgets::diff::DiffSide::Left,
+                            );
+                            return;
+                        }
+                        if rect_contains(self.editor.diff_compare_right_button, m.column, m.row) {
+                            self.compare_diff_side_with_working(
+                                crate::widgets::diff::DiffSide::Right,
+                            );
+                            return;
+                        }
                         if rect_contains(self.editor.diff_undo_button, m.column, m.row) {
                             self.undo_diff_hunk_edit();
                             return;

@@ -2836,6 +2836,18 @@ impl App {
                     crate::git::diff_entry_between(&root, left, right, &path, old_path.as_deref())
                 }
             };
+            let working_compare =
+                commit_detail_working_compare(&root, &mode, &path, old_path.as_deref());
+            // 单文件 diff 的左右标题取 working 比较来源里的版本：单提交左为
+            // 父提交真实短 hash（根提交为 /dev/null）、右为当前短 hash；比较
+            // 模式左右各为对应 commit；重命名左用旧文件名、右用新文件名。
+            // 标题只显示文件名，避免深层路径过长把 commit 号挤出标题栏。
+            let left_rel = old_path
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .unwrap_or(&path);
+            let left_title = compare_side_title(&working_compare.left, left_rel);
+            let right_title = compare_side_title(&working_compare.right, &path);
             Box::new(move |app: &mut App| {
                 // 文件 diff 属于当前详情：期间按 Esc 退出详情、离开视图或
                 // 切换仓库会由 clear_detail 递增令牌，旧结果直接丢弃。
@@ -2848,6 +2860,11 @@ impl App {
                         .open_git_diff_side_by_side(Path::new(&label), &raw)
                     {
                         Ok(()) => {
+                            if let Some(diff) = app.editor.diff.as_mut() {
+                                diff.working_compare = Some(working_compare);
+                                diff.left_title = Some(left_title);
+                                diff.right_title = Some(right_title);
+                            }
                             app.focus_pane(Pane::Editor);
                             if let Some(forward) = jump {
                                 if let Some(diff) = app.editor.diff.as_mut() {
@@ -3039,7 +3056,31 @@ impl App {
                     Ok(head_text) => {
                         let label = std::path::PathBuf::from(&entry.path);
                         match self.editor.open_deleted_diff_with_text(&label, &head_text) {
-                            Ok(()) => true,
+                            Ok(()) => {
+                                if let Some(diff) = self.editor.diff.as_mut() {
+                                    let working_path = scm_root.join(&entry.path);
+                                    let left = crate::widgets::diff::DiffCompareSide {
+                                        label: label.clone(),
+                                        working_path: working_path.clone(),
+                                        source: crate::widgets::diff::DiffSideSource::Git {
+                                            root: scm_root.to_path_buf(),
+                                            rev: String::from("HEAD"),
+                                            rel: entry.path.clone(),
+                                        },
+                                    };
+                                    let right = crate::widgets::diff::DiffCompareSide {
+                                        label,
+                                        working_path,
+                                        source: crate::widgets::diff::DiffSideSource::Empty,
+                                    };
+                                    diff.working_compare =
+                                        Some(crate::widgets::diff::DiffWorkingCompare {
+                                            left,
+                                            right,
+                                        });
+                                }
+                                true
+                            }
                             Err(e) => {
                                 self.status = format!("Open deletion view failed: {e}");
                                 false
@@ -5174,6 +5215,15 @@ impl App {
     /// revert-block button uses the hunk its cell was painted on, even when
     /// the caret is elsewhere.
     pub fn revert_hunk_at_row(&mut self, row: usize) {
+        if self.editor.diff.as_ref().is_some_and(|d| {
+            matches!(
+                d.source,
+                crate::widgets::diff::DiffSource::WorkingCompare { .. }
+            )
+        }) {
+            self.revert_working_compare_hunk_at_row(row);
+            return;
+        }
         if let Some((rel_path, patch)) = self.diff_hunk_patch_at_row(row) {
             self.apply_revert_hunk(rel_path, patch);
         }
@@ -5182,8 +5232,139 @@ impl App {
     /// Revert the hunk under the caret immediately (the diff caret, or the
     /// change bar in an editor tab).
     pub fn revert_hunk_at_caret(&mut self) {
+        if self.editor.diff.as_ref().is_some_and(|d| {
+            matches!(
+                d.source,
+                crate::widgets::diff::DiffSource::WorkingCompare { .. }
+            )
+        }) {
+            let row = self.editor.diff.as_ref().map_or(0, |d| d.action_row());
+            self.revert_working_compare_hunk_at_row(row);
+            return;
+        }
         if let Some((rel_path, patch)) = self.diff_hunk_patch_at_caret() {
             self.apply_revert_hunk(rel_path, patch);
+        }
+    }
+
+    /// 把 `WorkingCompare` 视图中 `row` 的左侧 hunk 写回右侧 working 文件。
+    /// 与 [`Self::overwrite_two_file_hunk_at`] 同样的字节级校验：磁盘右侧
+    /// 必须仍是视图显示的内容，否则拒绝覆盖；目标文件缺失时递归建目录并
+    /// 创建 0 字节文件后再应用反向 patch。
+    pub(super) fn revert_working_compare_hunk_at_row(&mut self, row: usize) {
+        use crate::widgets::diff::DiffSource;
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return;
+        };
+        if !matches!(diff.source, DiffSource::WorkingCompare { .. }) {
+            return;
+        }
+        if diff.right_is_unsaved {
+            self.status =
+                String::from("Save the file first: hunk actions apply to the file on disk");
+            return;
+        }
+        if diff.text_encoding != encoding_rs::UTF_8 {
+            self.status = format!(
+                "Hunk actions work on UTF-8 files only; this diff is {}",
+                diff.text_encoding.name()
+            );
+            return;
+        }
+        let right_path = diff.right_path.clone();
+        if right_path.as_os_str().is_empty() || right_path == std::path::Path::new("/dev/null") {
+            self.status = String::from("Compare with working tree has no working file");
+            return;
+        }
+        let Some(range) = diff.hunk_range_at(row) else {
+            self.status = String::from("No change hunk at the cursor");
+            return;
+        };
+        // Never follow a symlink (or a parent symlink escaping the working
+        // root) when reading or creating the target for a hunk write-back.
+        let guard_root =
+            super::diff_merge::working_compare_guard_root(&self.roots, diff, &right_path);
+        if let Err(err) = super::diff_merge::verify_working_target(&guard_root, &right_path) {
+            self.status = format!("Revert hunk failed: {err}");
+            return;
+        }
+        let before = match std::fs::read(&right_path) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                self.status = format!("Revert hunk failed: {}: {err}", right_path.display());
+                return;
+            }
+        };
+        let disk_text = match &before {
+            Some(bytes) => match crate::widgets::editor::decode_blob(bytes, encoding_rs::UTF_8) {
+                Some(text) => text,
+                None => {
+                    self.status = String::from("The working file is not UTF-8");
+                    return;
+                }
+            },
+            None => String::new(),
+        };
+        let same_side = disk_text
+            .lines()
+            .eq(diff.right_lines.iter().map(String::as_str))
+            && disk_text
+                .split('\n')
+                .take(diff.right_lines.len())
+                .map(|l| l.ends_with('\r'))
+                .eq(diff.right_crlf.iter().copied())
+            && (!disk_text.is_empty() && !disk_text.ends_with('\n')) == diff.right_no_final_nl;
+        if !same_side {
+            self.status =
+                String::from("The file changed on disk; reopen the diff before overwriting a hunk");
+            return;
+        }
+        let Some(name) = right_path.file_name().and_then(|n| n.to_str()) else {
+            self.status = String::from("The target file name is not UTF-8");
+            return;
+        };
+        let parent = right_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        if before.is_none()
+            && let Err(err) = super::diff_merge::create_empty_working_file(&guard_root, &right_path)
+        {
+            self.status = format!("Revert hunk failed: {err}");
+            return;
+        }
+        let patch = diff.hunk_patch(name, range);
+        let before_bytes = before.unwrap_or_default();
+        match crate::git::apply_patch(parent, &patch, false, true) {
+            Ok(_) => {
+                // Re-verify after the write to make sure a swapped-in symlink
+                // or a parent directory escaping the root did not take hold.
+                if let Err(err) = super::diff_merge::verify_working_target(&guard_root, &right_path)
+                {
+                    self.status = format!("Revert hunk failed: {err}");
+                    return;
+                }
+                let label = right_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| right_path.display().to_string());
+                if let Ok(after) = std::fs::read(&right_path) {
+                    self.push_diff_edit(
+                        right_path.clone(),
+                        before_bytes,
+                        after,
+                        format!("revert hunk in {label}"),
+                    );
+                }
+                self.status = format!("Reverted hunk in {label}");
+                self.refresh_open_diff_views(
+                    false,
+                    &[],
+                    &std::collections::BTreeSet::from([right_path.clone()]),
+                );
+            }
+            Err(err) => self.status = format!("Revert hunk failed: {err}"),
         }
     }
 
@@ -5196,6 +5377,14 @@ impl App {
         match self.editor.diff.as_ref() {
             None => {}
             Some(d) if d.left_is_real_file => self.overwrite_two_file_hunk_at(true, row),
+            Some(d)
+                if matches!(
+                    d.source,
+                    crate::widgets::diff::DiffSource::WorkingCompare { .. }
+                ) =>
+            {
+                self.revert_working_compare_hunk_at_row(row);
+            }
             Some(_) => self.revert_hunk_at_caret(),
         }
     }
@@ -5276,10 +5465,10 @@ impl App {
             Some(&left_raw),
             Some(&right_raw),
         );
-        if fresh.left_lines != old_left || fresh.right_lines != old_right || fresh.rows != old_rows {
-            self.status = String::from(
-                "The file changed on disk; reopen the diff before overwriting a hunk",
-            );
+        if fresh.left_lines != old_left || fresh.right_lines != old_right || fresh.rows != old_rows
+        {
+            self.status =
+                String::from("The file changed on disk; reopen the diff before overwriting a hunk");
             return;
         }
         let Some(range) = fresh.hunk_range_at(row) else {
@@ -6400,6 +6589,93 @@ impl App {
             .flat_map(|g| g.editors.iter())
             .find(|e| e.diff.is_none() && e.path.as_deref() == Some(path))
             .map_or(encoding_rs::UTF_8, |e| e.encoding)
+    }
+}
+
+/// 历史详情单文件 diff 的左右标题：`<文件名> @ <版本>`，版本取自 working
+/// 比较来源标签的 ` @ ...` 后缀（父提交真实短 hash、`/dev/null` 或对应
+/// commit 短 hash）。只显示文件名，避免深层路径过长把 commit 号挤出标题栏
+/// 或标签页可见宽度。
+fn compare_side_title(side: &crate::widgets::diff::DiffCompareSide, rel: &str) -> String {
+    let name = Path::new(rel)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.to_string());
+    let label = side.label.to_string_lossy();
+    match label.rsplit_once(" @ ") {
+        Some((_, version)) => format!("{name} @ {version}"),
+        None => name,
+    }
+}
+
+/// 历史详情单文件 diff 对应的左右侧来源：左栏是单 commit 的父版本或比较
+/// 左 commit 的版本，右栏是 commit/比较右端版本；两个版本对应 working 目录
+/// 中的同路径文件（重命名时左侧用旧路径、右侧用新路径）。
+pub(super) fn commit_detail_working_compare(
+    root: &Path,
+    mode: &CommitDetailMode,
+    path: &str,
+    old_path: Option<&str>,
+) -> crate::widgets::diff::DiffWorkingCompare {
+    use crate::widgets::diff::{DiffCompareSide, DiffSideSource, DiffWorkingCompare};
+    let left_rel = old_path
+        .filter(|p| !p.is_empty())
+        .unwrap_or(path)
+        .to_string();
+    let side = |label: String, rel: &str, source: DiffSideSource| DiffCompareSide {
+        label: PathBuf::from(label),
+        working_path: root.join(rel),
+        source,
+    };
+    let git_source = |rev: String, rel: &str| DiffSideSource::Git {
+        root: root.to_path_buf(),
+        rev,
+        rel: rel.to_string(),
+    };
+    match mode {
+        CommitDetailMode::Single { hash, short } => {
+            let left_rev = format!("{hash}^1");
+            // 初始提交没有父版本：左栏按 0 字节处理，标签用 /dev/null 标明
+            // 没有父提交；有父提交时标题显示父提交的真实短 hash，而不是
+            // `hash^1` 这种相对写法。
+            let parent_short = if crate::git::revision_is_tree(root, &left_rev) {
+                crate::git::revision_short_hash(root, &left_rev)
+            } else {
+                None
+            };
+            let (left_source, left_label) = match parent_short {
+                Some(parent) => (
+                    git_source(left_rev, &left_rel),
+                    format!("{left_rel} @ {parent}"),
+                ),
+                None => (DiffSideSource::Empty, format!("{left_rel} @ /dev/null")),
+            };
+            DiffWorkingCompare {
+                left: side(left_label, &left_rel, left_source),
+                right: side(
+                    format!("{path} @ {short}"),
+                    path,
+                    git_source(hash.clone(), path),
+                ),
+            }
+        }
+        CommitDetailMode::Compare {
+            left,
+            left_short,
+            right,
+            right_short,
+        } => DiffWorkingCompare {
+            left: side(
+                format!("{left_rel} @ {left_short}"),
+                &left_rel,
+                git_source(left.clone(), &left_rel),
+            ),
+            right: side(
+                format!("{path} @ {right_short}"),
+                path,
+                git_source(right.clone(), path),
+            ),
+        },
     }
 }
 

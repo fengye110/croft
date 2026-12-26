@@ -778,6 +778,66 @@ impl App {
             .open_diff_resolved(left, right, left_unsaved, right_unsaved)
     }
 
+    /// 把当前 diff 指定侧对应的文件与 working 目录中同路径文件比较。
+    /// 所选侧不存在时按 0 字节内容处理；working 文件不存在时递归建目录并
+    /// 创建为 0 字节文件，随后打开新的比较视图。缺失的历史版本（如新增/
+    /// 删除提交里的另一侧）也按 0 字节打开。
+    pub(super) fn compare_diff_side_with_working(&mut self, side: crate::widgets::diff::DiffSide) {
+        let Some(diff) = self.editor.diff.as_ref() else {
+            return;
+        };
+        let enc = diff.text_encoding;
+        let Some(selected) = diff.working_compare_side(side) else {
+            self.status = String::from("Compare with working tree needs a single-file diff");
+            return;
+        };
+        let working_path = selected.working_path.clone();
+        let guard_root = working_compare_guard_root(&self.roots, diff, &working_path);
+        let selected_text = match read_compare_side(&selected.source, enc) {
+            Ok(text) => text,
+            Err(err) => {
+                self.status = format!("Compare with working tree failed: {err}");
+                return;
+            }
+        };
+        let working_bytes = match read_or_create_working_file(&guard_root, &working_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.status = format!("Compare with working tree failed: {err}");
+                return;
+            }
+        };
+        let working_what = working_path.display().to_string();
+        let working_text = match decode_compare_bytes(&working_bytes, enc, &working_what) {
+            Ok(text) => text,
+            Err(err) => {
+                self.status = format!("Compare with working tree failed: {err}");
+                return;
+            }
+        };
+        let left_label = selected.label;
+        let selected_name = left_label
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| left_label.display().to_string());
+        let working_name = working_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| working_path.display().to_string());
+        self.editor.open_working_compare_tab(
+            left_label,
+            &selected_text,
+            &working_path,
+            &working_text,
+            guard_root,
+        );
+        if let Some(diff) = self.editor.diff.as_mut() {
+            diff.text_encoding = enc;
+        }
+        self.focus_pane(Pane::Editor);
+        self.status = format!("Diff: {selected_name} \u{2194} {working_name}");
+    }
+
     /// Every open non-diff tab holding `path`, in every split group, matched
     /// by path or by canonical path.
     fn open_tabs_of<'a>(
@@ -2302,7 +2362,7 @@ pub(super) fn rebuild_diff_view(
             let right = crate::widgets::editor::decode_blob(&right, enc)?;
             two_sided(&head, &right)
         }
-        DiffSource::FixedLeft { left_text } => {
+        DiffSource::FixedLeft { left_text } | DiffSource::WorkingCompare { left_text, .. } => {
             if !written(&old.right_path) && !old.sides_moved_on_disk() {
                 return None;
             }
@@ -2340,6 +2400,281 @@ pub(super) fn rebuild_diff_view(
     fresh.source = old.source.clone();
     fresh.left_is_real_file = old.left_is_real_file;
     fresh.text_encoding = old.text_encoding;
+    fresh.working_compare = old.working_compare.clone();
+    fresh.left_title = old.left_title.clone();
+    fresh.right_title = old.right_title.clone();
     fresh.stamp_sides();
     Some(fresh)
+}
+
+/// 读取 diff 某一侧与 working 比较时的内容。文件或该 git 版本确实没有
+/// 这个路径时按 0 字节处理；非 UTF-8 内容、坏版本或 git 失败向上返回错误，
+/// 避免被当成空内容后在写回时误删 working 文件。
+fn read_compare_side(
+    source: &crate::widgets::diff::DiffSideSource,
+    enc: &'static encoding_rs::Encoding,
+) -> Result<String, String> {
+    use crate::widgets::diff::DiffSideSource;
+    match source {
+        DiffSideSource::File(path) => match std::fs::read(path) {
+            Ok(bytes) => decode_compare_bytes(&bytes, enc, &path.display().to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) => Err(format!("reading {}: {err}", path.display())),
+        },
+        DiffSideSource::Git { root, rev, rel } => {
+            let bytes = crate::git::read_bytes_at_rev(root, rev, rel)
+                .map_err(|err| format!("reading {rel} at {rev}: {err}"))?;
+            match bytes {
+                // 该版本确实没有这个路径（例如新增提交的父版本或删除提交的
+                // 本版本）：按 0 字节打开。
+                None => Ok(String::new()),
+                Some(bytes) => decode_compare_bytes(&bytes, enc, &format!("{rel} at {rev}")),
+            }
+        }
+        DiffSideSource::Text(text) => Ok(text.clone()),
+        DiffSideSource::Empty => Ok(String::new()),
+    }
+}
+
+/// 按文件编码解码比较用字节；数据无法按该编码解码为文本时报错，避免把
+/// 二进制/非 UTF-8 内容替换成无关文本后参与写回。
+fn decode_compare_bytes(
+    bytes: &[u8],
+    enc: &'static encoding_rs::Encoding,
+    what: &str,
+) -> Result<String, String> {
+    crate::widgets::editor::decode_blob(bytes, enc)
+        .ok_or_else(|| format!("reading {what}: not valid {}", enc.name()))
+}
+
+/// 计算 working 比较允许创建/写回文件的根：优先 diff 来源记录的仓库/根
+/// （Git 版本、HeadVsWorking、GitCommand 或已保存的 WorkingCompare 根），
+/// 否则取拥有该路径的工作区根，最后退回工作区主根。
+pub(super) fn working_compare_guard_root(
+    roots: &crate::workspace::WorkspaceRoots,
+    diff: &crate::widgets::diff::DiffData,
+    path: &std::path::Path,
+) -> PathBuf {
+    use crate::widgets::diff::{DiffSideSource, DiffSource};
+    let source_root = match &diff.source {
+        DiffSource::HeadVsWorking { root, .. }
+        | DiffSource::WorkingCompare { root, .. }
+        | DiffSource::GitCommand { root, .. } => Some(root.clone()),
+        DiffSource::TwoFiles | DiffSource::FixedLeft { .. } | DiffSource::Static => None,
+    };
+    let pair_root = diff.working_compare.as_ref().and_then(|pair| {
+        [&pair.left, &pair.right]
+            .into_iter()
+            .find_map(|side| match &side.source {
+                DiffSideSource::Git { root, .. } => Some(root.clone()),
+                _ => None,
+            })
+    });
+    source_root
+        .or(pair_root)
+        .or_else(|| roots.owning_root(path).map(Path::to_path_buf))
+        .unwrap_or_else(|| roots.primary().to_path_buf())
+}
+
+/// 把 `path` 相对 `root` 拆成只含普通组件的相对路径；含 `..`、根/前缀
+/// 组件或不在 `root` 下时拒绝。
+fn relative_under_root(root: &std::path::Path, path: &std::path::Path) -> Result<PathBuf, String> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is outside {}", path.display(), root.display()))?;
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "{} is not a safe path under {}",
+            path.display(),
+            root.display()
+        ));
+    }
+    Ok(rel.to_path_buf())
+}
+
+/// 检查 `root` 下目标的父目录链：已存在的组件必须是真实目录（拒绝符号
+/// 链接和其他非目录）；尚未存在的组件由创建阶段逐级创建再检查。`root`
+/// 自身允许是符号链接（如 macOS 的 /var → /private/var），不会被误伤。
+fn check_working_parent_dirs(root: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
+    let rel = relative_under_root(root, path)?;
+    let mut cur = root.to_path_buf();
+    for comp in rel
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .components()
+    {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(format!("{} is not a real directory", cur.display()));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("{}: {err}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+/// 确认目标的最近已存在祖先经 canonicalize 后仍位于 `root` 的 canonical
+/// 路径内。`root` 自身是符号链接时两边都会解析到同一真实路径，不会误伤。
+fn check_working_ancestor_within_root(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let root_canon =
+        std::fs::canonicalize(root).map_err(|err| format!("{}: {err}", root.display()))?;
+    let mut probe = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let escape = || format!("{} resolves outside {}", path.display(), root.display());
+    loop {
+        match std::fs::symlink_metadata(&probe) {
+            Ok(_) => {
+                let canon = std::fs::canonicalize(&probe)
+                    .map_err(|err| format!("{}: {err}", probe.display()))?;
+                if !canon.starts_with(&root_canon) {
+                    return Err(escape());
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = probe.parent() else {
+                    return Err(escape());
+                };
+                if parent == probe {
+                    return Err(escape());
+                }
+                probe = if parent.as_os_str().is_empty() {
+                    std::path::Path::new(".").to_path_buf()
+                } else {
+                    parent.to_path_buf()
+                };
+            }
+            Err(err) => return Err(format!("{}: {err}", probe.display())),
+        }
+    }
+}
+
+/// 校验 working 比较要读取/写入/创建的目标路径：
+/// - 已存在：必须是普通文件（拒绝符号链接、目录、FIFO 等）；位于 `root`
+///   下时父目录链不得含符号链接，且 canonical 后仍位于根内。
+/// - 不存在：必须位于 `root` 下，父目录链已存在组件必须是真实目录且最近
+///   已存在祖先 canonical 后仍位于根内。
+///
+/// 位于 `root` 之外、已存在的普通文件保持原有可写行为（外部文件 diff）。
+pub(super) fn verify_working_target(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            if path.strip_prefix(root).is_ok() {
+                check_working_parent_dirs(root, path)?;
+                check_working_ancestor_within_root(root, path)?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            check_working_parent_dirs(root, path)?;
+            check_working_ancestor_within_root(root, path)?;
+            Ok(())
+        }
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// 逐级创建 `root` 下缺失的父目录；每级都拒绝符号链接/非目录，不沿用
+/// `create_dir_all` 的跟随符号链接行为。
+fn create_working_parent_dirs(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let rel = relative_under_root(root, path)?;
+    let mut cur = root.to_path_buf();
+    for comp in rel
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .components()
+    {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(format!("{} is not a real directory", cur.display()));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&cur) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let meta = std::fs::symlink_metadata(&cur)
+                            .map_err(|err| format!("{}: {err}", cur.display()))?;
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(format!("{} is not a real directory", cur.display()));
+                        }
+                    }
+                    Err(err) => return Err(format!("{}: {err}", cur.display())),
+                }
+            }
+            Err(err) => return Err(format!("{}: {err}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+/// 在 working 根下安全创建缺失的 0 字节文件：逐级创建父目录（拒绝符号
+/// 链接父目录），用 `create_new` + `O_NOFOLLOW` 创建文件，并在写后复检
+/// 目标仍是根内的普通文件。
+pub(super) fn create_empty_working_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    verify_working_target(root, path)?;
+    create_working_parent_dirs(root, path)?;
+    // 创建目录之后再校验一次，覆盖创建期间的并发替换。
+    check_working_parent_dirs(root, path)?;
+    check_working_ancestor_within_root(root, path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    match opts.open(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    }
+    verify_working_target(root, path)?;
+    Ok(())
+}
+
+/// 读取 working 文件；不存在时在 `root` 内递归创建父目录并创建 0 字节
+/// 文件。返回当前磁盘字节（新建时为空）。路径必须是通过安全校验的普通
+/// 文件，或可安全创建于 `root` 内。
+pub(super) fn read_or_create_working_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<Vec<u8>, String> {
+    verify_working_target(root, path)?;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            create_empty_working_file(root, path)?;
+            std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
+        }
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
 }

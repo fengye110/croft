@@ -1162,6 +1162,8 @@ impl Editor {
         self.diff_next_arrow = Rect::default();
         self.diff_undo_button = Rect::default();
         self.diff_redo_button = Rect::default();
+        self.diff_compare_left_button = Rect::default();
+        self.diff_compare_right_button = Rect::default();
         self.diff_history_ready = (false, false);
         self.diff_revert_buttons.clear();
         self.diff_overwrite_left_buttons.clear();

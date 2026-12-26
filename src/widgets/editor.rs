@@ -1210,6 +1210,13 @@ pub struct Editor {
     /// Hit-test rect for the `↷` redo-hunk-edit button painted in the diff
     /// header. Mirror of `diff_undo_button` (`Ctrl+U`).
     pub diff_redo_button: Rect,
+    /// Hit-test rect for the `◧` compare-left-with-working button painted in
+    /// the diff header. Empty when the tab isn't a diff, the diff has no
+    /// working-tree comparison source, or the header is too narrow.
+    pub diff_compare_left_button: Rect,
+    /// Hit-test rect for the `◨` compare-right-with-working button painted in
+    /// the diff header. Mirror of `diff_compare_left_button`.
+    pub diff_compare_right_button: Rect,
     /// Whether the active diff's undo / redo stacks hold an entry, set each
     /// frame from `App`'s diff edit history. The header paints the `↶`/`↷`
     /// glyphs dim while empty.
@@ -1508,6 +1515,8 @@ impl Editor {
             diff_next_arrow: Rect::default(),
             diff_undo_button: Rect::default(),
             diff_redo_button: Rect::default(),
+            diff_compare_left_button: Rect::default(),
+            diff_compare_right_button: Rect::default(),
             diff_history_ready: (false, false),
             diff_revert_buttons: Vec::new(),
             diff_overwrite_left_buttons: Vec::new(),

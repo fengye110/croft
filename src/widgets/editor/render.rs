@@ -751,6 +751,8 @@ impl Widget for &mut Editor {
                 next_arrow,
                 undo_button,
                 redo_button,
+                compare_left_button,
+                compare_right_button,
                 revert_buttons,
                 overwrite_left_buttons,
                 ruler_marks,
@@ -769,6 +771,8 @@ impl Widget for &mut Editor {
             self.diff_next_arrow = next_arrow;
             self.diff_undo_button = undo_button;
             self.diff_redo_button = redo_button;
+            self.diff_compare_left_button = compare_left_button;
+            self.diff_compare_right_button = compare_right_button;
             self.diff_revert_buttons = revert_buttons;
             self.diff_overwrite_left_buttons = overwrite_left_buttons;
             self.diff_ruler_marks = ruler_marks;
@@ -780,6 +784,8 @@ impl Widget for &mut Editor {
         self.diff_next_arrow = Rect::default();
         self.diff_undo_button = Rect::default();
         self.diff_redo_button = Rect::default();
+        self.diff_compare_left_button = Rect::default();
+        self.diff_compare_right_button = Rect::default();
         self.diff_revert_buttons.clear();
         self.diff_overwrite_left_buttons.clear();
         self.diff_ruler_marks.clear();

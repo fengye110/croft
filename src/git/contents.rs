@@ -107,6 +107,78 @@ pub fn read_file_at_rev(root: &Path, rev: &str, rel_path: &str) -> Result<String
     String::from_utf8(output.stdout).map_err(|_| format!("{rel_path} at {rev} is not UTF-8"))
 }
 
+/// Whether `rev` resolves to a tree-ish (commit, tag or tree) in `root`.
+/// Used to tell a path that is absent from a valid revision apart from a
+/// revision that does not exist at all.
+pub fn revision_is_tree(root: &Path, rev: &str) -> bool {
+    Git::new()
+        .at(root)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{rev}^{{tree}}"))
+        .into_command()
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `rev` 解析出的真实短 hash（`git rev-parse --short <rev>`），用于历史
+/// 详情单文件 diff 标题显示父提交的 commit 号，而不是 `hash^1` 这种相对
+/// 写法；无法解析时返回 `None`。
+pub fn revision_short_hash(root: &Path, rev: &str) -> Option<String> {
+    let output = Git::new()
+        .at(root)
+        .args(["rev-parse", "--short", "--verify", "--quiet"])
+        .arg(rev)
+        .into_command()
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let short = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!short.is_empty()).then_some(short)
+}
+
+/// The raw bytes of `rel_path` at `rev`, distinguishing a path absent from a
+/// valid revision (`Ok(None)`) from a bad revision, corrupted object, filter
+/// failure or other git error (`Err`). A successful lookup that still failed
+/// to print (for example a broken Git LFS filter) is reported as an error
+/// instead of silently looking like a missing file.
+pub fn read_bytes_at_rev(
+    root: &Path,
+    rev: &str,
+    rel_path: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let spec = format!("{rev}:./{rel_path}");
+    let output = show_blob(root, &spec, rel_path)
+        .output()
+        .map_err(|e| format!("failed to spawn git: {e}"))?;
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let show_error = || {
+        if stderr.is_empty() {
+            format!(
+                "git show {spec} failed with code {:?}",
+                output.status.code()
+            )
+        } else {
+            stderr.clone()
+        }
+    };
+    if !revision_is_tree(root, rev) {
+        return Err(show_error());
+    }
+    let exists = Git::new()
+        .at(root)
+        .args(["cat-file", "-e"])
+        .arg(&spec)
+        .into_command()
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if exists { Err(show_error()) } else { Ok(None) }
+}
+
 /// Read a path's index (staged) content via `git show :0:<rel_path>`.
 /// Returns `Ok(Some(text))` when the path is in the index, `Ok(None)` when it
 /// is not (intent-to-add or untracked), and `Err(...)` on git failure.
