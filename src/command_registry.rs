@@ -1231,11 +1231,6 @@ commands! {
         title: "Go to File",
         hint: "Cmd+P",
     }
-    TakeTheTour {
-        id: "help_take_the_tour",
-        title: "Help: Take the Tour",
-        hint: "",
-    }
     /// Help: Sponsor croft (#1940): open croft's GitHub Sponsors page from
     /// the Command Palette.
     SponsorCroft {

@@ -1222,10 +1222,9 @@ fn relay_test_lock() -> &'static std::sync::Mutex<()> {
 /// `relay_test_lock`.
 const TEST_RELAY_KEY: &str = "0123456789abcdef";
 
-/// Give `app` a settings folder of its own, empty, for as long as the
-/// returned folder lives. `App::new` keeps the developer's own folder as
-/// `config_dir`, and finishing or skipping the tour saves `tour_done` there,
-/// so a test that starts the tour would otherwise write into their settings.
+/// 给 `app` 一个空的临时设置目录，生命周期与返回的目录一致。
+/// `App::new` 默认把开发者自己的配置目录作为 `config_dir`，测试期间若有设置保存
+/// （例如主题切换或扩展开关），不应写到真实配置里。
 fn own_settings(app: &mut App) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     app.config_dir = dir.path().to_path_buf();

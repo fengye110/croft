@@ -612,8 +612,6 @@ impl App {
                 self.save_terminal_session_if_hosted();
             }
         }
-        // Set again by the welcome panel when it paints the button.
-        self.welcome_tour_button = Rect::default();
         self.picture_cover.start_frame();
         // Embedded terminal grids paint user-content PUA characters into the
         // buffer below; record them so `render_for_terminal` leaves those

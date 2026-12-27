@@ -3073,10 +3073,6 @@ impl App {
                     }
                     return;
                 }
-                if rect_contains(self.welcome_tour_button, m.column, m.row) {
-                    self.start_demo();
-                    return;
-                }
                 if self.click_welcome_start(m.column, m.row) {
                     return;
                 }

@@ -6,7 +6,7 @@ colour depth: truecolor
 settled after: 1 frame
 caret: hidden
 mask: version rows 4..5 cols 36..120
-mask: version rows 15..16 cols 36..120
+mask: version rows 14..15 cols 36..120
 --- symbols
 00|    ▏ EXPLORER ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ⋯ ▕                                                                           [  _  #  |
 01|  · ▎▾ □ golden            + ⊞ ↻ ≡ ▕                                                                                    |
@@ -20,15 +20,15 @@ mask: version rows 15..16 cols 36..120
 09|  D ▏                              ▕             New File            Ctrl + N                                           |
 10|    ▏                              ▕             Go to File          Ctrl + P                                           |
 11|  R ▏                              ▕             Command Palette     Ctrl + Shift + P                                   |
-12|    ▏                              ▕             Take the Tour                                                          |
-13|  X ▏                              ▕                                                                                    |
-14|    ▏                              ▕           ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔           |
-15|  T ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
-16|    ▏                              ▕           ▏                                                            ▕           |
-17|    ▏                              ▕           ▏ + Screen goldens compare every cell of a frame             ▕           |
-18|    ▏                              ▕           ▏ • A wide glyph never shifts the columns after it           ▕           |
-19|    ▏                              ▕           ▏                                                            ▕           |
-20|    ▏                              ▕           ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁           |
+12|    ▏                              ▕                                                                                    |
+13|  X ▏                              ▕           ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔           |
+14|    ▏                              ▕░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|
+15|  T ▏                              ▕           ▏                                                            ▕           |
+16|    ▏                              ▕           ▏ + Screen goldens compare every cell of a frame             ▕           |
+17|    ▏                              ▕           ▏ • A wide glyph never shifts the columns after it           ▕           |
+18|    ▏                              ▕           ▏                                                            ▕           |
+19|    ▏                              ▕           ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁           |
+20|    ▏                              ▕                                                                                    |
 21|    ▏                              ▕                                                                                    |
 22|    ▏                              ▕                                                                                    |
 23|    ▏                              ▕                                                                                    |
@@ -173,37 +173,48 @@ r12 c000-003 fg=reset bg=#191a1b
 r12 c004-004 fg=#2a2b2c bg=#191a1b
 r12 c005-034 fg=reset bg=#191a1b
 r12 c035-035 fg=#2a2b2c bg=#191a1b
-r12 c036-048 fg=reset bg=#121314
-r12 c049-061 fg=#dddddd bg=#121314
-r12 c062-119 fg=reset bg=#121314
+r12 c036-119 fg=reset bg=#121314
 r13 c000-001 fg=reset bg=#191a1b
 r13 c002-002 fg=#8c8c8c bg=#191a1b
 r13 c003-003 fg=reset bg=#191a1b
 r13 c004-004 fg=#2a2b2c bg=#191a1b
 r13 c005-034 fg=reset bg=#191a1b
 r13 c035-035 fg=#2a2b2c bg=#191a1b
-r13 c036-119 fg=reset bg=#121314
+r13 c036-046 fg=reset bg=#121314
+r13 c047-108 fg=#202122 bg=#202122
+r13 c109-119 fg=reset bg=#121314
 r14 c000-003 fg=reset bg=#191a1b
 r14 c004-004 fg=#2a2b2c bg=#191a1b
 r14 c005-034 fg=reset bg=#191a1b
 r14 c035-035 fg=#2a2b2c bg=#191a1b
-r14 c036-046 fg=reset bg=#121314
-r14 c047-108 fg=#202122 bg=#202122
-r14 c109-119 fg=reset bg=#121314
+r14 c036-119 fg=reset bg=reset
 r15 c000-001 fg=reset bg=#191a1b
 r15 c002-002 fg=#8c8c8c bg=#191a1b
 r15 c003-003 fg=reset bg=#191a1b
 r15 c004-004 fg=#2a2b2c bg=#191a1b
 r15 c005-034 fg=reset bg=#191a1b
 r15 c035-035 fg=#2a2b2c bg=#191a1b
-r15 c036-119 fg=reset bg=reset
+r15 c036-046 fg=reset bg=#121314
+r15 c047-047 fg=#202122 bg=#202122
+r15 c048-107 fg=reset bg=#202122
+r15 c108-108 fg=#202122 bg=#202122
+r15 c109-109 fg=#080909 bg=#080909
+r15 c110-119 fg=reset bg=#121314
 r16 c000-003 fg=reset bg=#191a1b
 r16 c004-004 fg=#2a2b2c bg=#191a1b
 r16 c005-034 fg=reset bg=#191a1b
 r16 c035-035 fg=#2a2b2c bg=#191a1b
 r16 c036-046 fg=reset bg=#121314
 r16 c047-047 fg=#202122 bg=#202122
-r16 c048-107 fg=reset bg=#202122
+r16 c048-048 fg=reset bg=#202122
+r16 c049-049 fg=#8c8c8c bg=#202122
+r16 c050-050 fg=reset bg=#202122
+r16 c051-073 fg=#dddddd bg=#202122
+r16 c074-078 fg=#dddddd bg=#202122 mod=BOLD
+r16 c079-079 fg=#dddddd bg=#202122
+r16 c080-083 fg=#dddddd bg=#202122 mod=BOLD
+r16 c084-094 fg=#dddddd bg=#202122
+r16 c095-107 fg=reset bg=#202122
 r16 c108-108 fg=#202122 bg=#202122
 r16 c109-109 fg=#080909 bg=#080909
 r16 c110-119 fg=reset bg=#121314
@@ -216,12 +227,10 @@ r17 c047-047 fg=#202122 bg=#202122
 r17 c048-048 fg=reset bg=#202122
 r17 c049-049 fg=#8c8c8c bg=#202122
 r17 c050-050 fg=reset bg=#202122
-r17 c051-073 fg=#dddddd bg=#202122
-r17 c074-078 fg=#dddddd bg=#202122 mod=BOLD
-r17 c079-079 fg=#dddddd bg=#202122
-r17 c080-083 fg=#dddddd bg=#202122 mod=BOLD
-r17 c084-094 fg=#dddddd bg=#202122
-r17 c095-107 fg=reset bg=#202122
+r17 c051-052 fg=#dddddd bg=#202122
+r17 c053-056 fg=#d08770 bg=#202122
+r17 c057-096 fg=#dddddd bg=#202122
+r17 c097-107 fg=reset bg=#202122
 r17 c108-108 fg=#202122 bg=#202122
 r17 c109-109 fg=#080909 bg=#080909
 r17 c110-119 fg=reset bg=#121314
@@ -231,13 +240,7 @@ r18 c005-034 fg=reset bg=#191a1b
 r18 c035-035 fg=#2a2b2c bg=#191a1b
 r18 c036-046 fg=reset bg=#121314
 r18 c047-047 fg=#202122 bg=#202122
-r18 c048-048 fg=reset bg=#202122
-r18 c049-049 fg=#8c8c8c bg=#202122
-r18 c050-050 fg=reset bg=#202122
-r18 c051-052 fg=#dddddd bg=#202122
-r18 c053-056 fg=#d08770 bg=#202122
-r18 c057-096 fg=#dddddd bg=#202122
-r18 c097-107 fg=reset bg=#202122
+r18 c048-107 fg=reset bg=#202122
 r18 c108-108 fg=#202122 bg=#202122
 r18 c109-109 fg=#080909 bg=#080909
 r18 c110-119 fg=reset bg=#121314
@@ -246,26 +249,21 @@ r19 c004-004 fg=#2a2b2c bg=#191a1b
 r19 c005-034 fg=reset bg=#191a1b
 r19 c035-035 fg=#2a2b2c bg=#191a1b
 r19 c036-046 fg=reset bg=#121314
-r19 c047-047 fg=#202122 bg=#202122
-r19 c048-107 fg=reset bg=#202122
-r19 c108-108 fg=#202122 bg=#202122
+r19 c047-108 fg=#202122 bg=#202122
 r19 c109-109 fg=#080909 bg=#080909
 r19 c110-119 fg=reset bg=#121314
 r20 c000-003 fg=reset bg=#191a1b
 r20 c004-004 fg=#2a2b2c bg=#191a1b
 r20 c005-034 fg=reset bg=#191a1b
 r20 c035-035 fg=#2a2b2c bg=#191a1b
-r20 c036-046 fg=reset bg=#121314
-r20 c047-108 fg=#202122 bg=#202122
-r20 c109-109 fg=#080909 bg=#080909
+r20 c036-047 fg=reset bg=#121314
+r20 c048-109 fg=#080909 bg=#080909
 r20 c110-119 fg=reset bg=#121314
 r21 c000-003 fg=reset bg=#191a1b
 r21 c004-004 fg=#2a2b2c bg=#191a1b
 r21 c005-034 fg=reset bg=#191a1b
 r21 c035-035 fg=#2a2b2c bg=#191a1b
-r21 c036-047 fg=reset bg=#121314
-r21 c048-109 fg=#080909 bg=#080909
-r21 c110-119 fg=reset bg=#121314
+r21 c036-119 fg=reset bg=#121314
 r22 c000-003 fg=reset bg=#191a1b
 r22 c004-004 fg=#2a2b2c bg=#191a1b
 r22 c005-034 fg=reset bg=#191a1b

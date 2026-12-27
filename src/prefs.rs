@@ -383,10 +383,6 @@ pub struct Prefs {
     /// default), so disabling is opt-in and an older config still parses.
     #[serde(default)]
     pub disabled_extensions: BTreeSet<String>,
-    /// The first-launch tour was finished or skipped (#377): the welcome
-    /// panel stops offering it.
-    #[serde(default)]
-    pub tour_done: bool,
     /// MCP sidecar extension ids the user has consented to spawn (the first-run
     /// consent gate). croft never launches a sidecar process until its extension
     /// id is in this set.
@@ -827,14 +823,16 @@ pub(crate) fn legacy_keys_for(key: &str) -> impl Iterator<Item = &'static str> +
         .map(|(_, legacy)| *legacy)
 }
 
-/// Normalize renamed settings in a layer document. `disable_indent_guides`
-/// was a bool where `true` meant off; `indent_guides` is now a three-mode
-/// string (`true` -> "off", `false` -> "cursor"). A new key already in the
-/// map wins and the old key is removed. Returns a warning when the legacy
-/// value was not a bool.
+/// 迁移并清理层文档里已改名或已移除的旧设置。
+///
+/// `disable_indent_guides` 曾是 bool，`true` 表示关闭；现在 `indent_guides`
+/// 是三态字符串（`true` -> "off"，`false` -> "cursor"）。新键已存在时以新键为准，
+/// 旧键被移除；旧值不是 bool 时返回告警。`tour_done` 已无读取者，静默丢弃，
+/// 以免设置层把它当成未知设置报告。
 pub(crate) fn migrate_legacy_settings(
     doc: &mut serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
+    doc.remove("tour_done");
     let value = doc.remove("disable_indent_guides")?;
     if doc.contains_key("indent_guides") {
         return None;
@@ -1397,17 +1395,6 @@ pub fn save_disabled_extensions_in(config_dir: &Path, disabled: &BTreeSet<String
     prefs.save(&path)
 }
 
-/// Record that the tour was finished or skipped (#377), under an explicit
-/// config dir so a test can point it at a scratch dir.
-pub fn save_tour_done_in(config_dir: &Path) -> Result<()> {
-    let path = config_dir.join("config.json");
-    // A config.json croft cannot read is left alone, not replaced by
-    // defaults with only this flag set.
-    let mut prefs = Prefs::load_for_update(&path)?;
-    prefs.tour_done = true;
-    prefs.save(&path)
-}
-
 /// Record a first-run consent for `ext_id` under an explicit config dir: the app carries the
 /// dir it was built with, so a test can point it at a scratch dir instead
 /// of mutating the process-wide environment (which races sibling tests).
@@ -1784,8 +1771,8 @@ mod tests {
     #[test]
     fn first_save_writes_only_changed_fields_and_preserves_extends_and_existing_keys() {
         let dir = tempfile::tempdir().unwrap();
-        save_tour_done_in(dir.path()).unwrap();
-        assert_eq!(saved_keys(dir.path()), ["tour_done"]);
+        save_mcp_consent_in(dir.path(), "ext").unwrap();
+        assert_eq!(saved_keys(dir.path()), ["mcp_consented"]);
 
         // An `extends` base added after the first save still applies and
         // untouched settings retain Default provenance.
@@ -1798,7 +1785,7 @@ mod tests {
         std::fs::write(&path, doc.to_string()).unwrap();
         let merged = crate::config_layers::load_merged_from(dir.path(), None, "linux");
         assert!(merged.prefs.vim_mode, "{:?}", merged.warnings);
-        assert!(merged.prefs.tour_done);
+        assert!(merged.prefs.mcp_consented.contains("ext"));
         assert_eq!(
             crate::config_layers::layer_of(&merged.provenance, "format_on_save"),
             crate::config_layers::LayerKind::Default,
@@ -1846,15 +1833,42 @@ mod tests {
         let existing = tempfile::tempdir().unwrap();
         let existing_path = existing.path().join("config.json");
         std::fs::write(&existing_path, r#"{"vim_mode": false, "theme": "dark"}"#).unwrap();
-        save_tour_done_in(existing.path()).unwrap();
+        save_mcp_consent_in(existing.path(), "ext").unwrap();
         assert_eq!(
             saved_keys(existing.path()),
-            ["theme", "tour_done", "vim_mode"]
+            ["mcp_consented", "theme", "vim_mode"]
         );
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&existing_path).unwrap()).unwrap();
         assert_eq!(doc["vim_mode"], false);
         assert_eq!(doc["theme"], "dark");
+    }
+
+    /// 旧的 `tour_done` 已从设置中移除：旧配置仍能正常加载，不产生
+    /// unknown setting 告警，并在下一次保存设置时静默清理。
+    #[test]
+    fn legacy_tour_done_is_dropped_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"tour_done": true, "theme": "dark"}"#).unwrap();
+
+        let merged = crate::config_layers::load_merged_from(dir.path(), None, "linux");
+        assert_eq!(merged.prefs.theme, "dark");
+        assert!(
+            !merged.warnings.iter().any(|w| w.contains("tour_done")),
+            "removed tour_done must not warn: {:?}",
+            merged.warnings
+        );
+
+        save_mcp_consent_in(dir.path(), "ext").unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            doc.get("tour_done").is_none(),
+            "legacy tour_done cleaned: {doc}"
+        );
+        assert_eq!(doc["theme"], "dark");
+        assert_eq!(doc["mcp_consented"], serde_json::json!(["ext"]));
     }
 
     /// #1129: saving edits JSONC in place so comments, key order, trailing
@@ -1986,8 +2000,8 @@ mod tests {
         }
     }
 
-    /// #294, #360, #377: read-modify-write helpers (`load_for_update`,
-    /// `prefs_for_update`, `save_tour_done_in`, `set_disable_secret_redaction`)
+    /// #294, #360: read-modify-write helpers (`load_for_update`,
+    /// `prefs_for_update`, `save_mcp_consent_in`, `set_disable_secret_redaction`)
     /// start from defaults when absent, refuse corrupt configs without altering
     /// them on disk, and preserve unrelated settings on valid/JSONC configs.
     #[test]
@@ -2002,7 +2016,7 @@ mod tests {
         std::fs::write(&path, broken).unwrap();
         assert!(Prefs::load_for_update(&path).is_err());
         assert!(prefs_for_update(&path).is_err());
-        assert!(save_tour_done_in(dir.path()).is_err());
+        assert!(save_mcp_consent_in(dir.path(), "ext").is_err());
         assert!(set_disable_secret_redaction(&path, true).is_err());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -2010,13 +2024,14 @@ mod tests {
             "corrupt config must stay untouched on disk"
         );
 
-        // Fresh directory: `save_tour_done_in` creates `config.json`.
+        // Fresh directory: `save_mcp_consent_in` creates `config.json`.
         let fresh = tempfile::tempdir().unwrap();
-        save_tour_done_in(fresh.path()).unwrap();
+        save_mcp_consent_in(fresh.path(), "ext").unwrap();
         assert!(
             Prefs::load(&fresh.path().join("config.json"))
                 .unwrap()
-                .tour_done
+                .mcp_consented
+                .contains("ext")
         );
 
         // Valid JSONC reads through `load_for_update`.

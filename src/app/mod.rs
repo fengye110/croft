@@ -3079,11 +3079,6 @@ pub struct App {
     /// The running `croft demo` tour (#377), with its scratch project and
     /// the workspace to return to.
     pub tour: Option<TourRun>,
-    /// The tour was finished or skipped once (#377), so the welcome panel
-    /// no longer offers it.
-    pub tour_done: bool,
-    /// The welcome panel's Take the Tour button, from the last frame.
-    pub welcome_tour_button: Rect,
     /// The `gh` executable GitHub features run; tests point it at a stand-in.
     gh_program: PathBuf,
     /// How long one code scanning `gh` call may take (#2786); tests shorten it.
@@ -3959,8 +3954,6 @@ struct LochWelcomePlan {
     tagline_y: u16,
     /// The Start list's heading row, when the list shows.
     start_y: Option<u16>,
-    /// The Take the Tour chip's row, when the Start list cannot show it.
-    chip_y: Option<u16>,
     /// The release card's top row and height, and how many notes it shows
     /// whole (`notes == 0`: no card).
     card_y: u16,
@@ -4964,8 +4957,6 @@ impl App {
             scrub: diff_merge::ScrubState::new(),
             auto_approve: None,
             tour: None,
-            tour_done: loaded_prefs.tour_done,
-            welcome_tour_button: Rect::default(),
             gh_program: PathBuf::from("gh"),
             gh_limit: code_scanning::CODE_SCAN_GH_LIMIT,
             code_scan_asks: Vec::new(),

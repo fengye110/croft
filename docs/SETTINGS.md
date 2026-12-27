@@ -33,10 +33,9 @@ key by key:
   and host accents re-merge on the spot.
 - `terminal_scrollback`, `terminal_rewind_mb` and `terminal_persistent_panes`
   apply to the next terminal pane you open.
-- Four settings are read once, when croft starts, and need a relaunch:
-  `layout`, `locale`, `disabled_extensions` (the Extensions view's own
-  switches apply at once) and `tour_done` (whether the welcome page offers
-  its tour); Settings (UI) says so when you save one.
+- Three settings are read once, when croft starts, and need a relaunch:
+  `layout`, `locale` and `disabled_extensions` (the Extensions view's own
+  switches apply at once); Settings (UI) says so when you save one.
 - A layer, or a file one `extends`, changed outside croft (a `git pull`, an
   edit in the terminal, a dotfiles sync, another croft window) applies
   within about two seconds.

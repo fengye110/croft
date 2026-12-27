@@ -177,40 +177,33 @@ pub(super) fn welcome_start_columns(label_w: u16, caps_w: u16) -> (u16, u16) {
     )
 }
 
-/// Lay out Croft Loch's welcome stack in `height` rows, in priority order:
-/// the logo (one row for the text wordmark, the picture's 4-row floor
-/// otherwise), the tagline, the Start list (`start_rows` action rows under a
-/// heading), then the release card, which is shortened to the notes that fit
-/// whole (`note_heights`, each note's wrapped rows) rather than pushing the
-/// Start list out. When the Start list has no room, a one-row tour chip
-/// (`tour_chip`) takes its place. The picture grows (to 14 rows) only once
-/// every note fits, and the whole stack is centred vertically, its blocks
-/// [`LOCH_WELCOME_GAP`] apart.
+/// 按优先级在 `height` 行里布局 Croft Loch 欢迎页的纵向栈：
+/// logo（文本 wordmark 占 1 行，图片最低 4 行）、标语、Start 列表
+/// （标题下的 `start_rows` 个操作行），然后是发布卡片。卡片按能完整放下的
+/// 条目缩短（`note_heights` 为每条换行后的行数），不会把 Start 列表挤掉；
+/// Start 列表放不下时不显示。只有所有条目都放得下时图片才会长到 14 行。
+/// 整组块垂直居中，块与块之间隔 [`LOCH_WELCOME_GAP`] 行。
 pub(super) fn loch_welcome_plan(
     height: u16,
     text_logo: bool,
     start_rows: u16,
-    tour_chip: bool,
     note_heights: &[u16],
 ) -> LochWelcomePlan {
     let gap = LOCH_WELCOME_GAP;
     let logo_floor = if text_logo { 1 } else { 4 };
-    // The rows each optional block adds, its leading gap included.
+    // 每个可选块占用的行数，包含它前面的间隔行。
     let tagline = gap + 1;
     let start = if start_rows > 0 {
         gap + 1 + start_rows
     } else {
         0
     };
-    let chip = if tour_chip { gap + 1 } else { 0 };
-    let (start, chip) = if start > 0 && logo_floor + tagline + start <= height {
-        (start, 0)
-    } else if chip > 0 && logo_floor + tagline + chip <= height {
-        (0, chip)
+    let start = if start > 0 && logo_floor + tagline + start <= height {
+        start
     } else {
-        (0, 0)
+        0
     };
-    let above_card = tagline + start + chip;
+    let above_card = tagline + start;
     let full_card = if note_heights.is_empty() {
         0
     } else {
@@ -244,8 +237,7 @@ pub(super) fn loch_welcome_plan(
         logo_h,
         tagline_y,
         start_y: (start > 0).then_some(next),
-        chip_y: (chip > 0).then_some(next),
-        card_y: tagline_y + 1 + start + chip + gap,
+        card_y: tagline_y + 1 + start + gap,
         card_h,
         notes,
     }
@@ -258,7 +250,7 @@ pub(super) const WELCOME_TAGLINE: &str = "LIGHTWEIGHT.  BLAZINGLY FAST.  BUILT F
 struct WelcomeStartRow {
     label: &'static str,
     chord: StackFmt<64>,
-    action: Option<welcome::StartAction>,
+    action: welcome::StartAction,
 }
 
 impl App {
@@ -277,45 +269,11 @@ impl App {
         // no layout icons, so it must not keep the last frame's: their cells
         // now belong to the panel's tab row and its buttons (#1980).
         self.layout_icon_areas = LayoutIconAreas::default();
-        // Frame truth for the welcome's click targets: set again below by
-        // whatever this frame paints.
-        self.welcome_tour_button = Rect::default();
         self.welcome.clear_start_rows();
         if outer_area.width == 0 || outer_area.height == 0 {
             return;
         }
         self.render_welcome_panel(frame, outer_area);
-        // The first-launch tour (#377), until it has been taken or skipped.
-        // Croft Loch places it in its own stack (a Start row, or a chip in
-        // the Start list's place), so this bottom button is the boxed
-        // themes' alone.
-        if crate::theme::tones(self.theme).is_none()
-            && !self.tour_done
-            && self.tour.is_none()
-            && outer_area.height > 6
-            && self.welcome_tour_button.width == 0
-        {
-            let label = " Take the Tour ";
-            let w = label.chars().count() as u16;
-            if outer_area.width > w + 4 {
-                let rect = Rect {
-                    x: outer_area.x + (outer_area.width - w) / 2,
-                    y: outer_area.y + outer_area.height - 3,
-                    width: w,
-                    height: 1,
-                };
-                frame.render_widget(
-                    ratatui::widgets::Paragraph::new(label).style(
-                        Style::default()
-                            .fg(self.theme.accent_contrast_fg())
-                            .bg(self.theme.accent())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    rect,
-                );
-                self.welcome_tour_button = rect;
-            }
-        }
     }
 
     /// Croft Loch's welcome tagline: the same promise as [`WELCOME_TAGLINE`]
@@ -342,11 +300,9 @@ impl App {
         }
     }
 
-    /// The Start list Croft Loch's welcome screen offers, top to bottom:
-    /// each row's label, its chord formatted into a stack buffer, and what a
-    /// click runs (`None` for the tour, whose click target is
-    /// `welcome_tour_button`). The tour is offered until taken or skipped.
-    fn welcome_start_rows(&self) -> ([WelcomeStartRow; 4], usize) {
+    /// Croft Loch 欢迎页 Start 列表自上而下的三行：
+    /// 每行的标签、格式化到栈缓冲区的快捷键，以及点击时执行的动作。
+    fn welcome_start_rows(&self) -> [WelcomeStartRow; 3] {
         use crate::widgets::command_palette::Command;
         use welcome::StartAction;
         let mut new_file = StackFmt::<64>::new();
@@ -355,36 +311,23 @@ impl App {
         self.write_welcome_chord(Command::QuickOpen, &mut quick_open);
         let mut palette = StackFmt::<64>::new();
         let _ = crate::command_registry::write_platform_hint("Cmd+Shift+P", &mut palette);
-        let count = if !self.tour_done && self.tour.is_none() {
-            4
-        } else {
-            3
-        };
-        (
-            [
-                WelcomeStartRow {
-                    label: "New File",
-                    chord: new_file,
-                    action: Some(StartAction::Command(Command::NewUntitledFile)),
-                },
-                WelcomeStartRow {
-                    label: "Go to File",
-                    chord: quick_open,
-                    action: Some(StartAction::Command(Command::QuickOpen)),
-                },
-                WelcomeStartRow {
-                    label: "Command Palette",
-                    chord: palette,
-                    action: Some(StartAction::CommandPalette),
-                },
-                WelcomeStartRow {
-                    label: "Take the Tour",
-                    chord: StackFmt::<64>::new(),
-                    action: None,
-                },
-            ],
-            count,
-        )
+        [
+            WelcomeStartRow {
+                label: "New File",
+                chord: new_file,
+                action: StartAction::Command(Command::NewUntitledFile),
+            },
+            WelcomeStartRow {
+                label: "Go to File",
+                chord: quick_open,
+                action: StartAction::Command(Command::QuickOpen),
+            },
+            WelcomeStartRow {
+                label: "Command Palette",
+                chord: palette,
+                action: StartAction::CommandPalette,
+            },
+        ]
     }
 
     /// Run the welcome Start row a click landed on, if the welcome screen is
@@ -556,7 +499,7 @@ impl App {
         let badge_y = logo_y + ((logo_h_cells * 5) / 6).min(logo_h_cells.saturating_sub(3));
         let gap_y = logo_y + logo_h_cells;
         let badge_fits = badge_x + version_w + 2 <= area.x + area.width && badge_y + 2 < area_max_y;
-        // Clear of the Take the Tour button, two rows above the border.
+        // 版本标签落在 logo 下方的空行里，距底边留出两行。
         if !badge_fits && gap_y + 2 < area_max_y && version_w <= area.width {
             frame.buffer_mut().set_string(
                 area.x + (area.width - version_w) / 2,
@@ -833,8 +776,7 @@ impl App {
         // past the widest label ([`welcome_start_columns`]). Where the
         // card's column cannot hold it, it centres on the axis instead. It
         // shows only where it and a cell of hover lift either side fit.
-        let (start_rows_arr, start_row_count) = self.welcome_start_rows();
-        let start_rows = &start_rows_arr[..start_row_count];
+        let start_rows = self.welcome_start_rows();
         let start_label_w = start_rows
             .iter()
             .map(|r| r.label.chars().count() as u16)
@@ -847,7 +789,6 @@ impl App {
             .unwrap_or(0);
         let (start_keys_dx, start_col_w) = welcome_start_columns(start_label_w, start_caps_w);
         let start_fits = start_col_w + 2 <= area.width;
-        let tour_offered = !self.tour_done && self.tour.is_none();
         let plan = loch_welcome_plan(
             area.height,
             text_logo,
@@ -856,7 +797,6 @@ impl App {
             } else {
                 0
             },
-            tour_offered,
             heights_slice,
         );
 
@@ -1023,44 +963,7 @@ impl App {
                 if !chord_str.is_empty() {
                     paint_keycaps(buf, col_x + start_keys_dx, y, chord_str, t, row_bg, false);
                 }
-                match item.action {
-                    Some(action) => self.welcome.push_start_row(row, action),
-                    None => self.welcome_tour_button = row,
-                }
-            }
-        }
-
-        // No room for the Start list: the tour as a calm chip in its place,
-        // on the raised tone with half-block caps, lifting under the
-        // pointer; the accent stays for focus and selection.
-        if let Some(chip_y) = plan.chip_y {
-            let label = " Take the Tour ";
-            let w = label.chars().count() as u16;
-            if w + 2 <= area.width {
-                let rect = Rect {
-                    x: area.x + (area.width - w) / 2,
-                    y: area.y + chip_y,
-                    width: w,
-                    height: 1,
-                };
-                let hovered = crate::widgets::hover::contains(rect, self.pointer_cell);
-                let fill = if hovered {
-                    t.hover_on(t.raised)
-                } else {
-                    t.raised()
-                };
-                let buf = frame.buffer_mut();
-                buf.set_string(rect.x - 1, rect.y, "\u{2590}", Style::default().fg(fill));
-                buf.set_string(
-                    rect.x,
-                    rect.y,
-                    label,
-                    Style::default()
-                        .fg(if hovered { t.strong() } else { t.text() })
-                        .bg(fill),
-                );
-                buf.set_string(rect.right(), rect.y, "\u{258c}", Style::default().fg(fill));
-                self.welcome_tour_button = rect;
+                self.welcome.push_start_row(row, item.action);
             }
         }
 
@@ -1225,9 +1128,6 @@ impl App {
         let Some(run) = self.tour.take() else {
             return;
         };
-        // Finished or skipped, the welcome panel stops offering it.
-        self.tour_done = true;
-        let saved = crate::prefs::save_tour_done_in(&self.config_dir);
         // The sample's tabs go with it, edited or not: left open they name
         // deleted files, and saving one would write a scratch file back.
         let mut sample: Vec<PathBuf> = self
@@ -1245,7 +1145,6 @@ impl App {
             Ok(()) => String::from("Tour finished"),
             Err(e) => format!("Tour finished, but its sample project was not removed: {e}"),
         };
-        self.report_unsaved_setting(saved);
     }
 
     pub(super) fn perform_tour_action(&mut self, action: crate::tour::TourAction) {

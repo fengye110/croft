@@ -1618,7 +1618,6 @@ impl App {
             Cmd::FocusLeftEditorGroup => self.focus_editor_group(true),
             Cmd::FocusRightEditorGroup => self.focus_editor_group(false),
             Cmd::QuickOpen => self.open_file_finder(),
-            Cmd::TakeTheTour => self.start_demo(),
             Cmd::SponsorCroft => self.open_sponsor_page(),
             Cmd::SarifNextResult => self.step_sarif_result(true),
             Cmd::SarifPreviousResult => self.step_sarif_result(false),

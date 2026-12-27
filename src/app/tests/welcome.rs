@@ -37,29 +37,28 @@ fn welcome_layout_math_wrapping_columns_and_plan_priorities() {
     assert_eq!(welcome_start_columns(15, 20), (19, 39));
     assert_eq!(welcome_start_columns(13, 0), (17, 13));
 
-    // A 21-row editor: wordmark, tagline, Start (heading and four rows),
+    // A 21-row editor: wordmark, tagline, Start (heading and three rows),
     // then a card of two whole notes and the "+N more" row: 21 rows.
-    let plan = loch_welcome_plan(21, true, 4, true, &[3, 3, 2, 3, 2]);
+    let plan = loch_welcome_plan(21, true, 3, &[3, 3, 2, 3, 2]);
     assert_eq!(plan.logo_y, 0);
     assert_eq!(plan.logo_h, 1);
     assert_eq!(plan.tagline_y, 2);
     assert_eq!(plan.start_y, Some(4));
-    assert_eq!(plan.chip_y, None);
-    assert_eq!((plan.card_y, plan.card_h, plan.notes), (10, 11, 2));
+    assert_eq!((plan.card_y, plan.card_h, plan.notes), (9, 11, 2));
     // Too short for any note: the card goes, the rest is centred.
-    let plan = loch_welcome_plan(14, true, 4, true, &[3, 3]);
+    let plan = loch_welcome_plan(14, true, 3, &[3, 3]);
     assert_eq!(plan.notes, 0);
-    assert_eq!(plan.logo_y, 2, "nine rows centred in fourteen");
-    // No room for the Start list: the tour chip takes its place.
-    let plan = loch_welcome_plan(6, true, 4, true, &[3]);
-    assert_eq!((plan.start_y, plan.chip_y), (None, Some(4)));
+    assert_eq!(plan.logo_y, 3, "eight rows centred in fourteen");
+    // No room for the Start list: it drops without any tour chip to replace it.
+    let plan = loch_welcome_plan(6, true, 3, &[3]);
+    assert_eq!((plan.start_y, plan.card_y, plan.notes), (None, 5, 0));
     // Every note fits: the picture grows, capped at fourteen rows.
-    let plan = loch_welcome_plan(40, false, 4, true, &[3, 3]);
+    let plan = loch_welcome_plan(40, false, 3, &[3, 3]);
     assert_eq!(plan.logo_h, 14);
     assert_eq!(plan.notes, 2);
-    assert_eq!(plan.logo_y, (40 - (14 + 2 + 6 + 12)) / 2);
+    assert_eq!(plan.logo_y, (40 - (14 + 2 + 5 + 12)) / 2);
     // Not every note fits: the picture keeps its floor and the card drops a note.
-    let plan = loch_welcome_plan(23, false, 4, true, &[3, 3]);
+    let plan = loch_welcome_plan(22, false, 3, &[3, 3]);
     assert_eq!((plan.logo_h, plan.notes), (4, 1));
 }
 
@@ -605,7 +604,7 @@ fn consume_welcome_image_clear_tracks_display_reposition_and_file_open() {
 
 /// Croft Loch's Start list sits above the card in its text column, aligns all
 /// keycaps four cells past the widest label, hugs its painted width with one
-/// cell of hover lift and click padding on each side, includes the tour row,
+/// cell of hover lift and click padding on each side, has three action rows,
 /// and dispatches actions on click.
 #[test]
 fn croft_loch_start_list_geometry_hover_and_click_actions() {
@@ -614,7 +613,6 @@ fn croft_loch_start_list_geometry_hover_and_click_actions() {
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.apply_theme(crate::theme::Theme::LOCH);
     app.welcome.set_test_notes(long_test_note());
-    app.tour_done = false;
     let (w, h) = (120u16, 50u16);
     let draw = |app: &mut App| {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
@@ -683,11 +681,10 @@ fn croft_loch_start_list_geometry_hover_and_click_actions() {
         );
     }
 
-    let tour = row_of("Take the Tour");
-    assert_eq!(app.welcome_tour_button.y, tour);
-    assert_eq!(
-        rows.iter().filter(|r| r.contains("Take the Tour")).count(),
-        1
+    assert!(
+        !rows.iter().any(|r| r.contains("Take the Tour")),
+        "the Start list no longer offers the tour:\n{}",
+        rows.join("\n")
     );
 
     let painted_right = app
@@ -708,8 +705,8 @@ fn croft_loch_start_list_geometry_hover_and_click_actions() {
         painted_right + 10 < card_version,
         "the list hugs its chords"
     );
-    let mut rects: Vec<Rect> = app.welcome.start_rows().iter().map(|(r, _)| *r).collect();
-    rects.push(app.welcome_tour_button);
+    let rects: Vec<Rect> = app.welcome.start_rows().iter().map(|(r, _)| *r).collect();
+    assert_eq!(rects.len(), 3, "three Start rows are clickable");
     for r in &rects {
         assert_eq!(
             (r.x, r.right()),
@@ -802,7 +799,6 @@ fn croft_loch_release_card_shortens_and_fits_short_editor() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
     app.welcome.set_test_notes(five_test_notes());
-    app.tour_done = false;
     let mut seen_short = false;
     for h in 8..=50 {
         let area = Rect::new(0, 0, 120, h);
@@ -815,7 +811,7 @@ fn croft_loch_release_card_shortens_and_fits_short_editor() {
             .join("\n");
         assert_eq!(
             text.contains("New File"),
-            h >= 11,
+            h >= 10,
             "the Start list shows whenever it fits, at height {h}"
         );
         let shown = FIVE_NOTE_ENDS
@@ -870,20 +866,28 @@ fn croft_loch_release_card_shortens_and_fits_short_editor() {
     let mark = row_of("cr<>ft  \u{2590}");
     let tagline = row_of(App::WELCOME_TAGLINE_CALM);
     let start = row_of("Start   ");
-    let tour = row_of("Take the Tour");
     let card = row_of("What's new");
     for label in ["New File", "Go to File", "Command Palette"] {
         let y = row_of(label);
-        assert!(start < y && y < tour, "{label} in the Start list");
+        assert!(start < y && y < card, "{label} in the Start list");
     }
     assert_eq!(col(start, "Start"), col(card, "What's new"));
     assert_eq!(tagline, mark + 2, "one blank row under the wordmark");
     assert_eq!(start, tagline + 2, "one blank row under the tagline");
-    assert_eq!(tour, start + 4, "the tour is the list's last row");
+    assert_eq!(
+        row_of("Command Palette"),
+        start + 3,
+        "the list has three action rows"
+    );
     assert_eq!(
         card,
-        tour + 3,
+        start + 6,
         "one blank row between the list and the card"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("Take the Tour")),
+        "no Take the Tour row on the welcome page:\n{}",
+        rows.join("\n")
     );
     let shown = FIVE_NOTE_ENDS
         .iter()
@@ -916,7 +920,6 @@ fn croft_loch_release_card_shortens_and_fits_short_editor() {
         .0;
     assert_eq!(go.x, col(start, "Start") - 1);
     assert_eq!(go.y as usize, row_of("Go to File"));
-    assert_eq!(app.welcome_tour_button.y as usize, tour);
     left_click(&mut app, go.x + 2, go.y);
     assert!(app.file_finder.is_some(), "Go to File opened the finder");
 }
@@ -1024,19 +1027,14 @@ fn redrawing_the_loch_welcome_panel_makes_no_heap_allocations() {
     assert!(!updated.contains("every frame"));
 }
 
-/// #377, #863: `Help: Take the Tour` is wired as a palette command, sweeps
-/// dead marked scratch folders while keeping live/unmarked ones, runs in a
-/// scratch workspace without mutating the sample on Enter, blocks re-entry
-/// while running, and on Esc closes even edited/split sample tabs and
-/// restores the original workspace.
+/// #377, #863: 命令面板不再提供 `Help: Take the Tour`（旧 id 查不到）；tour
+/// 仍会清理已失效的标记 scratch 目录、保留存活/未标记目录，在 scratch 工作区
+/// 运行且 Enter 不改样本内容，运行中拒绝重入，Esc 关闭被编辑/分屏的样本标签并
+/// 回到原工作区。
 #[test]
 fn demo_tour_lifecycle_reentry_guard_dead_sweep_and_edited_tab_cleanup() {
     use crate::widgets::command_palette::Command;
-    assert_eq!(
-        Command::from_id("help_take_the_tour"),
-        Some(Command::TakeTheTour)
-    );
-    assert_eq!(Command::TakeTheTour.title(), "Help: Take the Tour");
+    assert_eq!(Command::from_id("help_take_the_tour"), None);
 
     let _guard = relay_test_lock().lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
@@ -1082,7 +1080,7 @@ fn demo_tour_lifecycle_reentry_guard_dead_sweep_and_edited_tab_cleanup() {
         );
 
         // Starting again while running refuses and preserves the way home.
-        app.run_command(Command::TakeTheTour);
+        app.start_demo();
         assert!(app.status.contains("already running"), "{}", app.status);
         assert_eq!(app.workspace_root(), scratch);
 
@@ -1128,25 +1126,18 @@ fn theme_picker_up(app: &App) -> bool {
         .is_some_and(|p| p.purpose == crate::widgets::list_picker::ListPurpose::ColorTheme)
 }
 
-/// #377, #863: clicking the welcome tour button starts the tour, pressing Esc
-/// while a tour-opened picker (theme picker) is up closes both picker and
-/// tour without changing the theme, persists `tour_done`, and hides the
-/// welcome button afterwards.
+/// #377, #863: 从 tour 打开的主题选择器里按 Esc 会同时关掉选择器和 tour，
+/// 不改变主题，回到原工作区并清理样本。
 #[test]
-fn welcome_tour_button_starts_tour_and_esc_from_picker_persists_done() {
+fn tour_esc_from_picker_leaves_without_changing_theme() {
     let _guard = relay_test_lock().lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     with_relay_home(home.path(), || {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = App::new(tmp.path().to_path_buf()).unwrap();
-        app.config_dir = tmp.path().join("config");
-        app.tour_done = false;
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
-        term.draw(|f| app.render(f)).unwrap();
-        let button = app.welcome_tour_button;
-        assert!(button.width > 0, "the welcome panel offers the tour");
-        left_click(&mut app, button.x + 1, button.y);
-        assert!(app.tour.is_some(), "clicking starts it: {}", app.status);
+        let _settings = own_settings(&mut app);
+        app.start_demo();
+        assert!(app.tour.is_some(), "the tour starts: {}", app.status);
 
         let scratch = app.workspace_root().to_path_buf();
         let theme = app.theme;
@@ -1172,17 +1163,6 @@ fn welcome_tour_button_starts_tour_and_esc_from_picker_persists_done() {
         assert_eq!(app.theme, theme, "leaving picked no theme");
         assert_eq!(app.workspace_root(), tmp.path());
         assert!(!scratch.exists());
-
-        assert!(app.tour_done, "a skipped tour counts as done");
-        let saved = crate::prefs::Prefs::load(&tmp.path().join("config").join("config.json"))
-            .unwrap_or_default();
-        assert!(saved.tour_done, "persisted in prefs");
-        while app.editor.tab_count() > 1 {
-            app.editor.close_active();
-        }
-        app.editor.close_active();
-        term.draw(|f| app.render(f)).unwrap();
-        assert_eq!(app.welcome_tour_button.width, 0, "not offered again");
     });
 }
 
