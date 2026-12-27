@@ -3777,6 +3777,10 @@ impl App {
                                 }
                             }
                         }
+                        // 点击 CHANGES 文件后 COMMITS 编辑器标签页让位给文件
+                        // diff：若 COMMITS 原本在编辑器区，图会切回侧栏较小的
+                        // 可见区；让刚选中的提交继续居中，避免切回后滚出视口。
+                        app.commit_graph.recenter_selected();
                         app.status = format!("Showing {label}");
                     }
                     Err(e) => {

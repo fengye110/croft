@@ -924,6 +924,23 @@ impl CommitGraphPanel {
         true
     }
 
+    /// 把当前选中的提交在 COMMITS 可见区重新居中（不改变选中、比较状态与
+    /// 详情）。用于 COMMITS 从编辑器标签页让位给文件 diff、切回侧栏较小
+    /// 可见区后保持刚选中的提交居中；下一次绘制会按最新视口高度重算滚动
+    /// 位置。没有选中提交（working tree 或未选中）时返回 false 且不改滚动。
+    pub fn recenter_selected(&mut self) -> bool {
+        let Some(selected) = self.selected else {
+            return false;
+        };
+        if selected >= self.rows.len() {
+            return false;
+        }
+        let view = usize::from(self.viewport_rows.max(1));
+        self.scroll = selected.saturating_sub(view / 2);
+        self.scroll_mode = ScrollMode::Centered;
+        true
+    }
+
     /// 测试用：当前滚动顶部对应的图行下标。
     #[cfg(test)]
     pub fn scroll_offset(&self) -> usize {
@@ -2817,6 +2834,54 @@ mod tests {
             Some(39),
             "选中行在变矮后的视口仍位于中间行"
         );
+    }
+
+    /// `recenter_selected` 在可见高度变化后把当前选中 commit 重新居中，不
+    /// 改变选中与比较状态；未选中或选中 working tree 时返回 false 且不改
+    /// 滚动。
+    #[test]
+    fn recenter_selected_centers_picked_commit_and_keeps_compare() {
+        let mut p = CommitGraphPanel::new();
+        let many: Vec<GraphCommit> = (0..40).map(|i| commit(&format!("c{i}"), &[])).collect();
+        p.set_rows(layout_graph(many));
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 12,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        let view = usize::from(p.viewport_rows);
+        let half = view / 2;
+        assert!(view >= 4, "测试视口应足够容纳多行，实际 {view}");
+
+        assert!(!p.recenter_selected(), "没有选中时返回 false");
+        p.select_working_tree();
+        assert!(!p.recenter_selected(), "选中 working tree 时返回 false");
+        assert!(p.selected_working_tree());
+        assert_eq!(p.scroll, 0);
+
+        // 模拟编辑器大视口里普通点击 c25（仅保证可见，scroll 可停在顶部），
+        // 随后切回较小侧栏调用 recenter_selected 重新居中。
+        p.select(25);
+        p.scroll = 0;
+        p.set_compare_pair("c10", "c20");
+        assert!(p.recenter_selected());
+        assert_eq!(p.selected_commit().map(|c| c.hash.as_str()), Some("c25"));
+        assert_eq!(p.scroll, 25 - half);
+        assert_eq!(p.compare_anchor().map(|c| c.hash.as_str()), Some("c10"));
+        assert_eq!(p.compare_peer().map(|c| c.hash.as_str()), Some("c20"));
+        let mut centered = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut centered);
+        assert_eq!(p.scroll, 25 - half, "绘制后仍保持选中提交居中");
+        assert_eq!(p.selected_row(), Some(25));
+
+        // 手动滚动离开居中后再次调用可重新居中。
+        p.scroll_down(2);
+        assert_ne!(p.scroll, 25 - half);
+        assert!(p.recenter_selected());
+        assert_eq!(p.scroll, 25 - half);
     }
 
     /// 顶部固定的 working tree 行在空图/加载中也存在；键盘选择可在它和

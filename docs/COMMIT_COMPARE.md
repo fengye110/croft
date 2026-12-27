@@ -258,6 +258,9 @@ working tree 始终在右侧）。
   分支历史，则选中回到 COMMITS 图开头第一条提交。开启 `Only follow the first
   parent of commits` 时按所选分支第一父链判断提交是否仍会进入新图，仅经
   merge 第二父可达的提交视为已被过滤，不会无谓扩图。
+  在编辑器 COMMITS 标签页选中提交后，点击左侧 CHANGES 文件打开该提交的
+  diff 时，COMMITS 标签页让位、图切回侧栏较小可见区，刚选中的提交继续保持
+  选中并重新居中，不会因视口变小而滚出可见区。
 * **退出详情**
   * `Esc` 在 Source Control 中先退出详情回到工作区（CHANGES 恢复工作区
     entries、COMMIT 恢复可编辑提交框和 Commit 按钮）；再按 `Esc` 才切回

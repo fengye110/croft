@@ -15257,6 +15257,104 @@ fn commit_graph_filter_center_honors_first_parent_history() {
     assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
 }
 
+/// 在编辑器 COMMITS 标签页里点击提交（切换前在编辑器大视口可见、但超出
+/// 侧栏图默认窗口），再点击该提交 CHANGES 里的文件打开 diff：COMMITS 标签
+/// 页让位、图回到侧栏较小可见区后，刚选中的提交继续保持选中并居中，比较
+/// 状态也不被破坏。
+#[test]
+fn commit_graph_changes_click_keeps_selected_commit_centered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let mut shas = Vec::new();
+    let mut shorts = Vec::new();
+    for idx in 0..30 {
+        std::fs::write(p.join("f.txt"), format!("C{idx:02}\n")).unwrap();
+        git_ok(p, &["add", "f.txt"]);
+        git_ok(p, &["commit", "-q", "-m", &format!("C{idx:02}")]);
+        shas.push(git_stdout(p, &["rev-parse", "HEAD"]));
+        shorts.push(git_stdout(p, &["rev-parse", "--short", "HEAD"]));
+    }
+    let c17 = shas[17].clone();
+    let c17_short = shorts[17].clone();
+    let c16 = shas[16].clone();
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.vim.enabled = false;
+    app.open_commit_graph_in_editor();
+    assert!(app.commit_graph_in_editor());
+    draw(&mut app, 110, 60);
+    assert!(app.source_control.commits_hidden, "编辑器显示时侧栏隐藏 COMMITS");
+
+    // 在编辑器大视口里普通点击 C17（不居中，scroll 仍在顶部）；该行在
+    // 编辑器视口可见，但超出切回侧栏后默认的较小图窗口。
+    let row = (0..app.commit_graph.commit_count())
+        .find(|&i| {
+            app.commit_graph
+                .commit_row(i)
+                .is_some_and(|c| c.summary == "C17")
+        })
+        .expect("编辑器图应包含 C17");
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+    app.commit_graph.select(row);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c17.as_str())
+    );
+    app.commit_graph.set_compare_pair(&c17, &c16);
+    draw(&mut app, 110, 60);
+    assert_eq!(
+        app.commit_graph.scroll_offset(),
+        0,
+        "C17 在编辑器大视口中可见，普通点击不改变顶部滚动位置"
+    );
+
+    // 打开 C17 详情并点击 CHANGES 里的 f.txt：编辑器打开 diff 标签，COMMITS
+    // 切回侧栏。
+    app.open_commit_detail(&c17, &c17_short);
+    finish_git_view(&mut app, "加载 C17 详情");
+    assert!(app.source_control.detail.is_some(), "C17 详情已加载");
+    app.open_source_control_entry(0);
+    finish_git_view(&mut app, "打开 C17 的 f.txt diff");
+    assert!(app.editor.diff.is_some(), "点击 CHANGES 文件应打开 diff");
+    assert!(!app.commit_graph_in_editor(), "COMMITS 标签页让位给 diff");
+
+    draw(&mut app, 110, 60);
+    assert!(
+        !app.editor.commit_graph_view,
+        "COMMITS 已切回侧栏绘制"
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c17.as_str()),
+        "点击 CHANGES 文件后 C17 应保持选中"
+    );
+    let row = app.commit_graph.selected_row().expect("C17 应保持选中");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert!(view >= 3, "侧栏 COMMITS 可见区行数应足够：{view}");
+    assert!(
+        row >= view / 2,
+        "C17 上方应有足够行验证居中：row={row} view={view}"
+    );
+    assert_eq!(
+        app.commit_graph.scroll_offset(),
+        row - view / 2,
+        "切回侧栏较小可见区后 C17 应重新居中"
+    );
+    assert_eq!(
+        app.commit_graph.compare_anchor().map(|c| c.hash.as_str()),
+        Some(c17.as_str()),
+        "重新居中不应破坏比较基准"
+    );
+    assert_eq!(
+        app.commit_graph.compare_peer().map(|c| c.hash.as_str()),
+        Some(c16.as_str()),
+        "重新居中不应破坏比较对象"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // COMMITS 短 commit 号列与按 commit 号或 commit message 查找弹层
 // ---------------------------------------------------------------------------
