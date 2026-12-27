@@ -795,13 +795,15 @@ mod tests {
             "View: Toggle Terminal advertises no plain Ctrl+J hint: {black_row:?}"
         );
 
-        // 仍有键位的命令继续在 Loch 选中行右侧显示 keycap 提示。
+        // 仍有键位的命令继续在 Loch 选中行右侧显示 keycap 提示；期望文案按
+        // 平台拼写（macOS 显示 `Cmd + /`，其他平台显示 `Ctrl + /`）。
         let (line_comment, line_buf) = loch_palette("toggle line comment", area);
         let line_rect = line_comment.last_rect;
         let line_row = row_text(&line_buf, line_rect, line_rect.y + 3);
+        let expected_keys = platform_hint("Cmd+/").replace('+', " + ");
         assert!(
-            line_row.contains("Ctrl + /"),
-            "a bound command still spells keycaps on Loch: {line_row:?}"
+            line_row.contains(&expected_keys),
+            "a bound command still spells keycaps on Loch ({expected_keys}): {line_row:?}"
         );
     }
 

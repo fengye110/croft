@@ -6,7 +6,7 @@
 //! ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔   accent lip, no title
 //! ▏ › query|                     12 matches ▕   prompt glyph, count
 //! ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕   the field's underline
-//! ▎   View: Toggle Terminal     [Ctrl][J]   ▕   selected: band + bar
+//! ▎   View: Toggle Primary Side Bar  [Ctrl][B]   ▕   selected: band + bar
 //! ▏   Terminal: Create New ...              ▕
 //! ▏ ↑↓ Ctrl+J/Ctrl+K navigate  Ctrl+F/Ctrl+B page   ↵ run   esc close  ▕   footer on chrome
 //! ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
