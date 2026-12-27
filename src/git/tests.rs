@@ -3425,6 +3425,7 @@ fn graph_filter_state_reports_active_and_selected_names_in_order() {
             } else {
                 format!("refs/heads/{name}")
             },
+            commit_hash: String::new(),
             is_remote,
             age_secs: 0,
         }

@@ -251,11 +251,16 @@ working tree 始终在右侧）。
   落在当前加载窗口（默认 400 条，分支过滤会恢复默认窗口）之外，会自动翻倍扩图
   并在刷新后继续跳转（上限 6400 条）；没有候选、`Esc` 取消、点击“取消”或点击
   弹窗外部关闭时不跳转，也不打开或改变新详情（原选中与已有详情保持不变）。
-  COMMITS 右键菜单的 “Show Only This Commit's Branch” 按历史包含该提交
-  （`--contains`）列出并过滤本地/远端分支，点击后当前选中的提交继续保持选中并
-  居中显示。在 Filter Branches 弹层或 COMMITS Settings 中修改分支过滤/显示
-  选项时，原选中提交若仍在过滤后的图中也会继续选中并居中；若已不属于所选
-  分支历史，则选中回到 COMMITS 图开头第一条提交。开启 `Only follow the first
+  COMMITS 右键菜单的 “Show Only This Commit's Branch” 只按当前页面上画出
+  的分支线解析并过滤分支（所见即所得，不在当前图上的分支不参与）：列出分支
+  tip 在当前图中且其第一父链经过该提交的分支，merge 提交还包含合入侧父提交
+  所在线对应的源分支；被当前分支过滤隐藏了行上徽标、但 tip 仍作为合入侧线
+  顶端画在当前图中的分支，以及 tip 已前进/重写时能从引入侧线的 merge 标题
+  识别出的源分支也按这条线参与（与主线共享节点而没有独立线的隐藏分支不
+  参与）；Show Remote Branches 未选中时远端分支不参与，也不自动打开远端
+  显示。点击后只显示这些图上分支，当前选中的提交继续保持选中并居中显示。在 Filter Branches 弹层或 COMMITS Settings 中修改分支过滤/显示选项
+  时，原选中提交若仍在过滤后的图中也会继续选中并居中；若已不属于所选分支
+  历史，则选中回到 COMMITS 图开头第一条提交。开启 `Only follow the first
   parent of commits` 时按所选分支第一父链判断提交是否仍会进入新图，仅经
   merge 第二父可达的提交视为已被过滤，不会无谓扩图。
   在编辑器 COMMITS 标签页选中提交后，点击左侧 CHANGES 文件打开该提交的
@@ -264,10 +269,12 @@ working tree 始终在右侧）。
   COMMITS 图的分支连线也支持右键菜单：右键落在分支竖向连线（节点行或字符
   回退模式的连线行，以及分叉/合流字符）时，在提交菜单末尾追加
   “Show Only This Branch (branch)”，按这条连线对应的单个分支过滤（同一
-  节点有本地和远端同名分支时本地分支优先；远端分支自动打开 Show Remote
-  Branches），过滤重排后该分支主线保持原来的 lane 颜色；恢复全部分支或修改
-  其它分支过滤/显示选项时清除颜色固定。右键提交摘要文字区仍只显示原有提交
-  菜单（保留按 `--contains` 的 “Show Only This Commit's Branch”）。
+  节点有本地和远端同名分支时本地分支优先；远端分支仅在 Show Remote Branches
+  已选中时可用，未选中时提示 No branch）。通过 Filter Branches 弹层、COMMITS
+  Settings 显示选项或各类 “Show Only” 动作过滤分支时，过滤重排后仍可见的
+  分支线都保持各自过滤前的颜色；恢复全部分支（Show All）、进入范围视图或切换
+  仓库时清除颜色固定。右键提交摘要文字区仍只显示原有提交菜单（其
+  “Show Only This Commit's Branch” 同样按当前图上的分支线解析）。
 * **退出详情**
   * `Esc` 在 Source Control 中先退出详情回到工作区（CHANGES 恢复工作区
     entries、COMMIT 恢复可编辑提交框和 Commit 按钮）；再按 `Esc` 才切回

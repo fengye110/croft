@@ -3427,6 +3427,7 @@ impl App {
         let branch = record.branch.clone();
         self.graph_revspec = Some(format!("{base}..{branch}"));
         self.reset_graph_window_for_filter();
+        self.clear_graph_branch_color_pin();
         self.refresh_commit_graph();
         self.status = format!("COMMITS: {branch} against {base}");
     }
@@ -3466,6 +3467,7 @@ impl App {
         // still here.
         self.graph_revspec = None;
         self.reset_graph_window_for_filter();
+        self.clear_graph_branch_color_pin();
         // Unsaved tabs before git: git answers for the disk only, and once
         // the lane is gone such a tab's save recreates its folder as a
         // stray directory, off the lane's branch. First, too, because

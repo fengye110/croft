@@ -794,6 +794,7 @@ mod tests {
             } else {
                 format!("refs/heads/{name}")
             },
+            commit_hash: String::new(),
             is_remote,
             age_secs,
         }

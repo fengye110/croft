@@ -166,6 +166,7 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
                 .map(|i| crate::git::GraphBranch {
                     name: format!("branch-{i:02}"),
                     full_ref: format!("refs/heads/branch-{i:02}"),
+                    commit_hash: String::new(),
                     is_remote: false,
                     age_secs: i * 60,
                 })

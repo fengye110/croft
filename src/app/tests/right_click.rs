@@ -730,8 +730,16 @@ fn shift_f10_in_sidebar_views_matches_right_click_or_stays_closed() {
         draw(&mut app, W, H);
         let area = app.commit_graph.last_area;
         let y = row_where(area, |y| app.commit_graph.row_index_at(y) == Some(1));
-        let (clicked, keyed) = clicked_then_keyed(&mut app, area.x + 4, y, "the picked commit");
+        // 键盘菜单按选中行节点 lane 识别分支线，与右键该行分支连线的菜单一致。
+        let x = (area.x + 1..area.x.saturating_add(8))
+            .find(|&x| app.commit_graph.rail_branch_at(x, y).is_some())
+            .expect("选中的 commit 行应有可识别的分支连线");
+        let (clicked, keyed) = clicked_then_keyed(&mut app, x, y, "the picked commit");
         assert!(keyed.contains("Cherry-Pick"), "{keyed}");
+        assert!(
+            keyed.contains("Show Only This Branch ("),
+            "键盘打开提交菜单也应提供分支线菜单项：{keyed}"
+        );
         assert_eq!(keyed, clicked);
         assert_eq!(opened_at(&app).1, y + 1, "just below the row");
     }

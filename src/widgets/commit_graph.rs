@@ -8,6 +8,8 @@
 //! 顶部固定有一行 `working tree`：点击回到可编辑的工作区提交视图，Ctrl+点击
 //! 与选中 commit 比较（忽略顺序，working tree 始终在右侧）。
 
+use std::collections::BTreeMap;
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -274,9 +276,9 @@ pub struct CommitGraphPanel {
     last_rail_x: u16,
     last_rail_cols: u16,
     last_image_mode: bool,
-    /// 分支连线右键 “Show Only This Branch” 后固定分支主线颜色：
-    /// `(lane 位置, 颜色索引)`。`None` 时按 lane 位置默认配色。
-    lane_color_override: Option<(usize, usize)>,
+    /// 过滤分支后把重排后的 lane 位置映射回原颜色索引：`新 lane 位置 -> 颜色
+    /// 索引`。空时按 lane 位置默认配色；一次过滤可同时保持多条分支线颜色。
+    lane_color_overrides: BTreeMap<usize, usize>,
 }
 
 /// 右键落在 COMMITS 图某条分支连线上时识别出的分支候选与当前线色。
@@ -287,6 +289,9 @@ pub struct RailBranchHit {
     pub candidates: Vec<String>,
     /// 该分支线当前使用的颜色 lane 索引（供“颜色保持不变”）。
     pub color_lane: usize,
+    /// 分支线上第一个带分支装饰节点的提交 hash（通常是该分支 tip）；只显示
+    /// 该分支后选中的回退目标用它，避免用鼠标所在行上属于其它分支的提交。
+    pub commit_hash: String,
 }
 
 impl CommitGraphPanel {
@@ -327,7 +332,7 @@ impl CommitGraphPanel {
             last_rail_x: 0,
             last_rail_cols: 0,
             last_image_mode: false,
-            lane_color_override: None,
+            lane_color_overrides: BTreeMap::new(),
         }
     }
 
@@ -343,7 +348,7 @@ impl CommitGraphPanel {
         let peer = self.compare_peer().map(|c| c.hash.clone());
         self.rows = rows;
         // 新布局的 lane 位置可能变化；颜色固定由 App 在图落地后按分支重新应用。
-        self.lane_color_override = None;
+        self.lane_color_overrides.clear();
         self.loaded = true;
         if !same_tip {
             self.scroll = 0;
@@ -590,7 +595,7 @@ impl CommitGraphPanel {
         self.find_active = false;
         self.filter_names.clear();
         self.filter_active = false;
-        self.lane_color_override = None;
+        self.lane_color_overrides.clear();
         self.last_rail_cols = 0;
         self.clear_compare();
     }
@@ -969,36 +974,57 @@ impl CommitGraphPanel {
         true
     }
 
+    /// 过滤分支后把重排后的各 lane 位置固定回各自原来的颜色索引，让分支线
+    /// 在过滤重排后保持原来的颜色。
+    pub fn set_lane_color_overrides(&mut self, overrides: BTreeMap<usize, usize>) {
+        self.lane_color_overrides = overrides;
+    }
+
     /// “只显示该分支”后把分支主线所在的 lane 位置 `lane` 固定为颜色索引
     /// `color_lane`，让过滤重排后的分支线保持原来的颜色。
+    #[cfg(test)]
     pub fn set_lane_color_override(&mut self, lane: usize, color_lane: usize) {
-        self.lane_color_override = Some((lane, color_lane));
+        self.lane_color_overrides.clear();
+        self.lane_color_overrides.insert(lane, color_lane);
     }
 
     /// 清除分支线的颜色固定，恢复按 lane 位置默认配色。
     pub fn clear_lane_color_override(&mut self) {
-        self.lane_color_override = None;
+        self.lane_color_overrides.clear();
     }
 
     #[cfg(test)]
     pub fn lane_color_override(&self) -> Option<(usize, usize)> {
-        self.lane_color_override
+        if self.lane_color_overrides.len() != 1 {
+            return None;
+        }
+        self.lane_color_overrides
+            .iter()
+            .next()
+            .map(|(lane, color)| (*lane, *color))
     }
 
     /// `col` 列在字符图中的颜色 lane：`cells` 第二项是布局给出的颜色
     /// lane；分支线固定颜色按列位置覆盖（布局里颜色 lane 与列位置一致）。
     fn cell_color_index(&self, col: usize, color_lane: usize) -> usize {
-        match self.lane_color_override {
-            Some((from, to)) if from == col => to,
-            _ => color_lane,
-        }
+        self.lane_color_overrides
+            .get(&col)
+            .copied()
+            .unwrap_or(color_lane)
     }
 
     fn lane_color_index(&self, lane: usize) -> usize {
-        match self.lane_color_override {
-            Some((from, to)) if from == lane => to,
-            _ => lane,
-        }
+        self.lane_color_overrides
+            .get(&lane)
+            .copied()
+            .unwrap_or(lane)
+    }
+
+    /// 分支 `name` 当前在图中使用的实际颜色 lane 索引（含过滤后的颜色
+    /// 保持映射）；分支 tip 不在当前图里时返回 None。供过滤分支前记住原色。
+    pub fn branch_color_lane(&self, name: &str) -> Option<usize> {
+        let lane = self.lane_of_branch(name)?;
+        Some(self.lane_color_index(lane))
     }
 
     /// 当前图中指向 `name` 的分支（本地或远端）tip 所在 lane 位置；用于
@@ -1017,9 +1043,54 @@ impl CommitGraphPanel {
             .map(|row| row.node_lane)
     }
 
+    /// 图行 `row_index` 的 `lane` 列分支线识别结果（颜色按当前颜色保持映射）。
+    fn row_rail_branch(&self, row_index: usize, lane: usize) -> Option<RailBranchHit> {
+        let row = self.rows.get(row_index)?;
+        let &(_, color_lane) = row.cells.get(lane)?;
+        let branch = crate::git::graph_lane_branch_at(&self.rows, row_index, lane)?;
+        Some(RailBranchHit {
+            candidates: branch.candidates,
+            color_lane: self.cell_color_index(lane, color_lane),
+            commit_hash: branch.commit_hash,
+        })
+    }
+
+    /// 当前选中的提交所在节点 lane 上的分支线识别结果：供键盘打开提交菜单
+    /// 时提供与右键分支连线相同的 “Show Only This Branch”。未选中、选中
+    /// working tree 或整条 lane 段没有分支装饰时返回 None。
+    pub fn selected_rail_branch(&self) -> Option<RailBranchHit> {
+        let row_index = self.selected?;
+        let lane = self.rows.get(row_index)?.node_lane;
+        self.row_rail_branch(row_index, lane)
+    }
+
+    /// 当前图中与提交 `hash` 所在分支线相关的分支名（见
+    /// [`crate::git::commit_graph_line_branches`]）：沿当前图可见分支 tip
+    /// 的第一父链以及提交 merge 合入侧父提交判定；不在当前图上的分支不
+    /// 参与。
+    pub fn branch_names_for_commit(&self, hash: &str) -> Vec<String> {
+        crate::git::commit_graph_line_branches(&self.rows, hash)
+    }
+
+    /// 与 [`Self::branch_names_for_commit`] 相同，但用分支列表的 tip 提交
+    /// hash 在当前图中定位分支线（不依赖行上的分支 refs 是否被当前过滤隐藏）。
+    pub fn branch_names_for_commit_with_tips(
+        &self,
+        hash: &str,
+        branch_tips: &[(String, String)],
+    ) -> Vec<String> {
+        crate::git::commit_graph_line_branches_with_tips(&self.rows, hash, branch_tips)
+    }
+
+    /// 当前图中位于提交 `hash` 所在 merge 合入侧线上的 merge 标题声明的
+    /// 源分支名（历史侧线没有现存分支 tip 覆盖时补全该线对应的分支）。
+    pub fn merge_side_branch_names(&self, hash: &str) -> Vec<String> {
+        crate::git::commit_graph_merge_side_branch_names(&self.rows, hash)
+    }
+
     /// 把 COMMITS 图内的鼠标位置 `(col, row)` 命中到一条分支连线上：返回
     /// 该连续 lane 段对应分支的候选名与当前线色（见
-    /// [`crate::git::graph_lane_branch_candidates`]）。文字摘要区、空白列、
+    /// [`crate::git::graph_lane_branch_at`]）。文字摘要区、空白列、
     /// 水平连接线 `─`、字符回退模式下没有向下连线的第二行都不命中；没有
     /// 分支装饰的 lane 段也不命中。
     pub fn rail_branch_at(&self, col: u16, row: u16) -> Option<RailBranchHit> {
@@ -1063,13 +1134,11 @@ impl CommitGraphPanel {
             // 字符回退模式的连线行只画向下延续的 `│`。
             return None;
         }
-        let candidates = crate::git::graph_lane_branch_candidates(&self.rows, row_index, lane);
-        if candidates.is_empty() {
-            return None;
-        }
+        let branch = crate::git::graph_lane_branch_at(&self.rows, row_index, lane)?;
         Some(RailBranchHit {
-            candidates,
+            candidates: branch.candidates,
             color_lane: self.cell_color_index(lane, color_lane),
+            commit_hash: branch.commit_hash,
         })
     }
 
@@ -2048,7 +2117,7 @@ impl CommitGraphPanel {
                 body_y,
                 image_cols,
                 wt_node_rgb,
-                self.lane_color_override,
+                &self.lane_color_overrides,
             ));
         }
 
@@ -2070,11 +2139,15 @@ fn build_graph_image_request(
     y: u16,
     cols: u16,
     worktree_rgb: (u8, u8, u8),
-    lane_color_override: Option<(usize, usize)>,
+    lane_color_overrides: &BTreeMap<usize, usize>,
 ) -> GraphImageRequest {
-    let lane_rgb_of = |lane: usize| match lane_color_override {
-        Some((from, to)) if from == lane => lane_rgb(to),
-        _ => lane_rgb(lane),
+    let lane_rgb_of = |lane: usize| {
+        lane_rgb(
+            lane_color_overrides
+                .get(&lane)
+                .copied()
+                .unwrap_or(lane),
+        )
     };
     let image_rows = 1u16 + visible as u16;
 
@@ -3999,6 +4072,7 @@ mod tests {
     /// color_lane 反映当前颜色固定。
     #[test]
     fn rail_branch_at_hits_graph_lines_in_character_mode() {
+        crate::commit_graph_image::begin_frame(false);
         let mut main = commit("m", &["a"]);
         main.refs = vec!["main".to_string()];
         let mut feature = commit("f", &["b"]);
@@ -4032,24 +4106,38 @@ mod tests {
             .expect("feature 节点行应命中");
         assert_eq!(node_hit.candidates, vec!["feature"]);
         assert_eq!(node_hit.color_lane, 1);
+        assert_eq!(node_hit.commit_hash, "f");
+        let connector_hit = p
+            .rail_branch_at(2, feature_y + 1)
+            .expect("feature 连线行应命中");
+        assert_eq!(connector_hit.candidates, vec!["feature"]);
         assert_eq!(
-            p.rail_branch_at(2, feature_y + 1)
-                .expect("feature 连线行应命中")
-                .candidates,
-            vec!["feature"]
+            connector_hit.commit_hash, "f",
+            "连线行也指向分支节点提交，而非鼠标所在行的提交"
         );
+        let main_hit = p.rail_branch_at(1, main_y).expect("main 节点行应命中");
+        assert_eq!(main_hit.candidates, vec!["main"]);
+        assert_eq!(main_hit.commit_hash, "m");
+        let main_connector = p
+            .rail_branch_at(1, main_y + 1)
+            .expect("main 连线行应命中");
+        assert_eq!(main_connector.candidates, vec!["main"]);
+        assert_eq!(main_connector.commit_hash, "m");
+        // 键盘选中 commit 行时按节点 lane 得到同样的分支线与目标提交。
+        assert!(p.selected_rail_branch().is_none());
+        p.select(1);
+        let selected = p.selected_rail_branch().expect("选中 feature 行应识别分支");
+        assert_eq!(selected.candidates, vec!["feature"]);
+        assert_eq!(selected.commit_hash, "f");
+        assert_eq!(selected.color_lane, 1);
+        p.select(0);
         assert_eq!(
-            p.rail_branch_at(1, main_y)
-                .expect("main 节点行应命中")
-                .candidates,
-            vec!["main"]
+            p.selected_rail_branch()
+                .map(|hit| (hit.candidates, hit.commit_hash)),
+            Some((vec!["main".to_string()], "m".to_string()))
         );
-        assert_eq!(
-            p.rail_branch_at(1, main_y + 1)
-                .expect("main 连线行应命中")
-                .candidates,
-            vec!["main"]
-        );
+        p.select_working_tree();
+        assert!(p.selected_rail_branch().is_none());
         assert!(
             p.rail_branch_at(8, feature_y).is_none(),
             "摘要文字区不命中"
@@ -4063,11 +4151,17 @@ mod tests {
             "working tree 行不当作分支连线"
         );
         // 颜色固定后命中返回固定后的线色。
+        p.select(1);
         p.set_lane_color_override(1, 4);
         assert_eq!(
             p.rail_branch_at(2, feature_y).unwrap().color_lane,
             4,
             "命中返回当前固定后的分支线颜色"
+        );
+        assert_eq!(
+            p.selected_rail_branch().unwrap().color_lane,
+            4,
+            "键盘路径同样使用当前固定后的分支线颜色"
         );
         p.collapsed = true;
         let mut collapsed_buf = Buffer::empty(area);
@@ -4083,6 +4177,7 @@ mod tests {
     /// `set_rows` 重新布局时清掉旧固定。
     #[test]
     fn lane_color_override_recolors_character_draw_and_image_request() {
+        crate::commit_graph_image::begin_frame(false);
         let mut feature = commit("f", &["a"]);
         feature.refs = vec!["feature".to_string()];
         let rows = layout_graph(vec![feature, commit("a", &[])]);
@@ -4109,6 +4204,7 @@ mod tests {
         assert_eq!(buf[(1, wt_connector_y)].symbol(), "│");
         assert_eq!(buf[(1, wt_connector_y)].style().fg, Some(green));
 
+        let overrides = BTreeMap::from([(0, 1)]);
         let req = build_graph_image_request(
             &p.rows,
             0,
@@ -4117,7 +4213,7 @@ mod tests {
             0,
             3,
             (0, 0, 0),
-            Some((0, 1)),
+            &overrides,
         );
         assert_eq!(req.nodes[1].rgb, lane_rgb(1));
         assert!(!req.edges.is_empty());
@@ -4128,5 +4224,67 @@ mod tests {
 
         p.set_rows(layout_graph(vec![commit("next", &[])]));
         assert_eq!(p.lane_color_override(), None, "新布局清掉旧 lane 固定");
+    }
+
+    /// 一次过滤可同时固定多条分支线的颜色：lane 0 与 lane 1 分别映射回不同
+    /// 原色，字符绘制与图片请求的节点/边都按多映射着色。
+    #[test]
+    fn lane_color_overrides_recolor_multiple_lanes_in_draw_and_image_request() {
+        crate::commit_graph_image::begin_frame(false);
+        let mut main = commit("m", &["a"]);
+        main.refs = vec!["main".to_string()];
+        let mut feature = commit("f", &["b"]);
+        feature.refs = vec!["feature".to_string()];
+        let rows = layout_graph(vec![
+            main,
+            feature,
+            commit("a", &["base"]),
+            commit("b", &["base"]),
+            commit("base", &[]),
+        ]);
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(rows);
+        let overrides = BTreeMap::from([(0, 2), (1, 4)]);
+        p.set_lane_color_overrides(overrides.clone());
+        assert_eq!(p.cell_color_index(0, 0), 2);
+        assert_eq!(p.cell_color_index(1, 1), 4);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 12,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        let main_y = row_y(&p, area, 0);
+        let feature_y = row_y(&p, area, 1);
+        // lane 0 在 x=1，lane 1 在 x=2（CONTENT_INDENT）。
+        assert_eq!(buf[(1, main_y)].style().fg, Some(lane_color(2)));
+        assert_eq!(buf[(2, feature_y)].style().fg, Some(lane_color(4)));
+
+        let req = build_graph_image_request(
+            &p.rows,
+            0,
+            2,
+            0,
+            0,
+            4,
+            (0, 0, 0),
+            &overrides,
+        );
+        assert_eq!(req.nodes[1].rgb, lane_rgb(2));
+        assert_eq!(req.nodes[2].rgb, lane_rgb(4));
+        assert!(
+            req.edges.iter().any(|edge| edge.rgb == lane_rgb(2)),
+            "lane 0 的边使用原色 2"
+        );
+        assert!(
+            req.edges.iter().any(|edge| edge.rgb == lane_rgb(4)),
+            "lane 1 的边使用原色 4"
+        );
+
+        p.set_rows(layout_graph(vec![commit("next", &[])]));
+        assert_eq!(p.cell_color_index(0, 0), 0, "新布局清掉全部旧映射");
+        assert_eq!(p.cell_color_index(1, 1), 1, "新布局清掉全部旧映射");
     }
 }

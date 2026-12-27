@@ -13,6 +13,8 @@
   到 lane 0 后节点 `●` 与连线 `│` 仍用原来的颜色，而不是默认 lane 0 蓝；
 * 之后通过 Filter Branches 弹层选择 Show All 恢复全部分支：颜色固定被清除，
   main 与 feature 各自恢复默认 lane 配色；
+* 再通过 Filter Branches 弹层只勾选 feature：过滤重排到 lane 0 后 feature
+  分支线同样保持原来的颜色，随后 Show All 恢复默认配色；
 * 把 COMMITS 打开到编辑器标签页后，在编辑器 COMMITS 图里右键 feature 分支
   连线同样出现 “Show Only This Branch (feature)”，点击后同样只显示该分支且
   保持分支线原色。
@@ -392,6 +394,67 @@ def run() -> None:
                 f"Show All 后 feature 应恢复原 lane 颜色 {original_fg}，实际 {feature_fg}"
             )
             assert_connector(tui, fx, fy, feature_fg, "Show All 后 feature 分支线")
+
+            # 4b) 通过 Filter Branches 弹层只勾选 feature（不经过分支连线右键）：
+            #     过滤重排到 lane 0 后 feature 分支线同样保持原来的颜色。
+            lines = tui.screen_text().splitlines()
+            left, right = sidebar_geometry(lines)
+            filter_x = None
+            for y, line in enumerate(lines):
+                seg = line[left : right + 1]
+                if "COMMITS" in seg:
+                    filter_x = line.find("\u00a5", left)
+                    if filter_x >= 0:
+                        click_cell(tui, filter_x, y, settle=0.45)
+                        break
+            assert filter_x is not None and filter_x >= 0, (
+                "找不到 COMMITS 标题行的过滤入口：\n" + "\n".join(lines)
+            )
+            wait_for(
+                tui,
+                lambda s: "Filter Branches..." in s and "Show All" in s,
+                "打开 Filter Branches 弹层",
+            )
+            tui.send("feature", settle=0.4)
+            tui.send(b" ", settle=0.5)
+            tui.send(ESC, settle=0.35)
+            wait_for(
+                tui,
+                lambda s: "Filter Branches..." not in s
+                and "All Branc" not in sidebar_commits_header(s)
+                and "MAIN2" not in sidebar_text(s)
+                and "FEATURE2" in sidebar_text(s),
+                "Filter Branches 弹层只选 feature",
+            )
+            tui.pump(0.25)
+            px, py, popup_filtered_fg = sidebar_node(tui, "FEATURE2")
+            assert popup_filtered_fg == original_fg, (
+                f"Filter Branches 过滤后节点颜色应保持 {original_fg}，"
+                f"实际 {popup_filtered_fg}"
+            )
+            assert_connector(
+                tui, px, py, original_fg, "Filter Branches 过滤后 feature 分支线颜色保持"
+            )
+            open_filter_and_show_all(tui)
+            wait_for(
+                tui,
+                lambda s: "All Branc" in sidebar_commits_header(s)
+                and "MAIN2" in sidebar_text(s)
+                and "FEATURE2" in sidebar_text(s),
+                "Filter Branches 场景恢复 Show All",
+            )
+            mx2, my2, main_fg2 = sidebar_node(tui, "MAIN2")
+            assert main_fg2.lower() == LANE0_BLUE, (
+                f"Filter Branches 场景 Show All 后 main 应回到默认 lane0 蓝，"
+                f"实际 {main_fg2}"
+            )
+            assert_connector(tui, mx2, my2, main_fg2, "Filter 场景 Show All 后 main 分支线")
+            fx2, fy2, feature_fg2 = sidebar_node(tui, "FEATURE2")
+            assert feature_fg2 == original_fg, (
+                f"Filter Branches 场景 Show All 后 feature 应恢复原 lane 颜色 "
+                f"{original_fg}，实际 {feature_fg2}"
+            )
+            assert_connector(tui, fx2, fy2, feature_fg2, "Filter 场景 Show All 后 feature 分支线")
 
             # 5) 在编辑器 COMMITS 标签页中右键分支连线，同样过滤并保持颜色。
             click_sidebar_commits_open_editor(tui)

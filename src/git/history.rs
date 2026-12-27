@@ -262,6 +262,9 @@ pub struct GraphBranch {
     /// git 的完整引用名（`refs/heads/main` / `refs/remotes/origin/main`），
     /// 传给 `git log` 作为起点。
     pub full_ref: String,
+    /// 该分支当前指向的提交 hash（读取分支列表时的快照）；用于在图里按
+    /// 提交定位被分支过滤隐藏了 refs 装饰的合入侧线。
+    pub commit_hash: String,
     /// 是否为远端跟踪分支。
     pub is_remote: bool,
     /// 该分支最近一次提交距今的秒数，用来从新到旧排序和显示。
@@ -354,7 +357,7 @@ pub fn commit_graph_branches(root: &Path) -> Vec<GraphBranch> {
         .without_optional_locks()
         .args([
             "for-each-ref",
-            "--format=%(refname)%09%(HEAD)%09%(symref)%09%(committerdate:unix)",
+            "--format=%(refname)%09%(objectname)%09%(HEAD)%09%(symref)%09%(committerdate:unix)",
             "refs/heads",
             "refs/remotes",
         ])
@@ -372,6 +375,7 @@ pub fn commit_graph_branches(root: &Path) -> Vec<GraphBranch> {
         .filter_map(|line| {
             let mut parts = line.split('\t');
             let full_ref = parts.next()?.to_string();
+            let commit_hash = parts.next()?.to_string();
             let _head = parts.next();
             let symref = parts.next().unwrap_or_default();
             let date: i64 = parts.next()?.trim().parse().ok()?;
@@ -388,6 +392,7 @@ pub fn commit_graph_branches(root: &Path) -> Vec<GraphBranch> {
             Some(GraphBranch {
                 name,
                 full_ref,
+                commit_hash,
                 is_remote,
                 age_secs: (now - date).max(0),
             })
@@ -1191,21 +1196,30 @@ fn lane_track_char(row: &GraphRow, lane: usize) -> Option<char> {
     (*ch != ' ' && *ch != '─').then_some(*ch)
 }
 
-/// 根据 COMMITS 图某行上的一条 lane（列）找出这条连续分支线代表的分支
-/// 候选名（按 `HEAD ->` 指向分支优先，其余保持 `%D` 顺序）。用于分支连线
-/// 右键的 “Show Only This Branch”：沿该 lane 的竖直轨道确定它所在的连续
-/// 线段（合流/分支点与 lane 被别的分支复用都会截断），取段内第一个带
-/// 分支装饰且落在该 lane 上的提交节点（仅 tag/stash/匿名提交会跳过，继续
-/// 沿同一条线向下找分支 tip）；整段没有分支装饰时返回空。`row` 是提交在
-/// 图中的行下标（字符回退模式下连接两行的 `│` 也传入该提交行），`lane`
-/// 是列下标。
-pub fn graph_lane_branch_candidates(rows: &[GraphRow], row: usize, lane: usize) -> Vec<String> {
-    let Some(clicked) = rows.get(row) else {
-        return Vec::new();
-    };
-    if lane_track_char(clicked, lane).is_none() {
-        return Vec::new();
-    }
+/// 一条连续分支线识别出的信息：候选分支名与线上第一个带分支装饰节点的
+/// 提交（通常是该分支的 tip，供“只显示该分支”作为选中/回退目标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphLaneBranch {
+    /// `HEAD ->` 指向分支优先，其余保持 `%D` 顺序。
+    pub candidates: Vec<String>,
+    /// 分支线上第一个带分支装饰节点的提交 hash。
+    pub commit_hash: String,
+}
+
+/// 根据 COMMITS 图某行上的一条 lane（列）找出这条连续分支线代表的分支。
+/// 用于分支连线右键的 “Show Only This Branch”：沿该 lane 的竖直轨道确定
+/// 它所在的连续线段（合流/分支点与 lane 被别的分支复用都会截断），取段内
+/// 第一个带分支装饰且落在该 lane 上的提交节点（仅 tag/stash/匿名提交会跳过，
+/// 继续沿同一条线向下找分支 tip）；整段没有分支装饰时返回 None。`row` 是
+/// 提交在图中的行下标（字符回退模式下连接两行的 `│` 也传入该提交行），
+/// `lane` 是列下标。
+pub fn graph_lane_branch_at(
+    rows: &[GraphRow],
+    row: usize,
+    lane: usize,
+) -> Option<GraphLaneBranch> {
+    let clicked = rows.get(row)?;
+    lane_track_char(clicked, lane)?;
     let mut start = row;
     while start > 0 {
         let prev = &rows[start - 1];
@@ -1235,12 +1249,216 @@ pub fn graph_lane_branch_candidates(rows: &[GraphRow], row: usize, lane: usize) 
         end += 1;
     }
     for node_row in rows[start..=end].iter().filter(|r| r.node_lane == lane) {
-        let names = graph_branch_names_from_refs(&node_row.commit.refs);
-        if !names.is_empty() {
-            return names;
+        let candidates = graph_branch_names_from_refs(&node_row.commit.refs);
+        if !candidates.is_empty() {
+            return Some(GraphLaneBranch {
+                candidates,
+                commit_hash: node_row.commit.hash.clone(),
+            });
         }
     }
-    Vec::new()
+    None
+}
+
+/// 当前 laid-out 图中与提交 `hash` 所在线相关的分支显示名：对当前图中每个
+/// 画出的分支 tip，沿图里的第一父链向下追踪，若经过该提交行（分支线经过
+/// 该提交）则该分支属于这条提交；merge 提交还包含其合入线（`parents[1..]`
+/// 对应行）上第一父链经过该父提交的源分支。只返回当前图 rows 中画出的
+/// 分支（被过滤、未显示远端或加载窗口外的分支不参与），保持行顺序并去重。
+pub fn commit_graph_line_branches(rows: &[GraphRow], hash: &str) -> Vec<String> {
+    let Some(target_row) = rows.iter().position(|row| row.commit.hash == hash) else {
+        return Vec::new();
+    };
+    let targets = line_branch_targets(rows, target_row);
+    let mut names: Vec<String> = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let row_branches = graph_branch_names_from_refs(&row.commit.refs);
+        if row_branches.is_empty() {
+            continue;
+        }
+        if line_reaches_targets(rows, idx, &targets) {
+            for name in row_branches {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// 与 [`commit_graph_line_branches`] 相同的第一父链/合入侧线判定，但用于
+/// 补全被当前分支过滤隐藏了 refs 装饰的合入侧线：只认 tip 提交在当前图中
+/// 且正好是某个 merge 非第一父直接父提交行（合入侧线顶端）的分支，避免把
+/// 与主线共享提交、没有独立线的隐藏分支（如指向同一节点但已取消勾选的
+/// 分支）误算进当前图；tip 提交不在当前图中的分支不参与。
+pub fn commit_graph_line_branches_with_tips(
+    rows: &[GraphRow],
+    hash: &str,
+    branch_tips: &[(String, String)],
+) -> Vec<String> {
+    let Some(target_row) = rows.iter().position(|row| row.commit.hash == hash) else {
+        return Vec::new();
+    };
+    let targets = line_branch_targets(rows, target_row);
+    let is_merge_side_parent = |row_idx: usize| {
+        rows.iter().any(|row| {
+            row.commit.parents.len() >= 2
+                && row
+                    .parent_rows
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .any(|parent| *parent == row_idx)
+        })
+    };
+    let mut names: Vec<String> = Vec::new();
+    for (name, tip_hash) in branch_tips {
+        let Some(start) = rows.iter().position(|row| row.commit.hash == *tip_hash) else {
+            continue;
+        };
+        if !is_merge_side_parent(start) {
+            continue;
+        }
+        if line_reaches_targets(rows, start, &targets) && !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// 当前图中位于 `hash` 所在 merge 合入侧线上的 merge 提交标题声明的源分支名：
+/// 当合入分支后来前进/重写/被删除、其 tip 第一父链已不覆盖这条历史侧线时，
+/// 用引入这条侧线的 merge 标题补全“这条线对应的 branch”。只识别常见的
+/// `Merge branch 'X' ...`、`Merge branches 'X', 'Y' ...`、
+/// `Merge remote-tracking branch 'origin/X'`、`Merge pull request #N from u/X`
+/// 形式；不做 git 查询，返回图中从新到旧的原始分支名（调用方与当前分支
+/// 列表匹配过滤）。
+pub fn commit_graph_merge_side_branch_names(rows: &[GraphRow], hash: &str) -> Vec<String> {
+    let Some(target_row) = rows.iter().position(|row| row.commit.hash == hash) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for row in rows {
+        if row.commit.parents.len() < 2 || row.parent_rows.len() < 2 {
+            continue;
+        }
+        let on_side_line = row
+            .parent_rows
+            .iter()
+            .skip(1)
+            .flatten()
+            .any(|start| first_parent_chain_contains(rows, *start, target_row));
+        if !on_side_line {
+            continue;
+        }
+        for name in merge_subject_side_branches(&row.commit.summary) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// 提交所在行以及 merge 合入侧直接父提交所在行：分支 tip 第一父链经过
+/// 这些行之一，就认为该分支线经过目标提交。
+fn line_branch_targets(rows: &[GraphRow], target_row: usize) -> Vec<usize> {
+    let mut targets = vec![target_row];
+    // 只有目标本身是 merge 提交时才扩展它的合入侧父提交行，让 merge 同时
+    // 列出主线和所有合入侧线的分支；普通侧线父提交不扩展，避免把 octopus
+    // merge 的其它侧线也误算成经过它。
+    if rows[target_row].commit.parents.len() >= 2 {
+        for parent in rows[target_row].parent_rows.iter().skip(1).flatten() {
+            if !targets.contains(parent) {
+                targets.push(*parent);
+            }
+        }
+    }
+    targets
+}
+
+/// 沿第一父链（`parent_rows[0]`）从 `start` 行向下追踪，判断是否经过目标行。
+fn line_reaches_targets(rows: &[GraphRow], start: usize, targets: &[usize]) -> bool {
+    let mut cur = Some(start);
+    let mut steps = 0usize;
+    while let Some(i) = cur {
+        if targets.contains(&i) {
+            return true;
+        }
+        steps += 1;
+        if steps > rows.len() {
+            break;
+        }
+        cur = rows
+            .get(i)
+            .and_then(|r| r.parent_rows.first().copied().flatten());
+    }
+    false
+}
+
+/// 沿第一父链从 `start` 行向下是否经过 `target_row`。
+fn first_parent_chain_contains(rows: &[GraphRow], start: usize, target_row: usize) -> bool {
+    line_reaches_targets(rows, start, &[target_row])
+}
+
+/// 从 merge 提交标题中提取被合入侧（第二父一侧）的分支名：不含 `into` 后的
+/// 目标分支，也不含 GitHub PR 的 `from` 之前的文字。
+fn merge_subject_side_branches(summary: &str) -> Vec<String> {
+    let trimmed = summary.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    // GitHub / GitLab 风格的 pull request 合并：from user/branch。
+    for marker in ["merge pull request ", "merge merge request "] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &trimmed[pos + marker.len()..];
+            if let Some((_, source)) = rest.split_once(" from ") {
+                let source = source.split_whitespace().next().unwrap_or_default();
+                if !source.is_empty() {
+                    let mut names = vec![source.to_string()];
+                    if let Some((_, branch)) = source.rsplit_once('/')
+                        && !branch.is_empty()
+                        && !names.iter().any(|n| n == branch)
+                    {
+                        names.push(branch.to_string());
+                    }
+                    return names;
+                }
+            }
+        }
+    }
+    // GitLab / git 默认的 branch / branches / remote-tracking branch 合并消息。
+    let branch_pos = match (lower.find("branches "), lower.find("branch ")) {
+        (Some(plural), Some(singular)) if plural <= singular => {
+            (plural, "branches ".len())
+        }
+        (_, Some(singular)) => (singular, "branch ".len()),
+        (Some(plural), None) => (plural, "branches ".len()),
+        (None, None) => return Vec::new(),
+    };
+    let rest = trimmed
+        .get(branch_pos.0 + branch_pos.1..)
+        .unwrap_or_default();
+    let source_part = rest
+        .split_once(" into ")
+        .map(|(left, _)| left)
+        .unwrap_or(rest);
+    let quoted: Vec<String> = source_part
+        .split(['\'', '"'])
+        .enumerate()
+        .filter(|(idx, _)| idx % 2 == 1)
+        .map(|(_, name)| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if !quoted.is_empty() {
+        return quoted;
+    }
+    // 没有引号的 `Merge branch feature`：取 into 前的第一个词。
+    source_part
+        .split_whitespace()
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(|name| vec![name.to_string()])
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1264,6 +1482,12 @@ mod graph_tests {
         rows.iter()
             .map(|r| r.cells.iter().map(|(ch, _)| *ch).collect())
             .collect()
+    }
+
+    fn lane_candidates(rows: &[GraphRow], row: usize, lane: usize) -> Vec<String> {
+        graph_lane_branch_at(rows, row, lane)
+            .map(|branch| branch.candidates)
+            .unwrap_or_default()
     }
 
     #[test]
@@ -1405,26 +1629,42 @@ mod graph_tests {
 
         // lane 0 主线：段内第一个分支节点是最新 tip，HEAD -> main 排在最前。
         assert_eq!(
-            graph_lane_branch_candidates(&rows, 0, 0),
+            lane_candidates(&rows, 0, 0),
             vec!["main", "origin/main"]
         );
         assert_eq!(
-            graph_lane_branch_candidates(&rows, 1, 0),
+            lane_candidates(&rows, 1, 0),
             vec!["main", "origin/main"]
         );
         // lane 1 侧分支：合流角、竖线与侧 tip 属于同一段，识别为 feature。
         for row in 0..=3 {
             assert_eq!(
-                graph_lane_branch_candidates(&rows, row, 1),
+                lane_candidates(&rows, row, 1),
                 vec!["feature"],
                 "row {row}"
             );
         }
+        // 返回的分支节点 hash 是线上对应的分支 tip（点击合流点也一致）。
+        assert_eq!(
+            graph_lane_branch_at(&rows, 1, 1),
+            Some(GraphLaneBranch {
+                candidates: vec!["feature".to_string()],
+                commit_hash: "b".to_string(),
+            })
+        );
+        assert_eq!(
+            graph_lane_branch_at(&rows, 3, 1).map(|branch| branch.commit_hash),
+            Some("b".to_string())
+        );
+        assert_eq!(
+            graph_lane_branch_at(&rows, 0, 0).map(|branch| branch.commit_hash),
+            Some("m".to_string())
+        );
         // 超出 cells 的列与水平连接线 `─` 都不是某条 lane 的竖线。
-        assert!(graph_lane_branch_candidates(&rows, 1, 4).is_empty());
+        assert!(lane_candidates(&rows, 1, 4).is_empty());
         let mut bar = rows.clone();
         bar[0].cells[1] = ('─', 1);
-        assert!(graph_lane_branch_candidates(&bar, 0, 1).is_empty());
+        assert!(lane_candidates(&bar, 0, 1).is_empty());
     }
 
     /// 同一列 lane 在合流断开后被新分支复用：上下两段各自识别自己的分支，
@@ -1450,12 +1690,26 @@ mod graph_tests {
             rails(&rows),
             vec!["●", "│●", "●│", "│●", "●╯", "│●", "●╯"]
         );
-        assert_eq!(graph_lane_branch_candidates(&rows, 2, 1), vec!["feature"]);
-        assert_eq!(graph_lane_branch_candidates(&rows, 3, 1), vec!["feature"]);
-        assert_eq!(graph_lane_branch_candidates(&rows, 4, 1), vec!["feature"]);
-        assert_eq!(graph_lane_branch_candidates(&rows, 5, 1), vec!["branch2"]);
-        assert_eq!(graph_lane_branch_candidates(&rows, 6, 1), vec!["branch2"]);
-        assert_eq!(graph_lane_branch_candidates(&rows, 0, 0), vec!["main"]);
+        assert_eq!(lane_candidates(&rows, 2, 1), vec!["feature"]);
+        assert_eq!(lane_candidates(&rows, 3, 1), vec!["feature"]);
+        assert_eq!(lane_candidates(&rows, 4, 1), vec!["feature"]);
+        for row in 2..=4 {
+            assert_eq!(
+                graph_lane_branch_at(&rows, row, 1).map(|branch| branch.commit_hash),
+                Some("f1".to_string()),
+                "上方线段应指向 feature tip，row {row}"
+            );
+        }
+        assert_eq!(lane_candidates(&rows, 5, 1), vec!["branch2"]);
+        assert_eq!(lane_candidates(&rows, 6, 1), vec!["branch2"]);
+        for row in 5..=6 {
+            assert_eq!(
+                graph_lane_branch_at(&rows, row, 1).map(|branch| branch.commit_hash),
+                Some("x".to_string()),
+                "复用下方线段应指向 branch2 tip，row {row}"
+            );
+        }
+        assert_eq!(lane_candidates(&rows, 0, 0), vec!["main"]);
     }
 
     /// 只有 tag/HEAD/stash 装饰的线段不算分支；匿名 tip 压在分支历史顶端
@@ -1473,7 +1727,7 @@ mod graph_tests {
         let rows = layout_graph(vec![main_tip, tagged, commit("base", &[])]);
         assert_eq!(rails(&rows), vec!["●", "│●", "●╯"]);
         assert!(
-            graph_lane_branch_candidates(&rows, 1, 1).is_empty(),
+            graph_lane_branch_at(&rows, 1, 1).is_none(),
             "只有 tag/HEAD/stash 装饰的 lane 段不识别为分支"
         );
 
@@ -1483,9 +1737,188 @@ mod graph_tests {
         main.refs = vec!["main".to_string()];
         let rows = layout_graph(vec![anonymous, main, commit("base", &[])]);
         assert_eq!(
-            graph_lane_branch_candidates(&rows, 0, 0),
-            vec!["main"],
-            "匿名/tag tip 下方同一条线上的分支 tip 仍可识别"
+            graph_lane_branch_at(&rows, 0, 0),
+            Some(GraphLaneBranch {
+                candidates: vec!["main".to_string()],
+                commit_hash: "m".to_string(),
+            }),
+            "匿名/tag tip 下方同一条线上的分支 tip 仍可识别，并指向该分支节点"
+        );
+    }
+
+    /// “Show Only This Commit's Branch” 按当前图上的分支线解析分支：每个
+    /// 画出的分支 tip 沿第一父链经过该提交才算它所在线的分支；merge 提交
+    /// 还包含合入侧父提交所在线的源分支；tag/不在当前图上的分支不参与。
+    #[test]
+    fn line_branches_follow_first_parent_and_merge_side_lines() {
+        let mut stip = commit("stip", &["side"]);
+        stip.refs = vec!["side".to_string()];
+        let mut merge = commit("m", &["a", "side"]);
+        merge.refs = vec!["HEAD -> main".to_string(), "origin/main".to_string()];
+        let mut other = commit("other", &["base"]);
+        other.refs = vec!["other".to_string()];
+        let mut main1 = commit("a", &["base"]);
+        main1.refs = vec!["release".to_string()];
+        let mut tagged = commit("tagged", &["base"]);
+        tagged.refs = vec!["tag: v1".to_string()];
+        let rows = layout_graph(vec![
+            stip,
+            merge,
+            commit("side", &["base"]),
+            other,
+            main1,
+            tagged,
+            commit("base", &[]),
+        ]);
+
+        assert_eq!(
+            commit_graph_line_branches(&rows, "stip"),
+            vec!["side"],
+            "side tip 所在线只对应 side"
+        );
+        assert_eq!(
+            commit_graph_line_branches(&rows, "side"),
+            vec!["side"],
+            "已合入 main 的中间提交只对应它画在的 side 线，不包含 main"
+        );
+        assert_eq!(
+            commit_graph_line_branches(&rows, "a"),
+            vec!["main", "origin/main", "release"],
+            "MAIN1 同时是 main/origin/main 第一父链与 release tip 所在行"
+        );
+        assert_eq!(
+            commit_graph_line_branches(&rows, "m"),
+            vec!["side", "main", "origin/main"],
+            "merge 提交同时包含主线 main/origin/main 与合入侧线 side"
+        );
+        let at_base: std::collections::BTreeSet<String> =
+            commit_graph_line_branches(&rows, "base")
+                .into_iter()
+                .collect();
+        assert_eq!(
+            at_base,
+            std::collections::BTreeSet::from([
+                "side".to_string(),
+                "main".to_string(),
+                "origin/main".to_string(),
+                "other".to_string(),
+                "release".to_string(),
+            ]),
+            "共同祖先包含当前图画出的所有分支，tag-only 分支不参与"
+        );
+        assert!(
+            commit_graph_line_branches(&rows, "tagged").is_empty(),
+            "没有分支线经过的 tag 提交不解析出分支"
+        );
+    }
+
+    /// 分支过滤隐藏行上的 refs 后，仍能按分支 tip 提交 hash 识别画在当前
+    /// 图里的合入侧线；但只认 merge 非第一父直接父行上的隐藏分支，主线
+    /// 共享节点上的隐藏分支（release）以及 tip 不在图中的分支不参与。
+    #[test]
+    fn line_branches_with_tips_only_adds_hidden_merge_side_line_tip() {
+        let mut merge = commit("m", &["a", "side"]);
+        merge.refs = vec!["main".to_string()];
+        let mut a = commit("a", &["base"]);
+        a.refs = vec!["release".to_string()];
+        let rows = layout_graph(vec![
+            merge,
+            commit("side", &["base"]),
+            a,
+            commit("base", &[]),
+        ]);
+        assert!(
+            commit_graph_line_branches(&rows, "side").is_empty(),
+            "行上无 side refs 时旧 refs 算法找不到合入侧线分支"
+        );
+        let tips = vec![
+            ("main".to_string(), "m".to_string()),
+            ("release".to_string(), "a".to_string()),
+            ("side".to_string(), "side".to_string()),
+            ("gone".to_string(), "outside".to_string()),
+        ];
+        assert_eq!(
+            commit_graph_line_branches_with_tips(&rows, "side", &tips),
+            vec!["side"],
+            "merge 合入侧线顶端行上的隐藏分支应被识别"
+        );
+        assert_eq!(
+            commit_graph_line_branches_with_tips(&rows, "base", &tips),
+            vec!["side"],
+            "合入侧线第一父链经过的共同祖先属于该隐藏分支线"
+        );
+        assert!(
+            commit_graph_line_branches_with_tips(&rows, "a", &tips).is_empty(),
+            "主线节点上的 hidden release 与 outside 分支都不参与"
+        );
+    }
+
+    /// 合入侧线的分支 tip 已前进/重写（不在图里）时，从引入侧线的 merge
+    /// 标题补全源分支名，不把 `into` 后的目标分支算进去。
+    #[test]
+    fn merge_side_branch_names_parse_common_merge_subjects() {
+        let mut merge = commit("m", &["a", "side"]);
+        merge.summary = "Merge branch 'feature/topic' into 'develop'".to_string();
+        let rows = layout_graph(vec![
+            merge,
+            commit("side", &["base"]),
+            commit("a", &["base"]),
+            commit("base", &[]),
+        ]);
+        assert_eq!(
+            commit_graph_merge_side_branch_names(&rows, "side"),
+            vec!["feature/topic"]
+        );
+        assert_eq!(
+            commit_graph_merge_side_branch_names(&rows, "base"),
+            vec!["feature/topic"]
+        );
+        assert!(
+            commit_graph_merge_side_branch_names(&rows, "a").is_empty(),
+            "主线提交不在合入侧线上"
+        );
+
+        assert_eq!(
+            merge_subject_side_branches("Merge branches 'one', 'two' into 'main'"),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            merge_subject_side_branches("Merge remote-tracking branch 'origin/topic'"),
+            vec!["origin/topic"]
+        );
+        assert_eq!(
+            merge_subject_side_branches("Merge branch feature"),
+            vec!["feature"]
+        );
+        assert_eq!(
+            merge_subject_side_branches("Merge pull request #42 from fork/branch"),
+            vec!["fork/branch", "branch"]
+        );
+
+        let mut pr = commit("p", &["x", "y"]);
+        pr.summary = "Merge pull request #42 from fork/branch".to_string();
+        let rows = layout_graph(vec![
+            pr,
+            commit("y", &["base"]),
+            commit("x", &["base"]),
+            commit("base", &[]),
+        ]);
+        assert_eq!(
+            commit_graph_merge_side_branch_names(&rows, "y"),
+            vec!["fork/branch", "branch"]
+        );
+
+        let mut plain = commit("p2", &["x", "y"]);
+        plain.summary = "MERGE".to_string();
+        let rows = layout_graph(vec![
+            plain,
+            commit("y", &["base"]),
+            commit("x", &["base"]),
+            commit("base", &[]),
+        ]);
+        assert!(
+            commit_graph_merge_side_branch_names(&rows, "y").is_empty(),
+            "没有分支名的 merge 标题不解析"
         );
     }
 }

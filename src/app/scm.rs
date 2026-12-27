@@ -490,6 +490,7 @@ impl App {
         // with commits as having none, with nothing on screen saying why.
         self.graph_revspec = None;
         self.reset_graph_window_for_filter();
+        self.clear_graph_branch_color_pin();
         let w = self.git_worker_for_root_mut(&active);
         w.bypass_debounce();
         w.request_status_and_changes();
@@ -2090,12 +2091,13 @@ impl App {
 
     /// 分支过滤或显示选项的来源改变时，把 COMMITS 图的加载窗口恢复默认并
     /// 丢弃挂起的 j 导航与居中恢复任务，避免沿用上一个视图为导航扩大的窗口
-    /// 上限。
+    /// 上限。颜色固定不在这里清除：过滤前已由
+    /// [`Self::remember_graph_branch_colors`] 记下原色，刷新落地后按分支重新
+    /// 应用；范围视图与切换仓库处显式清除。
     pub(super) fn reset_graph_window_for_filter(&mut self) {
         self.graph_limit = COMMIT_GRAPH_LIMIT;
         self.graph_nav_pending = None;
         self.clear_graph_center_pending();
-        self.clear_graph_branch_color_pin();
     }
 
     /// 清掉挂起的居中恢复任务及其扩图判定缓存。
@@ -2104,36 +2106,78 @@ impl App {
         self.graph_center_widening = false;
     }
 
-    /// 清除分支线颜色固定（其它分支过滤、显示选项、范围视图或切换仓库时）。
-    fn clear_graph_branch_color_pin(&mut self) {
-        self.graph_branch_color_pin = None;
+    /// 清除分支线颜色固定（恢复全部分支、范围视图或切换仓库时）。
+    pub(super) fn clear_graph_branch_color_pin(&mut self) {
+        self.graph_branch_color_pins.clear();
         self.commit_graph.clear_lane_color_override();
     }
 
-    /// 图刷新落地后应用 “Show Only This Branch” 的颜色固定：仍只选中该
-    /// 分支时，把新图中该分支主线所在 lane 映射回原颜色；否则清除。
+    /// 过滤分支前记住当前图中各分支线的实际颜色（含已应用的颜色固定），
+    /// 供刷新落地后在新布局里把这些分支线映射回原色；当前图中没有的分支
+    /// 保留之前记下的颜色。
+    pub(super) fn remember_graph_branch_colors(&mut self) {
+        for branch in &self.commit_graph_branches {
+            let Some(color_lane) = self.commit_graph.branch_color_lane(&branch.name) else {
+                continue;
+            };
+            if let Some(entry) = self
+                .graph_branch_color_pins
+                .iter_mut()
+                .find(|(name, _)| name == &branch.name)
+            {
+                entry.1 = color_lane;
+            } else {
+                self.graph_branch_color_pins
+                    .push((branch.name.clone(), color_lane));
+            }
+        }
+    }
+
+    /// 把某个分支的颜色明确记为 `color_lane`（分支连线右键命中时以鼠标
+    /// 所在连线的颜色为准）。
+    fn pin_graph_branch_color(&mut self, branch: &str, color_lane: usize) {
+        if let Some(entry) = self
+            .graph_branch_color_pins
+            .iter_mut()
+            .find(|(name, _)| name == branch)
+        {
+            entry.1 = color_lane;
+        } else {
+            self.graph_branch_color_pins
+                .push((branch.to_string(), color_lane));
+        }
+    }
+
+    /// 图刷新落地后应用过滤分支的颜色保持：全部分支都选中（无分支过滤）
+    /// 时清除固定恢复默认配色；否则把新图中每个记住分支所在 lane 映射回
+    /// 它原来的颜色。
     pub(super) fn apply_graph_branch_color_pin(&mut self) {
-        let Some((branch, color_lane)) = self.graph_branch_color_pin.clone() else {
-            self.commit_graph.clear_lane_color_override();
-            return;
-        };
         let selected = self
             .commit_graph_options
             .selected_branches(&self.commit_graph_branches);
-        if selected.len() != 1 || selected[0].name.as_str() != branch.as_str() {
-            self.graph_branch_color_pin = None;
-            self.commit_graph.clear_lane_color_override();
+        if selected.len() == self.commit_graph_branches.len() {
+            self.clear_graph_branch_color_pin();
             return;
         }
-        match self.commit_graph.lane_of_branch(&branch) {
-            Some(lane) => self.commit_graph.set_lane_color_override(lane, color_lane),
-            None => self.commit_graph.clear_lane_color_override(),
+        let mut overrides = std::collections::BTreeMap::new();
+        for (branch, color_lane) in &self.graph_branch_color_pins {
+            if let Some(lane) = self.commit_graph.lane_of_branch(branch)
+                && *color_lane != lane
+            {
+                overrides.entry(lane).or_insert(*color_lane);
+            }
+        }
+        if overrides.is_empty() {
+            self.commit_graph.clear_lane_color_override();
+        } else {
+            self.commit_graph.set_lane_color_overrides(overrides);
         }
     }
 
     /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
     pub(super) fn reset_commit_graph_filter(&mut self) {
         self.reset_graph_window_for_filter();
+        self.clear_graph_branch_color_pin();
         let had_popup = self.commit_filter.is_some()
             || self.commit_find.is_some()
             || self.commit_settings.is_some()
@@ -2500,6 +2544,9 @@ impl App {
                 }
             }
         };
+        if !matches!(target, Target::None) {
+            self.remember_graph_branch_colors();
+        }
         match target {
             Target::None => return,
             Target::ShowAll => self.commit_graph_options.unselected.clear(),
@@ -2522,6 +2569,7 @@ impl App {
     }
 
     fn commit_filter_toggle_remote(&mut self) {
+        self.remember_graph_branch_colors();
         self.commit_graph_options.show_remote_branches =
             !self.commit_graph_options.show_remote_branches;
         let opts = self.commit_graph_options.clone();
@@ -2712,6 +2760,7 @@ impl App {
         let Some(idx) = self.commit_settings.as_ref().map(|p| p.selected) else {
             return;
         };
+        self.remember_graph_branch_colors();
         crate::widgets::commit_settings::toggle_setting(&mut self.commit_graph_options, idx);
         self.reset_graph_window_for_filter();
         self.arm_graph_center_after_filter();
@@ -7294,7 +7343,7 @@ impl App {
         &self,
         origin: (u16, u16),
         commit: &crate::git::GraphCommit,
-        rail_branch: Option<(&str, usize)>,
+        rail_branch: Option<(&str, usize, &str)>,
     ) -> ContextMenu {
         use crate::git::ResetMode;
         let item = |label: &str, action: CommitAction| MenuEntry::Item {
@@ -7375,7 +7424,7 @@ impl App {
             });
         }
         items.push(MenuEntry::Separator);
-        let branches = self.commit_branches_containing_names(&commit.hash);
+        let branches = self.commit_only_branch_menu_names(&commit.hash);
         let label = if branches.is_empty() {
             crate::i18n::tr("Show Only This Commit's Branch").into_owned()
         } else {
@@ -7392,13 +7441,15 @@ impl App {
         });
         // 右键落在分支连线上时追加“只显示该分支”：按这条线对应的单个
         // 分支过滤（而非所有包含该提交的分支），并保持这条线的颜色。
-        if let Some((branch, color_lane)) = rail_branch {
+        if let Some((branch, color_lane, target_hash)) = rail_branch {
             items.push(MenuEntry::Item {
                 label: crate::i18n::tr("Show Only This Branch ({})").replace("{}", branch),
                 action: MenuAction::ShowOnlyGraphBranch {
                     branch: branch.to_string(),
                     color_lane,
-                    hash: commit.hash.clone(),
+                    // 用分支线节点提交（该分支 tip）做选中/回退目标；鼠标所在行
+                    // 可能是其它分支的提交（pass-through 线或合流点）。
+                    hash: target_hash.to_string(),
                 },
             });
         }
@@ -7547,38 +7598,131 @@ impl App {
         }
     }
 
-    /// 列出历史中包含 `hash`（以它为祖先）的分支显示名，按当前
-    /// `commit_graph_branches` 的从新到旧顺序排列；缓存里没有的新分支追加在
-    /// 后。历史中间提交没有分支 tip 指向它，但仍属于包含它的分支；没有任何
-    /// 分支包含该提交时返回空。
-    fn commit_branches_containing_names(&self, hash: &str) -> Vec<String> {
-        let root = self.scm_root();
-        let at: std::collections::BTreeSet<String> =
-            crate::git::commit_graph_branches_containing(&root, hash)
-                .into_iter()
-                .collect();
-        if at.is_empty() {
+    /// 提交 `hash` 的 “Show Only This Commit's Branch” 分支集合：只取当前
+    /// 图中画出的、与提交所在分支线相关的分支（见
+    /// [`crate::git::commit_graph_line_branches_with_tips`]）：分支 tip 提交
+    /// 在当前图中且其第一父链经过该提交，merge 提交还包含合入侧父提交所在
+    /// 线对应的源分支。分支被当前过滤隐藏了行上的 refs 装饰、但它的 tip 提交
+    /// 仍画在当前图里时，这条线仍属于该分支，可据此切换过滤；tip 提交不在
+    /// 当前图（加载窗口外/已删除）的分支与未显示的远端分支不参与。结果按
+    /// 分支列表从新到旧排序，与分支过滤弹层/菜单标签一致。
+    fn commit_only_branch_menu_names_with(
+        &self,
+        branches: &[crate::git::GraphBranch],
+        hash: &str,
+    ) -> Vec<String> {
+        let tips: Vec<(String, String)> = branches
+            .iter()
+            .filter(|branch| {
+                (self.commit_graph_options.show_remote_branches || !branch.is_remote)
+                    && !branch.commit_hash.is_empty()
+            })
+            .map(|branch| (branch.name.clone(), branch.commit_hash.clone()))
+            .collect();
+        // 当前选中且可见的分支由行上的 refs 装饰解析；被过滤隐藏但 tip 仍
+        // 作为合入侧线顶部节点的分支用 tip 提交 hash 补全（不依赖行的 refs）。
+        let mut line_names = self.commit_graph.branch_names_for_commit(hash);
+        if !tips.is_empty() {
+            for name in self
+                .commit_graph
+                .branch_names_for_commit_with_tips(hash, &tips)
+            {
+                if !line_names.contains(&name) {
+                    line_names.push(name);
+                }
+            }
+        }
+        // 合入侧线的分支 tip 已前进/重写/被删除时，第一父链追踪找不到它；
+        // 用引入这条侧线的 merge 标题声明的源分支名补全图上画出的这条线。
+        for name in self.commit_graph.merge_side_branch_names(hash) {
+            if !line_names.contains(&name) {
+                line_names.push(name);
+            }
+        }
+        if line_names.is_empty() {
             return Vec::new();
         }
-        let mut names = Vec::new();
-        for branch in &self.commit_graph_branches {
-            if at.contains(&branch.name) && !names.contains(&branch.name) {
-                names.push(branch.name.clone());
-            }
+        if branches.is_empty() {
+            return line_names;
         }
-        for name in at {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names
+        branches
+            .iter()
+            .filter(|branch| {
+                (self.commit_graph_options.show_remote_branches || !branch.is_remote)
+                    && line_names
+                        .iter()
+                        .any(|name| Self::commit_line_branch_matches(branch, name))
+            })
+            .map(|branch| branch.name.clone())
+            .collect()
     }
 
-    /// 右键分支连线 “Show Only This Branch”：只选中这一个分支（包括远端
-    /// 分支时自动打开 Show Remote Branches），退出 lane 范围视图并按普通分支
-    /// 过滤刷新。记录该分支线原来的颜色，刷新落地后让分支主线继续使用这个
-    /// 颜色；当前选中的提交继续保持选中并居中（此前没有选中具体提交时立即
-    /// 选中右键行的提交并居中）。
+    /// 用 App 当前缓存的分支列表构造 “Show Only This Commit's Branch” 的
+    /// 标签分支名（见 [`Self::commit_only_branch_menu_names_with`]）。
+    fn commit_only_branch_menu_names(&self, hash: &str) -> Vec<String> {
+        self.commit_only_branch_menu_names_with(&self.commit_graph_branches, hash)
+    }
+
+    /// 分支显示名是否对应图中线解析出的分支名：精确匹配，或远端分支去掉
+    /// remote 前缀后与 merge 标题里的本地短分支名匹配。
+    fn commit_line_branch_matches(branch: &crate::git::GraphBranch, line_name: &str) -> bool {
+        if branch.name == line_name {
+            return true;
+        }
+        branch.is_remote
+            && branch
+                .name
+                .split_once('/')
+                .is_some_and(|(_, rest)| rest == line_name)
+    }
+
+    /// 只保留 `targets` 对应分支（分支显示名）：其余分支加入未选集合、退出
+    /// lane 范围视图、恢复默认加载窗口并清掉旧居中/颜色固定挂起，同步过滤
+    /// 标题摘要；返回动作前选中的提交 hash 供调用方安排居中/回退。调用方负责
+    /// 设置颜色固定、挂起选中目标并刷新图。
+    fn begin_only_branch_filter(
+        &mut self,
+        branches: Vec<crate::git::GraphBranch>,
+        targets: &std::collections::BTreeSet<String>,
+    ) -> Option<String> {
+        let selected_before = self.commit_graph.selected_commit().map(|c| c.hash.clone());
+        self.commit_graph_options.unselected = branches
+            .iter()
+            .filter(|b| !targets.contains(&b.name))
+            .map(|b| b.name.clone())
+            .collect();
+        self.commit_graph_branches = branches;
+        self.commit_graph.collapsed = false;
+        // 分支过滤不适用于 lane 范围（`base..branch`）视图，先退出该范围
+        // 视图，否则 refresh_commit_graph 仍会走 branch_history_range
+        // 而忽略新的过滤选项。
+        self.graph_revspec = None;
+        self.reset_graph_window_for_filter();
+        self.sync_commit_graph_header();
+        selected_before
+    }
+
+    /// 安排只显示分支后的刷新落地选中并居中：优先保持动作前选中的提交，
+    /// 否则立即选中并居中 `target`（分支节点/菜单行的提交）。
+    fn arm_only_branch_center(&mut self, selected_before: Option<String>, target: String) {
+        self.graph_center_pending = Some(match selected_before {
+            Some(selected) => (selected, Some(target)),
+            None => {
+                // 动作前没有选中具体提交（如选中 working tree）：立即定位到
+                // 目标提交，刷新落地后再按新图位置居中。
+                self.commit_graph.select_hash_centered(&target);
+                (target.clone(), Some(target))
+            }
+        });
+    }
+
+    /// 右键分支连线 “Show Only This Branch”：只选中这一个分支，退出 lane
+    /// 范围视图并按普通分支过滤刷新。记录该分支线原来的颜色，刷新落地后让
+    /// 分支主线继续使用这个颜色；当前选中的提交继续保持选中并居中（此前没有
+    /// 选中具体提交时立即选中该分支线上的分支节点提交并居中）。`hash` 必须
+    /// 是所选分支线上的分支节点提交，确保过滤后一定在目标分支历史中，不会把
+    /// 鼠标行上属于其它分支的提交当成扩图回退目标。Show Remote Branches 未
+    /// 选中时不显示远端分支，也不会为了远端分支自动打开它。
     pub(super) fn show_only_graph_branch(&mut self, hash: &str, branch: &str, color_lane: usize) {
         let root = self.scm_root();
         let branches = crate::git::commit_graph_branches(&root);
@@ -7590,92 +7734,41 @@ impl App {
             self.status = format!("No branch {branch}");
             return;
         };
-        let selected_before = self.commit_graph.selected_commit().map(|c| c.hash.clone());
-        if target.is_remote {
-            self.commit_graph_options.show_remote_branches = true;
+        if target.is_remote && !self.commit_graph_options.show_remote_branches {
+            self.status = format!("No branch {branch}");
+            return;
         }
-        self.commit_graph_options.unselected = branches
-            .iter()
-            .filter(|b| b.name.as_str() != branch)
-            .map(|b| b.name.clone())
-            .collect();
-        self.commit_graph_branches = branches;
-        self.commit_graph.collapsed = false;
-        // 分支过滤不适用于 lane 范围（`base..branch`）视图，先退出该范围
-        // 视图，否则 refresh_commit_graph 仍会走 branch_history_range
-        // 而忽略新的过滤选项。
-        self.graph_revspec = None;
-        self.reset_graph_window_for_filter();
-        // reset 会清掉其它过滤动作留下的颜色保持；随后设置本次单分支的颜色。
-        self.graph_branch_color_pin = Some((branch.to_string(), color_lane));
-        self.sync_commit_graph_header();
-        let target_hash = hash.to_string();
-        self.graph_center_pending = Some(match selected_before {
-            Some(selected) => (selected, Some(target_hash)),
-            None => {
-                self.commit_graph.select_hash_centered(&target_hash);
-                (target_hash.clone(), Some(target_hash))
-            }
-        });
+        // 先记住当前图里各分支线的颜色，再把本次右键连线的颜色明确记下；
+        // 刷新落地后目标分支主线复用这个颜色，其它仍可见分支也保持原色。
+        self.remember_graph_branch_colors();
+        self.pin_graph_branch_color(branch, color_lane);
+        let targets = std::collections::BTreeSet::from([branch.to_string()]);
+        let selected_before = self.begin_only_branch_filter(branches, &targets);
+        self.arm_only_branch_center(selected_before, hash.to_string());
         self.refresh_commit_graph();
         self.status = format!("Showing only branch {branch}");
     }
 
-    /// 只显示历史中包含 `hash` 的所有分支（本地与远端，按 `--contains`：
-    /// 历史中间提交只要属于某分支就会选中该分支）：有远端分支包含它时打开
-    /// Show Remote Branches，然后把其他所有分支加入未选集合，同步标题摘要并
-    /// 刷新 COMMITS 图。没有任何分支包含该提交（如 stash、仅标签可达）时只
-    /// 提示，不改变现有过滤。
+    /// 只显示当前图中与 `hash` 所在提交分支线相关的可见分支（分支 tip 在当前
+    /// 图中且其第一父链经过该提交；merge 提交还包含合入侧父提交所在线对应的
+    /// 源分支；过滤隐藏但 tip 仍作为合入侧线顶端画在当前图的分支、以及 tip
+    /// 已前进时从 merge 标题识别出的侧线分支也参与；见
+    /// [`Self::commit_only_branch_menu_names_with`]）：线不在当前图上的分支不
+    /// 参与，Show Remote Branches 未选中时的远端分支不参与；其余分支加入未选
+    /// 集合，同步标题摘要并刷新 COMMITS 图。当前图上没有任何相关分支（例如
+    /// 仅 tag/stash 的可达提交或提交不在当前图中）时只提示，不改变现有过滤。
     fn show_only_branches_at(&mut self, hash: &str, short: &str) {
         let root = self.scm_root();
-        let selected_before = self.commit_graph.selected_commit().map(|c| c.hash.clone());
-        let at: std::collections::BTreeSet<String> =
-            crate::git::commit_graph_branches_containing(&root, hash)
-                .into_iter()
-                .collect();
-        if at.is_empty() {
-            self.status = format!("No branch at {short}");
-            return;
-        }
         let branches = crate::git::commit_graph_branches(&root);
-        let targets: Vec<String> = branches
-            .iter()
-            .filter(|branch| at.contains(&branch.name))
-            .map(|branch| branch.name.clone())
-            .collect();
+        let targets = self.commit_only_branch_menu_names_with(&branches, hash);
         if targets.is_empty() {
             self.status = format!("No branch at {short}");
             return;
         }
-        if branches
-            .iter()
-            .any(|branch| branch.is_remote && at.contains(&branch.name))
-        {
-            self.commit_graph_options.show_remote_branches = true;
-        }
-        self.commit_graph_options.unselected = branches
-            .iter()
-            .filter(|branch| !at.contains(&branch.name))
-            .map(|branch| branch.name.clone())
-            .collect();
-        self.commit_graph_branches = branches;
-        self.commit_graph.collapsed = false;
-        // 分支过滤不适用于 lane 范围（`base..branch`）视图，先退出该范围
-        // 视图，否则 refresh_commit_graph 仍会走 branch_history_range
-        // 而忽略新的过滤选项。
-        self.graph_revspec = None;
-        self.reset_graph_window_for_filter();
-        self.sync_commit_graph_header();
-        let target = hash.to_string();
-        self.graph_center_pending = Some(match selected_before {
-            Some(selected) => (selected, Some(target)),
-            None => {
-                // 动作前没有选中具体提交（如选中 working tree）：立即定位到
-                // 菜单目标提交，刷新落地后再按新图位置居中。
-                self.commit_graph.select_hash_centered(&target);
-                (target.clone(), Some(target))
-            }
-        });
+        let target_set: std::collections::BTreeSet<String> = targets.iter().cloned().collect();
+        self.remember_graph_branch_colors();
+        let selected_before = self.begin_only_branch_filter(branches, &target_set);
+        self.arm_only_branch_center(selected_before, hash.to_string());
         self.refresh_commit_graph();
         self.status = if targets.len() == 1 {
             format!("Showing only branch {}", targets[0])

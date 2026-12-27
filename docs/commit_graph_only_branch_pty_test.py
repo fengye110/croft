@@ -4,14 +4,18 @@
 用最新构建的 croft 二进制在真实伪终端里运行，按真实鼠标/键盘操作路径验证：
 
 * 右键 COMMITS 中的提交行，菜单末尾追加 “Show Only This Commit's Branch”，
-  并在括号里列出历史中包含该提交的本地/远端分支（`--contains`，如
-  `(main, o/main, release)`）：历史中间提交即使没有分支 tip 指向它，也会
-  列出包含它的分支；没有分支历史包含该提交（仅 tag 可达）时不带括号；
-* 点击后只显示包含该提交的所有分支：一个分支包含它时只显示该分支；多个
-  分支包含同一提交时这些分支全部选中并一起过滤显示，其余分支的独有提交
-  消失；
-* 包含它的分支里有远端跟踪分支时，即使 Show Remote Branches 原本关闭也会
-  自动打开并一起过滤显示；
+  括号里只列出当前图实际画出的相关分支：分支 tip 在当前图中且其第一父链
+  经过该提交的分支，merge 提交还包含合入侧父提交所在线对应的源分支（如
+  MERGE 行列出 `(side, main, o/main)`，历史中间提交只列它画在的那条线）；
+  已处于过滤状态时，图上仍画着的合入侧线即使行上分支徽标被隐藏、或分支
+  tip 已前进到图外（按引入侧线的 merge 标题识别），也按这条线列出；线不在
+  当前图上的分支（未显示的远端、加载窗口外）不列出，没有相关分支（仅 tag
+  可达）时不带括号；
+* 所见即所得：点击后只显示当前图上列出的那些分支，一个分支时只显示该
+  分支，多个相关分支时全部选中并一起过滤显示，其余不在当前图上的分支
+  不会恢复，分支后再右键同一提交菜单只列图上仍可见的相关分支；
+* Show Remote Branches 未选中时不列出、不显示远端跟踪分支，也不会自动打开
+  远端显示；关闭后右键同一提交只列出并过滤图上画出的本地分支；
 * 没有分支历史包含的提交（仅 tag 可达）点击该菜单项只提示、不改变过滤；
 * 包含同一 tip 提交的分支列表太长时，菜单项自动折成多行（内容宽度上限
   48 列），分支名完整可见，点击首行或续行都能执行过滤；
@@ -22,7 +26,7 @@
   提交时，选中回到 COMMITS 图开头第一条提交；
 * 过滤后的标题摘要与过滤激活状态同步更新；
 * 在 Agent: Diff Lane Against Its Base 留下的 `main..agent/resolve` 范围
-  视图中点击该项时，会退出范围视图并按包含当前 commit 的分支重新过滤显示；
+  视图中点击该项时，会退出范围视图并按当前图该提交所在分支线重新过滤显示；
 * 在 40 行 x 120 列的小终端下，菜单里的新项（含分支括号后缀）仍完整可见
   且可点击过滤；
 * 只显示 main 分支且加载窗口饱和（超过 400 条提交）时，选中仅经 merge 第二父
@@ -129,7 +133,9 @@ def make_repo(ws: Path) -> dict[str, str]:
     git(ws, "checkout", "-q", "main")
     ts = int(time.time()) - 4 * 86400
     env = {"GIT_AUTHOR_DATE": f"{ts} +0000", "GIT_COMMITTER_DATE": f"{ts} +0000"}
-    git(ws, "merge", "--no-ff", "-m", "MERGE", "side", env_extra=env)
+    # 保留 MERGE 标记便于定位行，同时模拟真实 GitLab/git 默认 merge 标题中的
+    # 合入分支名（过滤后 side 的 tip 已前进到 STIP，不在图里，需要靠它识别线）。
+    git(ws, "merge", "--no-ff", "-m", "MERGE Merge branch 'side'", "side", env_extra=env)
     sha["MERGE"] = git(ws, "rev-parse", "HEAD").strip()
     git(ws, "checkout", "-q", "side")
     sha["STIP"] = commit_at(ws, "STIP", 2, "side_tip.txt")
@@ -422,11 +428,11 @@ def run() -> None:
                     f"无分支提交点击后不应改变图：缺少 {marker}\n{tui.screen_text()}"
                 )
 
-            # 2. MAIN1 是 release 的 tip，同时也在 main/o/main 历史中：菜单
-            #    按 --contains 列出所有包含它的 (main, o/main, release)，即使
-            #    UI 的 MAIN1 行徽标只有 release；过滤后 main/o/main/release
-            #    三条分支的历史都显示（包括 MERGE 与合入的 SIDE），side 后来
-            #    前进的 STIP 以及 other/o/remote 独有提交消失。
+            # 2. MAIN1 是 release 的 tip，同时位于 main/o/main 的第一父线上：
+            #    菜单按当前图分支线列出 (main, o/main, release)，即使 UI 的
+            #    MAIN1 行徽标只有 release；过滤后 main/o/main/release 三条
+            #    分支的历史都显示（包括 MERGE 与合入的 SIDE），side 后来前进
+            #    的 STIP 以及 other/o/remote 独有提交消失。
             main1_row = next(
                 (
                     line
@@ -447,13 +453,13 @@ def run() -> None:
             right_click_commit(tui, "MAIN1")
             main1_label = f"{MENU_LABEL} (main, o/main, release)"
             assert_menu_label(
-                tui, main1_label, "MAIN1 列出所有包含它的 main/o/main/release"
+                tui, main1_label, "MAIN1 列出当前图相关分支 main/o/main/release"
             )
             click_menu_item(tui, main1_label)
             for gone in ("STIP", "OTHER", "REM"):
-                wait_graph_not(tui, gone, f"过滤 MAIN1 包含分支后 {gone} 消失")
+                wait_graph_not(tui, gone, f"过滤 MAIN1 相关分支后 {gone} 消失")
             for marker in ("MERGE", "SIDE", "MAIN1", "BASE"):
-                wait_graph_has(tui, marker, f"过滤 MAIN1 包含分支后 {marker} 仍显示")
+                wait_graph_has(tui, marker, f"过滤 MAIN1 相关分支后 {marker} 仍显示")
             header = commit_header(tui)
             assert "$ All" not in header, (
                 f"过滤 MAIN1 后标题不应是 All Branches：{header!r}"
@@ -467,7 +473,39 @@ def run() -> None:
                 and "main" in status
                 and "o/main" in status
                 and "release" in status
-            ), f"状态栏应列出所有包含 MAIN1 的分支：{status!r}"
+            ), f"状态栏应列出 MAIN1 所在线的相关分支：{status!r}"
+
+            # 2b. 已处于过滤状态（只剩 main/o/main/release）：图上仍画着
+            #     MERGE 合入的 side 历史侧线（SIDE -> BASE），但 side 分支被
+            #     过滤隐藏且 tip 已前进到图外的 STIP。右键侧线上的 SIDE 应
+            #     识别出这条线对应的 side 分支（不能因为无分支徽标就没反应），
+            #     点击后切换为只显示 side 分支。
+            assert "SIDE" in commit_graph_text(tui), (
+                "过滤后合入侧线 SIDE 仍应画在图里：\n" + tui.screen_text()
+            )
+            right_click_commit(tui, "SIDE")
+            side_line_label = f"{MENU_LABEL} (side)"
+            assert_menu_label(
+                tui, side_line_label, "过滤后侧线 SIDE 仍列出所在线 side"
+            )
+            click_menu_item(tui, side_line_label)
+            wait_for(
+                tui,
+                lambda s: "Showing only branch side" in s,
+                "过滤状态下点击侧线 SIDE 切换到 side 分支",
+            )
+            for gone in ("MERGE", "MAIN1", "OTHER", "REM"):
+                wait_graph_not(
+                    tui, gone, f"切到 side 分支后 {gone} 消失"
+                )
+            for marker in ("STIP", "SIDE", "BASE"):
+                wait_graph_has(
+                    tui, marker, f"切到 side 分支后 {marker} 仍显示"
+                )
+            header = commit_header(tui)
+            assert "$ All" not in header and "side" in header, (
+                f"切到 side 分支后标题摘要应含 side：{header!r}"
+            )
 
             # 恢复 Show All，继续单分支场景。
             click_filter_entry(tui)
@@ -496,23 +534,25 @@ def run() -> None:
                 f"状态栏应提示只显示 other 分支：\n{tui.screen_text()[-1000:]}"
             )
 
-            # 恢复 Show All，继续多分支包含同一提交场景。
+            # 恢复 Show All，继续 MERGE 合并线场景。
             click_filter_entry(tui)
             show_all_and_close(tui)
             wait_graph_has(tui, "MAIN1", "恢复 Show All 后 MAIN1 重新显示")
             assert "$ All" in commit_header(tui)
 
-            # 4. 多个分支包含同一 tip 提交 MERGE：main 与 o/main 都包含它，菜单
-            #    列出两者，过滤后两条分支都保留并一起过滤显示；side 分支
-            #    后来前进的 STIP 以及 other/o/remote 的独有提交消失。
+            # 4. MERGE 所在行画着主线（main/o/main）与合入的 side 分支线：
+            #    菜单按当前图中的分支线列出 (side, main, o/main)，只取图上
+            #    画出的相关分支；过滤后三者历史都保留（含 side 分支新的
+            #    STIP），other/o/remote 独有提交消失。
             right_click_commit(tui, "MERGE")
-            merge_label = f"{MENU_LABEL} (main, o/main)"
-            assert_menu_label(tui, merge_label, "MERGE 所在分支 main、o/main")
+            merge_label = f"{MENU_LABEL} (side, main, o/main)"
+            assert_menu_label(
+                tui, merge_label, "MERGE 相关分支线列出 side、main、o/main"
+            )
             click_menu_item(tui, merge_label)
-            wait_graph_not(tui, "STIP", "过滤 MERGE 后 side 独有的 STIP 消失")
             wait_graph_not(tui, "OTHER", "过滤 MERGE 后 other 独有的 OTHER 消失")
             wait_graph_not(tui, "REM", "过滤 MERGE 后 o/remote 独有的 REM 消失")
-            for marker in ("MERGE", "MAIN1", "SIDE", "BASE"):
+            for marker in ("MERGE", "MAIN1", "SIDE", "STIP", "BASE"):
                 wait_graph_has(tui, marker, f"过滤 MERGE 后 {marker} 仍显示")
             wait_graph_has(tui, "o/main", "过滤 MERGE 后 o/main 徽标显示")
             wait_for(
@@ -531,9 +571,10 @@ def run() -> None:
             status = tui.screen_text().splitlines()[-1]
             assert (
                 "Showing only branches:" in status
+                and "side" in status
                 and "main" in status
                 and "o/main" in status
-            ), f"状态栏应列出包含 MERGE 的多个分支：{status!r}"
+            ), f"状态栏应列出 MERGE 相关分支 side/main/o/main：{status!r}"
 
             # 恢复 Show All。
             click_filter_entry(tui)
@@ -541,41 +582,28 @@ def run() -> None:
             wait_graph_has(tui, "STIP", "恢复 Show All 后 STIP 重新显示")
             assert "$ All" in commit_header(tui)
 
-            # 5. 历史中间提交 SIDE：没有分支 tip 指向它（已 merge 进 main，
-            #    side 分支前进到 STIP），但 main/o/main 历史与 side 分支包含它。
-            #    菜单按 --contains 列出 (side, main, o/main)（从新到旧），过滤
-            #    后 STIP（side 分支）与 MERGE/MAIN1/SIDE/BASE 显示，other/
-            #    o/remote 独有提交消失，未选中的 release 徽标不显示。
+            # 5. 历史中间提交 SIDE：当前图中它画在 side 分支线上（side tip
+            #    STIP 的第一父链经过 SIDE），主线的 main/o/main 第一父链不经过
+            #    它；菜单只列图上这条线的 side，过滤后仅 side 历史
+            #    STIP/SIDE/BASE 显示，MERGE/MAIN1/OTHER/REM 消失。
             right_click_commit(tui, "SIDE")
-            side_label = f"{MENU_LABEL} (side, main, o/main)"
-            assert_menu_label(
-                tui, side_label, "历史中间提交 SIDE 列出所有包含它的分支"
-            )
+            side_label = f"{MENU_LABEL} (side)"
+            assert_menu_label(tui, side_label, "历史中间提交 SIDE 只列所在线 side")
             click_menu_item(tui, side_label)
-            wait_graph_not(tui, "OTHER", "过滤 SIDE 包含分支后 OTHER 消失")
-            wait_graph_not(tui, "REM", "过滤 SIDE 包含分支后 REM 消失")
-            for marker in ("MERGE", "MAIN1", "SIDE", "STIP", "BASE"):
-                wait_graph_has(tui, marker, f"过滤 SIDE 包含分支后 {marker} 仍显示")
-            wait_for(
-                tui,
-                lambda s: not any(
-                    "MAIN1" in line and "release" in line
-                    for line in commit_graph_text_of(s).splitlines()
-                ),
-                "过滤 SIDE 后未选中的 release 徽标消失",
-            )
+            wait_graph_not(tui, "OTHER", "过滤 SIDE 线分支后 OTHER 消失")
+            wait_graph_not(tui, "REM", "过滤 SIDE 线分支后 REM 消失")
+            wait_graph_not(tui, "MAIN1", "过滤 SIDE 线分支后 MAIN1 消失")
+            wait_graph_not(tui, "MERGE", "过滤 SIDE 线分支后 MERGE 消失")
+            for marker in ("SIDE", "STIP", "BASE"):
+                wait_graph_has(tui, marker, f"过滤 SIDE 线分支后 {marker} 仍显示")
             header = commit_header(tui)
             assert "$ All" not in header, (
                 f"过滤 SIDE 后标题不应是 All Branches：{header!r}"
             )
             assert "side" in header, f"过滤 SIDE 后标题摘要应含 side：{header!r}"
-            status = tui.screen_text().splitlines()[-1]
-            assert (
-                "Showing only branches:" in status
-                and "side" in status
-                and "main" in status
-                and "o/main" in status
-            ), f"状态栏应列出所有包含 SIDE 的分支：{status!r}"
+            assert "Showing only branch side" in tui.screen_text(), (
+                f"状态栏应提示只显示 side 分支：\n{tui.screen_text()[-1000:]}"
+            )
 
             # 恢复 Show All。
             click_filter_entry(tui)
@@ -584,8 +612,9 @@ def run() -> None:
             assert "$ All" in commit_header(tui)
 
             # 6. 先关闭 Show Remote Branches（o/remote 独有 REM 与 o/main 徽标
-            #    从图中消失）；再右键历史中间提交 SIDE：包含它的分支含远端
-            #    o/main，菜单仍列出远端分支名，动作应自动打开远端显示并一起过滤。
+            #    从图中消失）；再右键 MERGE：主线只剩 main（远端 o/main 未显示），
+            #    合入侧线对应 side，菜单只列图上的 (side, main)，不自动打开远端
+            #    显示也不过滤出 o/main。
             click_filter_entry(tui)
             tui.send(CTRL_R, settle=0.45)
             wait_for(
@@ -602,23 +631,47 @@ def run() -> None:
             wait_graph_not(tui, "REM", "关闭远端显示后 o/remote 独有 REM 消失")
             wait_graph_not(tui, "o/main", "关闭远端显示后 o/main 徽标消失")
 
-            right_click_commit(tui, "SIDE")
+            local_merge_label = f"{MENU_LABEL} (side, main)"
+            right_click_commit(tui, "MERGE")
             assert_menu_label(
-                tui, side_label, "关闭远端显示时 SIDE 仍列出 side、main、o/main"
+                tui, local_merge_label, "关闭远端显示时 MERGE 只列出 side、main"
             )
-            click_menu_item(tui, side_label)
-            wait_graph_not(tui, "OTHER", "过滤 SIDE 后 other 独有的 OTHER 仍被排除")
-            wait_graph_not(tui, "REM", "过滤 SIDE 后 o/remote 独有的 REM 仍被排除")
+            click_menu_item(tui, local_merge_label)
+            wait_graph_not(tui, "OTHER", "过滤 MERGE 后 other 独有的 OTHER 仍被排除")
+            wait_graph_not(tui, "REM", "过滤 MERGE 后 o/remote 独有的 REM 仍被排除")
+            wait_graph_not(
+                tui, "o/main", "关闭远端显示时过滤后仍不显示 o/main 徽标"
+            )
             for marker in ("MERGE", "MAIN1", "SIDE", "STIP", "BASE"):
-                wait_graph_has(tui, marker, f"过滤 SIDE 后 {marker} 仍显示")
-            wait_graph_has(
-                tui, "o/main", "包含 SIDE 的远端 o/main 被自动开启并显示徽标"
-            )
+                wait_graph_has(tui, marker, f"过滤 MERGE 后 {marker} 仍显示")
             header = commit_header(tui)
             assert "$ All" not in header, (
-                f"过滤 SIDE 后标题不应是 All Branches：{header!r}"
+                f"过滤 MERGE 后标题不应是 All Branches：{header!r}"
             )
-            assert "side" in header, f"过滤 SIDE 后标题摘要应含 side：{header!r}"
+            assert "side" in header, f"过滤 MERGE 后标题摘要应含 side：{header!r}"
+            assert "main" in header, f"过滤 MERGE 后标题摘要应含 main：{header!r}"
+            status = tui.screen_text().splitlines()[-1]
+            assert (
+                "Showing only branches:" in status
+                and "side" in status
+                and "main" in status
+                and "o/main" not in status
+            ), f"状态栏只应列出本地相关分支 side/main：{status!r}"
+
+            # 所见即所得：当前图只画了本地 side/main 两条线，release/other/
+            # o/main 虽然历史包含这些提交，但不在当前图上，不应出现在菜单里。
+            right_click_commit(tui, "MAIN1")
+            assert_menu_label(
+                tui, f"{MENU_LABEL} (main)", "过滤后 MAIN1 只列图上的 main"
+            )
+            tui.send(ESC, settle=0.25)
+            wait_for(tui, lambda s: MENU_LABEL not in s, "关闭 MAIN1 菜单")
+            right_click_commit(tui, "BASE")
+            assert_menu_label(
+                tui,
+                f"{MENU_LABEL} (side, main)",
+                "过滤后 BASE 只列图上的 side、main",
+            )
 
             print("COMMITS 右键只显示当前 commit 所在分支真实 PTY 测试通过！")
         finally:

@@ -22,6 +22,9 @@ pub(super) enum MenuTarget {
         commit: crate::git::GraphCommit,
         branch: String,
         color_lane: usize,
+        /// 分支线上的分支节点提交（通常是该分支 tip），用作只显示该分支后
+        /// 的选中/回退目标，不能用可能属于其它分支的鼠标行提交。
+        target_hash: String,
     },
     /// A PROBLEMS diagnostic row: Fix with Navigator (#374).
     Problem {
@@ -72,11 +75,10 @@ impl App {
             }
         }
         for name in candidates {
-            if self
-                .commit_graph_branches
-                .iter()
-                .any(|branch| branch.name.as_str() == name.as_str())
-            {
+            if self.commit_graph_branches.iter().any(|branch| {
+                branch.name.as_str() == name.as_str()
+                    && (!branch.is_remote || self.commit_graph_options.show_remote_branches)
+            }) {
                 return Some(name.clone());
             }
         }
@@ -87,6 +89,23 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// 键盘打开 COMMITS 当前选中提交的菜单时，若该提交所在节点 lane 能识别
+    /// 出分支线，则返回与右键分支连线相同的菜单目标，保证新增的 “Show Only
+    /// This Branch” 也有键盘入口；否则保持普通提交菜单。
+    fn commit_graph_menu_target(&self, commit: crate::git::GraphCommit) -> MenuTarget {
+        if let Some(hit) = self.commit_graph.selected_rail_branch()
+            && let Some(branch) = self.pick_commit_graph_rail_branch(&hit.candidates)
+        {
+            return MenuTarget::CommitRail {
+                commit,
+                branch,
+                color_lane: hit.color_lane,
+                target_hash: hit.commit_hash,
+            };
+        }
+        MenuTarget::Commit(commit)
     }
 
     /// What a right-click at `(col, row)` opens a menu for, trying the
@@ -122,6 +141,7 @@ impl App {
                     commit: commit.clone(),
                     branch,
                     color_lane: hit.color_lane,
+                    target_hash: hit.commit_hash,
                 });
             }
             return Some(MenuTarget::Commit(commit.clone()));
@@ -250,8 +270,10 @@ impl App {
                 commit,
                 branch,
                 color_lane,
+                target_hash,
             } => {
-                let menu = self.commit_graph_menu(at, &commit, Some((&branch, color_lane)));
+                let menu =
+                    self.commit_graph_menu(at, &commit, Some((&branch, color_lane, &target_hash)));
                 if self.commit_graph_in_editor() {
                     self.focus_pane(Pane::Editor);
                 } else {
@@ -407,10 +429,8 @@ impl App {
             let commit = self.commit_graph.selected_commit()?.clone();
             let area = self.commit_graph.last_area;
             let y = row_drawn(area, |y| self.commit_graph.row_index_at(y) == Some(row));
-            return Some((
-                MenuTarget::Commit(commit),
-                (area.x + 2, y.saturating_add(1)),
-            ));
+            let target = self.commit_graph_menu_target(commit);
+            return Some((target, (area.x + 2, y.saturating_add(1))));
         }
         let editor = &mut self.editor;
         if editor.tab_count() == 0
@@ -470,10 +490,8 @@ impl App {
                 let commit = self.commit_graph.selected_commit()?.clone();
                 let area = self.commit_graph.last_area;
                 let y = row_drawn(area, |y| self.commit_graph.row_index_at(y) == Some(row));
-                Some((
-                    MenuTarget::Commit(commit),
-                    (area.x + 2, y.saturating_add(1)),
-                ))
+                let target = self.commit_graph_menu_target(commit);
+                Some((target, (area.x + 2, y.saturating_add(1))))
             }
             _ => None,
         }

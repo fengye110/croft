@@ -1680,10 +1680,10 @@ pub struct App {
     /// 窗口之外）：后续扩图轮次直接继续翻倍窗口，不再重复执行会阻塞 UI 线程
     /// 的 `--contains`/第一父历史判定。挂起任务完成、取消或重置时清零。
     graph_center_widening: bool,
-    /// 右键分支连线 “Show Only This Branch” 后固定的分支线颜色：
-    /// `(分支显示名, 原颜色 lane 索引)`。只显示该分支刷新落地后，把新图中
-    /// 该分支主线所在 lane 映射回原色；其他分支过滤/范围视图/切仓库时清除。
-    graph_branch_color_pin: Option<(String, usize)>,
+    /// 过滤分支后保持原有分支线颜色的固定表：`(分支显示名, 原颜色 lane
+    /// 索引)`。每次过滤前记住当前图中各分支线的实际颜色，刷新落地后把新布局
+    /// 中这些分支所在 lane 映射回原色；恢复全部分支、范围视图或切仓库时清除。
+    graph_branch_color_pins: Vec<(String, usize)>,
     pub run_debug: RunDebugPanel,
     /// The Testing side panel: the suite tree with live pass/fail status.
     pub testing: crate::widgets::testing::TestingPanel,
@@ -4255,7 +4255,7 @@ impl App {
             graph_nav_pending: None,
             graph_center_pending: None,
             graph_center_widening: false,
-            graph_branch_color_pin: None,
+            graph_branch_color_pins: Vec::new(),
             run_debug,
             testing: crate::widgets::testing::TestingPanel::new(),
             codeql: crate::widgets::codeql::CodeqlPanel::new(),

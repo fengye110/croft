@@ -12291,6 +12291,7 @@ fn commit_filter_toggle_rows_update_selection_header_and_refresh() {
         .push(crate::git::GraphBranch {
             name: "origin/remote-only".to_string(),
             full_ref: "refs/remotes/origin/remote-only".to_string(),
+            commit_hash: String::new(),
             is_remote: true,
             age_secs: 1,
         });
@@ -12334,6 +12335,7 @@ fn commit_filter_popup_is_centered_top_aligned_and_taller() {
         .map(|i| crate::git::GraphBranch {
             name: format!("branch-{i:02}"),
             full_ref: format!("refs/heads/branch-{i:02}"),
+            commit_hash: String::new(),
             is_remote: false,
             age_secs: 60 + i as i64 * 60,
         })
@@ -12788,6 +12790,7 @@ fn graph_reply_installs_branches_and_syncs_commit_filter_header() {
     let stale = vec![crate::git::GraphBranch {
         name: "stale".to_string(),
         full_ref: "refs/heads/stale".to_string(),
+        commit_hash: String::new(),
         is_remote: false,
         age_secs: 0,
     }];
@@ -14115,16 +14118,17 @@ fn pick_show_only_branch_menu(app: &mut App, expected: &[&str]) {
     pick_commit_menu(app, None, &label);
 }
 
-/// 右键菜单“Show Only This Commit's Branch”：列出历史中包含该提交的所有
-/// 分支（`--contains`）：历史中间提交即使没有分支 tip 指向也会列出所在分支，
-/// 多个分支包含同一提交时全部选中并自动显示远端；没有分支包含（仅 tag
-/// 可达）时只提示、不改过滤。成功应用过滤还会重置 j 导航扩图窗口与挂起。
+/// 右键菜单“Show Only This Commit's Branch”：只列当前图中画出的相关分支
+/// （分支 tip 的第一父链经过该提交，merge 提交还包含合入侧父提交所在线的
+/// 源分支）；不在当前图上的分支不管。过滤后只显示这些分支，只有 tag 可达
+/// 的提交提示无分支、不改过滤；成功应用过滤还会重置 j 导航扩图窗口与挂起。
 #[test]
-fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
+fn commit_graph_menu_show_only_branch_filters_current_graph_lines() {
     use std::collections::BTreeSet;
     let (tmp, tag1) = only_branch_repo();
     let p = tmp.path();
     let main1_hash = git_stdout(p, &["rev-parse", "release"]);
+    let merge_hash = git_stdout(p, &["rev-parse", "main"]);
     let other_hash = git_stdout(p, &["rev-parse", "other"]);
     let mut app = commit_graph_app(p);
     let opts = crate::git::CommitGraphOptions::default();
@@ -14230,33 +14234,46 @@ fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
         "release 分支徽标应保留"
     );
 
-    // 3. 在已过滤状态右键共享祖先 BASE：所有分支历史都包含它，菜单列出全部
-    //    分支；点击后全部分支选中、过滤解除并恢复全量图。
+    // 3. 在已过滤状态右键共享祖先 BASE：菜单只列出当前图上画出的三个分支
+    //    （side/other/o/remote 虽然历史也包含 BASE，但已被过滤不在当前图
+    //    上，不再列出也不被恢复）；点击后仍只显示这三个分支。
     right_click_commit(&mut app, "BASE");
-    pick_show_only_branch_menu(
-        &mut app,
-        &["main", "o/main", "o/remote", "other", "release", "side"],
-    );
-    settle_only_branch_graph(&mut app, "共享祖先 BASE 选中所有包含分支");
-    assert!(app.commit_graph_options.unselected.is_empty());
-    assert!(!app.commit_graph.filter_active());
+    pick_show_only_branch_menu(&mut app, &["main", "o/main", "release"]);
+    settle_only_branch_graph(&mut app, "过滤状态下右键 BASE 只列图上分支");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main" | "release"))
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph.filter_active());
     assert_eq!(
         showing_only_branch_names(&app.status),
         Some(BTreeSet::from([
             "main".to_string(),
             "o/main".to_string(),
-            "o/remote".to_string(),
-            "other".to_string(),
             "release".to_string(),
-            "side".to_string(),
         ]))
     );
-    for shown in ["MERGE", "SIDE", "MAIN1", "STIP", "OTHER", "REM", "BASE"] {
+    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
         assert!(
             commits_show(&mut app, shown),
-            "BASE 选中全部分支后应显示 {shown}"
+            "过滤状态选中 BASE 后应仍显示 {shown}"
         );
     }
+    for hidden in ["STIP", "OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "不在当前图上的分支独有提交 {hidden} 不应被带回"
+        );
+    }
+
+    // 恢复全量图，继续单分支场景。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图以检查 OTHER");
 
     // 4. 单分支独占提交 OTHER：只选中 other，其他本地/远端全进未选集合。
     right_click_commit(&mut app, "OTHER");
@@ -14290,12 +14307,51 @@ fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
     app.refresh_commit_graph();
     settle_only_branch_graph(&mut app, "恢复全量图以检查 SIDE 与 MERGE");
 
-    // 5. SIDE 是历史中间提交：没有分支 tip 指向它（SIDE 已合入 main，side
-    //    分支已前进到 STIP），但 main/o/main 历史与 side 分支都包含它；菜单
-    //    列出这三个分支并一起过滤显示，release 等未包含它的分支徽标消失。
+    // 5. SIDE 是已合入 main 的历史中间提交：当前图中它画在 side 分支线上
+    //    （side tip STIP 的第一父链经过 SIDE），菜单只列图上这条线的
+    //    side；点击后只显示 side 分支历史，main/o/main 也不在图上。
     right_click_commit(&mut app, "SIDE");
+    pick_show_only_branch_menu(&mut app, &["side"]);
+    settle_only_branch_graph(&mut app, "过滤 SIDE 所在分支线 side");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| b.name != "side")
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from(["side".to_string()]))
+    );
+    for shown in ["STIP", "SIDE", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "只显示 side 线分支时应显示 {shown}"
+        );
+    }
+    for hidden in ["MERGE", "MAIN1", "OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "不在 side 分支线上的提交 {hidden} 应消失"
+        );
+    }
+
+    // 恢复全量图，继续多个分支包含同一 tip 提交 MERGE 的场景。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图以检查 MERGE");
+    assert!(app.commit_graph.select_hash_centered(&merge_hash));
+    draw(&mut app, 110, 44);
+
+    // 6. 提交 MERGE 所在行画着主线（main/o/main）和合入的 side 分支线：
+    //    菜单按当前图列出 (side, main, o/main)，过滤后三者历史都保留（含
+    //    side 分支新的 STIP），other/o/remote 独有提交消失。
+    right_click_commit(&mut app, "MERGE");
     pick_show_only_branch_menu(&mut app, &["main", "o/main", "side"]);
-    settle_only_branch_graph(&mut app, "过滤包含 SIDE 的 main/o/main/side");
+    settle_only_branch_graph(&mut app, "过滤 MERGE 相关分支 side/main/o/main");
     let expected: BTreeSet<String> = app
         .commit_graph_branches
         .iter()
@@ -14312,60 +14368,16 @@ fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
             "side".to_string(),
         ]))
     );
-    for shown in ["MERGE", "MAIN1", "SIDE", "STIP", "BASE"] {
+    for shown in ["MERGE", "SIDE", "MAIN1", "STIP", "BASE"] {
         assert!(
             commits_show(&mut app, shown),
-            "包含 SIDE 的分支历史应显示 {shown}"
+            "MERGE 相关分支历史应显示 {shown}"
         );
     }
     for hidden in ["OTHER", "REM"] {
         assert!(
             !commits_show(&mut app, hidden),
-            "未包含 SIDE 的分支独有提交 {hidden} 应消失"
-        );
-    }
-    assert!(
-        !commit_refs(&mut app, "MAIN1")
-            .iter()
-            .any(|r| r == "release"),
-        "未选中的 release 徽标不应显示"
-    );
-
-    // 恢复全量图，继续多个分支包含同一 tip 提交 MERGE 的场景。
-    app.commit_graph_options.unselected.clear();
-    app.sync_commit_graph_header();
-    app.refresh_commit_graph();
-    settle_only_branch_graph(&mut app, "恢复全量图以检查 MERGE");
-
-    // 6. 多个分支包含同一提交 MERGE：main 与 o/main 都选中并一起过滤显示。
-    right_click_commit(&mut app, "MERGE");
-    pick_show_only_branch_menu(&mut app, &["main", "o/main"]);
-    settle_only_branch_graph(&mut app, "过滤包含 MERGE 的 main/o/main");
-    let expected: BTreeSet<String> = app
-        .commit_graph_branches
-        .iter()
-        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main"))
-        .map(|b| b.name.clone())
-        .collect();
-    assert_eq!(app.commit_graph_options.unselected, expected);
-    assert!(app.commit_graph.filter_active());
-    assert_eq!(
-        showing_only_branch_names(&app.status),
-        Some(BTreeSet::from([
-            "main".to_string(),
-            "o/main".to_string(),
-        ]))
-    );
-    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
-        assert!(
-            commits_show(&mut app, shown),
-            "包含 MERGE 的分支历史应显示 {shown}"
-        );
-    }
-    for hidden in ["STIP", "OTHER", "REM"] {
-        assert!(
-            !commits_show(&mut app, hidden),
-            "未包含 MERGE 的分支独有提交 {hidden} 应消失"
+            "不在所选分支里的独有提交 {hidden} 应消失"
         );
     }
     let merge_refs = commit_refs(&mut app, "MERGE");
@@ -14380,13 +14392,17 @@ fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
         "未选中的 release 徽标不应显示"
     );
 
-    // 7. 关闭 Show Remote Branches 后再右键 SIDE：包含它的分支含远端
-    //    o/main，菜单仍列出远端分支名，动作应自动打开远端显示并一起过滤。
+    // 7. 关闭 Show Remote Branches 后再右键 MERGE（其所在行对应主线与
+    //    合入的 side 线）：主线在图中只剩 main（远端 o/main 未显示），菜单
+    //    列出 (side, main)，不自动打开 Show Remote Branches，也不出现
+    //    o/main 徽标。
     app.commit_graph_options.show_remote_branches = false;
     app.commit_graph_options.unselected.clear();
     app.sync_commit_graph_header();
     app.refresh_commit_graph();
     settle_only_branch_graph(&mut app, "关闭远端显示并恢复全量图");
+    assert!(app.commit_graph.select_hash_centered(&merge_hash));
+    draw(&mut app, 110, 44);
     assert!(
         !commits_show(&mut app, "REM"),
         "关闭远端显示后 o/remote 独有 REM 不应显示"
@@ -14396,39 +14412,198 @@ fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
         "关闭远端显示后 o/main 徽标不应显示"
     );
 
-    right_click_commit(&mut app, "SIDE");
-    pick_show_only_branch_menu(&mut app, &["main", "o/main", "side"]);
-    settle_only_branch_graph(&mut app, "过滤 SIDE 并自动开启远端");
+    right_click_commit(&mut app, "MERGE");
+    pick_show_only_branch_menu(&mut app, &["main", "side"]);
+    settle_only_branch_graph(&mut app, "关闭远端显示时过滤 MERGE 相关分支线");
     assert!(
-        app.commit_graph_options.show_remote_branches,
-        "包含该提交的分支含远端分支时应自动打开 Show Remote Branches"
+        !app.commit_graph_options.show_remote_branches,
+        "Show Remote Branches 未选中时不应被自动打开"
     );
     let expected: BTreeSet<String> = app
         .commit_graph_branches
         .iter()
-        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main" | "side"))
+        .filter(|b| !matches!(b.name.as_str(), "main" | "side"))
         .map(|b| b.name.clone())
         .collect();
     assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph_options.unselected.contains("o/main"));
     assert!(app.commit_graph_options.unselected.contains("o/remote"));
     assert!(app.commit_graph_options.unselected.contains("release"));
     assert!(app.commit_graph_options.unselected.contains("other"));
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "main".to_string(),
+            "side".to_string(),
+        ])),
+        "状态栏只应列出本地相关分支 side/main"
+    );
     assert!(!commits_show(&mut app, "OTHER"));
     assert!(!commits_show(&mut app, "REM"));
     for shown in ["MERGE", "MAIN1", "SIDE", "STIP", "BASE"] {
         assert!(
             commits_show(&mut app, shown),
-            "自动开启远端并过滤后应显示 {shown}"
+            "关闭远端显示并过滤后应显示 {shown}"
         );
     }
     assert!(
-        commit_refs(&mut app, "MERGE").iter().any(|r| r == "o/main"),
-        "自动开启远端后 o/main 徽标应随过滤显示"
+        !commit_refs(&mut app, "MERGE").iter().any(|r| r == "o/main"),
+        "关闭远端显示后过滤结果也不应出现 o/main 徽标"
     );
 }
 
+/// 过滤只显示 main 时，图上仍画着合入的 side 侧线；side 分支 tip 提交就在
+/// 图中且是 merge 的非第一父直接父提交（只被过滤隐藏了行上的 refs，merge
+/// 标题也没有分支名）。此时 “Show Only This Commit's Branch” 仍应按当前
+/// 图侧线识别 side，点击后切换到 side 分支。
+#[test]
+fn commit_graph_menu_show_only_branch_uses_hidden_merge_line_tip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str, file: &str| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        assert!(git_succeeds(p, &["add", "."]));
+        assert!(git_succeeds(p, &["commit", "-qm", message]));
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit("BASE", "base.txt");
+    assert!(git_succeeds(p, &["checkout", "-qb", "side", &base]));
+    let side = commit("SIDE", "side.txt");
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+    commit("MAIN1", "main.txt");
+    assert!(git_succeeds(
+        p,
+        &["merge", "-q", "--no-ff", "-m", "MERGE", "side"]
+    ));
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.commit_graph_options = opts;
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+
+    // 模拟分支过滤弹层只勾选 main：side 行上的 refs 被隐藏，但它的 tip
+    // 提交 SIDE 仍作为 MERGE 的合入侧线顶端画在当前图中。
+    app.commit_graph_options.unselected = app
+        .commit_graph_branches
+        .iter()
+        .filter(|branch| branch.name != "main")
+        .map(|branch| branch.name.clone())
+        .collect();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "过滤只显示 main 并显示合入侧线");
+    draw(&mut app, 110, 44);
+    assert!(commits_show(&mut app, "MERGE"));
+    assert!(commits_show(&mut app, "SIDE"));
+    assert!(commits_show(&mut app, "BASE"));
+    assert!(
+        !commit_refs(&mut app, "SIDE").iter().any(|r| r == "side"),
+        "side 分支被过滤后行上不应有 side 徽标：{:?}",
+        commit_refs(&mut app, "SIDE")
+    );
+
+    right_click_commit(&mut app, "SIDE");
+    pick_show_only_branch_menu(&mut app, &["side"]);
+    settle_only_branch_graph(&mut app, "点击隐藏合入侧线上的 SIDE 切到 side");
+    assert_eq!(app.status, "Showing only branch side");
+    assert!(commits_show(&mut app, "SIDE"));
+    assert!(commits_show(&mut app, "BASE"));
+    assert!(
+        !commits_show(&mut app, "MAIN1") && !commits_show(&mut app, "MERGE"),
+        "切到 side 分支后主线提交应消失：\n{:?}",
+        app.commit_graph
+            .selected_commit()
+            .map(|c| c.summary.clone())
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(side.as_str()),
+        "点击 SIDE 后应保持选中该侧线分支 tip"
+    );
+}
+
+/// 已处于过滤状态且合入分支 tip 已前进到图外（这里 side 的 tip 是 STIP，
+/// 只显示 main 时不在图里）：右键画在图上的合入侧线 SIDE 时，从 merge
+/// 标题解析出 side，点击后切换到只显示 side 分支。
+#[test]
+fn commit_graph_menu_show_only_branch_uses_merge_title_for_advanced_side() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str, file: &str| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        assert!(git_succeeds(p, &["add", "."]));
+        assert!(git_succeeds(p, &["commit", "-qm", message]));
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit("BASE", "base.txt");
+    assert!(git_succeeds(p, &["checkout", "-qb", "side", &base]));
+    commit("SIDE", "side.txt");
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+    commit("MAIN1", "main.txt");
+    assert!(git_succeeds(
+        p,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge branch 'side' into 'main'",
+            "side"
+        ]
+    ));
+    assert!(git_succeeds(p, &["checkout", "-q", "side"]));
+    commit("STIP", "side_tip.txt");
+    assert!(git_succeeds(p, &["checkout", "-q", "main"]));
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.commit_graph_options = opts;
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.commit_graph_options.unselected = app
+        .commit_graph_branches
+        .iter()
+        .filter(|branch| branch.name != "main")
+        .map(|branch| branch.name.clone())
+        .collect();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "过滤只显示 main");
+    draw(&mut app, 110, 44);
+    assert!(commits_show(&mut app, "SIDE"));
+    assert!(!commits_show(&mut app, "STIP"), "side tip STIP 应在图外");
+
+    right_click_commit(&mut app, "SIDE");
+    pick_show_only_branch_menu(&mut app, &["side"]);
+    settle_only_branch_graph(&mut app, "过滤状态下点击侧线 SIDE 切到 side 分支");
+    assert_eq!(app.status, "Showing only branch side");
+    for shown in ["STIP", "SIDE", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "切到 side 分支后应显示 {shown}"
+        );
+    }
+    for hidden in ["MERGE", "MAIN1"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "切到 side 分支后 {hidden} 应消失"
+        );
+    }
+}
+
 /// 在 lane diff 留下的 `graph_revspec` 范围视图里执行“只显示当前 commit 所在
-/// 分支”：动作应清除范围视图，再按包含该提交的分支过滤显示完整分支历史。
+/// 分支”：动作应清除范围视图，再按当前图该提交所在分支线过滤显示完整分支历史。
 #[test]
 fn commit_graph_menu_show_only_branch_clears_lane_range_revspec() {
     let (tmp, _tag1) = only_branch_repo();
@@ -15366,18 +15541,21 @@ fn pick_commit_graph_rail_branch_prefers_local_then_known_remote() {
         crate::git::GraphBranch {
             name: "o/feature".to_string(),
             full_ref: "refs/remotes/o/feature".to_string(),
+            commit_hash: String::new(),
             is_remote: true,
             age_secs: 0,
         },
         crate::git::GraphBranch {
             name: "feature".to_string(),
             full_ref: "refs/heads/feature".to_string(),
+            commit_hash: String::new(),
             is_remote: false,
             age_secs: 0,
         },
         crate::git::GraphBranch {
             name: "o/main".to_string(),
             full_ref: "refs/remotes/o/main".to_string(),
+            commit_hash: String::new(),
             is_remote: true,
             age_secs: 0,
         },
@@ -15409,6 +15587,139 @@ fn pick_commit_graph_rail_branch_prefers_local_then_known_remote() {
         "分支列表尚未加载时回退第一个候选"
     );
     assert_eq!(app.pick_commit_graph_rail_branch(&[]), None);
+}
+
+/// 在 Filter Branches 弹层里过滤分支（Show All 模式下只选 feature）时，
+/// 重排到 lane 0 的 feature 分支线继续保持原来的 lane 1 颜色；再把 main 勾回
+/// 全选时清除颜色固定恢复默认配色，随后只选 main 时 main 保持原色。
+#[test]
+fn commit_graph_filter_popup_keeps_branch_lane_colors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit_dated = |message: &str, file: &str, ts: i64| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        let date = format!("@{ts} +0000");
+        let mut cmd = crate::test_git::test_git(p);
+        cmd.env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit", "-q", "-m", message]);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git commit {message}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit_dated("BASE", "base.txt", 1_700_000_000);
+    git_ok(p, &["checkout", "-q", "-b", "feature", &base]);
+    commit_dated("FEATURE1", "f1.txt", 1_700_000_060);
+    commit_dated("FEATURE2", "f2.txt", 1_700_000_120);
+    git_ok(p, &["checkout", "-q", "main"]);
+    commit_dated("MAIN1", "m1.txt", 1_700_000_240);
+    commit_dated("MAIN2", "m2.txt", 1_700_000_300);
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    draw(&mut app, 110, 60);
+    assert_eq!(app.commit_graph.lane_of_branch("main"), Some(0));
+    assert_eq!(app.commit_graph.lane_of_branch("feature"), Some(1));
+    let feature_color = app
+        .commit_graph
+        .branch_color_lane("feature")
+        .expect("初始图含 feature 分支");
+    assert_eq!(feature_color, 1, "feature 初始应是 lane 1 的颜色");
+
+    // 打开 Filter Branches 弹层，输入 feature 并 Space：退出 Show All，只选 feature。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some(), "应打开 Filter Branches 弹层");
+    for ch in "feature".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    settle_only_branch_graph(&mut app, "Filter Branches 只选 feature");
+    let selected: Vec<String> = app
+        .commit_graph_options
+        .selected_branches(&app.commit_graph_branches)
+        .into_iter()
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(selected, vec!["feature".to_string()]);
+    let new_lane = app
+        .commit_graph
+        .lane_of_branch("feature")
+        .expect("过滤后 feature tip 应在图中");
+    assert_eq!(new_lane, 0, "只显示 feature 后主线应落到 lane 0");
+    assert_eq!(
+        app.commit_graph.branch_color_lane("feature"),
+        Some(feature_color),
+        "Filter Branches 过滤后 feature 分支线应保持原 lane 1 颜色"
+    );
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        Some((new_lane, feature_color)),
+        "lane 0 应映射回原 lane 1 颜色"
+    );
+
+    // 清空查询并搜 main：当前 unselected={main}，第一次 Space 把 main 勾回全选。
+    for _ in 0.."feature".len() {
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    }
+    for ch in "main".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(
+        app.commit_graph_options.unselected.is_empty(),
+        "勾回 main 后应恢复全选"
+    );
+    settle_only_branch_graph(&mut app, "Filter Branches 勾回全选");
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        None,
+        "恢复全部分支后应清除颜色固定"
+    );
+    assert!(
+        app.graph_branch_color_pins.is_empty(),
+        "恢复全部分支后应清空颜色 pin"
+    );
+    assert_eq!(app.commit_graph.branch_color_lane("main"), Some(0));
+
+    // 全选模式下再 Space：只选 main，main 保持原 lane 0 蓝色无需额外固定。
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    settle_only_branch_graph(&mut app, "Filter Branches 只选 main");
+    let selected: Vec<String> = app
+        .commit_graph_options
+        .selected_branches(&app.commit_graph_branches)
+        .into_iter()
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(selected, vec!["main".to_string()]);
+    assert_eq!(
+        app.commit_graph.branch_color_lane("main"),
+        Some(0),
+        "只选 main 时保持原 lane 0 颜色"
+    );
+    assert_eq!(app.commit_graph.lane_color_override(), None);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
 }
 
 /// 右键 COMMITS 分支连线选择 “Show Only This Branch”：只选中该线对应的
@@ -15536,19 +15847,22 @@ fn commit_graph_rail_right_click_shows_only_branch_and_keeps_lane_color() {
         Some((new_lane, old_lane)),
         "分支主线应固定为原 lane 的颜色"
     );
-    assert_eq!(
-        app.graph_branch_color_pin,
-        Some(("feature".to_string(), old_lane))
+    assert!(
+        app.graph_branch_color_pins
+            .iter()
+            .any(|(name, color)| name == "feature" && *color == old_lane),
+        "pins: {:?}",
+        app.graph_branch_color_pins
     );
 
-    // 3) 改回显示全部：分支过滤/显示选项改动会清掉颜色固定与 pin。
+    // 3) 改回显示全部：全部分支都选中时清除颜色固定与 pin，恢复默认配色。
     app.commit_graph_options.unselected.clear();
     app.sync_commit_graph_header();
     app.reset_graph_window_for_filter();
     app.refresh_commit_graph();
     settle_only_branch_graph(&mut app, "恢复全部分支");
     assert_eq!(app.commit_graph.lane_color_override(), None);
-    assert_eq!(app.graph_branch_color_pin, None);
+    assert!(app.graph_branch_color_pins.is_empty());
     assert_eq!(
         app.commit_graph.lane_of_branch("feature"),
         Some(old_lane),
@@ -15558,10 +15872,10 @@ fn commit_graph_rail_right_click_shows_only_branch_and_keeps_lane_color() {
     assert!(commits_show(&mut app, "MAIN2"));
 }
 
-/// 直接以远端分支执行 Show Only This Branch 时自动打开 Show Remote
-/// Branches、只选中该远端分支并固定其原颜色。
+/// Show Remote Branches 未选中时，Show Only This Branch 拒绝远端分支且不自动
+/// 打开远端显示；已选中远端显示时只显示该远端分支并固定其颜色。
 #[test]
-fn commit_graph_rail_show_only_remote_branch_enables_remotes_and_pins_color() {
+fn commit_graph_rail_show_only_remote_branch_respects_show_remote_setting() {
     let (tmp, _tag1) = only_branch_repo();
     let p = tmp.path();
     let main1 = git_stdout(p, &["rev-parse", "release"]);
@@ -15578,12 +15892,21 @@ fn commit_graph_rail_show_only_remote_branch_enables_remotes_and_pins_color() {
     app.commit_graph_options.show_remote_branches = false;
     draw(&mut app, 110, 44);
 
+    // 关闭 Show Remote Branches：远端分支不显示，动作直接拒绝且不打开开关。
+    app.show_only_graph_branch(&main1, "o/main", 2);
+    assert_eq!(app.status, "No branch o/main");
+    assert!(
+        !app.commit_graph_options.show_remote_branches,
+        "未选中 Show Remote Branches 时不应被自动打开"
+    );
+    assert!(app.graph_fetch.is_none(), "拒绝时不应触发图刷新");
+    assert!(app.graph_branch_color_pins.is_empty());
+
+    // 打开 Show Remote Branches 后再执行：只选中 o/main 并保持其颜色。
+    app.commit_graph_options.show_remote_branches = true;
     app.show_only_graph_branch(&main1, "o/main", 2);
     settle_only_branch_graph(&mut app, "只显示远端分支 o/main");
-    assert!(
-        app.commit_graph_options.show_remote_branches,
-        "选中远端分支时应自动打开 Show Remote Branches"
-    );
+    assert!(app.commit_graph_options.show_remote_branches);
     let selected: Vec<String> = app
         .commit_graph_options
         .selected_branches(&app.commit_graph_branches)
@@ -15596,9 +15919,217 @@ fn commit_graph_rail_show_only_remote_branch_enables_remotes_and_pins_color() {
         .lane_of_branch("o/main")
         .expect("过滤后 o/main tip 应在图中");
     assert_eq!(app.commit_graph.lane_color_override(), Some((lane, 2)));
+    assert!(app
+        .graph_branch_color_pins
+        .iter()
+        .any(|(name, color)| name == "o/main" && *color == 2));
+}
+
+/// 右键 merge 行侧面分支的合流角 `╮`（鼠标行提交属于 main，不在目标分支
+/// 历史中）选择 “Show Only This Branch”：选中/回退目标用分支线节点提交
+/// （feature tip），目标分支历史达到默认 400 条加载窗口上限时不会为鼠标行
+/// 的外来提交反复扩图。
+#[test]
+fn commit_graph_rail_right_click_merge_row_targets_branch_tip_without_widening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    std::fs::write(p.join("base.txt"), "BASE\n").unwrap();
+    git_ok(p, &["add", "base.txt"]);
+    git_ok(p, &["commit", "-q", "-m", "BASE"]);
+    git_ok(p, &["checkout", "-q", "-b", "feature"]);
+    for idx in 1..=401 {
+        git_ok(p, &["commit", "-q", "--allow-empty", "-m", &format!("F{idx:03}")]);
+    }
+    let feature_tip = git_stdout(p, &["rev-parse", "HEAD"]);
+    git_ok(p, &["checkout", "-q", "main"]);
+    std::fs::write(p.join("main.txt"), "MAIN1\n").unwrap();
+    git_ok(p, &["add", "main.txt"]);
+    git_ok(p, &["commit", "-q", "-m", "MAIN1"]);
+    git_ok(p, &["merge", "-q", "--no-ff", "-m", "MERGE", "feature"]);
+    let merge_hash = git_stdout(p, &["rev-parse", "HEAD"]);
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT;
+    let old_lane = app
+        .commit_graph
+        .lane_of_branch("feature")
+        .expect("feature tip 应在图中");
+    assert_eq!(old_lane, 1, "feature 应是 merge 打开的独立 lane");
+    app.commit_graph.select_working_tree();
+    draw(&mut app, 110, 60);
+
+    let area = app.commit_graph.last_area;
+    let merge_y = (area.y..area.bottom())
+        .find(|&y| {
+            app.commit_graph
+                .commit_at(y)
+                .is_some_and(|c| c.hash == merge_hash)
+        })
+        .expect("MERGE 行应显示");
+    let click_x = area.x + 1 + old_lane as u16;
+    let hit = app
+        .commit_graph
+        .rail_branch_at(click_x, merge_y)
+        .expect("MERGE 行的 feature lane 合流角应命中");
+    assert_eq!(hit.candidates, vec!["feature".to_string()]);
     assert_eq!(
-        app.graph_branch_color_pin,
-        Some(("o/main".to_string(), 2))
+        hit.commit_hash, feature_tip,
+        "连线命中应返回分支线节点提交（feature tip），不是鼠标行 MERGE"
+    );
+    assert_eq!(
+        app.commit_graph.commit_at(merge_y).unwrap().hash,
+        merge_hash,
+        "鼠标行是 main 的 merge 提交"
+    );
+
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right),
+        click_x,
+        merge_y,
+    ));
+    let labels = menu_labels(&app.context_menu.as_ref().expect("分支连线右键菜单").items);
+    assert!(
+        labels.iter().any(|l| *l == "Show Only This Branch (feature)"),
+        "labels: {labels:?}"
+    );
+    pick_commit_menu(&mut app, None, "Show Only This Branch (feature)");
+    assert_eq!(
+        app.graph_center_pending,
+        Some((feature_tip.clone(), Some(feature_tip.clone()))),
+        "只显示分支的选中/回退目标应是分支线节点提交，而非 merge 行的 main 提交"
+    );
+    settle_only_branch_graph(&mut app, "右键 merge 行合流角只显示 feature");
+    assert_eq!(
+        app.graph_limit,
+        crate::app::scm::COMMIT_GRAPH_LIMIT,
+        "目标 feature tip 已在过滤图中，不应为鼠标行提交把窗口扩到 800/6400"
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(feature_tip.as_str()),
+        "没有原选中提交时选中分支线节点提交 feature tip"
+    );
+    let selected: Vec<&str> = app
+        .commit_graph_options
+        .selected_branches(&app.commit_graph_branches)
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(selected, vec!["feature"]);
+    assert!(!commits_show(&mut app, "MAIN1"));
+    assert!(!commits_show(&mut app, "MERGE"));
+    assert!(commits_show(&mut app, "F401"));
+    let new_lane = app
+        .commit_graph
+        .lane_of_branch("feature")
+        .expect("过滤后 feature tip 应在图中");
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        Some((new_lane, old_lane))
+    );
+}
+
+/// Show Only This Commit's Branch 同时过滤到多个分支（MAIN1 的 main、
+/// release）时，重排后每个仍保留的分支线都保持过滤前各自的颜色。
+#[test]
+fn commit_graph_show_only_commit_branch_keeps_each_branch_lane_color() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit_dated = |message: &str, file: &str, ts: i64| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        let date = format!("@{ts} +0000");
+        let mut cmd = crate::test_git::test_git(p);
+        cmd.env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit", "-q", "-m", message]);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git commit {message}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit_dated("BASE", "base.txt", 1_700_000_000);
+    git_ok(p, &["checkout", "-q", "-b", "side", &base]);
+    commit_dated("SIDE", "side.txt", 1_700_000_120);
+    git_ok(p, &["checkout", "-q", "main"]);
+    let main1 = commit_dated("MAIN1", "main.txt", 1_700_000_060);
+    git_ok(p, &["branch", "release", &main1]);
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    draw(&mut app, 110, 44);
+
+    let kept = ["main", "release"];
+    let before: Vec<(&str, usize)> = kept
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                app.commit_graph
+                    .branch_color_lane(name)
+                    .unwrap_or_else(|| panic!("初始图应包含分支 {name}")),
+            )
+        })
+        .collect();
+    assert_eq!(app.commit_graph.lane_of_branch("side"), Some(0));
+    assert_eq!(app.commit_graph.lane_of_branch("main"), Some(1));
+    let main_before = before[0].1;
+    assert_eq!(
+        main_before, 1,
+        "fixture 里 main/release 初始应在 lane 1（过滤后才需要保持原色）：{before:?}"
+    );
+
+    right_click_commit(&mut app, "MAIN1");
+    pick_show_only_branch_menu(&mut app, &kept);
+    settle_only_branch_graph(&mut app, "过滤包含 MAIN1 的多分支并保持颜色");
+    for (name, color) in &before {
+        assert_eq!(
+            app.commit_graph.branch_color_lane(name),
+            Some(*color),
+            "过滤后分支 {name} 应保持原颜色 lane {color}"
+        );
+    }
+    let main_lane = app
+        .commit_graph
+        .lane_of_branch("main")
+        .expect("过滤后 main tip 应在图中");
+    assert_eq!(main_lane, 0, "多分支过滤后 main 主线应落到 lane 0");
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        Some((main_lane, main_before)),
+        "lane 映射应把新 lane {main_lane} 映射回 main/release 原色 {main_before}"
+    );
+    assert_eq!(
+        app.commit_graph.branch_color_lane("release"),
+        Some(main_before),
+        "同节点 release 分支保持同一原色"
     );
 }
 
