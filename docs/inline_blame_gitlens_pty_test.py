@@ -281,6 +281,38 @@ def main() -> None:
         finally:
             tui2.close()
 
+    # 第三阶段：中文作者与中文提交摘要在较窄视口下按显示宽度裁剪，不溢出右边界也不错乱。
+    with tempfile.TemporaryDirectory(prefix="croft-blame-cjk-") as ws_cjk_str:
+        ws_cjk = Path(ws_cjk_str)
+        cjk_file = ws_cjk / "cjk.rs"
+        cjk_file.write_text("let a = 1;\n")
+        git(ws_cjk, "init", "-q")
+        git(ws_cjk, "config", "user.name", "测试作者中文名称")
+        git(ws_cjk, "config", "user.email", "cjk@example.com")
+        git(ws_cjk, "add", "cjk.rs")
+        git(ws_cjk, "commit", "-q", "-m", "这是一条很长的中文提交说明用于验证右边界截断不会溢出")
+        tui3 = vt.RealCroftPty(
+            croft_bin, ws_cjk, open_file=cjk_file, zen=True, rows=20, cols=145
+        )
+        try:
+            tui3.wait_ready("NORMAL", timeout=8.0)
+            tui3.wait_contains("let a = 1;", timeout=5.0)
+            # 简化 VT 网格在每个宽字符后保留占位空格，去空白匹配中文并验证右侧 minimap 未被覆写
+            deadline = time.monotonic() + 8.0
+            screen = ""
+            while time.monotonic() < deadline:
+                tui3.pump(0.05)
+                screen = tui3.screen_text()
+                if "测试作者" in "".join(screen.split()):
+                    break
+            assert "测试作者" in "".join(screen.split()), f"CJK blame missing:\n{screen}"
+            row = next(r for r in screen.splitlines() if "let a = 1;" in r)
+            assert "⠉" in row, f"CJK blame overflowed and overwrote minimap: {row!r}"
+            rc = tui3.quit_and_wait()
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui3.close()
+
     print("INLINE BLAME GITLENS REAL-ENVIRONMENT PTY TEST PASSED!")
 
 

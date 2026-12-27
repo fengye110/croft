@@ -119,7 +119,13 @@ def main() -> None:
         # zen=False keeps the activity bar with the gear on screen; 40 rows
         # leaves room for the bottom-anchored gear and icon gaps.
         tui = vt.RealCroftPty(
-            croft_bin, ws, open_file=root_file, zen=False, rows=40, cols=120
+            croft_bin,
+            ws,
+            open_file=root_file,
+            zen=False,
+            rows=40,
+            cols=120,
+            env_overrides={"CROFT_UPDATE_URL": "http://127.0.0.1:1/croft"},
         )
         try:
             tui.wait_ready("NORMAL", timeout=8.0)
@@ -159,6 +165,17 @@ def main() -> None:
             assert SHORTCUTS_STATUS in screen, f"status missing:\n{screen}"
             tui.send(F1, settle=0.25)
             wait_absent(tui, SHORTCUTS_TITLE, timeout=3.0)
+
+            # 5) Click Update row -> triggers manual remote check toast (Update Check Failed
+            #    against unreachable loopback URL) and closes by clicking its Ignore button.
+            screen = open_gear_menu(tui)
+            upd_col, upd_row = find_menu_row(screen, "Update", "")
+            sgr_left_click(tui, upd_col, upd_row)
+            wait_absent(tui, "Customize Layout", timeout=3.0)
+            screen = tui.wait_contains("Update Check Failed", timeout=6.0)
+            ign_col, ign_row = find_menu_row(screen, "Ignore", "")
+            sgr_left_click(tui, ign_col, ign_row)
+            wait_absent(tui, "Update Check Failed", timeout=3.0)
 
             assert root_file.read_text() == "settings-help-file\n"
             rc = tui.quit_and_wait()

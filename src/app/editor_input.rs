@@ -318,6 +318,11 @@ impl App {
         self.editor.collapse_carets();
         if clear_selection {
             self.editor.clear_selection();
+            // Diff 视图切换 Vim 开关时同步清掉 diff 选区，避免 Vim Visual 选区
+            // 在关闭 Vim 后把右栏静默切入内联编辑态，或反之残留编辑选区高亮。
+            if let Some(diff) = self.editor.diff.as_mut() {
+                diff.clear_selection();
+            }
         }
     }
 
@@ -6890,8 +6895,9 @@ impl App {
             "e!" | "edit!" => self.revert_file(),
             "enew" => self.new_untitled_file(),
             verb if is_ex_abbrev(verb, "vsplit") => {
+                let before = self.editor_layout.leaf_count();
                 self.split_editor();
-                if !arg.is_empty() {
+                if !arg.is_empty() && self.editor_layout.leaf_count() > before {
                     let path = self.typed_path(arg);
                     if let Err(e) = self.open_at(&path, 0, 0) {
                         self.status = format!("Open failed: {e}");
@@ -6899,8 +6905,9 @@ impl App {
                 }
             }
             verb if is_ex_abbrev(verb, "split") => {
+                let before = self.editor_layout.leaf_count();
                 self.split_editor_dir(crate::app::editor_layout::SplitDir::Vertical, true);
-                if !arg.is_empty() {
+                if !arg.is_empty() && self.editor_layout.leaf_count() > before {
                     let path = self.typed_path(arg);
                     if let Err(e) = self.open_at(&path, 0, 0) {
                         self.status = format!("Open failed: {e}");

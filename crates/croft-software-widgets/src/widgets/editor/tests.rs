@@ -816,6 +816,42 @@ fn inline_blame_aligns_at_120_cells_or_two_past_a_longer_line() {
     assert_eq!(buf[(tx + 125, y)].symbol(), " ");
     assert_eq!(buf[(tx + 126, y)].symbol(), "V");
     assert_eq!(stepped.blame_commit_at(tx + 126, y), Some("abc12345"));
+
+    // 宽字符 inlay hint 应按显示宽度计入绘制宽度（100 + 15*2 = 130 > 120），
+    // 而不是按 chars().count() 误算成 115 导致 inline blame 覆盖 hint。
+    let mut cjk_hint = blamed(&format!("{}\n", "x".repeat(100)), 4);
+    cjk_hint.apply_inlay_hints(
+        PathBuf::from("f.rs"),
+        vec![inlay(0, 100, &"中".repeat(15))],
+    );
+    let buf = guide_buf(&mut cjk_hint, 220, 6);
+    let tx = cjk_hint.last_inner.x + cjk_hint.last_gutter_width + 1;
+    let y = cjk_hint.last_inner.y;
+    assert_eq!(buf[(tx + 132, y)].symbol(), "V");
+    assert_eq!(cjk_hint.blame_commit_at(tx + 132, y), Some("abc12345"));
+
+    // 含中文的 inline blame 在接近右边界时必须按显示 cell 宽度裁剪，不得越过右边界。
+    let mut cjk_blame = editor_with("let a = 1;\n");
+    cjk_blame.path = Some(PathBuf::from("f.rs"));
+    cjk_blame.focused = true;
+    cjk_blame.blame_enabled = true;
+    cjk_blame.set_blame(
+        PathBuf::from("f.rs"),
+        Some(blame_of(vec![blame_line(
+            "测试作者名称",
+            "这是一条很长的中文提交摘要信息",
+            0,
+            false,
+        )])),
+    );
+    let buf = guide_buf(&mut cjk_blame, 136, 6);
+    let right = cjk_blame.last_inner.x + cjk_blame.last_inner.width;
+    let tx = cjk_blame.last_inner.x + cjk_blame.last_gutter_width + 1;
+    let y = cjk_blame.last_inner.y;
+    let (_, span, _) = cjk_blame.blame_span.as_ref().expect("CJK blame painted");
+    assert_eq!(span.start, tx + 120);
+    assert!(span.end <= right, "CJK blame span must stay inside inner right");
+    assert_eq!(buf[(tx + 120, y)].symbol(), "测");
 }
 
 #[test]
@@ -6642,6 +6678,83 @@ fn buffer_pos_at_maps_clicks_through_inlay_hints() {
     assert_eq!(e.buffer_pos_at(text_x + 7, y), Some((0, 5)));
     // Cells before the hint are unaffected.
     assert_eq!(e.buffer_pos_at(text_x + 2, y), Some((0, 2)));
+}
+
+#[test]
+fn wide_cjk_inlay_hint_updates_cursor_clicks_and_horizontal_extent() {
+    let mut e = editor_with("let x = f(y);");
+    let p = std::path::PathBuf::from("/tmp/cjk_hints.rs");
+    e.path = Some(p.clone());
+    // 3 个中文字符：chars().count() == 3，但终端显示宽度为 6 列。
+    e.apply_inlay_hints(p, vec![inlay(0, 5, "中文型")]);
+    e.focused = true;
+    let _ = first_row_text(&mut e);
+    let text_x = e.last_inner.x + e.last_gutter_width + 1;
+    let y = e.last_inner.y;
+
+    // 1. render.rs::inlay_cells_before_cursor：光标在 buffer col 6（`=`）时应右移 6 列而非 3 列
+    e.cursor_row = 0;
+    e.cursor_col = 6;
+    assert_eq!(
+        e.cursor_screen_pos(),
+        Some((text_x + 12, y)),
+        "宽字符 inlay hint 后的光标列应按显示宽度 +6"
+    );
+
+    // 2. mouse.rs::fill_mouse_row：点击显示列 12（`=`）应映射回 buffer col 6，点击 hint 内部应落到锚点 5
+    assert_eq!(e.buffer_pos_at(text_x + 12, y), Some((0, 6)));
+    assert_eq!(e.buffer_pos_at(text_x + 9, y), Some((0, 5)));
+
+    // 3. wrap.rs::content_cols：水平内容宽度应计入 +6（13 + 6 = 19）而非 +3（16）
+    assert_eq!(e.content_cols(40), 19);
+}
+
+#[test]
+fn truncate_to_display_cells_handles_cjk_controls_graphemes_and_inline_values() {
+    // 中文宽字符与控制字符过滤
+    let (s, w) = super::render::truncate_to_display_cells("A\t中文测试\x1b!", 5);
+    assert_eq!(s, "A中文");
+    assert_eq!(w, 5);
+
+    // 扩展 grapheme cluster（组合 emoji）不得从中间撕裂
+    let family = "👨\u{200d}👩\u{200d}👧";
+    let input = format!("a{family}b");
+    let (s2, w2) = super::render::truncate_to_display_cells(&input, 2);
+    assert_eq!(s2, "a");
+    assert_eq!(w2, 1);
+
+    // Debugger inline values 含中文时同样按显示宽度截断，不得越过编辑器右边界
+    let mut e = editor_with("let v = 1;\n");
+    e.focused = true;
+    e.set_inline_values_from_locals(
+        1,
+        &[(String::from("v"), String::from("中文很长很长很长很长"))],
+    );
+    let buf = guide_buf(&mut e, 36, 6);
+    let right = e.last_inner.x + e.last_inner.width;
+    let y = e.last_inner.y;
+    // ratatui 缓冲中双宽字符占据两格（首格存字形、次格存占位空格），按显示宽度步进还原行文本
+    let mut rendered = String::new();
+    let mut x = e.last_inner.x;
+    while x < right {
+        let sym = buf[(x, y)].symbol();
+        rendered.push_str(sym);
+        let step = unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
+        x = x.saturating_add(step);
+    }
+    assert!(
+        rendered.contains("v = 中文很长很长"),
+        "应渲染按显示宽度截断后的中文 inline value，实际: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains("中文很长很长很长很长"),
+        "超宽 inline value 应被截断，实际: {rendered:?}"
+    );
+    // 右边界之外（滚动条或边框之后）不得被 inline value 覆写
+    if right < 36 {
+        assert_ne!(buf[(right, y)].symbol(), "很");
+        assert_ne!(buf[(right, y)].symbol(), "长");
+    }
 }
 
 #[test]

@@ -30,6 +30,7 @@ Set `CROFT_BIN` to test a specific binary. See docs/QUICK_INPUT_NAVIGATION.md.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -574,6 +575,162 @@ def exercise_search_alt_p(croft_bin: str) -> None:
     print("  Search side bar Alt+P Preserve Case: ok")
 
 
+def _sgr_click(col: int, row: int) -> bytes:
+    return f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+
+
+def _find_text_cell(screen: str, needle: str) -> tuple[int, int]:
+    for y, line in enumerate(screen.splitlines()):
+        x = line.find(needle)
+        if x >= 0:
+            return x + 1, y + 1
+    raise AssertionError(f"{needle!r} not found:\n{screen}")
+
+
+def exercise_settings_branch_path_and_submenu(croft_bin: str) -> None:
+    """补充覆盖 SettingsEditor、BranchPicker、PathPicker 与子菜单内 Alt+N/P 回绕。"""
+    with tempfile.TemporaryDirectory(prefix="croft-altnp-more-") as root_str:
+        root = Path(root_str)
+        ws = root / "repo"
+        ws2 = root / "other_ws"
+        ws.mkdir()
+        ws2.mkdir()
+        (ws / "alpha.txt").write_text("alpha\n")
+        (ws / "beta.txt").write_text("beta\n")
+        (ws / "gamma.txt").write_text("gamma\n")
+        (ws2 / "other.txt").write_text("other\n")
+
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=ws, check=True)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=ws, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=ws, check=True)
+        subprocess.run(["git", "add", "."], cwd=ws, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+        for br in ("br-alpha", "br-beta", "br-zeta"):
+            subprocess.run(["git", "branch", br], cwd=ws, check=True)
+
+        # 1. SettingsEditor + BranchPicker + PathPicker
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "alpha.txt",
+            zen=False,
+            cols=120,
+            rows=30,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.pump(0.40)
+
+            # 1a) SettingsEditor Alt+P/Alt+N 回绕且不写入搜索框
+            tui.send(CTRL_P, settle=0.25)
+            tui.wait_contains("Search files by name")
+            tui.send(">Open Settings (UI)", settle=0.35)
+            wait_for(tui, lambda s: "Preferences: Open Settings (UI)" in s, "Open Settings (UI) 命令")
+            tui.send(ENTER, settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "auto_save ·" in s and "Save edited files" in s,
+                "打开 SettingsEditor 且默认选中首项 auto_save",
+            )
+            tui.send(ALT_P, settle=0.30)
+            wait_for(
+                tui,
+                lambda s: "auto_save ·" not in s and "Default" in s,
+                "Settings Alt+P 从首行回绕至末行",
+            )
+            tui.send(ALT_N, settle=0.30)
+            wait_for(
+                tui,
+                lambda s: "auto_save ·" in s and "Save edited files" in s,
+                "Settings Alt+N 从末行回绕至首行 auto_save",
+            )
+            tui.send(ESC, settle=0.25)
+
+            # 1b) BranchPicker Alt+P/Alt+N 回绕
+            tui.send(CTRL_P, settle=0.25)
+            tui.wait_contains("Search files by name")
+            tui.send(">Git: Checkout to", settle=0.35)
+            wait_for(tui, lambda s: "Git: Checkout to" in s, "Git: Checkout to 命令")
+            tui.send(ENTER, settle=0.45)
+            wait_for(tui, lambda s: "br-zeta" in s, "BranchPicker 列出分支")
+            first_br = wait_row(tui, False, "", lambda r: True, "BranchPicker 首行高亮")
+            tui.send(ALT_P, settle=0.30)
+            last_br = wait_row(
+                tui,
+                False,
+                "",
+                lambda r: r[1] != first_br[1],
+                "BranchPicker Alt+P 回绕至末行",
+            )
+            assert last_br[1] != first_br[1]
+            tui.send(ALT_N, settle=0.30)
+            wait_row(
+                tui,
+                False,
+                "",
+                lambda r: r[1] == first_br[1],
+                "BranchPicker Alt+N 回绕至首行",
+            )
+            tui.send(ESC, settle=0.25)
+
+            # 1c) PathPicker Alt+P/Alt+N 回绕
+            lines = tui.screen_text().splitlines()
+            fx, fy = None, None
+            for y, line in enumerate(lines[:10]):
+                col = line[:4].find("F")
+                if col >= 0:
+                    for py in range(max(0, y - 3), y):
+                        pcol = lines[py][:4].find("·")
+                        if pcol >= 0:
+                            fx, fy = pcol + 1, py + 1
+                            break
+                    break
+            assert fx is not None and fy is not None, "找不到活动栏 File 图标"
+            tui.send(_sgr_click(fx, fy), settle=0.25)
+            screen = wait_for(tui, lambda s: "Open File" in s and "Open Recent" in s, "File 菜单")
+            ox, oy = _find_text_cell(screen, "Open File")
+            tui.send(_sgr_click(ox, oy), settle=0.35)
+            wait_for(tui, lambda s: "Current folder" in s and "gamma.txt" in s, "PathPicker 打开")
+            # PathPicker 默认跳过 `..` 选中 alpha.txt（索引 1），先 Alt+P 到 `..`，再 Alt+P 回绕到末项 gamma.txt
+            tui.send(ALT_P, settle=0.25)
+            pnav.wait_path_selected(tui, lambda r: ".." in r[1], "PathPicker Alt+P 到 ..")
+            tui.send(ALT_P, settle=0.25)
+            pnav.wait_path_selected(tui, lambda r: "gamma.txt" in r[1], "PathPicker Alt+P 回绕到末项")
+            tui.send(ALT_N, settle=0.25)
+            pnav.wait_path_selected(tui, lambda r: ".." in r[1], "PathPicker Alt+N 回绕到首项 ..")
+            tui.send(ESC, settle=0.25)
+
+            # 1d) File → Open Recent 子菜单内 Alt+N/P 回绕
+            # 当前 recent.json 已有 ws，因此子菜单至少包含 Reopen Closed Editor、repo、Clear Recently Opened
+            tui.send(_sgr_click(fx, fy), settle=0.25)
+            screen = wait_for(tui, lambda s: "Open Recent" in s, "再次打开 File 菜单")
+            rx, ry = _find_text_cell(screen, "Open Recent")
+            tui.send(_sgr_click(rx, ry), settle=0.25)
+            wait_for(tui, lambda s: "Reopen Closed Editor" in s and "Clear Recently Opened" in s, "Open Recent 子菜单")
+
+            def _submenu_selected(s: str) -> str:
+                # 排除最左侧活动栏/Explorer（列 < 16），只在右侧子菜单区域查 ROW_BAR
+                for line in s.splitlines():
+                    idx = line.find(pnav.ROW_BAR, 16)
+                    if idx >= 16:
+                        return line[idx:]
+                return ""
+
+            # 子菜单首项为 Reopen Closed Editor，按 Alt+P 应回绕到 Clear Recently Opened，再按 Alt+N 回到 Reopen Closed Editor
+            tui.send(ALT_P, settle=0.25)
+            wait_for(tui, lambda s: "Clear Recently Opened" in _submenu_selected(s), "子菜单 Alt+P 回绕至末项")
+            tui.send(ALT_N, settle=0.25)
+            wait_for(tui, lambda s: "Reopen Closed Editor" in _submenu_selected(s), "子菜单 Alt+N 回绕至首项")
+
+            tui.send(ESC, settle=0.20)
+            tui.send(ESC, settle=0.20)
+            rc = tui.quit_and_wait(timeout=5.0)
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
+    print("  SettingsEditor / BranchPicker / PathPicker / Submenu Alt+N/P wrap: ok")
+
+
 def run() -> None:
     croft_bin = vt.find_croft_bin()
     print("Alt+N/Alt+P wrapping list navigation Real PTY test...")
@@ -583,6 +740,7 @@ def run() -> None:
         exercise_list(croft_bin, boxed)
     exercise_menu(croft_bin)
     exercise_search_alt_p(croft_bin)
+    exercise_settings_branch_path_and_submenu(croft_bin)
     print("ALT+N/ALT+P WRAP NAVIGATION REAL-ENVIRONMENT PTY TEST PASSED!")
 
 

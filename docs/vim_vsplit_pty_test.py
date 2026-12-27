@@ -148,6 +148,29 @@ def main() -> None:
             assert left.read_text() == LEFT_MARK + "_LEDIT\n"
 
             tui.ex("only", wait=0.20)
+            # 非法拼写仍报 Unknown command
+            tui.ex("vspx", wait=0.25)
+            screen = tui.wait_contains("Unknown command: vspx", timeout=4.0)
+            assert "Unknown command: vspx" in screen
+
+            # 无磁盘路径的空白缓冲执行 :vsp / :sp 带文件参数时，分屏失败不得覆盖当前缓冲
+            tui.ex("enew", wait=0.25)
+            tui.send("iUNSAVED_BUF_MARK", settle=0.08)
+            tui.send(b"\x1b", settle=0.06)
+            tui.wait_contains("UNSAVED_BUF_MARK", timeout=4.0)
+            for cmd in ("vsp right.txt", "sp right.txt"):
+                tui.ex(cmd, wait=0.30)
+                screen = tui.wait_contains("save the file first", timeout=4.0)
+                assert "Cannot spl" in screen, (
+                    f":{cmd} expected Cannot split status:\n{screen}"
+                )
+                assert "UNSAVED_BUF_MARK" in screen, (
+                    f":{cmd} on unsaved buffer must keep current buffer:\n{screen}"
+                )
+                assert RIGHT_MARK not in screen, (
+                    f":{cmd} failed split must not open target file in current group:\n{screen}"
+                )
+
             rc = tui.quit_and_wait()
             assert rc == 0, f"croft exited with {rc}"
             assert left.read_text() == LEFT_MARK + "_LEDIT\n"

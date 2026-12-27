@@ -312,6 +312,35 @@ impl App {
     /// Route a key in a diff view: Vim owns it when enabled, else the
     /// view's original scroll/copy/hunk handler keeps working unchanged.
     pub(super) fn route_diff_key(&mut self, key: KeyEvent) {
+        // Alt+Down / Alt+Up 和 Alt+Right / Alt+Left 是 Diff 视图自身的 hunk
+        // 快捷键，在 Vim 开/关及右栏内联编辑态下均优先生效（避免右栏编辑态
+        // 截走后被 handle_diff_edit_key 忽略而静默失效）。执行前先退出右栏
+        // 编辑选区与 Vim 临态。
+        if is_diff_change_jump_key(key) {
+            self.reset_vim_for_diff_chord();
+            if let Some(diff) = self.editor.diff.as_mut()
+                && diff.is_editing_right()
+            {
+                diff.clear_selection();
+            }
+            self.jump_diff_change(key.code == KeyCode::Down);
+            self.diff_vim_after_change_jump();
+            return;
+        }
+        if is_diff_overwrite_hunk_key(key) {
+            self.reset_vim_for_diff_chord();
+            if let Some(diff) = self.editor.diff.as_mut()
+                && diff.is_editing_right()
+            {
+                diff.clear_selection();
+            }
+            if key.code == KeyCode::Right {
+                self.overwrite_hunk_left_to_right();
+            } else {
+                self.overwrite_hunk_right_to_left();
+            }
+            return;
+        }
         // 右侧编辑中（#1604）：编辑键优先。普通字符（含 u / s / r）由
         // handle_diff_edit_key 插入正文，撤销/重做走编辑器自己的 undo/redo；
         // F7 / Shift+F7 与 main 一致地跳到下一个/上一个变更并结束编辑。
@@ -357,26 +386,6 @@ impl App {
                 self.undo_diff_hunk_edit();
             } else {
                 self.redo_diff_hunk_edit();
-            }
-            return;
-        }
-        // Alt+Down / Alt+Up and Alt+Right / Alt+Left are the diff view's own
-        // chords: they work with Vim on or off, in every Vim mode/prefix
-        // state ("all modes, independent of Vim"). Any Vim command/search
-        // line, pending prefix or Visual selection is dropped first so the
-        // chord always does exactly the diff action.
-        if is_diff_change_jump_key(key) {
-            self.reset_vim_for_diff_chord();
-            self.jump_diff_change(key.code == KeyCode::Down);
-            self.diff_vim_after_change_jump();
-            return;
-        }
-        if is_diff_overwrite_hunk_key(key) {
-            self.reset_vim_for_diff_chord();
-            if key.code == KeyCode::Right {
-                self.overwrite_hunk_left_to_right();
-            } else {
-                self.overwrite_hunk_right_to_left();
             }
             return;
         }

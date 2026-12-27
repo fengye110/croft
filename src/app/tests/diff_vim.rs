@@ -3982,3 +3982,107 @@ fn diff_hunk_hints_follow_supported_diff_directions() {
     draw(&mut app, 120, 40);
     assert_eq!(app.editor.diff_hunk_hints, (false, false));
 }
+
+/// 非 Vim 模式下处于右栏内联编辑态时，Alt+Up/Down/Left/Right 仍须退出编辑
+/// 选区并执行 hunk 跳转/覆写，同时普通 `u` 继续输入正文不被抢作 hunk undo。
+#[test]
+fn non_vim_diff_right_edit_allows_alt_hunk_chords_and_keeps_typing_u() {
+    use crate::widgets::diff::{DiffSelection, DiffSide};
+    let (mut app, _tmp, left, right) = diff_vim_app();
+    app.vim.enabled = false;
+    let enter_right_edit = |app: &mut App, row: usize| {
+        let d = app.editor.diff.as_mut().unwrap();
+        d.selection = Some(DiffSelection {
+            side: DiffSide::Right,
+            anchor_row: row,
+            anchor_col: 0,
+            head_row: row,
+            head_col: 0,
+        });
+    };
+    enter_right_edit(&mut app, 0);
+    assert!(app.editor.diff.as_ref().unwrap().is_editing_right());
+
+    // Alt+Down 退出右栏编辑态并跳到下一个 hunk
+    app.handle_key(key(KeyCode::Down, KeyModifiers::ALT))
+        .unwrap();
+    assert!(!app.editor.diff.as_ref().unwrap().is_editing_right());
+    let down_row = app.editor.diff.as_ref().unwrap().cursor.unwrap().row;
+
+    // 再次进入右栏编辑态，Alt+Up 应退出编辑态并跳回上一个 hunk
+    enter_right_edit(&mut app, down_row);
+    app.handle_key(key(KeyCode::Up, KeyModifiers::ALT)).unwrap();
+    assert!(!app.editor.diff.as_ref().unwrap().is_editing_right());
+
+    // 重新进入右栏编辑态，Alt+Right 应执行左覆写右而非被编辑态吞掉
+    park_diff_row(&mut app, 3);
+    enter_right_edit(&mut app, 3);
+    let before_right = std::fs::read_to_string(&right).unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::ALT))
+        .unwrap();
+    assert!(!app.editor.diff.as_ref().unwrap().is_editing_right());
+    assert_ne!(std::fs::read_to_string(&right).unwrap(), before_right);
+
+    // 重新建两文件 diff 测右栏编辑态下 Alt+Left（右覆写左 else 分支）
+    let (mut app2, _tmp2, left2, _right2) = diff_vim_app();
+    app2.vim.enabled = false;
+    park_diff_row(&mut app2, 3);
+    enter_right_edit(&mut app2, 3);
+    let before_left = std::fs::read_to_string(&left2).unwrap();
+    app2.handle_key(key(KeyCode::Left, KeyModifiers::ALT))
+        .unwrap();
+    assert!(!app2.editor.diff.as_ref().unwrap().is_editing_right());
+    assert_ne!(std::fs::read_to_string(&left2).unwrap(), before_left);
+    let _ = left;
+
+    // 右栏内联编辑态下输入普通字符 `u` 仍应插入正文，而不是触发 hunk undo
+    enter_right_edit(&mut app, 0);
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(
+        app.editor.diff.as_ref().unwrap().right_lines[0].starts_with("ufn alpha()"),
+        "右栏编辑态下按 u 应写入正文: {:?}",
+        app.editor.diff.as_ref().unwrap().right_lines[0]
+    );
+}
+
+/// 在可编辑 Diff 视图下双向切换 Vim 模式（ON→OFF 与 OFF→ON）及执行
+/// `vim_enter_normal_mode_command` 时，均必须同步清理 `diff.selection`。
+#[test]
+fn toggling_vim_mode_in_diff_clears_diff_selection() {
+    use crate::widgets::diff::{DiffSelection, DiffSide};
+    let (mut app, _tmp, _left, _right) = diff_vim_app();
+    let right_before = app.editor.diff.as_ref().unwrap().right_lines.clone();
+    type_keys(&mut app, "vll");
+    assert!(app.editor.diff.as_ref().unwrap().selection.is_some());
+
+    // 1. ON -> OFF
+    app.toggle_vim_mode();
+    assert!(!app.vim.enabled);
+    assert!(app.editor.diff.as_ref().unwrap().selection.is_none());
+    assert!(!app.editor.diff.as_ref().unwrap().is_editing_right());
+
+    // 关闭 Vim 后按普通字母不会意外改写右侧内容
+    app.handle_key(key(KeyCode::Char('q'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.editor.diff.as_ref().unwrap().right_lines, right_before);
+
+    // 2. OFF -> ON：非 Vim 右栏选区存在时开启 Vim，必须清理残留选区
+    app.editor.diff.as_mut().unwrap().selection = Some(DiffSelection {
+        side: DiffSide::Right,
+        anchor_row: 0,
+        anchor_col: 0,
+        head_row: 0,
+        head_col: 2,
+    });
+    assert!(app.editor.diff.as_ref().unwrap().is_editing_right());
+    app.toggle_vim_mode();
+    assert!(app.vim.enabled);
+    assert!(app.editor.diff.as_ref().unwrap().selection.is_none());
+
+    // 3. vim_enter_normal_mode_command 同样清理 diff.selection
+    type_keys(&mut app, "vll");
+    assert!(app.editor.diff.as_ref().unwrap().selection.is_some());
+    app.vim_enter_normal_mode_command();
+    assert!(app.editor.diff.as_ref().unwrap().selection.is_none());
+}

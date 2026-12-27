@@ -32,7 +32,9 @@ Set `CROFT_BIN` to test a specific binary. See docs/QUICK_INPUT_NAVIGATION.md.
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -927,6 +929,180 @@ def exercise_menu(croft_bin: str) -> None:
     print("  Editor context menu (vim off): ok")
 
 
+def exercise_menu_paging(croft_bin: str) -> None:
+    """在矮终端下，上下文菜单超过可视高度时支持 Ctrl+F / Ctrl+B 翻页。"""
+    with tempfile.TemporaryDirectory(prefix="croft-pnav-menupage-") as ws_str:
+        ws = Path(ws_str)
+        (ws / "a.rs").write_text("fn main() {}\n")
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "a.rs",
+            rows=14,
+            cols=100,
+            config={"vim_mode": False},
+        )
+        try:
+            wait_for(
+                tui,
+                lambda s: "Ln 1, Col 1" in s,
+                "矮终端非 Vim 编辑器就绪",
+                timeout=8.0,
+            )
+            tui.pump(0.35)
+            tui.send(SHIFT_F10, settle=0.35)
+            wait_for(
+                tui,
+                lambda s: "Find in Files" in s or "Show Definition" in s or "Go to Definition" in s,
+                "Shift+F10 打开矮终端编辑器右键菜单",
+            )
+            first = wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: True,
+                "菜单首项已选中",
+            )
+            tui.send(CTRL_F, settle=0.35)
+            paged = wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: row[1] != first[1],
+                "Ctrl+F 向下翻页选中后续菜单项",
+            )
+            assert paged[1] != first[1]
+            tui.send(CTRL_B, settle=0.35)
+            back = wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: row[1] == first[1],
+                "Ctrl+B 向上翻页回到首页菜单项",
+            )
+            assert back[1] == first[1]
+            tui.send(ESC, settle=0.20)
+            tui.send(b"\x11", settle=0.10)
+            rc = tui.wait_exit(timeout=5.0)
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
+    print("  Context menu Ctrl+F/B paging (short terminal): ok")
+
+
+def exercise_zoxide_jump(croft_bin: str) -> None:
+    """使用临时 mock zoxide 实测 ZoxideJump 选择器的 Ctrl+J/K、Ctrl+F/B 与 Alt+N/P。"""
+    with tempfile.TemporaryDirectory(prefix="croft-pnav-zoxide-") as root_str:
+        root = Path(root_str)
+        ws = root / "ws"
+        ws.mkdir()
+        (ws / "main.rs").write_text("fn main() {}\n")
+        dirs = []
+        for i in range(25):
+            d = root / f"zdir_{i:02d}"
+            d.mkdir()
+            dirs.append(str(d))
+        mock_bin = root / "mock_bin"
+        mock_bin.mkdir()
+        zoxide_sh = mock_bin / "zoxide"
+        zoxide_sh.write_text(
+            "#!/bin/sh\n"
+            + "".join(f"printf '%s\\n' '{p}'\n" for p in dirs)
+        )
+        zoxide_sh.chmod(zoxide_sh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        env_path = f"{mock_bin}:{os.environ.get('PATH', '')}"
+
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "main.rs",
+            rows=24,
+            cols=120,
+            env_overrides={"PATH": env_path},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.pump(0.35)
+            tui.send(CTRL_P, settle=0.25)
+            tui.wait_contains("Search files by name")
+            tui.send(">Jump to Directory", settle=0.35)
+            wait_for(
+                tui,
+                lambda s: "Jump to Directory (zoxide)" in s,
+                "命令面板显示 Jump to Directory (zoxide)",
+            )
+            tui.send(ENTER, settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "zdir_00" in s,
+                "ZoxideJump 弹窗列出 mock 目录",
+            )
+            first = wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_00" in row[1],
+                "默认选中首项 zdir_00",
+            )
+            tui.send(CTRL_J, settle=0.25)
+            wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_01" in row[1],
+                "Ctrl+J 移至 zdir_01",
+            )
+            tui.send(CTRL_K, settle=0.25)
+            wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_00" in row[1],
+                "Ctrl+K 回到 zdir_00",
+            )
+            tui.send(CTRL_F, settle=0.30)
+            p2 = wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_00" not in row[1] and "zdir_" in row[1],
+                "Ctrl+F 向下翻页",
+            )
+            m = re.search(r"zdir_(\d{2})", p2[1])
+            assert m is not None and int(m.group(1)) >= 4, f"unexpected page2: {p2[1]!r}"
+            tui.send(CTRL_B, settle=0.30)
+            wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_00" in row[1],
+                "Ctrl+B 返回首页 zdir_00",
+            )
+            # Alt+P 从首项回绕到末项 zdir_24，再 Alt+N 回到首项 zdir_00
+            tui.send(b"\x1bp", settle=0.30)
+            wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_24" in row[1],
+                "Alt+P 从 zdir_00 回绕到末项 zdir_24",
+            )
+            tui.send(b"\x1bn", settle=0.30)
+            wait_selected_row(
+                tui,
+                False,
+                "",
+                lambda row: "zdir_00" in row[1],
+                "Alt+N 从 zdir_24 回绕到首项 zdir_00",
+            )
+            tui.send(ESC, settle=0.25)
+            rc = tui.quit_and_wait(timeout=5.0)
+            assert rc == 0, f"croft exited with {rc}"
+        finally:
+            tui.close()
+    print("  ZoxideJump Ctrl+J/K, Ctrl+F/B and Alt+N/P: ok")
+
+
 def run() -> None:
     croft_bin = vt.find_croft_bin()
     print("Picker Ctrl+J/K and Ctrl+F/B navigation Real PTY test...")
@@ -937,6 +1113,8 @@ def run() -> None:
     exercise_theme_list(croft_bin)
     exercise_path_picker(croft_bin)
     exercise_menu(croft_bin)
+    exercise_menu_paging(croft_bin)
+    exercise_zoxide_jump(croft_bin)
     print("PICKER NAVIGATION REAL-ENVIRONMENT PTY TEST PASSED!")
 
 

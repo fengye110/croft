@@ -119,7 +119,13 @@ impl Editor {
                 let extra: usize = if has_inlays {
                     self.inlay_spans
                         .get(&i)
-                        .map(|hs| hs.iter().map(|(_, label, _)| label.chars().count()).sum())
+                        .map(|hs| {
+                            hs.iter()
+                                .map(|(_, label, _)| {
+                                    unicode_width::UnicodeWidthStr::width(label.as_str())
+                                })
+                                .sum()
+                        })
                         .unwrap_or(0)
                 } else {
                     0

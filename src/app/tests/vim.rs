@@ -111,6 +111,20 @@ fn vim_ex_vsplit_and_split_abbreviations() {
     app.vim_run_ex("vspx");
     assert_eq!(app.status, "Unknown command: vspx");
     assert_eq!(app.editor_layout.leaf_count(), 1);
+
+    // 无磁盘路径的未保存缓冲执行 :vsp / :sp 带文件参数时，分屏失败不得覆盖当前缓冲或提示。
+    let (mut app, tmp) = vim_app("left\n");
+    let right_path = tmp.path().join("right.txt");
+    std::fs::write(&right_path, "right\n").unwrap();
+    app.vim_run_ex("enew");
+    app.editor.lines = vec![String::from("unsaved")];
+    for verb in ["vsp", "sp"] {
+        app.vim_run_ex(&format!("{verb} {}", right_path.display()));
+        assert_eq!(app.status, "Cannot split: save the file first");
+        assert_eq!(app.editor_layout.leaf_count(), 1);
+        assert!(app.editor.path.is_none());
+        assert_eq!(app.editor.lines, vec![String::from("unsaved")]);
+    }
 }
 
 /// Normal-mode vertical/end motions, sticky column across short lines, and

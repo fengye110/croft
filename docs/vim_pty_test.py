@@ -121,7 +121,16 @@ class RealCroftPty:
 
         env = os.environ.copy()
         for k in list(env.keys()):
-            if k.startswith("SSH_") or k in ("TMUX", "STY", "KITTY_WINDOW_ID", "ITERM_SESSION_ID"):
+            if k.startswith("SSH_") or k in (
+                "TMUX",
+                "STY",
+                "KITTY_WINDOW_ID",
+                "GHOSTTY_RESOURCES_DIR",
+                "ITERM_SESSION_ID",
+                "TERM_PROGRAM",
+                "CROFT_INLINE_IMAGES",
+                "CROFT_FORCE_INLINE_IMAGES",
+            ):
                 env.pop(k, None)
         env["HOME"] = str(self.home)
         env["XDG_CONFIG_HOME"] = str(self.xdg_config)

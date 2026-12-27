@@ -1629,8 +1629,8 @@ impl App {
         // Show Context Menu (#2739): Alt+M, Shift+F10 or the Menu key,
         // checked before the F10 step-over below, which took Shift+F10 too.
         // Modified, so even a focused shell's app does not get it, as in
-        // VS Code's terminal.
-        if is_show_context_menu_key(key) {
+        // VS Code's terminal. 模态确认框、Prompt 或已打开菜单持有键盘时不穿透触发。
+        if !self.modal_holds_keys() && is_show_context_menu_key(key) {
             self.show_context_menu();
             return Ok(());
         }

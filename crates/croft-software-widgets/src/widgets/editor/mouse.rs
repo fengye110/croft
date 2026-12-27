@@ -164,7 +164,7 @@ impl Editor {
             self.row_inlay_spans(line)
                 .iter()
                 .filter(|(hc, _, _)| *hc >= base)
-                .map(|(hc, l, _)| (*hc, l.chars().count())),
+                .map(|(hc, l, _)| (*hc, unicode_width::UnicodeWidthStr::width(l.as_str()))),
         );
     }
 

@@ -1398,7 +1398,7 @@ impl Widget for &mut Editor {
                 self.row_inlay_spans(*cl)
                     .iter()
                     .filter(|(hc, _, _)| *hc >= caret_start && *hc <= hint_cap)
-                    .map(|(hc, l, _)| (*hc, l.chars().count())),
+                    .map(|(hc, l, _)| (*hc, unicode_width::UnicodeWidthStr::width(l.as_str()))),
             );
             let x0 = row_cells.caret(*cc) as u16;
             let y = inner.y + label_vidx as u16;
@@ -1770,7 +1770,7 @@ impl Editor {
             self.row_inlay_spans(line_idx)
                 .iter()
                 .filter(|(hc, _, _)| *hc >= row_start && *hc <= hint_cap)
-                .map(|(hc, l, _)| (*hc, l.chars().count())),
+                .map(|(hc, l, _)| (*hc, unicode_width::UnicodeWidthStr::width(l.as_str()))),
         );
         if row_cells.hints.is_empty() {
             // Shift highlight spans to the row origin and clip them to the
@@ -2291,7 +2291,7 @@ impl Editor {
             let hint_cols: usize = self
                 .row_inlay_spans(line_idx)
                 .iter()
-                .map(|(_, label, _)| label.chars().count())
+                .map(|(_, label, _)| unicode_width::UnicodeWidthStr::width(label.as_str()))
                 .sum();
             let painted_cols = cells_before(raw, line_len) + hint_cols;
             // Short painted lines share a fixed 120-cell column from the text
@@ -2307,7 +2307,7 @@ impl Editor {
             let right = frame.inner.x + frame.inner.width;
             if start_x < right {
                 let avail = (right - start_x) as usize;
-                let shown: String = note.chars().take(avail).collect();
+                let (shown, used) = truncate_to_display_cells(&note, avail);
                 buf.set_string(
                     start_x,
                     y,
@@ -2320,8 +2320,7 @@ impl Editor {
                 // `Uncommitted changes` has none to show.
                 if let Some(LineBlame::Commit(c)) = self.cursor_line_blame() {
                     let hash = c.hash.clone();
-                    let w = unicode_width::UnicodeWidthStr::width(shown.as_str()) as u16;
-                    self.blame_span = Some((y, start_x..(start_x + w).min(right), hash));
+                    self.blame_span = Some((y, start_x..(start_x + used as u16).min(right), hash));
                 }
             }
         }
@@ -2338,7 +2337,7 @@ impl Editor {
             let right = frame.inner.x + frame.inner.width;
             if start_x < right {
                 let avail = (right - start_x) as usize;
-                let shown: String = note.chars().take(avail).collect();
+                let (shown, _) = truncate_to_display_cells(note, avail);
                 buf.set_string(
                     start_x,
                     y,
@@ -2609,7 +2608,7 @@ impl Editor {
         self.row_inlay_spans(line)
             .iter()
             .filter(|(hc, _, _)| *hc >= scroll_col && *hc < self.cursor_col)
-            .map(|(_, l, _)| l.chars().count())
+            .map(|(_, l, _)| unicode_width::UnicodeWidthStr::width(l.as_str()))
             .sum()
     }
 }
@@ -3132,4 +3131,25 @@ pub(super) fn paint_diagnostic_tags(
         let cell = &mut buf[(text_x + col as u16, y)];
         cell.set_style(cell.style().add_modifier(look));
     }
+}
+
+/// 按终端显示 cell 宽度安全截断行尾注释（inline blame、debugger inline
+/// values），按扩展 grapheme cluster 切分避免撕裂复合字形，并跳过控制字符。
+/// 返回 `(截断后的文本, 实际占用的显示列宽)`。
+pub(super) fn truncate_to_display_cells(text: &str, max_cells: usize) -> (String, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut used = 0usize;
+    let mut shown = String::new();
+    for g in text.graphemes(true) {
+        if g.chars().any(char::is_control) {
+            continue;
+        }
+        let gw = unicode_width::UnicodeWidthStr::width(g);
+        if used + gw > max_cells {
+            break;
+        }
+        shown.push_str(g);
+        used += gw;
+    }
+    (shown, used)
 }

@@ -449,7 +449,6 @@ mod tests {
             "suppress_terminal_warning",
             "explorer_views",
             "disabled_extensions",
-            "tour_done",
             "mcp_consented",
             "mcp_tool_fingerprints",
             "layout",

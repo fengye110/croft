@@ -689,6 +689,77 @@ fn show_context_menu_keys_in_editor_match_right_click_and_ignore_plain_f10() {
             "{theme:?}: bottom edge {bottom:?} does not name {expected:?}"
         );
     }
+
+    // 菜单、Prompt 或模态确认框已打开时，Alt+M / Shift+F10 不得穿透或重置菜单选区。
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    let sel_before = app.context_menu.as_ref().unwrap().selected;
+    app.handle_key(key(KeyCode::Char('m'), KeyModifiers::ALT))
+        .unwrap();
+    assert_eq!(
+        app.context_menu.as_ref().unwrap().selected,
+        sel_before,
+        "Alt+M while menu is open must not reopen/reset it"
+    );
+    app.context_menu = None;
+    app.prompt = Some(crate::app::Prompt {
+        label: String::from("New file"),
+        buffer: String::new(),
+        caret: 0,
+        anchor: None,
+        kind: crate::app::PromptKind::SaveAs,
+        target_dir: app.workspace_root().to_path_buf(),
+        error: None,
+    });
+    app.handle_key(key(KeyCode::Char('m'), KeyModifiers::ALT))
+        .unwrap();
+    assert!(
+        app.context_menu.is_none(),
+        "Alt+M must not open a menu over an active prompt"
+    );
+    app.handle_key(key(KeyCode::F(10), KeyModifiers::SHIFT))
+        .unwrap();
+    assert!(
+        app.context_menu.is_none(),
+        "Shift+F10 must not open a menu over an active prompt"
+    );
+    app.prompt = None;
+
+    // 三个模态确认框打开时，Alt+M 与 Shift+F10 均不得穿透弹出右键菜单。
+    let root = app.workspace_root().to_path_buf();
+    for kind in ["pending_local_open", "pending_discard", "pending_diff_open_create"] {
+        match kind {
+            "pending_local_open" => app.pending_local_open = Some(String::from("https://example.com")),
+            "pending_discard" => {
+                app.pending_discard = Some(crate::app::PendingDiscard {
+                    root: root.clone(),
+                    rel_path: String::from("a.rs"),
+                    untracked: false,
+                    staged: false,
+                });
+            }
+            "pending_diff_open_create" => {
+                app.pending_diff_open_create = Some(crate::app::PendingDiffOpenCreate {
+                    root: root.clone(),
+                    path: root.join("missing.rs"),
+                });
+            }
+            _ => unreachable!(),
+        }
+        for chord in [
+            key(KeyCode::Char('m'), KeyModifiers::ALT),
+            key(KeyCode::F(10), KeyModifiers::SHIFT),
+        ] {
+            app.handle_key(chord).unwrap();
+            assert!(
+                app.context_menu.is_none(),
+                "{kind}: {chord:?} must not open a context menu over a confirm modal"
+            );
+        }
+        app.pending_local_open = None;
+        app.pending_discard = None;
+        app.pending_diff_open_create = None;
+    }
 }
 
 /// #2739, #2748: Shift+F10 across sidebar views opens the focused row's menu

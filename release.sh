@@ -64,6 +64,14 @@ fi
 target_underscored="${TARGET//-/_}"
 cc_var="CC_${target_underscored}"
 ar_var="AR_${target_underscored}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
+case "$TARGET_DIR" in
+  /*) ;;
+  *) TARGET_DIR="$ORIG_PWD/$TARGET_DIR" ;;
+esac
+# 将解析后的绝对路径回写到环境变量，确保 cd 到 $REPO_ROOT 后的 cargo
+# 与下方产物路径校验使用完全一致的 target 目录。
+export CARGO_TARGET_DIR="$TARGET_DIR"
 
 zig_available() {
   command -v zig >/dev/null 2>&1 \
@@ -88,7 +96,7 @@ else
     # Debian/Ubuntu 的 musl-gcc 不会搜索 /usr/include/linux 与
     # /usr/include/x86_64-linux-gnu 下的内核 UAPI 头文件。将其放在 musl
     # 头文件之后搜索，使 `<linux/futex.h>`（src/cold_pager.c）可被找到。
-    wrapper="$REPO_ROOT/target/musl-gcc-wrapper.sh"
+    wrapper="$TARGET_DIR/musl-gcc-wrapper.sh"
     mkdir -p "$(dirname "$wrapper")"
     cat > "$wrapper" <<'EOF'
 #!/usr/bin/env bash
@@ -111,7 +119,7 @@ EOF
   cargo build --profile release --locked --bin croft --target "$TARGET"
 fi
 
-BIN="$REPO_ROOT/target/$TARGET/release/croft"
+BIN="$TARGET_DIR/$TARGET/release/croft"
 [ -x "$BIN" ] || { echo "错误：未找到预期的二进制：$BIN" >&2; exit 1; }
 
 ARCH_RE=''
@@ -124,14 +132,26 @@ if ! file "$BIN" | grep -qE "ELF 64-bit LSB.*${ARCH_RE}"; then
   file "$BIN" >&2
   exit 1
 fi
-if readelf -l "$BIN" 2>/dev/null | grep -q 'INTERP'; then
-  echo "错误：$BIN 是动态链接的；需要静态 musl 二进制" >&2
+if command -v readelf >/dev/null 2>&1; then
+  if ! headers="$(readelf -l "$BIN" 2>&1)"; then
+    echo "错误：readelf 无法读取 $BIN：" >&2
+    printf '%s\n' "$headers" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$headers" | grep -q 'INTERP'; then
+    echo "错误：$BIN 是动态链接的；需要静态 musl 二进制" >&2
+    exit 1
+  fi
+elif ! file "$BIN" | grep -qE 'statically linked|static-pie linked'; then
+  echo "错误：未找到 readelf 且 file 未报告静态链接；需要静态 musl 二进制：" >&2
+  file "$BIN" >&2
   exit 1
 fi
 
 SIZE="$(wc -c < "$BIN" | tr -d ' ')"
 echo "==> 已生成 $BIN（$SIZE 字节）"
-if [ "$(uname -m)" = "x86_64" ] && [ "$TARGET" = "x86_64-unknown-linux-musl" ]; then
+if { [ "$(uname -m)" = "x86_64" ] && [ "$TARGET" = "x86_64-unknown-linux-musl" ]; } \
+  || { [ "$(uname -m)" = "aarch64" ] && [ "$TARGET" = "aarch64-unknown-linux-musl" ]; }; then
   "$BIN" --version
 fi
 
@@ -141,6 +161,10 @@ if [ -n "$OUTPUT" ]; then
     *) OUTPUT="$ORIG_PWD/$OUTPUT" ;;
   esac
   mkdir -p "$(dirname "$OUTPUT")"
-  cp "$BIN" "$OUTPUT"
-  echo "==> 已复制到 $OUTPUT"
+  if [ "$BIN" -ef "$OUTPUT" ]; then
+    echo "==> 输出路径与产物相同，保留 $OUTPUT"
+  else
+    cp "$BIN" "$OUTPUT"
+    echo "==> 已复制到 $OUTPUT"
+  fi
 fi

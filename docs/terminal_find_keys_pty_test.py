@@ -255,6 +255,19 @@ def run() -> None:
                 f"Ctrl+Alt+F release must not reach cat:\n{scr[-800:]}"
             )
 
+            # 10) Alternate screen 中 Ctrl+Alt+Up / Down 透传给内部程序而不是被拦截为 prompt jump。
+            tui.send(b"\x03", settle=0.30)  # Ctrl+C 结束前一个 cat -v 回到 shell
+            tui.send("printf '\\033[?1049h'; cat -v\r", settle=0.45)
+            tui.send(b"\x1b[1;7A\r", settle=0.20)
+            tui.send(b"\x1b[1;7B\r", settle=0.25)
+            wait_for(
+                tui,
+                lambda s: "^[[1;7A" in s and "^[[1;7B" in s,
+                "Ctrl+Alt+Up/Down passthrough inside alternate screen",
+            )
+            tui.send(b"\x03", settle=0.25)
+            tui.send("printf '\\033[?1049l'\r", settle=0.25)
+
             # Hide the terminal panel with Ctrl+J so `:qa!` goes to croft, then
             # exit cleanly.
             tui.send(b"\x0a", settle=0.5)

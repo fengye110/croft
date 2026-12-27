@@ -583,22 +583,117 @@ pub fn detect_inline_image_protocol() -> InlineImageProtocol {
     *PROTOCOL.get_or_init(read_inline_image_protocol)
 }
 
+/// 通过辅助环境变量识别直接运行在 Kitty 或 Ghostty（非 tmux/screen、
+/// 非其它明确 `TERM_PROGRAM` 嵌套终端）中的宿主。返回 `Some(true)` 表示
+/// Ghostty，`Some(false)` 表示 Kitty，`None` 表示不满足直接推断条件。
+///
+/// 由 [`resolve_inline_image_protocol`] 与 [`known_host_probe_for_env`]
+/// 共用，确保“跳过 DA1/Sixel 探测”与“启用 Kitty 图片协议”的判定 100% 同源，
+/// 不会再出现跳过了 Sixel 却未启用 Kitty，或在 VS Code / Apple Terminal /
+/// tmux 继承外部环境变量时误发 Kitty 序列的问题。
+///
+/// 显式 `TERM_PROGRAM=ghostty`/`kitty` 优先决定宿主；辅助环境变量仅在
+/// `TERM_PROGRAM` 未指定时参与推断，避免泄漏的对侧变量把 Kitty 误判为
+/// Ghostty（或反之），进而错误开启 Kitty 不支持的 DECLRMM。
+pub(crate) fn known_kitty_or_ghostty_from_env(
+    term_program: Option<&str>,
+    term: Option<&str>,
+    in_tmux_or_screen: bool,
+    kitty_window_id: Option<&str>,
+    ghostty_resources_dir: Option<&str>,
+) -> Option<bool> {
+    if in_tmux_or_screen || term.is_some_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+        return None;
+    }
+    // 若 TERM_PROGRAM 已明确声明为宿主，直接按其判定：ghostty/kitty 优先于
+    // 辅助变量；其它终端（vscode、Apple_Terminal、croft、iTerm.app、WezTerm 等）
+    // 不得根据父进程泄漏的 KITTY_WINDOW_ID / GHOSTTY_RESOURCES_DIR 强行推断。
+    let tp = term_program.map(str::trim).filter(|s| !s.is_empty());
+    match tp {
+        Some("ghostty") => return Some(true),
+        Some("kitty") => return Some(false),
+        Some(_) => return None,
+        None => {}
+    }
+    let has_ghostty = ghostty_resources_dir.is_some_and(|v| !v.is_empty());
+    let has_kitty = kitty_window_id.is_some_and(|v| !v.is_empty());
+    if has_ghostty {
+        Some(true)
+    } else if has_kitty {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// croft 终端面板显式关闭图片时，门控优先于 force：`TERM_PROGRAM=croft`
+/// 且 `CROFT_INLINE_IMAGES` 存在且非 `"1"`。远程启动命令只导出 force 与
+/// `TERM_PROGRAM=croft` 而不带该门控，因此门控缺省时不阻断。
+fn croft_pane_inline_images_disabled(
+    term_program: Option<&str>,
+    croft_inline_images: Option<&str>,
+) -> bool {
+    term_program == Some(CROFT_TERM_PROGRAM) && croft_inline_images.is_some_and(|gate| gate != "1")
+}
+
+/// 综合 `TERM_PROGRAM`、`TERM`、`CROFT_INLINE_IMAGES`、显式强制开关与
+/// Kitty/Ghostty 宿主环境变量推断内联图片协议（纯函数，便于单测全分支）。
+pub(crate) fn resolve_inline_image_protocol(
+    term_program: Option<&str>,
+    term: Option<&str>,
+    croft_inline_images: Option<&str>,
+    in_tmux_or_screen: bool,
+    kitty_window_id: Option<&str>,
+    ghostty_resources_dir: Option<&str>,
+    force_env: Option<&str>,
+) -> InlineImageProtocol {
+    let protocol = inline_image_protocol_in(term_program, term, croft_inline_images);
+    if protocol != InlineImageProtocol::None {
+        return protocol;
+    }
+    // 嵌套在 croft 终端面板内且外层显式关闭图片（CROFT_INLINE_IMAGES 非 "1"）时，
+    // 严格保持关闭；但远程启动命令只导出 `CROFT_FORCE_INLINE_IMAGES=1
+    // TERM_PROGRAM=croft` 而不带面板的 `CROFT_INLINE_IMAGES`，此时须让显式 force
+    // 生效，否则本地 croft 面板内发起的远程会话会丢失图片能力。
+    if croft_pane_inline_images_disabled(term_program, croft_inline_images) {
+        return InlineImageProtocol::None;
+    }
+    // 显式 CROFT_FORCE_INLINE_IMAGES=1 优先于辅助环境变量的自动推断。
+    if force_inline_images(force_env) {
+        return InlineImageProtocol::ITerm2;
+    }
+    if known_kitty_or_ghostty_from_env(
+        term_program,
+        term,
+        in_tmux_or_screen,
+        kitty_window_id,
+        ghostty_resources_dir,
+    )
+    .is_some()
+    {
+        return InlineImageProtocol::Kitty;
+    }
+    InlineImageProtocol::None
+}
+
 /// [`detect_inline_image_protocol`]'s answer, read from the environment.
 fn read_inline_image_protocol() -> InlineImageProtocol {
     let term_program = std::env::var("TERM_PROGRAM").ok();
     let term = std::env::var("TERM").ok();
-    let protocol = inline_image_protocol_in(
+    let croft_inline_images = std::env::var(CROFT_INLINE_IMAGES_ENV).ok();
+    let in_multiplexer = detect_tmux() || std::env::var_os("STY").is_some_and(|v| !v.is_empty());
+    let kitty_window_id = std::env::var("KITTY_WINDOW_ID").ok();
+    let ghostty_resources_dir = std::env::var("GHOSTTY_RESOURCES_DIR").ok();
+    let force_env = std::env::var("CROFT_FORCE_INLINE_IMAGES").ok();
+    resolve_inline_image_protocol(
         term_program.as_deref(),
         term.as_deref(),
-        std::env::var(CROFT_INLINE_IMAGES_ENV).ok().as_deref(),
-    );
-    if protocol != InlineImageProtocol::None {
-        return protocol;
-    }
-    if force_inline_images(std::env::var("CROFT_FORCE_INLINE_IMAGES").ok().as_deref()) {
-        return InlineImageProtocol::ITerm2;
-    }
-    InlineImageProtocol::None
+        croft_inline_images.as_deref(),
+        in_multiplexer,
+        kitty_window_id.as_deref(),
+        ghostty_resources_dir.as_deref(),
+        force_env.as_deref(),
+    )
 }
 
 /// What the host terminal answered to [`ask_host`].
@@ -725,19 +820,21 @@ pub fn da1_advertises_sixel(reply: &[u8]) -> bool {
 /// keyboard support is user-configurable or version-dependent (such as WezTerm
 /// and iTerm2) still run the live `\x1b[?u\x1b[?69$p\x1b[c` probe so
 /// `legacy_ctrl_punct` and `declrmm` stay accurate.
-#[cfg(unix)]
-fn known_host_probe_from_env() -> Option<HostProbe> {
-    if detect_tmux()
-        || std::env::var_os("STY").is_some()
-        || std::env::var("TERM").is_ok_and(|t| t.starts_with("screen"))
-    {
-        return None;
-    }
-    let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    let is_ghostty =
-        std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some() || term_program == "ghostty";
-    let is_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some();
-    (is_ghostty || is_kitty).then_some(HostProbe {
+pub(crate) fn known_host_probe_for_env(
+    term_program: Option<&str>,
+    term: Option<&str>,
+    in_tmux_or_screen: bool,
+    kitty_window_id: Option<&str>,
+    ghostty_resources_dir: Option<&str>,
+) -> Option<HostProbe> {
+    let is_ghostty = known_kitty_or_ghostty_from_env(
+        term_program,
+        term,
+        in_tmux_or_screen,
+        kitty_window_id,
+        ghostty_resources_dir,
+    )?;
+    Some(HostProbe {
         sixel: false,
         kitty_keyboard: true,
         answered: true,
@@ -746,6 +843,22 @@ fn known_host_probe_from_env() -> Option<HostProbe> {
         declrmm: is_ghostty,
         cell_pixel: None,
     })
+}
+
+#[cfg(unix)]
+fn known_host_probe_from_env() -> Option<HostProbe> {
+    let in_multiplexer = detect_tmux() || std::env::var_os("STY").is_some_and(|v| !v.is_empty());
+    let term_program = std::env::var("TERM_PROGRAM").ok();
+    let term = std::env::var("TERM").ok();
+    let kitty_window_id = std::env::var("KITTY_WINDOW_ID").ok();
+    let ghostty_resources_dir = std::env::var("GHOSTTY_RESOURCES_DIR").ok();
+    known_host_probe_for_env(
+        term_program.as_deref(),
+        term.as_deref(),
+        in_multiplexer,
+        kitty_window_id.as_deref(),
+        ghostty_resources_dir.as_deref(),
+    )
 }
 
 /// XTWINOPS cell/screen geometry queries: `CSI 16 t` (cell pixel size) with
@@ -972,8 +1085,11 @@ pub fn is_tmux_env(term: Option<&str>, tmux_var: Option<&str>) -> bool {
 
 /// Whether the terminal draws iTerm2's inline images and session
 /// background: iTerm2 or WezTerm by `TERM_PROGRAM`, or any terminal with
-/// `CROFT_FORCE_INLINE_IMAGES` set. Under it a frame leaves the canvas to
-/// the session background instead of painting it.
+/// `CROFT_FORCE_INLINE_IMAGES` set. A croft pane whose `CROFT_INLINE_IMAGES`
+/// gate explicitly disables images always returns false, matching
+/// [`detect_inline_image_protocol`] so the session background and SetColors
+/// paths do not diverge from image protocol selection. Under it a frame leaves
+/// the canvas to the session background instead of painting it.
 /// Read once per process, as [`detect_inline_image_protocol`] is.
 pub fn detect_iterm2_inline_support() -> bool {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -984,11 +1100,16 @@ pub fn detect_iterm2_inline_support() -> bool {
     *SUPPORT.get_or_init(read_iterm2_inline_support)
 }
 
-/// [`detect_iterm2_inline_support`]'s answer, read from the environment
-/// once per process, as [`detect_inline_image_protocol`] is.
-fn read_iterm2_inline_support() -> bool {
-    if force_inline_images(std::env::var("CROFT_FORCE_INLINE_IMAGES").ok().as_deref()) {
-        return true;
+/// [`read_iterm2_inline_support`] 的纯函数形式，便于单测覆盖 croft 面板
+/// 门控与 force 的优先级，而不依赖进程级环境变量。
+fn iterm2_inline_support_in(
+    term_program: Option<&str>,
+    croft_inline_images: Option<&str>,
+    force_env: Option<&str>,
+) -> bool {
+    // croft 面板显式关闭图片时门控优先于 force，避免 SetColors/底色与协议判定分叉。
+    if croft_pane_inline_images_disabled(term_program, croft_inline_images) {
+        return false;
     }
     // Termux is deliberately NOT auto-enabled here. Mainline Termux does not
     // render the iTerm2 OSC 1337 inline-image protocol (the termux-app PR that
@@ -996,8 +1117,20 @@ fn read_iterm2_inline_support() -> bool {
     // to the screen. Termux falls back to the metadata-header line like any
     // other unsupported terminal; users on an OSC 1337 build can opt in with
     // `CROFT_FORCE_INLINE_IMAGES=1`.
+    force_inline_images(force_env) || is_iterm2_term_program(term_program)
+}
+
+/// [`detect_iterm2_inline_support`]'s answer, read from the environment
+/// once per process, as [`detect_inline_image_protocol`] is.
+fn read_iterm2_inline_support() -> bool {
     let term_program = std::env::var("TERM_PROGRAM").ok();
-    is_iterm2_term_program(term_program.as_deref())
+    let croft_inline_images = std::env::var(CROFT_INLINE_IMAGES_ENV).ok();
+    let force_env = std::env::var("CROFT_FORCE_INLINE_IMAGES").ok();
+    iterm2_inline_support_in(
+        term_program.as_deref(),
+        croft_inline_images.as_deref(),
+        force_env.as_deref(),
+    )
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -2579,6 +2712,36 @@ mod tests {
                 "warn({proto:?}, termux={termux})"
             );
         }
+
+        // croft 面板显式关闭图片时，协议判定与 SetColors/底色支持判定必须一致：
+        // CROFT_INLINE_IMAGES=0 优先于 CROFT_FORCE_INLINE_IMAGES=1；仅远程启动
+        // 命令那种“只有 force、没有门控”的环境才允许 force 生效。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some(CROFT_TERM_PROGRAM),
+                Some("xterm-256color"),
+                Some("0"),
+                false,
+                Some("1"),
+                Some("/usr/share/ghostty"),
+                Some("1")
+            ),
+            InlineImageProtocol::None
+        );
+        for (tp, gate, force, want) in [
+            (Some(CROFT_TERM_PROGRAM), Some("0"), Some("1"), false),
+            (Some(CROFT_TERM_PROGRAM), Some("0"), None, false),
+            (Some(CROFT_TERM_PROGRAM), None, Some("1"), true),
+            (Some(CROFT_TERM_PROGRAM), Some("1"), Some("1"), true),
+            (Some("iTerm.app"), None, None, true),
+            (None, None, Some("1"), true),
+        ] {
+            assert_eq!(
+                iterm2_inline_support_in(tp, gate, force),
+                want,
+                "support({tp:?}, {gate:?}, {force:?})"
+            );
+        }
     }
 
     /// Cached environment detectors match live reads across threads (#2062), and
@@ -2945,5 +3108,292 @@ mod tests {
             cell_source_fraction((0, 7), (10, 20), (100, 40), (500, 250)),
             Some((0.0, 0.0, 0.01, 0.02))
         );
+    }
+
+    #[test]
+    fn kitty_and_ghostty_env_detection_aligns_protocol_and_host_probe() {
+        // 1. TERM=xterm-256color + 非空 KITTY_WINDOW_ID / GHOSTTY_RESOURCES_DIR：
+        // 协议与主机探测同源命中 Kitty（Ghostty 开 declrmm，Kitty 关 declrmm）。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("xterm-256color"),
+                None,
+                false,
+                Some("1"),
+                None,
+                None
+            ),
+            InlineImageProtocol::Kitty
+        );
+        let kitty_probe =
+            known_host_probe_for_env(None, Some("xterm-256color"), false, Some("1"), None)
+                .expect("kitty probe");
+        assert!(kitty_probe.kitty_keyboard && !kitty_probe.sixel && !kitty_probe.declrmm);
+
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("xterm-256color"),
+                None,
+                false,
+                None,
+                Some("/usr/share/ghostty"),
+                None
+            ),
+            InlineImageProtocol::Kitty
+        );
+        let ghostty_probe = known_host_probe_for_env(
+            None,
+            Some("xterm-256color"),
+            false,
+            None,
+            Some("/usr/share/ghostty"),
+        )
+        .expect("ghostty probe");
+        assert!(ghostty_probe.kitty_keyboard && !ghostty_probe.sixel && ghostty_probe.declrmm);
+
+        // 2. 空字符串变量两边一致拒绝，不再出现“跳过 Sixel 探测却未启用 Kitty”脱节。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("xterm-256color"),
+                None,
+                false,
+                Some(""),
+                Some(""),
+                None
+            ),
+            InlineImageProtocol::None
+        );
+        assert_eq!(
+            known_host_probe_for_env(None, Some("xterm-256color"), false, Some(""), Some("")),
+            None
+        );
+
+        // 3. tmux / screen 多路复用器下两边均不通过辅助变量猜测 Kitty。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("xterm-256color"),
+                None,
+                true,
+                Some("1"),
+                Some("/usr/share/ghostty"),
+                None
+            ),
+            InlineImageProtocol::None
+        );
+        assert_eq!(
+            known_host_probe_for_env(
+                None,
+                Some("xterm-256color"),
+                true,
+                Some("1"),
+                Some("/usr/share/ghostty")
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("screen-256color"),
+                None,
+                false,
+                Some("1"),
+                None,
+                None
+            ),
+            InlineImageProtocol::None
+        );
+        assert_eq!(
+            known_host_probe_for_env(None, Some("screen-256color"), false, Some("1"), None),
+            None
+        );
+        // 纯函数自身也识别 tmux* TERM，避免调用方漏传 in_tmux_or_screen 时误判。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("tmux-256color"),
+                None,
+                false,
+                Some("1"),
+                None,
+                None
+            ),
+            InlineImageProtocol::None
+        );
+        assert_eq!(
+            known_host_probe_for_env(None, Some("tmux-256color"), false, Some("1"), None),
+            None
+        );
+
+        // 4. 其它明确 TERM_PROGRAM（vscode / Apple_Terminal）继承了外层 KITTY_WINDOW_ID 时不误判。
+        for tp in ["vscode", "Apple_Terminal"] {
+            assert_eq!(
+                resolve_inline_image_protocol(
+                    Some(tp),
+                    Some("xterm-256color"),
+                    None,
+                    false,
+                    Some("1"),
+                    Some("/usr/share/ghostty"),
+                    None
+                ),
+                InlineImageProtocol::None,
+                "TERM_PROGRAM={tp} 不应被父终端泄漏变量误判"
+            );
+            assert_eq!(
+                known_host_probe_for_env(
+                    Some(tp),
+                    Some("xterm-256color"),
+                    false,
+                    Some("1"),
+                    Some("/usr/share/ghostty")
+                ),
+                None
+            );
+        }
+
+        // 5. 嵌套 croft 面板在 CROFT_INLINE_IMAGES=0 时严格保持关闭，即使存在外层变量或 force。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some(CROFT_TERM_PROGRAM),
+                Some("xterm-256color"),
+                Some("0"),
+                false,
+                Some("1"),
+                Some("/usr/share/ghostty"),
+                Some("1")
+            ),
+            InlineImageProtocol::None
+        );
+        // 远程 croft 启动命令只带 force + TERM_PROGRAM=croft（没有面板 gate）时，force 须生效。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some(CROFT_TERM_PROGRAM),
+                Some("xterm-256color"),
+                None,
+                false,
+                None,
+                None,
+                Some("1")
+            ),
+            InlineImageProtocol::ITerm2
+        );
+        // 没有门控也没有 force 时，继承外层 Kitty 变量仍不得越权。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some(CROFT_TERM_PROGRAM),
+                Some("xterm-256color"),
+                None,
+                false,
+                Some("1"),
+                Some("/usr/share/ghostty"),
+                None
+            ),
+            InlineImageProtocol::None
+        );
+
+        // 6. 显式 CROFT_FORCE_INLINE_IMAGES=1 优先于辅助变量推断（保持 iTerm2 覆盖语义）。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                None,
+                Some("xterm-256color"),
+                None,
+                false,
+                Some("1"),
+                None,
+                Some("1")
+            ),
+            InlineImageProtocol::ITerm2
+        );
+
+        // 7. TERM_PROGRAM=kitty/ghostty 自身即可判定宿主，无须额外环境变量。
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some("kitty"),
+                Some("xterm-256color"),
+                None,
+                false,
+                None,
+                None,
+                None
+            ),
+            InlineImageProtocol::Kitty
+        );
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some("ghostty"),
+                Some("xterm-256color"),
+                None,
+                false,
+                None,
+                None,
+                None
+            ),
+            InlineImageProtocol::Kitty
+        );
+        let ghostty_probe =
+            known_host_probe_for_env(Some("ghostty"), None, false, None, None).expect("ghostty");
+        assert!(ghostty_probe.declrmm);
+        let kitty_probe =
+            known_host_probe_for_env(Some("kitty"), None, false, None, None).expect("kitty");
+        assert!(!kitty_probe.declrmm);
+
+        // 8. 显式 TERM_PROGRAM=kitty/ghostty 优先于泄漏的对侧辅助变量：
+        //    Kitty 下残留 GHOSTTY_RESOURCES_DIR 不得误开 DECLRMM（Kitty 不支持
+        //    DECSLRM），Ghostty 下残留 KITTY_WINDOW_ID 也不得误关。
+        assert_eq!(
+            known_kitty_or_ghostty_from_env(
+                Some("kitty"),
+                Some("xterm-256color"),
+                false,
+                None,
+                Some("/usr/share/ghostty")
+            ),
+            Some(false)
+        );
+        let leaked_ghostty_dir_probe = known_host_probe_for_env(
+            Some("kitty"),
+            Some("xterm-256color"),
+            false,
+            None,
+            Some("/usr/share/ghostty"),
+        )
+        .expect("kitty probe with leaked ghostty dir");
+        assert!(!leaked_ghostty_dir_probe.declrmm);
+        assert_eq!(
+            resolve_inline_image_protocol(
+                Some("kitty"),
+                Some("xterm-256color"),
+                None,
+                false,
+                None,
+                Some("/usr/share/ghostty"),
+                None
+            ),
+            InlineImageProtocol::Kitty
+        );
+
+        assert_eq!(
+            known_kitty_or_ghostty_from_env(
+                Some("ghostty"),
+                Some("xterm-256color"),
+                false,
+                Some("1"),
+                None
+            ),
+            Some(true)
+        );
+        let leaked_kitty_id_probe = known_host_probe_for_env(
+            Some("ghostty"),
+            Some("xterm-256color"),
+            false,
+            Some("1"),
+            None,
+        )
+        .expect("ghostty probe with leaked kitty id");
+        assert!(leaked_kitty_id_probe.declrmm);
     }
 }
