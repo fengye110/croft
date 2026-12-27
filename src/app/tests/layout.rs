@@ -307,6 +307,107 @@ fn a_panel_open_still_replaces_the_preview_tab() {
     assert_eq!(open_tab_paths(&app), [mc, mh]);
 }
 
+/// `Ctrl+J` 按 分屏 → 最大化 → 隐藏（最小化）→ 分屏 三态循环，并在各状态
+/// 正确迁移焦点；连续多轮循环保持稳定。
+#[test]
+fn ctrl_j_cycles_terminal_panel_split_maximized_hidden() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let toggle_chord = key(KeyCode::Char('j'), KeyModifiers::CONTROL);
+
+    // 默认图1：分屏、未最大化。
+    assert!(app.show_terminal);
+    assert!(!app.terminal_maximized);
+
+    // 图1 -> 图2：最大化并聚焦终端。
+    app.focus_pane(Pane::Editor);
+    app.handle_key(toggle_chord).unwrap();
+    assert!(app.show_terminal, "最大化态面板可见");
+    assert!(app.terminal_maximized, "第一次 Ctrl+J 进入最大化");
+    assert!(matches!(app.focus, Pane::Terminal), "最大化后聚焦终端");
+
+    // 图2 -> 图3：隐藏、清最大化、焦点回编辑器。
+    app.handle_key(toggle_chord).unwrap();
+    assert!(!app.show_terminal, "第二次 Ctrl+J 隐藏面板");
+    assert!(!app.terminal_maximized, "隐藏时清除最大化");
+    assert!(matches!(app.focus, Pane::Editor), "隐藏后焦点回编辑器");
+
+    // 图3 -> 图1：再按回到正常分屏并聚焦终端。
+    app.handle_key(toggle_chord).unwrap();
+    assert!(app.show_terminal, "第三次 Ctrl+J 回到分屏");
+    assert!(!app.terminal_maximized, "回到分屏而非最大化");
+    assert!(matches!(app.focus, Pane::Terminal), "回到分屏后聚焦终端");
+
+    // 连续两轮循环仍落到同样的三态。
+    for round in 0..2 {
+        app.handle_key(toggle_chord).unwrap();
+        assert!(
+            app.show_terminal && app.terminal_maximized,
+            "第 {round} 轮 1→2"
+        );
+        app.handle_key(toggle_chord).unwrap();
+        assert!(
+            !app.show_terminal && !app.terminal_maximized,
+            "第 {round} 轮 2→3"
+        );
+        app.handle_key(toggle_chord).unwrap();
+        assert!(
+            app.show_terminal && !app.terminal_maximized,
+            "第 {round} 轮 3→1"
+        );
+    }
+}
+
+/// 初始隐藏（如 `layout.hide_terminal_on_start`）时第一次 `Ctrl+J` 进入正常
+/// 分屏并聚焦终端，而不是直接最大化。
+#[test]
+fn ctrl_j_from_initial_hidden_enters_normal_split() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.show_terminal = false;
+    app.terminal_maximized = false;
+    app.focus_pane(Pane::Editor);
+    let toggle_chord = key(KeyCode::Char('j'), KeyModifiers::CONTROL);
+
+    app.handle_key(toggle_chord).unwrap();
+    assert!(app.show_terminal, "隐藏态 Ctrl+J 显示面板");
+    assert!(!app.terminal_maximized, "不直接进入最大化");
+    assert!(matches!(app.focus, Pane::Terminal), "显示后聚焦终端");
+}
+
+/// 其他入口（`View: Toggle Terminal`、布局菜单/图标调用的 `toggle_terminal()`）
+/// 保持显隐两态，不跟随 `Ctrl+J` 三态循环。
+#[test]
+fn toggle_terminal_command_stays_two_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    assert!(app.show_terminal && !app.terminal_maximized);
+
+    app.focus_pane(Pane::Terminal);
+    app.toggle_terminal();
+    assert!(!app.show_terminal, "分屏态 toggle_terminal 直接隐藏");
+    assert!(!app.terminal_maximized);
+    assert!(
+        matches!(app.focus, Pane::Editor),
+        "隐藏后焦点从终端回编辑器"
+    );
+
+    app.toggle_terminal();
+    assert!(
+        app.show_terminal && !app.terminal_maximized,
+        "隐藏态 toggle_terminal 显示为正常分屏"
+    );
+
+    app.toggle_terminal_maximize();
+    assert!(app.terminal_maximized);
+    app.toggle_terminal();
+    assert!(
+        !app.show_terminal && !app.terminal_maximized,
+        "最大化态 toggle_terminal 仍直接隐藏并清除最大化"
+    );
+    assert!(matches!(app.focus, Pane::Editor));
+}
+
 /// Hiding a maximized terminal via Ctrl+J clears maximize so reopening restores
 /// the normal editor+terminal split rather than a stuck maximized terminal.
 #[test]

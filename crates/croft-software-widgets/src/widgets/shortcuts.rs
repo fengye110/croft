@@ -155,7 +155,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 keys: "Ctrl+J",
-                description: "Toggle the terminal pane",
+                description: "Cycle the terminal pane: split / maximized / hidden",
                 handler: "is_terminal_toggle_key",
             },
             ShortcutEntry {

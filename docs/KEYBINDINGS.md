@@ -29,7 +29,8 @@ Per platform:
 | `Ctrl+Shift+F8` | Screencast Mode (`Developer: Toggle Screencast Mode`): show each key, the command it ran, and clicks. Password and shell input are never shown |
 | `Ctrl+b` / `Cmd+b` | Toggle the primary side bar (left pane) |
 | `Opt+Ctrl+b` / `Opt+Cmd+b` | Toggle the secondary side bar (the active file's Outline) |
-| `Ctrl+j` | Toggle the terminal pane |
+| `Ctrl+j` | Cycle the terminal pane: normal split → maximized → hidden → normal split |
+| Command Palette: `View: Toggle Terminal` | Show or hide the terminal panel (two-state toggle; `Ctrl+j` cycles split / maximized / hidden). Command id: `toggle_terminal` |
 | `Ctrl+Shift+j` | Maximize the terminal pane; press again to restore. The up chevron in the panel's tab row does the same |
 | `Cmd+\` | Split the editor into two side-by-side columns, each with its own tabs. Closing a column's last tab collapses the split |
 | `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the active tab left / right (palette: "View: Move Editor Left" / "View: Move Editor Right"). Pinned tabs stay ahead of the others |
@@ -1321,19 +1322,19 @@ Disabling takes effect immediately: a disabled PDF/CSV viewer opens that file ty
 | Progress reports (no chord) | A program reporting progress (OSC `9;4;state;percent`) fills the pane's bottom border as a gauge: blue normal, red on error, yellow paused, a sweeping segment while indeterminate |
 | `Cmd+C` / `Ctrl+Shift+c` | Copy the terminal's selection (on a remote session, to the clipboard of the machine you are typing at). In a program that tracks the mouse, **Shift+drag** selects |
 | `Cmd+T` / `Ctrl+Shift+t` | Open another terminal beside the current one (each has its own PTY, scrollback, selection) |
-| `Cmd+W` / `Ctrl+Shift+w` | Close the active terminal (no-op when one is left; `Ctrl+J` hides the pane) |
+| `Cmd+W` / `Ctrl+Shift+w` | Close the active terminal (no-op when one is left; `Ctrl+J` cycles split / maximized / hidden) |
 | `Cmd+]` / `Cmd+[` | Cycle to the next / previous terminal (or click one). Palette: "Terminal: Focus Next Terminal" / "Terminal: Focus Previous Terminal", from any pane |
 | Click the `⌄` caret (beside `+`) | Open the terminal profile menu: pick a shell (from `/etc/shells` + `$SHELL`) to launch a new pane |
 | `Cmd+K` `R` | Rename the active terminal pane (a blank name clears it, restoring the auto label) |
 | `Cmd+K` `K` | Clear the active terminal's screen and scrollback |
 | `Cmd+K` `M` | Maximize the active terminal across the panel; press again to restore the even split |
 | Click the up chevron (right end of the panel's tab row) | Grow the whole panel over the editor, as `Ctrl+Shift+j` does; the down chevron restores it. Shown on every panel tab |
-| Click the down chevron (left of the up chevron on the panel's tab row) | Hide the whole bottom panel, as `Ctrl+J` does. Shown on every panel tab |
+| Click the down chevron (left of the up chevron on the panel's tab row) | Hide the whole bottom panel. Shown on every panel tab |
 | Click the `⛶` button (right end of the panel's tab row, left of the chevrons) | Maximize the active pane to the panel's full width; the other terminals move to a rail down the right edge. Shown with two or more terminals |
 | Click the `‹` button (left of `-`) | Collapse that pane to a one-column strip. The pane keeps running, and `-` still closes |
 | Click a collapsed strip | Give that pane its width back |
 | Right-click a collapsed strip | Open the pane menu on the folded pane, which has **Expand Terminal** |
-| `Cmd+K` `[` | Collapse the active terminal pane. Collapsing the last expanded pane is refused; `Ctrl+J` hides the whole panel |
+| `Cmd+K` `[` | Collapse the active terminal pane. Collapsing the last expanded pane is refused; `Ctrl+J` cycles split / maximized / hidden |
 | `Cmd+K` `]` | Give every collapsed pane its width back |
 | Click a rail row | While maximized: make that terminal the maximized pane |
 | Wheel over the rail | Scroll the rail when there are more terminals than it has rows |

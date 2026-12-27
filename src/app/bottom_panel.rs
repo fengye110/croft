@@ -1506,23 +1506,45 @@ impl App {
         changed
     }
 
+    /// 显示/隐藏底部终端面板（保持两态语义，供命令面板、布局菜单与图标使用）。
     pub(super) fn toggle_terminal(&mut self) {
-        self.show_terminal = !self.show_terminal;
-        // Hiding the terminal must also clear the maximize flag, otherwise
-        // the next time the user reopens the terminal it would still hide
-        // the editor — which is surprising because Ctrl+J is the user's
-        // mental "show my normal layout again" key.
-        if !self.show_terminal {
-            self.terminal_maximized = false;
+        if self.show_terminal {
+            self.hide_terminal();
+        } else {
+            self.show_terminal_pane();
         }
-        // If we just hid the terminal while it was focused, fall back to editor.
-        if !self.show_terminal && self.focus == Pane::Terminal {
+    }
+
+    /// `Ctrl+J`：底部终端面板三态循环——正常分屏 → 终端最大化 →
+    /// 隐藏（最小化）→ 正常分屏。
+    pub(super) fn cycle_terminal_panel(&mut self) {
+        if !self.show_terminal {
+            // 隐藏（最小化）→ 正常分屏
+            self.show_terminal_pane();
+        } else if !self.terminal_maximized {
+            // 正常分屏 → 终端最大化
+            self.toggle_terminal_maximize();
+        } else {
+            // 终端最大化 → 隐藏（最小化）
+            self.hide_terminal();
+        }
+    }
+
+    /// 隐藏整个底部面板：清除最大化标志，避免重新显示时编辑器仍被遮住；
+    /// 若当前焦点在终端，则把焦点交回编辑器。
+    pub(super) fn hide_terminal(&mut self) {
+        self.show_terminal = false;
+        self.terminal_maximized = false;
+        if self.focus == Pane::Terminal {
             self.focus_pane(Pane::Editor);
         }
-        // If we just showed the terminal, optionally jump focus to it for quick use.
-        if self.show_terminal {
-            self.focus_pane(Pane::Terminal);
-        }
+    }
+
+    /// 以正常分屏（非最大化）显示底部面板并聚焦终端。
+    fn show_terminal_pane(&mut self) {
+        self.show_terminal = true;
+        self.terminal_maximized = false;
+        self.focus_pane(Pane::Terminal);
     }
 
     /// `Ctrl+Shift+J`: flip the maximize-terminal flag. When turning ON,

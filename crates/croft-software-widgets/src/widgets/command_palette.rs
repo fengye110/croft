@@ -756,8 +756,8 @@ mod tests {
         );
         assert!(!row.contains("> "), "{row:?}");
         assert!(
-            row.contains(" Ctrl + J "),
-            "keycaps on the first row: {row:?}"
+            !row.contains("Ctrl"),
+            "View: Toggle Terminal is two-state and advertises no Ctrl+J keycaps: {row:?}"
         );
         assert_eq!(buf[(rect.x, y)].fg, t.accent(), "the bar is the accent");
         assert_eq!(buf[(rect.x + 1, y)].bg, t.band());
@@ -791,8 +791,17 @@ mod tests {
         );
         let black_row = row_text(&black_buf, black.last_rect, black.last_rect.y + 3);
         assert!(
-            black_row.contains("Ctrl+J"),
-            "plain hint on Croft Black: {black_row:?}"
+            !black_row.contains("Ctrl+J"),
+            "View: Toggle Terminal advertises no plain Ctrl+J hint: {black_row:?}"
+        );
+
+        // 仍有键位的命令继续在 Loch 选中行右侧显示 keycap 提示。
+        let (line_comment, line_buf) = loch_palette("toggle line comment", area);
+        let line_rect = line_comment.last_rect;
+        let line_row = row_text(&line_buf, line_rect, line_rect.y + 3);
+        assert!(
+            line_row.contains("Ctrl + /"),
+            "a bound command still spells keycaps on Loch: {line_row:?}"
         );
     }
 

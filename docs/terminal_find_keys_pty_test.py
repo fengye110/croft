@@ -268,11 +268,15 @@ def run() -> None:
             tui.send(b"\x03", settle=0.25)
             tui.send("printf '\\033[?1049l'\r", settle=0.25)
 
-            # Hide the terminal panel with Ctrl+J so `:qa!` goes to croft, then
-            # exit cleanly.
+            # Ctrl+J cycles the panel: from the normal split it first maximizes
+            # (PROBLEMS stays visible), so press it twice to reach the hidden
+            # state; then `:qa!` goes to croft and exit cleanly.
+            tui.send(b"\x0a", settle=0.5)
             tui.send(b"\x0a", settle=0.5)
             wait_for(
-                tui, lambda s: "PROBLEMS" not in s, "Ctrl+J hides the terminal panel"
+                tui,
+                lambda s: "PROBLEMS" not in s,
+                "two Ctrl+J presses hide the terminal panel",
             )
             rc = tui.quit_and_wait()
             assert rc == 0, f"croft exited with {rc}"

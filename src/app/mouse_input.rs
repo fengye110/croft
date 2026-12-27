@@ -2979,7 +2979,7 @@ impl App {
                     return;
                 }
                 if rect_contains(self.panel_hits.hide_button, m.column, m.row) {
-                    self.toggle_terminal();
+                    self.hide_terminal();
                     return;
                 }
                 if rect_contains(self.panel_hits.focus_button, m.column, m.row) {

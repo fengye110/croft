@@ -2070,7 +2070,7 @@ commands! {
     ToggleTerminal {
         id: "toggle_terminal",
         title: "View: Toggle Terminal",
-        hint: "Ctrl+J",
+        hint: "",
     }
     /// The Customize Layout popup's rows as commands (#852), VS Code's
     /// names: the bars' visibility, the side bar's side, and pickers for

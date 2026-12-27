@@ -169,7 +169,7 @@ editor | ctrl+g g | caret=0:0 status="Top of file"
 editor | ctrl+h | status="Replace: Tab switches field, Enter replaces, Cmd+Opt+Enter replaces all, Esc close" +find
 editor | ctrl+home | caret=0:0
 editor | ctrl+insert | -
-editor | ctrl+j | panel=hidden
+editor | ctrl+j | focus=panel panel=Terminal+max
 editor | ctrl+k | +leader
 editor | ctrl+k [ | status="Cannot collapse the last expanded terminal"
 editor | ctrl+k \ | groups=*0,0+120x20[*main.rs] 0,20+120x20[*main.rs]
@@ -493,7 +493,7 @@ selection | ctrl+g g | caret=0:0 sel=- status="Top of file"
 selection | ctrl+h | status="Replace: Tab switches field, Enter replaces, Cmd+Opt+Enter replaces all, Esc close" +find
 selection | ctrl+home | caret=0:0 sel=-
 selection | ctrl+insert | status="Copied 5 chars to clipboard" clip="total"
-selection | ctrl+j | panel=hidden
+selection | ctrl+j | focus=panel panel=Terminal+max
 selection | ctrl+k | +leader
 selection | ctrl+k [ | status="Cannot collapse the last expanded terminal"
 selection | ctrl+k \ | groups=*0,0+120x20[*main.rs] 0,20+120x20[*main.rs] sel=-
@@ -816,7 +816,7 @@ explorer | ctrl+g g | -
 explorer | ctrl+h | -
 explorer | ctrl+home | tree=./+,.vscode/,docs/,main.rs > .
 explorer | ctrl+insert | status="Copied 1 item"
-explorer | ctrl+j | panel=hidden
+explorer | ctrl+j | focus=panel panel=Terminal+max
 explorer | ctrl+k | +leader
 explorer | ctrl+k [ | status="Cannot collapse the last expanded terminal"
 explorer | ctrl+k \ | focus=editor groups=*0,0+120x20[*main.rs] 0,20+120x20[*main.rs]
@@ -1069,7 +1069,7 @@ terminal | cmd+f | status="Find in terminal: type to search, Enter next, Shift+E
 terminal | cmd+f12 | typed=0:"\u{1b}[24~"
 terminal | cmd+t | status="Split terminal: 2 active" terms=2@1
 terminal | cmd+v | typed=0:"CLIP"
-terminal | cmd+w | status="Cannot close the last terminal; press Ctrl+J to hide"
+terminal | cmd+w | status="Cannot close the last terminal; press Ctrl+J to cycle the terminal panel"
 terminal | cmd+y y | typed=0:"yy"
 terminal | ctrl+- | -
 terminal | ctrl+. | -
@@ -1119,7 +1119,7 @@ terminal | ctrl+alt+shift+s | typed=0:"\u{1b}\u{13}"
 terminal | ctrl+alt+shift+t | typed=0:"\u{1b}\u{14}"
 terminal | ctrl+alt+shift+u | typed=0:"\u{1b}\u{15}"
 terminal | ctrl+alt+shift+up | status="No command marks yet (shell integration needs a zsh prompt)"
-terminal | ctrl+alt+shift+w | status="Cannot close the last terminal; press Ctrl+J to hide"
+terminal | ctrl+alt+shift+w | status="Cannot close the last terminal; press Ctrl+J to cycle the terminal panel"
 terminal | ctrl+alt+u | typed=0:"\u{1b}\u{15}"
 terminal | ctrl+alt+up | status="No command marks yet (shell integration needs a zsh prompt)"
 terminal | ctrl+b | typed=0:"\u{2}"
@@ -1139,7 +1139,7 @@ terminal | ctrl+g g | typed=0:"\u{7}g"
 terminal | ctrl+h | typed=0:"\u{8}"
 terminal | ctrl+home | typed=0:"\u{1b}[1;5H"
 terminal | ctrl+insert | typed=0:"\u{1b}[2;5~"
-terminal | ctrl+j | focus=editor panel=hidden
+terminal | ctrl+j | panel=Terminal+max
 terminal | ctrl+k | typed=0:"\u{b}"
 terminal | ctrl+k [ | typed=0:"\u{b}["
 terminal | ctrl+k \ | typed=0:"\u{b}\\"
@@ -1163,7 +1163,7 @@ terminal | ctrl+k ctrl+9 | typed=0:"\u{b}"
 terminal | ctrl+k ctrl+c | typed=0:"\u{b}\u{3}"
 terminal | ctrl+k ctrl+d | typed=0:"\u{b}\u{4}"
 terminal | ctrl+k ctrl+f | typed=0:"\u{b}\u{6}"
-terminal | ctrl+k ctrl+j | focus=editor panel=hidden typed=0:"\u{b}"
+terminal | ctrl+k ctrl+j | panel=Terminal+max typed=0:"\u{b}"
 terminal | ctrl+k ctrl+l | typed=0:"\u{b}\u{c}"
 terminal | ctrl+k ctrl+m | typed=0:"\u{b}\r"
 terminal | ctrl+k ctrl+q | typed=0:"\u{b}\u{11}"
@@ -1265,7 +1265,7 @@ terminal | ctrl+shift+space | status="Quick select: type a label to copy, UPPERC
 terminal | ctrl+shift+t | status="Split terminal: 2 active" terms=2@1
 terminal | ctrl+shift+u | panel=Output
 terminal | ctrl+shift+v | typed=0:"CLIP"
-terminal | ctrl+shift+w | status="Cannot close the last terminal; press Ctrl+J to hide"
+terminal | ctrl+shift+w | status="Cannot close the last terminal; press Ctrl+J to cycle the terminal panel"
 terminal | ctrl+shift+x | focus=side side=Extensions
 terminal | ctrl+shift+y | status="Copy mode: h/j/k/l w/b/e 0/$ g/G move, v/V/^V select, y copies, Esc exits"
 terminal | ctrl+shift+z | typed=0:"\u{1a}"
@@ -1463,7 +1463,7 @@ search | ctrl+g g | status="Search: unhandled Ctrl+g" search="totalg" @Query:6 h
 search | ctrl+h | status="Search: unhandled Ctrl+h"
 search | ctrl+home | search="total" @Query:0 hits=4@0
 search | ctrl+insert | -
-search | ctrl+j | panel=hidden
+search | ctrl+j | focus=panel panel=Terminal+max search="total" hits=4@0
 search | ctrl+k | +leader
 search | ctrl+k [ | status="Cannot collapse the last expanded terminal"
 search | ctrl+k \ | focus=editor groups=*0,0+120x20[*main.rs] 0,20+120x20[*main.rs] search="total" hits=4@0
@@ -1787,7 +1787,7 @@ scm | ctrl+g g | scm="Ship itg"@8 +focus StagedModified:docs/notes.md Untracked:
 scm | ctrl+h | -
 scm | ctrl+home | scm="Ship it"@0 +focus StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+insert | -
-scm | ctrl+j | panel=hidden
+scm | ctrl+j | focus=panel panel=Terminal+max scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt
 scm | ctrl+k | +leader
 scm | ctrl+k [ | status="Cannot collapse the last expanded terminal"
 scm | ctrl+k \ | focus=editor groups=*0,0+120x20[*main.rs] 0,20+120x20[*main.rs] scm="Ship it"@7 StagedModified:docs/notes.md Untracked:todo.txt

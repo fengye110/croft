@@ -2217,7 +2217,11 @@ fn the_keyboard_shortcuts_view_spells_chords_for_linux() {
     assert_eq!(shown("replace_in_file"), "Ctrl+H");
     assert_eq!(shown("go_to_workspace_symbol"), "Ctrl+T");
     assert_eq!(shown("transpose_characters"), "Alt+T");
-    assert_eq!(shown("toggle_terminal"), "Ctrl+J");
+    assert_eq!(
+        shown("toggle_terminal"),
+        "\u{2014}",
+        "View: Toggle Terminal is two-state; Ctrl+J advertises only the cycle on the F1 sheet"
+    );
     assert_eq!(shown("move_line_up"), "Alt+\u{2191}");
     assert_eq!(shown("copy_line_down"), "Shift+Alt+\u{2193}");
 }

@@ -52,9 +52,8 @@ pub struct LayoutPrefs {
     /// How wide the centred editor is, in columns (#1585).
     #[serde(default = "default_centered_layout_width")]
     pub centered_layout_width: u16,
-    /// Start with the terminal panel hidden (#2951), as if `Ctrl+J` had been
-    /// pressed once the window opened. Off by default: croft opens with the
-    /// terminal showing. `Ctrl+J` brings it back for the session.
+    /// 启动时隐藏终端面板（#2951）。默认关闭：croft 启动时显示终端。
+    /// 会话内第一次按 `Ctrl+J` 会以正常分屏显示它。
     #[serde(default)]
     pub hide_terminal_on_start: bool,
 }

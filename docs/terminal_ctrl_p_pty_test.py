@@ -12,8 +12,9 @@ child echoes `^P`) instead of opening Go to File:
     writes, the Repeat event kind (`CSI 112;5:2u`, forwarded) and the
     Release event kind (`CSI 112;5:3u`, ignored);
   * Cmd+P (`CSI 112;9u`) still opens Go to File from the terminal;
-  * Ctrl+P on the OUTPUT panel tab and in the editor (after Ctrl+J hides the
-    terminal) still opens Go to File, for both `0x10` and kitty CSI-u;
+  * Ctrl+P on the OUTPUT panel tab and in the editor (after two Ctrl+J presses
+    cycle the panel from split to maximized to hidden) still opens Go to File,
+    for both `0x10` and kitty CSI-u;
   * the app exits cleanly with `:qa!`.
 
 Usage (from anywhere, after building the binary):
@@ -196,11 +197,17 @@ def run() -> None:
             tui.send(CTRL_P_XTERM, settle=0.5)
             assert_quick_open(tui, "Ctrl+P opens Go to File on the OUTPUT tab")
 
-            # Back to TERMINAL, hide the panel with Ctrl+J: the editor has the
-            # keyboard again and Ctrl+P opens Go to File in both encodings.
+            # Back to TERMINAL: Ctrl+J cycles split -> maximized -> hidden, so
+            # press it twice to hide the panel. The editor has the keyboard
+            # again and Ctrl+P opens Go to File in both encodings.
             open_tab(tui, "TERMINAL")
             tui.send(b"\x0a", settle=0.5)
-            wait_for(tui, lambda s: "PROBLEMS" not in s, "Ctrl+J hides the terminal panel")
+            tui.send(b"\x0a", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: "PROBLEMS" not in s,
+                "two Ctrl+J presses hide the terminal panel",
+            )
             tui.send(CTRL_P_XTERM, settle=0.5)
             assert_quick_open(tui, "Ctrl+P opens Go to File from the editor")
             tui.send(CTRL_P_KITTY, settle=0.5)

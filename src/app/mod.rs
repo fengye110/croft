@@ -300,9 +300,8 @@ struct PanelHitAreas {
     /// rows back. Rightmost on the panel's tab row, on every tab, since it
     /// sizes the whole panel.
     maximize_button: Rect,
-    /// The panel's hide button: the down chevron immediately left of
-    /// `maximize_button`. Clicking hides the whole panel, as `Ctrl+J` does.
-    /// Shown on every tab, on the panel's tab row.
+    /// 面板的隐藏按钮：紧邻 `maximize_button` 左侧的向下箭头。点击只隐藏整个
+    /// 面板（不参与 `Ctrl+J` 的三态循环）。每个面板 tab 都显示它。
     hide_button: Rect,
     /// The focus-mode (`⛶`) button at the right of the panel's tab row
     /// (#1980): it maximizes the ACTIVE terminal across the panel, or restores
@@ -2265,10 +2264,9 @@ pub struct App {
     focus: Pane,
     show_tree: bool,
     show_terminal: bool,
-    /// `Ctrl+Shift+J` maximizes the terminal pane: the editor / welcome
-    /// collapses to zero height and the terminal fills the entire right
-    /// column next to the Explorer. Pressing the chord again, or hiding
-    /// the terminal entirely with `Ctrl+J`, clears the flag.
+    /// `Ctrl+Shift+J` 最大化终端面板：编辑器 / 欢迎页折叠为 0 高度，终端
+    /// 占满 Explorer 右侧的整列。再次按该快捷键、`Ctrl+J` 三态循环进入隐藏态
+    /// 或点击隐藏按钮时都会清除该标志。
     terminal_maximized: bool,
     /// Layout (Customize Layout popup): whether the left activity bar is
     /// shown. Persisted via `crate::prefs`.

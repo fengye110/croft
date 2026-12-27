@@ -1792,7 +1792,7 @@ impl App {
             return Ok(());
         }
         if is_terminal_toggle_key(key) {
-            self.toggle_terminal();
+            self.cycle_terminal_panel();
             return Ok(());
         }
         if is_terminal_maximize_key(key) {
@@ -3045,12 +3045,10 @@ pub(super) fn is_minimap_toggle_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::SUPER)
 }
 
-/// Returns true if the given key event should toggle the terminal pane.
-/// VS Code uses `Ctrl+`` ` `` (backtick); we use `Ctrl+J` to match its
-/// "Toggle Terminal Panel" shortcut, which is more reliable to type on
-/// non-US keyboards. Case-insensitive on the letter. SHIFT must NOT be
-/// held — Ctrl+Shift+J is reserved for the maximize-terminal chord and
-/// must not double-fire as a toggle.
+/// 返回给定按键事件是否应触发终端面板三态循环（正常分屏 → 最大化 → 隐藏）。
+/// VS Code 使用 `Ctrl+`` ` ``（反引号）；croft 使用 `Ctrl+J` 对应其
+/// "Toggle Terminal Panel"，在非美式键盘上更易按。字母大小写不敏感。
+/// 不能按住 SHIFT——`Ctrl+Shift+J` 留给终端最大化快捷键，不得同时触发循环。
 pub(super) fn is_terminal_toggle_key(key: KeyEvent) -> bool {
     let KeyCode::Char(c) = key.code else {
         return false;
@@ -3454,9 +3452,9 @@ pub(super) fn is_focus_group_right_key(key: KeyEvent) -> bool {
         && !key.modifiers.contains(KeyModifiers::SHIFT)
 }
 
-/// `Cmd+Shift+T` (Mac SUPER+SHIFT+T): focus the Terminal pane from any
-/// pane, un-hiding it if it was collapsed via Ctrl+J and bringing its
-/// TERMINAL tab forward over PROBLEMS / OUTPUT / PORTS / CAPTURES (#852).
+/// `Cmd+Shift+T`（Mac 上为 SUPER+SHIFT+T）：从任意 pane 聚焦终端面板；
+/// 若它已被 `Ctrl+J` 循环到隐藏态或被折叠，则重新显示，并把 TERMINAL tab
+/// 切到 PROBLEMS / OUTPUT / PORTS / CAPTURES 前面（#852）。
 /// SUPER-only so the cross-platform `Ctrl+Shift+T` (split-terminal) chord
 /// keeps its historical meaning - the two chords share the same letter but
 /// are disambiguated by the modifier.

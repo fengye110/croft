@@ -177,10 +177,9 @@ fn split_close_and_palette_terminal_lifecycle() {
     assert_eq!((app.terminals.len(), app.active_terminal), (1, 0));
     app.run_command(crate::widgets::command_palette::Command::TerminalKill);
     assert_eq!(app.terminals.len(), 1);
-    assert!(
-        app.status.starts_with("Cannot close the last terminal"),
-        "{}",
-        app.status
+    assert_eq!(
+        app.status,
+        "Cannot close the last terminal; press Ctrl+J to cycle the terminal panel"
     );
 
     // Palette Split, Rename, and Kill act on the active pane.
@@ -691,9 +690,9 @@ fn panel_row_controls_visibility_narrow_clipping_and_one_row_window() {
     assert_eq!(app.panel_hits.terminal_tab, Rect::default());
 }
 
-/// The down chevron left of maximize hides the whole bottom panel, exactly as
-/// `Ctrl+J` does: the panel closes, maximize clears, focus returns to the
-/// editor, and the hit rect is gone until the panel is shown again.
+/// 最大化箭头左侧的向下箭头隐藏整个底部面板（对应 `Ctrl+J` 三态循环中的
+/// “隐藏”状态）：面板关闭、最大化标志清除、焦点回到编辑器，隐藏后命中区
+/// 消失，直到面板再次显示。
 #[test]
 fn panel_hide_chevron_hides_the_panel_and_restores_focus() {
     let (_tmp, mut app, mut term) = app_with_terminal_panes(1);

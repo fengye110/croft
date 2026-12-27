@@ -432,8 +432,9 @@ impl App {
                         self.terminals.len()
                     ));
                 } else {
-                    self.status =
-                        String::from("Cannot close the last terminal; press Ctrl+J to hide");
+                    self.status = String::from(
+                        "Cannot close the last terminal; press Ctrl+J to cycle the terminal panel",
+                    );
                 }
             }
             Cmd::TerminalSplit => match self.split_terminal() {
@@ -580,9 +581,9 @@ impl App {
         self.status = String::from("Deleted annotation");
     }
 
-    /// Drop the terminal at `idx`. Returns false (and does nothing) when
-    /// only one terminal is left or `idx` is out of range. Hiding the pane
-    /// is the user's job (Ctrl+J), not ours, so the last terminal stays.
+    /// 关闭 `idx` 处的终端。仅剩一个终端或 `idx` 越界时返回 false（不执行操作）。
+    /// 隐藏面板由用户操作（`Ctrl+J` 三态循环）负责，不在此处处理，所以最后一个
+    /// 终端会保留。
     /// The active index shifts so the same logical terminal remains active
     /// when an inactive pane is closed; closing the active pane reseats the
     /// focus on the neighbour to the left (or the new last if we removed
@@ -720,12 +721,10 @@ impl App {
     /// width back (#313). The `‹` header button, the strip, the right-click
     /// entry and the palette command all land here.
     ///
-    /// Collapsing the LAST expanded pane is refused: folding every pane away
-    /// leaves a row of strips with nothing in it, and croft already has
-    /// Ctrl+J for putting the panel away entirely (Ctrl+Shift+J is the
-    /// opposite gesture, growing it over the editor). The refusal says so
-    /// on the status line rather than swallowing the click, so the button
-    /// never reads as broken.
+    /// 折叠最后一个展开的 pane 会被拒绝：把所有 pane 都折起来只剩一空行，
+    /// 而 croft 已有 `Ctrl+J` 三态循环可隐藏整个面板（`Ctrl+Shift+J` 则是相反
+    /// 的手势，把面板放大铺满编辑器）。拒绝会在状态行说明原因而不是吞掉点击，
+    /// 以免按钮看起来像坏了。
     pub fn toggle_terminal_collapse(&mut self, idx: usize) {
         let Some(pane) = self.terminals.get(idx) else {
             return;
@@ -1052,7 +1051,9 @@ impl App {
                 self.terminals.len()
             ));
         } else {
-            self.status = String::from("Cannot close the last terminal; press Ctrl+J to hide");
+            self.status = String::from(
+                "Cannot close the last terminal; press Ctrl+J to cycle the terminal panel",
+            );
         }
     }
 
@@ -2283,9 +2284,9 @@ pub(super) const PANEL_MAXIMIZE_LABEL: &str = " \u{eab7} ";
 /// while the panel is maximized.
 pub(super) const PANEL_RESTORE_LABEL: &str = " \u{eab4} ";
 
-/// Codicon chevron-down (U+EAB4), on the panel's tab row immediately left of
-/// the maximize/restore chevron: hide the whole bottom panel, as `Ctrl+J`
-/// does. Shown on every panel tab.
+/// Codicon chevron-down（U+EAB4），位于面板 tab 行最大化/还原箭头左侧：
+/// 点击隐藏整个底部面板（只隐藏，不参与 `Ctrl+J` 的三态循环）。每个面板 tab
+/// 都显示。
 pub(super) const PANEL_HIDE_LABEL: &str = " \u{eab4} ";
 
 /// Codicon chevron-left (Nerd Fonts `cod-chevron_left` = U+EAB5): fold this
