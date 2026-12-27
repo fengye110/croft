@@ -922,7 +922,7 @@ impl App {
                 self.continue_pending_graph_navigation();
             } else {
                 self.graph_nav_pending = None;
-                self.graph_center_pending = None;
+                self.clear_graph_center_pending();
             }
         }
 

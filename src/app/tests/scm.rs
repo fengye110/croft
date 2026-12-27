@@ -15113,6 +15113,150 @@ fn commit_graph_filter_center_widens_window_only_when_commit_in_branches() {
     assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
 }
 
+/// 开启 “Only follow the first parent of commits” 后：所选分支窗口饱和时，
+/// 仅经 merge 第二父可达的原选中提交应视为已被过滤，不扩图直接回到图开头；
+/// 确实在所选分支第一父链上但未加载的提交仍扩图找回并居中，且跨多轮扩图
+/// 只执行一次含分支判定（确认后缓存，完成/清理时清零）。
+#[test]
+fn commit_graph_filter_center_honors_first_parent_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str, file: &str| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let a0 = commit("A00", "f.txt");
+    let mut main_hashes = vec![a0];
+    for idx in 1..=5 {
+        main_hashes.push(commit(&format!("A{idx:02}"), "f.txt"));
+    }
+    git_ok(p, &["checkout", "-q", "-b", "side", &main_hashes[2]]);
+    let side1 = commit("S01", "side.txt");
+    commit("S02", "side.txt");
+    git_ok(p, &["checkout", "-q", "main"]);
+    git_ok(p, &["merge", "-q", "--no-ff", "-m", "MERGE", "side"]);
+    for idx in 1..=10 {
+        main_hashes.push(commit(&format!("B{idx:02}"), "main.txt"));
+    }
+    let b1 = main_hashes[6].clone();
+
+    let branches = crate::git::commit_graph_branches(p);
+    let mut first_parent_opts = crate::git::CommitGraphOptions::default();
+    first_parent_opts.first_parent = true;
+    first_parent_opts.unselected = branches
+        .iter()
+        .filter(|b| b.name != "main")
+        .map(|b| b.name.clone())
+        .collect();
+    let mut normal_opts = first_parent_opts.clone();
+    normal_opts.first_parent = false;
+    let (first_parent_full, branches) =
+        crate::git::commit_graph_with_options(p, 100, &first_parent_opts);
+    assert!(
+        first_parent_full.iter().all(|c| c.hash != side1),
+        "first-parent 图不应包含仅经 merge 第二父可达的 S01"
+    );
+    assert!(first_parent_full.iter().any(|c| c.hash == b1));
+    let (normal_full, _) = crate::git::commit_graph_with_options(p, 100, &normal_opts);
+    assert!(
+        normal_full.iter().any(|c| c.hash == side1),
+        "关闭 first-parent 时 main 历史包含 merge 第二父的 S01"
+    );
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.show_tree = true;
+    app.commit_graph_branches = branches;
+    app.sync_commit_graph_header();
+
+    // 1. 仅经 merge 第二父可达的 S01：first-parent 窗口饱和（3 行）时视为
+    //    已被过滤，不扩图，直接回到图开头第一条提交 B10。
+    app.commit_graph_options = normal_opts.clone();
+    app.sync_commit_graph_header();
+    app.commit_graph.set_rows(crate::git::layout_graph(normal_full));
+    draw(&mut app, 110, 44);
+    assert!(app.commit_graph.select_hash_centered(&side1));
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = 3;
+    let (first_parent_3, _) =
+        crate::git::commit_graph_with_options(p, 3, &first_parent_opts);
+    app.commit_graph_options = first_parent_opts.clone();
+    app.sync_commit_graph_header();
+    app.commit_graph.set_rows(crate::git::layout_graph(first_parent_3));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((side1.clone(), None));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(
+        !app.graph_center_widening,
+        "first-parent 排除的提交不应设置扩图判定缓存"
+    );
+    assert!(
+        app.graph_fetch.is_none() && !app.graph_refetch_queued,
+        "提交不在 first-parent 历史中时不应扩图刷新"
+    );
+    assert_eq!(app.graph_limit, 3, "不应扩大加载窗口");
+    assert_eq!(app.commit_graph.selected_row(), Some(0));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.summary.as_str()),
+        Some("B10")
+    );
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+
+    // 2. B01 在 main 第一父链上但不在 3 行窗口内：first-parent 下仍应扩图
+    //    找回（3 -> 6 -> 12）并居中，多轮扩图使用首次判定缓存。
+    app.commit_graph_options = normal_opts.clone();
+    app.sync_commit_graph_header();
+    let (normal_full_again, _) =
+        crate::git::commit_graph_with_options(p, 100, &normal_opts);
+    app.commit_graph.set_rows(crate::git::layout_graph(normal_full_again));
+    draw(&mut app, 110, 44);
+    assert!(app.commit_graph.select_hash_centered(&b1));
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = 3;
+    let (first_parent_3_again, _) =
+        crate::git::commit_graph_with_options(p, 3, &first_parent_opts);
+    app.commit_graph_options = first_parent_opts;
+    app.sync_commit_graph_header();
+    app.commit_graph.set_rows(crate::git::layout_graph(first_parent_3_again));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((b1.clone(), None));
+    app.continue_pending_graph_center();
+    assert_eq!(
+        app.graph_limit, 6,
+        "仍在第一父链且窗口饱和时应翻倍扩图"
+    );
+    assert!(
+        app.graph_center_widening,
+        "确认仍在所选分支历史后应缓存判定结果"
+    );
+    assert!(app.graph_center_pending.is_some());
+    settle_only_branch_graph(&mut app, "first-parent 扩图直到加载 B01");
+    assert!(app.graph_center_pending.is_none());
+    assert!(
+        !app.graph_center_widening,
+        "居中完成后应清掉扩图判定缓存"
+    );
+    assert_eq!(app.graph_limit, 12, "应扩图 3 -> 6 -> 12 到包含 B01");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(b1.as_str())
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 B01");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+}
+
 // ---------------------------------------------------------------------------
 // COMMITS 短 commit 号列与按 commit 号或 commit message 查找弹层
 // ---------------------------------------------------------------------------

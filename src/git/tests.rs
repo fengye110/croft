@@ -3006,6 +3006,63 @@ fn commit_graph_branches_containing_lists_branches_whose_history_includes_commit
     );
 }
 
+/// 第一父历史包含判断：沿引用第一父链查找，仅经 merge 第二父可达的提交
+/// 不在主分支第一父历史中，但仍在 side 分支第一父历史中；多引用任一包含
+/// 即命中。
+#[test]
+fn commit_graph_refs_containing_first_parent_follows_first_parent_only() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    init_empty_repo(&root);
+    let base = commit_graph_commit_dated(&root, "base.txt", "BASE", 12);
+    let main1 = commit_graph_commit_dated(&root, "main.txt", "MAIN1", 10);
+    git_in(&root, &["checkout", "-q", "-b", "side", &base]);
+    let side1 = commit_graph_commit_dated(&root, "side.txt", "SIDE1", 8);
+    let side2 = commit_graph_commit_dated(&root, "side.txt", "SIDE2", 7);
+    git_in(&root, &["checkout", "-q", "main"]);
+    commit_graph_merge_dated(&root, "side", "MERGE", 6);
+    let merge = git_in(&root, &["rev-parse", "HEAD"]);
+    let main2 = commit_graph_commit_dated(&root, "main.txt", "MAIN2", 4);
+
+    let refs_main = ["refs/heads/main"];
+    let refs_side = ["refs/heads/side"];
+    let refs_both = ["refs/heads/main", "refs/heads/side"];
+    let contains = |refs: &[&str], hash: &str| {
+        commit_graph_refs_containing_first_parent(&root, refs, hash)
+    };
+
+    assert!(contains(&refs_main, &main2), "main tip 在第一父链上");
+    assert!(contains(&refs_main, &merge), "merge 在第一父链上");
+    assert!(contains(&refs_main, &main1), "第一父祖先在第一父链上");
+    assert!(contains(&refs_main, &base), "根提交在第一父链上");
+    assert!(
+        !contains(&refs_main, &side2),
+        "仅经 merge 第二父可达的 SIDE2 不在 main 第一父历史中"
+    );
+    assert!(
+        !contains(&refs_main, &side1),
+        "仅经 merge 第二父可达的 SIDE1 不在 main 第一父历史中"
+    );
+    assert!(contains(&refs_side, &side2), "side 自己的第一父链包含 SIDE2");
+    assert!(contains(&refs_side, &side1), "side 自己的第一父链包含 SIDE1");
+    assert!(
+        contains(&refs_both, &side2),
+        "多引用中任一引用第一父链包含即命中"
+    );
+    assert!(
+        !contains(&refs_main, "0000000000000000000000000000000000000000"),
+        "不存在的提交返回 false"
+    );
+    assert!(!contains(&refs_main, ""), "空提交返回 false");
+    assert!(!contains(&[], &main2), "空引用列表返回 false");
+    // 对照：--contains 会把仅 merge 第二父可达的提交也算进 main 历史。
+    assert!(
+        commit_graph_branches_containing(&root, &side2)
+            .iter()
+            .any(|name| name == "main")
+    );
+}
+
 /// 分支过滤：未选中分支的独有提交消失；未选中分支挂在共享提交上的装饰
 /// 也不再出现，但指向同一提交的已选中分支装饰保留。
 #[test]

@@ -2094,7 +2094,13 @@ impl App {
     pub(super) fn reset_graph_window_for_filter(&mut self) {
         self.graph_limit = COMMIT_GRAPH_LIMIT;
         self.graph_nav_pending = None;
+        self.clear_graph_center_pending();
+    }
+
+    /// 清掉挂起的居中恢复任务及其扩图判定缓存。
+    pub(super) fn clear_graph_center_pending(&mut self) {
         self.graph_center_pending = None;
+        self.graph_center_widening = false;
     }
 
     /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
@@ -2788,7 +2794,7 @@ impl App {
             return false;
         }
         self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
-        self.graph_center_pending = None;
+        self.clear_graph_center_pending();
         self.graph_nav_pending = Some((current_hash.to_string(), true));
         self.refresh_commit_graph();
         true
@@ -2802,60 +2808,72 @@ impl App {
     /// 的新选择。
     pub(super) fn continue_pending_graph_center(&mut self) {
         let Some((preferred, fallback)) = self.graph_center_pending.clone() else {
+            self.graph_center_widening = false;
             return;
         };
         let current = self.commit_graph.selected_commit().map(|c| c.hash.clone());
         if self.commit_graph.selected_working_tree() {
             // 刷新期间用户改选 working tree：尊重用户选择。
-            self.graph_center_pending = None;
+            self.clear_graph_center_pending();
             return;
         }
         if let Some(cur) = current.as_deref()
             && cur != preferred
             && fallback.as_deref() != Some(cur)
         {
-            self.graph_center_pending = None;
+            self.clear_graph_center_pending();
             return;
         }
         if self.commit_graph.contains_commit(&preferred) {
             self.commit_graph.select_hash_centered(&preferred);
-            self.graph_center_pending = None;
+            self.clear_graph_center_pending();
             return;
         }
         if let Some(target) = fallback {
             if self.commit_graph.contains_commit(&target) {
                 self.commit_graph.select_hash_centered(&target);
-                self.graph_center_pending = None;
+                self.clear_graph_center_pending();
                 return;
             }
             if self.graph_limit < COMMIT_GRAPH_LIMIT_MAX
                 && self.commit_graph.commit_count() >= self.graph_limit
             {
-                self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
-                self.refresh_commit_graph();
+                self.graph_center_widening = false;
+                self.widen_graph_for_center();
                 return;
             }
             self.jump_commit_graph_to_start();
-            self.graph_center_pending = None;
+            self.clear_graph_center_pending();
             return;
         }
         // 通用分支过滤修改后原选中提交不在新图中：若它仍属于当前选中的
         // 分支只是落在加载窗口之外，则翻倍扩图找回；否则说明已被过滤掉，
-        // 回到列表开头。
+        // 回到列表开头。首次确认仍在分支后缓存结果，后续扩图轮次不再重复
+        // 同步执行历史判定。
         if self.graph_limit < COMMIT_GRAPH_LIMIT_MAX
             && self.commit_graph.commit_count() >= self.graph_limit
-            && self.commit_in_selected_filter_branches(&preferred)
+            && (self.graph_center_widening
+                || self.commit_in_selected_filter_branches(&preferred))
         {
-            self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
-            self.refresh_commit_graph();
+            self.graph_center_widening = true;
+            self.widen_graph_for_center();
             return;
         }
         self.jump_commit_graph_to_start();
-        self.graph_center_pending = None;
+        self.clear_graph_center_pending();
+    }
+
+    /// 为挂起的居中恢复把 COMMITS 加载窗口上限翻倍并重新抓图；调用方需先
+    /// 确认窗口未达上限。
+    fn widen_graph_for_center(&mut self) {
+        self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
+        self.refresh_commit_graph();
     }
 
     /// 判断提交是否仍在当前分支过滤选中的分支历史中（用于区分“已被过滤
-    /// 掉”与“只是在加载窗口之外”）。
+    /// 掉”与“只是在加载窗口之外”）。开启 first-parent 时只检查所选分支
+    /// 的第一父链：仅经 merge 第二父可达的提交不会出现在新图中，必须视为
+    /// 已被过滤。
     fn commit_in_selected_filter_branches(&self, hash: &str) -> bool {
         let selected = self
             .commit_graph_options
@@ -2863,7 +2881,15 @@ impl App {
         if selected.is_empty() {
             return false;
         }
-        let containing = crate::git::commit_graph_branches_containing(&self.scm_root(), hash);
+        let root = self.scm_root();
+        if self.commit_graph_options.first_parent {
+            let refs: Vec<&str> = selected
+                .iter()
+                .map(|branch| branch.full_ref.as_str())
+                .collect();
+            return crate::git::commit_graph_refs_containing_first_parent(&root, &refs, hash);
+        }
+        let containing = crate::git::commit_graph_branches_containing(&root, hash);
         selected
             .iter()
             .any(|branch| containing.iter().any(|name| name == &branch.name))
@@ -2879,9 +2905,10 @@ impl App {
         }
     }
 
-    /// 分支过滤/显示选项变化前记录当前选中的提交，图刷新落地后让它继续
-    /// 选中并居中；若它已不在过滤后的分支历史中则回到开头。
+    /// 分支过滤/显示选项已改、图刷新前记录当前选中的提交，图刷新落地后
+    /// 让它继续选中并居中；若它已不在过滤后的分支历史中则回到开头。
     fn arm_graph_center_after_filter(&mut self) {
+        self.clear_graph_center_pending();
         self.graph_center_pending = self
             .commit_graph
             .selected_commit()

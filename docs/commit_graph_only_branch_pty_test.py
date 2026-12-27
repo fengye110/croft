@@ -24,7 +24,11 @@
 * 在 Agent: Diff Lane Against Its Base 留下的 `main..agent/resolve` 范围
   视图中点击该项时，会退出范围视图并按包含当前 commit 的分支重新过滤显示；
 * 在 40 行 x 120 列的小终端下，菜单里的新项（含分支括号后缀）仍完整可见
-  且可点击过滤。
+  且可点击过滤；
+* 只显示 main 分支且加载窗口饱和（超过 400 条提交）时，选中仅经 merge 第二父
+  可达的提交后在 COMMITS Settings 开启 “Only follow the first parent of
+  commits”，该提交被 first-parent 历史排除，刷新后选中回到图开头第一条提交，
+  且不会把加载窗口错误翻倍扩大（窗口外的更早提交仍无法被 Find 命中）。
 
 用法（在仓库根目录，先构建最新二进制）：
     cargo build --bin croft
@@ -628,11 +632,12 @@ def run() -> None:
     run_wrapped_menu_phase(croft_bin)
     run_center_phase(croft_bin)
     run_filter_edit_phase(croft_bin)
+    run_first_parent_phase(croft_bin)
 
 
 def run_lane_revspec_phase(croft_bin: str) -> None:
     """在 lane 范围视图里验证动作会清除 graph_revspec 并按分支过滤。"""
-    print("[2/6] lane 范围视图下只显示当前 commit 所在分支（真实 PTY）...")
+    print("[2/7] lane 范围视图下只显示当前 commit 所在分支（真实 PTY）...")
     with tempfile.TemporaryDirectory(
         prefix="croft-only-branch-lane-pty-"
     ) as tmp:
@@ -737,7 +742,7 @@ def run_lane_revspec_phase(croft_bin: str) -> None:
 
 def run_small_terminal_phase(croft_bin: str) -> None:
     """40x120 小终端下右键菜单新增项完整可见且点击后过滤生效。"""
-    print("[3/6] 小终端下右键菜单新增项可见并过滤（真实 PTY）...")
+    print("[3/7] 小终端下右键菜单新增项可见并过滤（真实 PTY）...")
     with tempfile.TemporaryDirectory(prefix="croft-only-branch-small-pty-") as tmp:
         ws = Path(tmp) / "repo"
         ws.mkdir()
@@ -805,7 +810,7 @@ def run_small_terminal_phase(croft_bin: str) -> None:
 
 def run_wrapped_menu_phase(croft_bin: str) -> None:
     """包含同一 tip 提交的长分支列表在菜单里折成多行显示并可点击过滤。"""
-    print("[4/6] 长分支列表多行折行显示与点击（真实 PTY）...")
+    print("[4/7] 长分支列表多行折行显示与点击（真实 PTY）...")
     with tempfile.TemporaryDirectory(prefix="croft-only-branch-wrap-pty-") as tmp:
         ws = Path(tmp) / "repo"
         ws.mkdir()
@@ -959,7 +964,7 @@ def make_center_repo(ws: Path) -> dict[str, str]:
 
 def run_center_phase(croft_bin: str) -> None:
     """点击 Show Only 后当前选中的提交继续选中，并在刷新落地后居中。"""
-    print("[5/6] 过滤后当前选中提交继续选中并居中（真实 PTY）...")
+    print("[5/7] 过滤后当前选中提交继续选中并居中（真实 PTY）...")
     with tempfile.TemporaryDirectory(prefix="croft-only-branch-center-pty-") as tmp:
         ws = Path(tmp) / "repo"
         ws.mkdir()
@@ -1089,7 +1094,7 @@ def selected_center_y(tui: vt.RealCroftPty) -> tuple[int, int]:
 
 def run_filter_edit_phase(croft_bin: str) -> None:
     """已设置分支过滤后再修改过滤条件：保持选中居中，目标不再含有时回开头。"""
-    print("[6/6] 修改分支过滤条件保持选中居中 / 排除时回开头（真实 PTY）...")
+    print("[6/7] 修改分支过滤条件保持选中居中 / 排除时回开头（真实 PTY）...")
     with tempfile.TemporaryDirectory(
         prefix="croft-filter-edit-center-pty-"
     ) as tmp:
@@ -1226,6 +1231,186 @@ def run_filter_edit_phase(croft_bin: str) -> None:
                 f"第一条提交 {first_commit_y}\n{screen}"
             )
             print("修改分支过滤条件保持选中居中 / 排除时回开头真实 PTY 测试通过！")
+        finally:
+            try:
+                tui.quit_and_wait()
+            except Exception:
+                pass
+
+
+def make_first_parent_repo(ws: Path) -> dict[str, str]:
+    """构造 first-parent 窗口饱和的仓库：main 第一父链 421 条，S01 仅第二父可达。
+
+    C000..C410（411 条）-> 从 C410 分叉 side 的 S01 -> main 合并 side 的
+    MERGE -> main 继续 C411..C419（9 条）。默认 first_parent=false 的 main
+    历史共 422 条且默认 400 条窗口包含 S01；first_parent=true 的 main 第一父
+    链共 421 条，不含 S01，窗口仍饱和（421 > 400）。
+    """
+    (ws / ".home").mkdir()
+    git(ws, "init", "-q", "-b", "main")
+    base_ts = 1_700_000_000
+    buf = bytearray()
+    buf += b"blob\nmark :1\ndata 2\nx\n"
+
+    def add_commit(
+        mark: int,
+        parent: int | None,
+        ts: int,
+        message: str,
+        ref: str,
+        merge: int | None = None,
+    ) -> None:
+        data = message.encode()
+        buf.extend(
+            f"commit {ref}\nmark :{mark}\n"
+            f"committer Test <test@example.com> {ts} +0000\n"
+            f"data {len(data)}\n".encode()
+        )
+        buf.extend(data)
+        buf.extend(b"\n")
+        if parent is not None:
+            buf.extend(f"from :{parent}\n".encode())
+        if merge is not None:
+            buf.extend(f"merge :{merge}\n".encode())
+        buf.extend(b"M 100644 :1 f.txt\n\n")
+
+    mark = 2
+    add_commit(mark, None, base_ts, "C000", "refs/heads/main")
+    prev = mark
+    for idx in range(1, 411):
+        mark += 1
+        add_commit(mark, prev, base_ts + idx * 60, f"C{idx:03}", "refs/heads/main")
+        prev = mark
+    c410 = prev
+    mark += 1
+    s01 = mark
+    add_commit(s01, c410, base_ts + 411 * 60, "S01", "refs/heads/side")
+    mark += 1
+    merge = mark
+    add_commit(
+        merge, c410, base_ts + 412 * 60, "MERGE", "refs/heads/main", merge=s01
+    )
+    prev = merge
+    for idx in range(411, 420):
+        mark += 1
+        add_commit(
+            mark, prev, base_ts + (idx + 2) * 60, f"C{idx:03}", "refs/heads/main"
+        )
+        prev = mark
+
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["HOME"] = str(ws / ".home")
+    subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=ws,
+        env=env,
+        input=bytes(buf),
+        check=True,
+    )
+    c000 = git(ws, "rev-parse", "main~420").strip()
+    s01_hash = git(ws, "rev-parse", "side").strip()
+    return {
+        "C000": git(ws, "rev-parse", "--short", c000).strip(),
+        "S01": git(ws, "rev-parse", "--short", s01_hash).strip(),
+    }
+
+
+def run_first_parent_phase(croft_bin: str) -> None:
+    """first-parent 设置排除原选中提交时不误扩图，直接回到图开头。"""
+    print("[7/7] first-parent 排除选中提交回开头且不误扩图（真实 PTY）...")
+    with tempfile.TemporaryDirectory(
+        prefix="croft-first-parent-pty-"
+    ) as tmp:
+        ws = Path(tmp) / "repo"
+        ws.mkdir()
+        shas = make_first_parent_repo(ws)
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "f.txt",
+            config={"suppress_terminal_warning": True},
+            rows=ROWS,
+            cols=COLS,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("f.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.8)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            wait_graph_has(tui, "C419", "初始图包含 main tip C419")
+
+            # 只显示 main（默认 first_parent=false：merge 第二父 S01 仍在图）。
+            click_filter_entry(tui)
+            tui.send("main", settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "Filter Branches" in s and "Show All" in s and "main" in s,
+                "输入分支过滤词 main",
+            )
+            tui.send(b" ", settle=0.5)
+            close_filter(tui)
+            wait_for(
+                tui,
+                lambda s: "main" in commit_header(tui),
+                "标题摘要应含 main",
+            )
+            wait_graph_has(tui, "S01", "默认 first_parent 关闭时 main 历史包含 S01")
+
+            # 点击可见提交行聚焦 COMMITS，再 Find 选中 S01。
+            row_y, row_col = commit_row_position(tui, "C419")
+            click_cell(tui, row_col, row_y, settle=0.5)
+            wait_for(tui, lambda s: "Showing commit" in s, "点击 C419 打开详情")
+            tui.send(b"/", settle=0.5)
+            wait_for(tui, lambda s: "Find Commit" in s, "打开 Find Commit")
+            tui.send(shas["S01"], settle=0.6)
+            wait_for(tui, lambda s: "1 / 1 match" in s, "Find 定位 S01")
+            tui.send(ESC, settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "S01" in selected_graph_row(s),
+                "Find 关闭后选中 S01",
+            )
+
+            # 打开 Settings，移动到最后一项 Only follow the first parent 并启用。
+            tui.send(b"s", settle=0.5)
+            wait_for(tui, lambda s: "COMMITS Settings" in s, "打开 COMMITS Settings")
+            for _ in range(3):
+                tui.send(b"\x1b[B", settle=0.15)
+            assert "Only follow the first parent" in tui.screen_text(), (
+                "Settings 应显示 first parent 选项：\n" + tui.screen_text()
+            )
+            tui.send(b" ", settle=0.05)
+            wait_for(
+                tui,
+                lambda s: "S01" not in commit_graph_text_of(s)
+                and "C419" in selected_graph_row(s),
+                "开启 first-parent 后 S01 消失并回到图开头 C419",
+                timeout=10.0,
+            )
+            tui.send(ESC, settle=0.3)
+            wait_for(
+                tui,
+                lambda s: "COMMITS Settings" not in s,
+                "关闭 COMMITS Settings",
+            )
+
+            # 窗口若被错误扩到 800，first-parent 的 421 行会全部加载，C000 可
+            # 被 Find 命中；修复后 limit 仍为 400，C000（第 421 行）未加载。
+            row_y, row_col = commit_row_position(tui, "C419")
+            click_cell(tui, row_col, row_y, settle=0.5)
+            tui.send(b"/", settle=0.5)
+            wait_for(tui, lambda s: "Find Commit" in s, "打开 Find Commit 查 C000")
+            tui.send(shas["C000"], settle=0.6)
+            wait_for(
+                tui,
+                lambda s: "No matching commits" in s,
+                "first-parent 排除提交后未扩图：C000 仍在窗口外",
+                timeout=5.0,
+            )
+            print("first-parent 排除选中提交回开头且不误扩图真实 PTY 测试通过！")
         finally:
             try:
                 tui.quit_and_wait()

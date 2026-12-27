@@ -255,7 +255,9 @@ working tree 始终在右侧）。
   （`--contains`）列出并过滤本地/远端分支，点击后当前选中的提交继续保持选中并
   居中显示。在 Filter Branches 弹层或 COMMITS Settings 中修改分支过滤/显示
   选项时，原选中提交若仍在过滤后的图中也会继续选中并居中；若已不属于所选
-  分支历史，则选中回到 COMMITS 图开头第一条提交。
+  分支历史，则选中回到 COMMITS 图开头第一条提交。开启 `Only follow the first
+  parent of commits` 时按所选分支第一父链判断提交是否仍会进入新图，仅经
+  merge 第二父可达的提交视为已被过滤，不会无谓扩图。
 * **退出详情**
   * `Esc` 在 Source Control 中先退出详情回到工作区（CHANGES 恢复工作区
     entries、COMMIT 恢复可编辑提交框和 Commit 按钮）；再按 `Esc` 才切回

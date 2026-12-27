@@ -546,6 +546,43 @@ pub fn commit_graph_branches_containing(root: &Path, commit: &str) -> Vec<String
     names
 }
 
+/// 给定引用（分支或提交）的第一父历史中是否包含 `commit`。
+///
+/// 开启 “Only follow the first parent of commits” 时 COMMITS 图只沿每个
+/// 分支 tip 的第一父链加载；[`commit_graph_branches_containing`] 基于
+/// `for-each-ref --contains` 会把仅经 merge 第二父可达的提交也算作包含，
+/// 不能用来判断该提交是否仍会出现在新图中。这里用
+/// `git rev-list --first-parent` 只检查第一父链；任一引用包含即返回 true。
+pub fn commit_graph_refs_containing_first_parent(
+    root: &Path,
+    refs: &[&str],
+    commit: &str,
+) -> bool {
+    if refs.is_empty() || commit.is_empty() {
+        return false;
+    }
+    let Some(path_str) = root.to_str() else {
+        return false;
+    };
+    let mut args: Vec<&str> = vec!["rev-list", "--first-parent"];
+    args.extend_from_slice(refs);
+    let output = Git::new()
+        .at(path_str)
+        .without_optional_locks()
+        .args(args)
+        .into_command()
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.trim() == commit)
+}
+
 /// [`commit_graph`] 的分支过滤与显示选项版本。返回已按拓扑序排好的提交和
 /// 最新的本地/远端分支列表（供标题摘要、过滤弹层和后续刷新使用）。
 pub fn commit_graph_with_options(
