@@ -9,6 +9,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Widget},
 };
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
@@ -87,10 +88,11 @@ pub struct FileFinder {
     line_check_generation: u64,
     /// The thread the checks run on, started by the first one.
     line_worker: Option<LineWorker>,
-    /// Small stack of recent single-term `(needle, matching_indices)` entries
-    /// (up to 8) for incremental prefix narrowing on both forward typing and
-    /// Backspace without rescanning the whole file index.
-    prefix_cache: Vec<(String, Vec<u32>)>,
+    /// Small stack of recent single-term `(needle, search_dirs, matching_indices)`
+    /// entries (up to 8) for incremental prefix narrowing on both forward typing
+    /// and Backspace without rescanning the whole file index. `search_dirs` is
+    /// part of the key so a `+` toggle never reuses the other mode's scan.
+    prefix_cache: Vec<(String, bool, Vec<u32>)>,
 }
 
 /// A `:line` check running on its own thread (#2127): the matches it is
@@ -502,9 +504,10 @@ impl FileFinder {
         self.scroll = target;
     }
 
-    /// The line suffix typed after the file part of the query, if any.
+    /// The line suffix typed after the file part of the query, if any. The
+    /// `+` toggle is stripped first so `alpha:12+` keeps its hint.
     pub fn line_hint(&self) -> Option<LineHint> {
-        split_line_hint(&self.query).1
+        ParsedQuery::parse(&self.query).hint
     }
 
     pub fn selected_entry(&self) -> Option<&FileEntry> {
@@ -542,16 +545,20 @@ impl FileFinder {
     /// [`Self::refresh_results`], waiting `wait` for a `:line` check's
     /// answer; none leaves it for [`Self::poll_line_check`].
     fn refresh_results_waiting(&mut self, wait: std::time::Duration) {
-        // Only the file part takes part in matching: `alpha:236-239` names
-        // alpha.rs and a place in it, and a needle carrying the suffix would
-        // match nothing at all (#472).
-        let (file_part, hint) = split_line_hint(&self.query);
+        // Pull the `+` directory-search toggle first, so a toggle after a
+        // line hint (`alpha:12+`, `alpha:2-5+`, `alpha:+`) still leaves the
+        // hint for `:line` parsing below. Only the file part then takes part
+        // in matching: `alpha:236-239` names alpha.rs and a place in it, and
+        // a needle carrying the suffix would match nothing at all (#472).
+        let parsed = ParsedQuery::parse(&self.query);
+        let hint = parsed.hint;
+        let search_dirs = parsed.search_dirs;
         self.notice = None;
         // A check still running answers the query before this one: its
         // answer, when it comes, only fills the cache.
         self.line_check = None;
         self.line_candidates.clear();
-        let mut needle: String = file_part.trim().to_lowercase();
+        let mut needle: String = parsed.file_part().trim().to_lowercase();
         // A hint with no file (`:236`) names a line in nothing: listing every
         // file and opening the first at that line would be a surprise, so it
         // matches nothing, as it did before hints existed. The cut, not a
@@ -559,8 +566,7 @@ impl FileFinder {
         // part either, and listing every file for them would flip the list
         // from empty to everything between two keystrokes. Decided before
         // the exact-name pass below, which these queries can never need.
-        let cut = file_part.len() != self.query.trim_end().len();
-        if needle.is_empty() && (hint.is_some() || cut) {
+        if needle.is_empty() && (hint.is_some() || parsed.cut) {
             self.results = Vec::new();
             return;
         }
@@ -572,7 +578,7 @@ impl FileFinder {
         // on the keystrokes where the query was cut (`alpha:`, `alpha:23-`);
         // it short-circuits on a hit and costs one traversal on a miss.
         if hint.is_none() {
-            let raw = self.query.trim().to_lowercase();
+            let raw = parsed.literal().to_lowercase();
             if raw != needle && entries_have_filename(&self.entries, &raw) {
                 needle = raw;
             }
@@ -596,26 +602,30 @@ impl FileFinder {
         } else {
             MAX_RESULTS
         };
-        let prepared = PreparedNeedle::new(&needle);
+        let prepared = PreparedNeedle::new(&needle, search_dirs);
         // Incremental prefix narrowing: search our small prefix stack (up to 8
-        // recent single-term queries) for the longest cached prefix of `needle`.
-        // Forward typing narrows incrementally, and Backspace hits the earlier
-        // prefix entry without rescanning the full corpus.
+        // recent single-term queries) for the longest cached prefix of `needle`
+        // in the same search mode. Forward typing narrows incrementally, and
+        // Backspace hits the earlier prefix entry without rescanning the full
+        // corpus.
         let narrow_idx = if !prepared.has_ws {
             self.prefix_cache
                 .iter()
                 .enumerate()
-                .filter(|(_, (cached, indices))| {
-                    !cached.is_empty() && needle.starts_with(cached.as_str()) && !indices.is_empty()
+                .filter(|(_, (cached, cached_dirs, indices))| {
+                    *cached_dirs == search_dirs
+                        && !cached.is_empty()
+                        && needle.starts_with(cached.as_str())
+                        && !indices.is_empty()
                 })
-                .max_by_key(|(_, (cached, _))| cached.len())
+                .max_by_key(|(_, (cached, _, _))| cached.len())
                 .map(|(i, _)| i)
         } else {
             None
         };
         let (merged, matched, next_cache): (BinaryHeap<RankedSlot>, usize, Option<Vec<u32>>) =
             if let Some(ci) = narrow_idx {
-                let source = &self.prefix_cache[ci].1;
+                let source = &self.prefix_cache[ci].2;
                 let exact_reuse = self.prefix_cache[ci].0 == needle;
                 let mut heap = BinaryHeap::<RankedSlot>::with_capacity(keep.min(MAX_RESULTS) + 1);
                 let mut kept_indices = if exact_reuse {
@@ -675,6 +685,7 @@ impl FileFinder {
                     score_entries_parallel(
                         Arc::clone(&self.entries),
                         &needle,
+                        search_dirs,
                         keep,
                         record_cache,
                         threads,
@@ -685,12 +696,13 @@ impl FileFinder {
             const PREFIX_CACHE_MAX: usize = 8;
             // Drop stale branches that are no longer prefixes of `needle` once
             // the stack grows, keeping the prefix chain for instant Backspace.
-            self.prefix_cache
-                .retain(|(k, _)| k != &needle && needle.starts_with(k.as_str()));
+            self.prefix_cache.retain(|(k, dirs, _)| {
+                *dirs == search_dirs && k != &needle && needle.starts_with(k.as_str())
+            });
             if self.prefix_cache.len() >= PREFIX_CACHE_MAX {
                 self.prefix_cache.remove(0);
             }
-            self.prefix_cache.push((needle, cache));
+            self.prefix_cache.push((needle, search_dirs, cache));
         } else if prepared.has_ws {
             self.prefix_cache.clear();
         }
@@ -1047,14 +1059,67 @@ fn push_topk(heap: &mut BinaryHeap<RankedSlot>, slot: RankedSlot, k: usize) {
     }
 }
 
-/// Split a trailing line hint off a quick-open query (#472): the file part
-/// and, when the query ends in `:line`, `:line:col` or `:line-line`, the
-/// parsed hint. The first `:` whose remainder parses as a hint is the cut,
-/// so a name that itself contains a colon keeps it. A `:` followed by a hint
-/// still being typed (`alpha:`, `alpha:236-`) is cut with no hint, so the
-/// file part keeps matching between keystrokes; `refresh_results` restores
-/// the literal query when a file is named exactly that. Any other unparsed
-/// suffix (`foo:bar`) stays part of the file name.
+/// Strip the `+` directory-search toggles out of `query`. Any `+` switches
+/// the finder to matching file names and folders; the `+` stays in the input
+/// so deleting it switches back to matching only the final file name. The
+/// returned text never carries the toggles; without a `+` it borrows `query`
+/// to keep typing allocation-free.
+fn split_dir_toggle(query: &str) -> (Cow<'_, str>, bool) {
+    if query.contains('+') {
+        (Cow::Owned(query.replace('+', "")), true)
+    } else {
+        (Cow::Borrowed(query), false)
+    }
+}
+
+/// One Quick Open query parsed for matching. The `+` directory-search
+/// toggles are pulled out before `:line` is split, so a toggle after a hint
+/// (`alpha:12+`, `alpha:2-5+`, `alpha:+`) still leaves its hint for
+/// [`split_line_hint`]. `query_no_plus` keeps the toggle-free text for the
+/// literal file-name fallback, and `file_len` marks the file part inside it.
+struct ParsedQuery<'a> {
+    query_no_plus: Cow<'a, str>,
+    file_len: usize,
+    hint: Option<LineHint>,
+    search_dirs: bool,
+    /// A `:` suffix was cut off the query, even a partial hint.
+    cut: bool,
+}
+
+impl<'a> ParsedQuery<'a> {
+    fn parse(query: &'a str) -> Self {
+        let (query_no_plus, search_dirs) = split_dir_toggle(query);
+        let trimmed_len = query_no_plus.trim_end().len();
+        let (file_part, hint) = split_line_hint(&query_no_plus[..trimmed_len]);
+        let file_len = file_part.len();
+        Self {
+            cut: file_len != trimmed_len,
+            query_no_plus,
+            file_len,
+            hint,
+            search_dirs,
+        }
+    }
+
+    /// The file part of the query (toggle and `:line` hint removed).
+    fn file_part(&self) -> &str {
+        &self.query_no_plus[..self.file_len]
+    }
+
+    /// The full toggle-free query, trimmed, for the exact file-name fallback.
+    fn literal(&self) -> &str {
+        self.query_no_plus.trim()
+    }
+}
+
+/// Split a trailing line hint off a toggle-free quick-open query (#472): the
+/// file part and, when the query ends in `:line`, `:line:col` or
+/// `:line-line`, the parsed hint. The first `:` whose remainder parses as a
+/// hint is the cut, so a name that itself contains a colon keeps it. A `:`
+/// followed by a hint still being typed (`alpha:`, `alpha:236-`) is cut with
+/// no hint, so the file part keeps matching between keystrokes;
+/// `refresh_results` restores the literal query when a file is named exactly
+/// that. Any other unparsed suffix (`foo:bar`) stays part of the file name.
 fn split_line_hint(query: &str) -> (&str, Option<LineHint>) {
     let q = query.trim_end();
     for (i, _) in q.match_indices(':') {
@@ -1189,6 +1254,7 @@ struct ChunkPartial {
 struct ScoreTask {
     entries: Arc<Vec<FileEntry>>,
     needle: String,
+    search_dirs: bool,
     keep: usize,
     record_cache: bool,
     chunks: usize,
@@ -1201,7 +1267,7 @@ struct ScoreTask {
 
 impl ScoreTask {
     fn drain_work(&self) {
-        let prepared = PreparedNeedle::new(&self.needle);
+        let prepared = PreparedNeedle::new(&self.needle, self.search_dirs);
         loop {
             let ci = self
                 .next_chunk
@@ -1307,6 +1373,7 @@ impl ScorePool {
 fn score_entries_parallel(
     entries: Arc<Vec<FileEntry>>,
     needle: &str,
+    search_dirs: bool,
     keep: usize,
     record_cache: bool,
     threads: usize,
@@ -1316,6 +1383,7 @@ fn score_entries_parallel(
     let task = Arc::new(ScoreTask {
         entries,
         needle: needle.to_string(),
+        search_dirs,
         keep,
         record_cache,
         chunks,
@@ -1420,6 +1488,7 @@ fn score_single_term(
     term: &str,
     hay_lower: &str,
     filename_start: usize,
+    search_dirs: bool,
 ) -> Option<(MatchTier, i32)> {
     let filename = &hay_lower[filename_start..];
     if filename == term {
@@ -1431,16 +1500,23 @@ fn score_single_term(
     if filename.contains(term) {
         return Some((MatchTier::FilenameSubstring, 2_500));
     }
-    if filename_start > 0 {
-        let dir_end = (filename_start + term.len().saturating_sub(1)).min(hay_lower.len());
-        if hay_lower.as_bytes()[..dir_end]
-            .windows(term.len())
-            .any(|w| w == term.as_bytes())
-        {
-            return Some((MatchTier::PathSubstring, 1_000));
+    if search_dirs {
+        if filename_start > 0 {
+            let dir_end = (filename_start + term.len().saturating_sub(1)).min(hay_lower.len());
+            if hay_lower.as_bytes()[..dir_end]
+                .windows(term.len())
+                .any(|w| w == term.as_bytes())
+            {
+                return Some((MatchTier::PathSubstring, 1_000));
+            }
         }
+        fuzzy_score_single(term, hay_lower, filename_start)
+    } else {
+        // File-name-only search: fuzzy scoring runs on the file name alone,
+        // so no directory character can match or dilute the score.
+        fuzzy_score_single(term, filename, 0)
     }
-    fuzzy_score_single(term, hay_lower, filename_start).map(|s| (MatchTier::Subsequence, s))
+    .map(|s| (MatchTier::Subsequence, s))
 }
 
 /// Pre-parsed query reused across every entry of a Quick Open scan so we do
@@ -1452,10 +1528,13 @@ struct PreparedNeedle<'a> {
     has_ws: bool,
     terms: Vec<&'a str>,
     finder: memchr::memmem::Finder<'a>,
+    /// `+` directory search: match file names and the folders around them.
+    /// Without it only the final file name matches.
+    search_dirs: bool,
 }
 
 impl<'a> PreparedNeedle<'a> {
-    fn new(needle: &'a str) -> Self {
+    fn new(needle: &'a str, search_dirs: bool) -> Self {
         let has_ws = needle.chars().any(char::is_whitespace);
         let terms = if has_ws {
             needle.split_whitespace().collect()
@@ -1470,6 +1549,7 @@ impl<'a> PreparedNeedle<'a> {
             has_ws,
             terms,
             finder,
+            search_dirs,
         }
     }
 
@@ -1489,8 +1569,9 @@ impl<'a> PreparedNeedle<'a> {
         }
         // Only search up through the last possible match starting before
         // `filename_start`; anything starting at or past `filename_start` was
-        // already checked against `filename` above.
-        if filename_start > 0 {
+        // already checked against `filename` above. With no `+` directory
+        // search, folder characters never take part in matching.
+        if self.search_dirs && filename_start > 0 {
             let prefix_end =
                 (filename_start + self.needle.len().saturating_sub(1)).min(hay_lower.len());
             if self
@@ -1502,13 +1583,19 @@ impl<'a> PreparedNeedle<'a> {
             }
         }
         if !self.has_ws {
-            return fuzzy_score_single(self.needle, hay_lower, filename_start)
+            let (hay, start) = if self.search_dirs {
+                (hay_lower, filename_start)
+            } else {
+                (filename, 0)
+            };
+            return fuzzy_score_single(self.needle, hay, start)
                 .map(|s| (MatchTier::Subsequence, s));
         }
         let mut total_score: i64 = 0;
         let mut count: i64 = 0;
         for &term in &self.terms {
-            let (_tier, score) = score_single_term(term, hay_lower, filename_start)?;
+            let (_tier, score) =
+                score_single_term(term, hay_lower, filename_start, self.search_dirs)?;
             total_score += i64::from(score);
             count += 1;
         }
@@ -1527,12 +1614,13 @@ pub fn score_entry(
     needle: &str,
     hay_lower: &str,
     filename_start: usize,
+    search_dirs: bool,
 ) -> Option<(MatchTier, i32)> {
     if needle.is_empty() {
         return Some((MatchTier::Subsequence, 0));
     }
     if !needle.chars().any(char::is_whitespace) {
-        return score_single_term(needle, hay_lower, filename_start);
+        return score_single_term(needle, hay_lower, filename_start, search_dirs);
     }
     // Preserve literal-space match priority for files whose names contain spaces.
     let filename = &hay_lower[filename_start..];
@@ -1545,7 +1633,7 @@ pub fn score_entry(
     if filename.contains(needle) {
         return Some((MatchTier::FilenameSubstring, 2_500));
     }
-    if hay_lower.contains(needle) {
+    if search_dirs && hay_lower.contains(needle) {
         return Some((MatchTier::PathSubstring, 1_000));
     }
     // Space-separated terms (#979): every term must match independently in any
@@ -1557,7 +1645,7 @@ pub fn score_entry(
     let mut total_score: i64 = 0;
     let mut count: i64 = 0;
     for term in needle.split_whitespace() {
-        let (_tier, score) = score_single_term(term, hay_lower, filename_start)?;
+        let (_tier, score) = score_single_term(term, hay_lower, filename_start, search_dirs)?;
         total_score += i64::from(score);
         count += 1;
     }
@@ -1959,8 +2047,9 @@ fn render_finder_card(
     if backdrop {
         crate::widgets::surface::dim_backdrop(buf, card.rect, theme);
     }
-    let (file_query, _) = split_line_hint(&finder.query);
-    let file_query = file_query.trim();
+    let parsed_query = ParsedQuery::parse(&finder.query);
+    let file_query = parsed_query.file_part().trim();
+    let search_dirs = parsed_query.search_dirs;
     let count = if let Some(notice) = &finder.notice {
         // No match has the line asked for (#2127): the count's place says so.
         notice.clone()
@@ -1978,7 +2067,7 @@ fn render_finder_card(
             glyph: "",
             query: &finder.query,
             cursor: finder.cursor,
-            placeholder: "Search files by name \u{2014} append :line to jump",
+            placeholder: "Search files by name \u{2014} + searches folders, :line to jump",
             count: &count,
             verb: "open",
             keep: None,
@@ -2012,7 +2101,8 @@ fn render_finder_card(
         let selected = finder.scroll + offset == finder.selected;
         let entry = &result.entry;
         let (dir_part, file_part) = split_dir_file(&entry.rel, entry.filename_start);
-        let offsets = finder_match_offsets(&entry.rel, entry.filename_start, file_query);
+        let offsets =
+            finder_match_offsets(&entry.rel, entry.filename_start, file_query, search_dirs);
         let suffix = Path::new(file_part)
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()))
@@ -2053,15 +2143,29 @@ fn render_finder_card(
 
 /// The byte offsets in `rel` to light for `query`, in the order the finder
 /// ranks: a run inside the file name first (the name tiers), then a run
-/// anywhere in the path, then the fuzzy subsequence over the path.
-fn finder_match_offsets(rel: &str, filename_start: usize, query: &str) -> Vec<usize> {
+/// anywhere in the path when `search_dirs` (the `+` toggle) is on, then the
+/// fuzzy subsequence in the same scope. Without `+` only the final file name
+/// can light up, matching the file-name-only filter.
+fn finder_match_offsets(
+    rel: &str,
+    filename_start: usize,
+    query: &str,
+    search_dirs: bool,
+) -> Vec<usize> {
     use crate::widgets::quick_input::{match_offsets, run_offsets};
     if query.is_empty() {
         return Vec::new();
     }
-    match run_offsets(&rel[filename_start..], query) {
-        Some(run) => run.into_iter().map(|b| b + filename_start).collect(),
-        None => match_offsets(rel, query),
+    if let Some(run) = run_offsets(&rel[filename_start..], query) {
+        return run.into_iter().map(|b| b + filename_start).collect();
+    }
+    if search_dirs {
+        match_offsets(rel, query)
+    } else {
+        match_offsets(&rel[filename_start..], query)
+            .into_iter()
+            .map(|b| b + filename_start)
+            .collect()
     }
 }
 
@@ -2482,27 +2586,62 @@ mod tests {
             "consecutive chars must beat split chars ({consec} vs {split})"
         );
 
-        let offset_cases: &[(&str, &str, usize, &str, &[usize])] = &[
+        let offset_cases: &[(&str, &str, usize, &str, bool, &[usize])] = &[
             (
                 "name before path",
                 "src/main/main.rs",
                 9,
                 "main",
+                false,
                 &[9, 10, 11, 12],
             ),
-            ("path run", "src/app/x.rs", 8, "app", &[4, 5, 6]),
-            ("fuzzy path", "src/foo/bar.rs", 8, "fbr", &[4, 8, 10]),
-            ("empty query", "a.rs", 0, "", &[]),
+            (
+                "path run with +",
+                "src/app/x.rs",
+                8,
+                "app",
+                true,
+                &[4, 5, 6],
+            ),
+            (
+                "fuzzy path with +",
+                "src/foo/bar.rs",
+                8,
+                "fbr",
+                true,
+                &[4, 8, 10],
+            ),
+            (
+                "path run hidden without +",
+                "src/app/x.rs",
+                8,
+                "app",
+                false,
+                &[],
+            ),
+            (
+                "fuzzy path hidden without +",
+                "src/foo/bar.rs",
+                8,
+                "fbr",
+                false,
+                &[],
+            ),
+            ("empty query", "a.rs", 0, "", false, &[]),
         ];
-        for &(label, rel, start, q, want) in offset_cases {
-            assert_eq!(finder_match_offsets(rel, start, q), want, "{label}");
+        for &(label, rel, start, q, search_dirs, want) in offset_cases {
+            assert_eq!(
+                finder_match_offsets(rel, start, q, search_dirs),
+                want,
+                "{label}"
+            );
         }
     }
 
     /// Result ranking: empty query sorts alphabetically, queries filter to
-    /// matches, `/` matches full relative path, tiers rank exact > prefix >
-    /// filename substring > path substring > subsequence, and shorter paths
-    /// win within a tier.
+    /// matches, the default matches only the final file name, `+` matches the
+    /// full relative path, tiers rank exact > prefix > filename substring >
+    /// path substring > subsequence, and shorter paths win within a tier.
     #[test]
     fn ranking_orders_match_tiers_paths_and_empty_query() {
         let mut finder = FileFinder::new(Arc::new(vec![
@@ -2518,16 +2657,22 @@ mod tests {
         finder.set_query("be");
         assert_eq!(listed(&finder), ["mid/beta.rs"], "filters to matches");
 
-        // Query containing '/' matches the relative path.
+        // Without `+` a path query matches nothing; `+` searches the relative path.
         let mut path_finder = FileFinder::new(Arc::new(vec![
             entry("md2pdf/core.py"),
             entry("other/core.py"),
             entry("core.py"),
         ]));
         path_finder.set_query("md2pdf/core.py");
+        assert!(
+            listed(&path_finder).is_empty(),
+            "a folder path stays out of the default name-only search"
+        );
+        path_finder.set_query("md2pdf/core.py+");
         assert_eq!(
             listed(&path_finder).first().copied(),
-            Some("md2pdf/core.py")
+            Some("md2pdf/core.py"),
+            "`+` matches the full relative path"
         );
 
         // Exact filename beats filename-substring and scattered subsequence.
@@ -2544,6 +2689,7 @@ mod tests {
         );
 
         // Tier hierarchy: filename prefix > filename substring > path substring.
+        // The folder-only row enters the list only with `+`.
         let mut tier_finder = FileFinder::new(Arc::new(vec![
             entry("zzz_other/random_storage_thing.py"),
             entry("dir_with_storage_in_name/other.py"),
@@ -2557,9 +2703,19 @@ mod tests {
                 "b/storage_helper.py",
                 "a/test_storage.py",
                 "zzz_other/random_storage_thing.py",
+            ],
+            "default name-only tier ordering"
+        );
+        tier_finder.set_query("storage+");
+        assert_eq!(
+            listed(&tier_finder),
+            [
+                "b/storage_helper.py",
+                "a/test_storage.py",
+                "zzz_other/random_storage_thing.py",
                 "dir_with_storage_in_name/other.py",
             ],
-            "tier ordering"
+            "`+` tier ordering"
         );
 
         // Same-tier tiebreak: shorter relative path wins.
@@ -2577,6 +2733,172 @@ mod tests {
                 "a/very/deeply/nested/dir/structure/storage.py",
             ],
             "shorter relative path wins within exact tier"
+        );
+    }
+
+    /// Default Go to File matches only the final file name; `+` switches to
+    /// matching file names and folders, and removing `+` (Backspace or
+    /// Delete) switches back. Space-separated terms and `:line` hints follow
+    /// the same parse.
+    #[test]
+    fn default_matches_only_final_file_name_and_plus_searches_folders() {
+        let entries = Arc::new(vec![
+            entry("alpha/only_here.txt"),
+            entry("src/alpha_file.rs"),
+            entry("src/other_file.rs"),
+        ]);
+        let mut finder = FileFinder::new(Arc::clone(&entries));
+
+        finder.set_query("alpha");
+        assert_eq!(listed(&finder), ["src/alpha_file.rs"]);
+        finder.set_query("src");
+        assert!(
+            listed(&finder).is_empty(),
+            "a folder alone matches nothing without `+`"
+        );
+
+        for q in ["alpha+", "+alpha", "alp+ha", "++alpha++"] {
+            finder.set_query(q);
+            let mut got = listed(&finder);
+            got.sort_unstable();
+            assert_eq!(
+                got,
+                ["alpha/only_here.txt", "src/alpha_file.rs"],
+                "`+` searches folders for query {q:?}"
+            );
+        }
+
+        // A lone `+` keeps the empty needle and lists every indexed file; a
+        // bare `:line` after `+` has no file part and lists nothing.
+        finder.set_query("+");
+        assert_eq!(finder.visible_results().len(), entries.len());
+        finder.set_query("+:2");
+        assert!(listed(&finder).is_empty());
+
+        finder.set_query("src+");
+        let mut got = listed(&finder);
+        got.sort_unstable();
+        assert_eq!(got, ["src/alpha_file.rs", "src/other_file.rs"]);
+
+        // Deleting `+` with Backspace (cursor after it) or Delete (cursor
+        // before it) switches back to name-only matching.
+        finder.set_query("alpha+");
+        finder.pop_char();
+        assert_eq!(finder.query, "alpha");
+        assert_eq!(listed(&finder), ["src/alpha_file.rs"]);
+        finder.set_query("+alpha");
+        finder.move_cursor_home();
+        finder.delete_char();
+        assert_eq!(finder.query, "alpha");
+        assert_eq!(listed(&finder), ["src/alpha_file.rs"]);
+
+        // Space-separated terms follow the same scope.
+        finder.set_query("src other");
+        assert!(listed(&finder).is_empty());
+        finder.set_query("src+ other");
+        assert_eq!(listed(&finder), ["src/other_file.rs"]);
+
+        // A `:line` hint still parses with `+` before, after or inside it.
+        finder.set_query("src+:2");
+        assert_eq!(
+            finder.line_hint(),
+            Some(LineHint {
+                line: 2,
+                end: None,
+                col: None
+            })
+        );
+        for (q, expected) in [
+            (
+                "src:2+",
+                Some(LineHint {
+                    line: 2,
+                    end: None,
+                    col: None,
+                }),
+            ),
+            (
+                "src:2-5+",
+                Some(LineHint {
+                    line: 2,
+                    end: Some(5),
+                    col: None,
+                }),
+            ),
+            ("src:+", None),
+            (
+                "src:+2",
+                Some(LineHint {
+                    line: 2,
+                    end: None,
+                    col: None,
+                }),
+            ),
+        ] {
+            finder.set_query(q);
+            assert_eq!(finder.line_hint(), expected, "hint for {q:?}");
+            let mut got = listed(&finder);
+            got.sort_unstable();
+            assert_eq!(got, ["src/alpha_file.rs", "src/other_file.rs"], "{q:?}");
+        }
+
+        // `score_entry` uses the same scope for directory and file-name terms.
+        assert!(score_entry("src", "src/other_file.rs", 4, false).is_none());
+        assert_eq!(
+            score_entry("src", "src/other_file.rs", 4, true).map(|(t, _)| t),
+            Some(MatchTier::PathSubstring)
+        );
+        assert_eq!(
+            score_entry("other", "src/other_file.rs", 4, false).map(|(t, _)| t),
+            Some(MatchTier::FilenamePrefix)
+        );
+
+        // Fuzzy subsequence matching also stays inside the final file name
+        // unless `+` is present.
+        let mut fuzzy = FileFinder::new(Arc::new(vec![
+            entry("z_dir/readme.md"),
+            entry("src/readme.md"),
+        ]));
+        fuzzy.set_query("zr");
+        assert!(
+            listed(&fuzzy).is_empty(),
+            "folder letters do not fuzzy-match by default"
+        );
+        fuzzy.set_query("zr+");
+        assert_eq!(listed(&fuzzy), ["z_dir/readme.md"]);
+    }
+
+    /// `+` switches the matching scope, so the incremental prefix cache must
+    /// keep the two modes apart instead of reusing the other mode's indices.
+    #[test]
+    fn plus_toggle_does_not_reuse_the_other_modes_prefix_cache() {
+        let entries = Arc::new(vec![
+            entry("alpha/only_here.txt"),
+            entry("src/alpha_file.rs"),
+            entry("src/other_file.rs"),
+        ]);
+        let mut finder = FileFinder::new(Arc::clone(&entries));
+
+        finder.set_query("alpha");
+        assert_eq!(listed(&finder), ["src/alpha_file.rs"]);
+        finder.push_char('+');
+        assert_eq!(finder.query, "alpha+");
+        let mut with_dirs = listed(&finder);
+        with_dirs.sort_unstable();
+        assert_eq!(with_dirs, ["alpha/only_here.txt", "src/alpha_file.rs"]);
+        finder.pop_char();
+        assert_eq!(finder.query, "alpha");
+        assert_eq!(listed(&finder), ["src/alpha_file.rs"]);
+
+        finder.set_query("src+");
+        let mut folder_hits = listed(&finder);
+        folder_hits.sort_unstable();
+        assert_eq!(folder_hits, ["src/alpha_file.rs", "src/other_file.rs"]);
+        finder.pop_char();
+        assert_eq!(finder.query, "src");
+        assert!(
+            listed(&finder).is_empty(),
+            "deleting `+` rescans in name-only mode"
         );
     }
 
@@ -2718,6 +3040,39 @@ mod tests {
                     col: None,
                 }),
             ),
+            (
+                "alpha:236-239+",
+                Some(LineHint {
+                    line: 236,
+                    end: Some(239),
+                    col: None,
+                }),
+            ),
+            (
+                "alpha:236+",
+                Some(LineHint {
+                    line: 236,
+                    end: None,
+                    col: None,
+                }),
+            ),
+            (
+                "alpha:236:7+",
+                Some(LineHint {
+                    line: 236,
+                    end: None,
+                    col: Some(7),
+                }),
+            ),
+            (
+                "+alpha:236",
+                Some(LineHint {
+                    line: 236,
+                    end: None,
+                    col: None,
+                }),
+            ),
+            ("alpha:+", None),
             ("alpha:0", None),
             ("alpha", None),
             ("alpha:", None),
@@ -2729,7 +3084,7 @@ mod tests {
             assert_eq!(listed(&finder), ["src/alpha.rs"], "file match for {q:?}");
         }
 
-        for bare in [":236", ":", "::", ":236-", ":0"] {
+        for bare in [":236", ":", "::", ":236-", ":0", "+:236", "::+"] {
             finder.set_query(bare);
             assert!(
                 finder.visible_results().is_empty(),
@@ -2772,8 +3127,13 @@ mod tests {
             "the scoring string slices at its own offset"
         );
         assert_eq!(
-            score_entry("main.rs", &turkish.rel_lower, turkish.filename_start_lower)
-                .map(|(t, _)| t),
+            score_entry(
+                "main.rs",
+                &turkish.rel_lower,
+                turkish.filename_start_lower,
+                false,
+            )
+            .map(|(t, _)| t),
             Some(MatchTier::ExactFilename),
             "filename-tier scoring works through the unicode root label"
         );
@@ -2847,6 +3207,24 @@ mod tests {
         query(&mut finder, "a.ts:318");
         assert_eq!(listed(&finder), ["api/a.ts"]);
         assert_eq!(finder.notice, None);
+        // `+` after the hint (or range) still keeps the line filter, and a
+        // directory path search with `+` after the hint finds `api/a.ts`.
+        query(&mut finder, "a.ts:318+");
+        assert_eq!(listed(&finder), ["api/a.ts"], "`+` after the line hint");
+        query(&mut finder, "a.ts:40-120+");
+        assert_eq!(listed(&finder), ["api/a.ts"], "`+` after a range hint");
+        query(&mut finder, "api/a.ts:318+");
+        assert_eq!(
+            listed(&finder),
+            ["api/a.ts"],
+            "`+` after the hint searches the folder path too"
+        );
+        query(&mut finder, "a.ts:+");
+        assert_eq!(
+            listed(&finder).len(),
+            3,
+            "a partial hint with `+` keeps every a.ts"
+        );
         query(&mut finder, "a.ts:90");
         assert_eq!(listed(&finder).len(), 2, "the last line counts");
         assert!(!listed(&finder).contains(&"web/a.ts"));
@@ -3291,13 +3669,10 @@ mod tests {
         ]);
         let mut finder = FileFinder::new(entries);
 
+        // Default name-only matching: every term must match the file name.
         for (query, expected) in [
             ("test orders", "test_orders.py"),
             ("orders test", "test_orders.py"),
-            ("vscode launch", ".vscode/launch.json"),
-            ("launch vscode", ".vscode/launch.json"),
-            ("widgets editor", "src/widgets/editor.rs"),
-            ("vscode launch:12", ".vscode/launch.json"),
             ("my notes", "my notes.md"),
             ("test config.json", "docs/test config.json.example"),
         ] {
@@ -3306,16 +3681,40 @@ mod tests {
             let top = finder.selected_entry().map(|e| e.rel.as_str());
             assert_eq!(top, Some(expected), "query {query:?}");
         }
+        for folder_term in ["vscode launch", "launch vscode", "widgets editor"] {
+            finder.query = String::from(folder_term);
+            finder.refresh_results();
+            assert!(
+                finder.visible_results().is_empty(),
+                "{folder_term:?} needs `+` to match folder terms"
+            );
+        }
+        // With `+`, terms may match folders as well as file names, any order.
+        for (query, expected) in [
+            ("vscode launch+", ".vscode/launch.json"),
+            ("launch vscode+", ".vscode/launch.json"),
+            ("widgets editor+", "src/widgets/editor.rs"),
+            ("vscode launch+:12", ".vscode/launch.json"),
+            ("vscode launch:12+", ".vscode/launch.json"),
+        ] {
+            finder.query = String::from(query);
+            finder.refresh_results();
+            let top = finder.selected_entry().map(|e| e.rel.as_str());
+            assert_eq!(top, Some(expected), "query {query:?}");
+        }
 
-        finder.query = String::from("vscode launch:12");
-        assert_eq!(
-            finder.line_hint(),
-            Some(LineHint {
-                line: 12,
-                end: None,
-                col: None
-            })
-        );
+        for query in ["vscode launch+:12", "vscode launch:12+"] {
+            finder.query = String::from(query);
+            assert_eq!(
+                finder.line_hint(),
+                Some(LineHint {
+                    line: 12,
+                    end: None,
+                    col: None
+                }),
+                "hint for {query:?}"
+            );
+        }
 
         finder.query = String::from("test nonexistent");
         finder.refresh_results();
@@ -3342,7 +3741,8 @@ mod tests {
         let entries = Arc::new(raw);
         let mut incremental = FileFinder::new(Arc::clone(&entries));
         let steps = [
-            "e", "ed", "edi", "edit", "editor", "edit", "edi", "ed", "mod_0042",
+            "e", "ed", "edi", "edit", "editor", "edit", "edi", "ed", "mod_0042", "sub_00",
+            "sub_00+", "sub_00", "pkg_00+", "pkg_00",
         ];
         for q in steps {
             incremental.set_query(q);
@@ -3354,5 +3754,18 @@ mod tests {
                 "incremental/backspace query {q:?} must match fresh scan"
             );
         }
+        // The large corpus takes the parallel scoring pool: `+` must match
+        // folder terms there and dropping it must return to name-only hits.
+        let mut folder = FileFinder::new(Arc::clone(&entries));
+        folder.set_query("sub_00+");
+        assert!(
+            !listed(&folder).is_empty(),
+            "`+` matches folder terms in the parallel scoring path"
+        );
+        folder.pop_char();
+        assert!(
+            listed(&folder).is_empty(),
+            "plain `sub_00` matches no file name"
+        );
     }
 }

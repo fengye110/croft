@@ -254,7 +254,7 @@ The collapse is also held off whenever something else on screen depends on the s
 * **Command Palette:** `Cmd`/`Ctrl`+`Shift`+`P` fuzzy-searches and runs every named command.
 * **Go to Symbol:** `Cmd`/`Ctrl`+`Shift`+`O` fuzzy-jumps within a file, or to a line with a `:` prefix.
 * **Workspace symbols:** a `#` prefix in Quick Open searches symbols across the whole workspace through the language servers.
-* **Quick Open modes:** Go to File draws no prompt glyph. A `>` prefix opens the Command Palette, whose `>` prompt is a deletable mode prefix from every entry point: Backspace at the start of the query returns to Go to File carrying the remaining text, whether the palette came from Go to File's `>` or was opened directly with `Ctrl`/`Cmd`+`Shift`+`P`, the settings gear menu or the editor right-click menu. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md).
+* **Quick Open modes:** Go to File draws no prompt glyph. By default it matches only the final file name; a `+` anywhere in the query switches to matching file names and folders (search by file & directory), and deleting the `+` switches back to file-name-only matching. See [QUICK_OPEN_DIRECTORY_SEARCH.md](QUICK_OPEN_DIRECTORY_SEARCH.md). A `>` prefix opens the Command Palette, whose `>` prompt is a deletable mode prefix from every entry point: Backspace at the start of the query returns to Go to File carrying the remaining text, whether the palette came from Go to File's `>` or was opened directly with `Ctrl`/`Cmd`+`Shift`+`P`, the settings gear menu or the editor right-click menu. See [QUICK_OPEN_PREFIX.md](QUICK_OPEN_PREFIX.md).
 
 ## Editor
 

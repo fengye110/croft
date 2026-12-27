@@ -1992,6 +1992,85 @@ fn quick_open_opens_pinned_by_default_and_honors_quick_open_preview_setting() {
     assert!(preview_app.editor.is_preview(0));
 }
 
+/// Go to File matches only the final file name by default; a `+` in the
+/// query switches to matching file names and folders, and deleting `+`
+/// switches back (typed keys, Delete and paste paths).
+#[test]
+fn quick_open_plus_toggles_folder_search_and_default_is_name_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("alpha")).unwrap();
+    std::fs::write(tmp.path().join("alpha/only_here.txt"), "x\n").unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/alpha_file.rs"), "x\n").unwrap();
+    std::fs::write(tmp.path().join("src/other_file.rs"), "x\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    let names = |app: &App| -> Vec<String> {
+        app.file_finder
+            .as_ref()
+            .unwrap()
+            .visible_results()
+            .iter()
+            .map(|r| r.entry.rel.clone())
+            .collect()
+    };
+
+    // Default: only the final file name matches.
+    quick_open_typing(&mut app, "alpha");
+    assert_eq!(names(&app), ["src/alpha_file.rs"]);
+
+    // Typing `+` switches to file and folder matching.
+    type_keys(&mut app, "+");
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "alpha+");
+    let mut both = names(&app);
+    both.sort();
+    assert_eq!(both, ["alpha/only_here.txt", "src/alpha_file.rs"]);
+
+    // Backspace removing `+` switches back to name-only matching.
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "alpha");
+    assert_eq!(names(&app), ["src/alpha_file.rs"]);
+
+    // A leading `+` stays in Go to File (it is not a picker mode prefix),
+    // searches folders, and Home+Delete removing it returns to names only.
+    app.file_finder = None;
+    quick_open_typing(&mut app, "+src");
+    assert!(app.file_finder.is_some());
+    let mut folder = names(&app);
+    folder.sort();
+    assert_eq!(folder, ["src/alpha_file.rs", "src/other_file.rs"]);
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "src");
+    assert!(names(&app).is_empty(), "folder match is gone without `+`");
+
+    // Pasting a `+` query follows the same toggle.
+    app.close_file_finder();
+    app.open_file_finder();
+    app.handle_paste("alpha+");
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "alpha+");
+    let mut pasted = names(&app);
+    pasted.sort();
+    assert_eq!(pasted, ["alpha/only_here.txt", "src/alpha_file.rs"]);
+
+    // A `+` after the `:line` hint keeps the hint and the folder search.
+    app.close_file_finder();
+    app.open_file_finder();
+    app.handle_paste("alpha:2-5+");
+    assert_eq!(app.file_finder.as_ref().unwrap().query, "alpha:2-5+");
+    assert_eq!(
+        app.file_finder.as_ref().unwrap().line_hint(),
+        Some(crate::widgets::file_finder::LineHint {
+            line: 2,
+            end: Some(5),
+            col: None
+        })
+    );
+}
+
 // ---- Auto Save -------------------------------------------------------------
 
 /// Auto Save (`afterDelay`) defaults off, flips cleanly via `ToggleAutoSave`,
