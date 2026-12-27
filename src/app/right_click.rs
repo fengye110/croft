@@ -16,6 +16,13 @@ pub(super) enum MenuTarget {
     Minimap,
     /// A COMMITS graph row (#1627): the commit's actions.
     Commit(crate::git::GraphCommit),
+    /// 右键落在 COMMITS 图某条分支连线上：在提交菜单基础上追加“只显示
+    /// 该分支”，并保持这条线原来的颜色。
+    CommitRail {
+        commit: crate::git::GraphCommit,
+        branch: String,
+        color_lane: usize,
+    },
     /// A PROBLEMS diagnostic row: Fix with Navigator (#374).
     Problem {
         path: PathBuf,
@@ -51,6 +58,37 @@ pub(super) enum MenuTarget {
 }
 
 impl App {
+    /// 从连线识别出的候选分支名中选一个用于 “Show Only This Branch”：
+    /// 本地分支优先，其次任意已知分支（远端分支），分支列表尚未加载时回退
+    /// 第一个候选。
+    pub(super) fn pick_commit_graph_rail_branch(&self, candidates: &[String]) -> Option<String> {
+        for name in candidates {
+            if self
+                .commit_graph_branches
+                .iter()
+                .any(|branch| branch.name.as_str() == name.as_str() && !branch.is_remote)
+            {
+                return Some(name.clone());
+            }
+        }
+        for name in candidates {
+            if self
+                .commit_graph_branches
+                .iter()
+                .any(|branch| branch.name.as_str() == name.as_str())
+            {
+                return Some(name.clone());
+            }
+        }
+        // 分支列表已加载时只接受列表里的真实分支，避免把 tag/reflog 等
+        // 其它装饰误当成分支；列表尚未加载时才回退第一个候选。
+        if self.commit_graph_branches.is_empty() {
+            candidates.first().cloned()
+        } else {
+            None
+        }
+    }
+
     /// What a right-click at `(col, row)` opens a menu for, trying the
     /// spots in an order that lets the one drawn on top win. `in_tree`,
     /// `in_editor` and `terminal_hit` are the mouse handler's own reading
@@ -77,6 +115,15 @@ impl App {
             && !rect_contains(self.commit_graph.last_scrollbar, col, row)
             && let Some(commit) = self.commit_graph.commit_at(row)
         {
+            if let Some(hit) = self.commit_graph.rail_branch_at(col, row)
+                && let Some(branch) = self.pick_commit_graph_rail_branch(&hit.candidates)
+            {
+                return Some(MenuTarget::CommitRail {
+                    commit: commit.clone(),
+                    branch,
+                    color_lane: hit.color_lane,
+                });
+            }
             return Some(MenuTarget::Commit(commit.clone()));
         }
         // A PROBLEMS diagnostic row: Fix with Navigator (#374).
@@ -191,7 +238,20 @@ impl App {
         match target {
             MenuTarget::Minimap => self.open_minimap_menu(at.0, at.1),
             MenuTarget::Commit(commit) => {
-                let menu = self.commit_graph_menu(at, &commit);
+                let menu = self.commit_graph_menu(at, &commit, None);
+                if self.commit_graph_in_editor() {
+                    self.focus_pane(Pane::Editor);
+                } else {
+                    self.focus_pane(Pane::Tree);
+                }
+                self.context_menu = Some(menu);
+            }
+            MenuTarget::CommitRail {
+                commit,
+                branch,
+                color_lane,
+            } => {
+                let menu = self.commit_graph_menu(at, &commit, Some((&branch, color_lane)));
                 if self.commit_graph_in_editor() {
                     self.focus_pane(Pane::Editor);
                 } else {

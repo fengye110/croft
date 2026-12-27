@@ -261,6 +261,13 @@ working tree 始终在右侧）。
   在编辑器 COMMITS 标签页选中提交后，点击左侧 CHANGES 文件打开该提交的
   diff 时，COMMITS 标签页让位、图切回侧栏较小可见区，刚选中的提交继续保持
   选中并重新居中，不会因视口变小而滚出可见区。
+  COMMITS 图的分支连线也支持右键菜单：右键落在分支竖向连线（节点行或字符
+  回退模式的连线行，以及分叉/合流字符）时，在提交菜单末尾追加
+  “Show Only This Branch (branch)”，按这条连线对应的单个分支过滤（同一
+  节点有本地和远端同名分支时本地分支优先；远端分支自动打开 Show Remote
+  Branches），过滤重排后该分支主线保持原来的 lane 颜色；恢复全部分支或修改
+  其它分支过滤/显示选项时清除颜色固定。右键提交摘要文字区仍只显示原有提交
+  菜单（保留按 `--contains` 的 “Show Only This Commit's Branch”）。
 * **退出详情**
   * `Esc` 在 Source Control 中先退出详情回到工作区（CHANGES 恢复工作区
     entries、COMMIT 恢复可编辑提交框和 Commit 按钮）；再按 `Esc` 才切回

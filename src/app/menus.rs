@@ -151,6 +151,7 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         | MenuAction::RunCodeLens(_)
         | MenuAction::NewTerminalWithProfile(_)
         | MenuAction::CommitAction { .. }
+        | MenuAction::ShowOnlyGraphBranch { .. }
         | MenuAction::ToggleExplorerView(_)
         | MenuAction::SetMinimapSide(_)
         | MenuAction::SetLanguage(_)
@@ -2141,6 +2142,11 @@ impl App {
                 hash,
                 short,
             } => self.run_commit_action(action, &hash, &short),
+            MenuAction::ShowOnlyGraphBranch {
+                branch,
+                color_lane,
+                hash,
+            } => self.show_only_graph_branch(&hash, &branch, color_lane),
         }
     }
 

@@ -991,6 +991,17 @@ pub fn commit_datetime_label(unix_secs: i64) -> String {
 /// One paintable rail cell: the glyph and the lane index that colours it.
 pub type RailCell = (char, usize);
 
+/// A CHAR rail glyph continues its vertical track below the current row:
+/// used both when painting the connector row between commits and when
+/// tracing which commits share one continuous branch line.
+pub fn rail_continues_below(ch: char, node_has_parent: bool) -> bool {
+    match ch {
+        '●' => node_has_parent,
+        '│' | '┼' | '╮' | '╭' | '┤' | '├' => true,
+        _ => false,
+    }
+}
+
 /// One laid-out graph row: the commit plus its rail cells, ready to paint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphRow {
@@ -1141,6 +1152,97 @@ pub fn layout_graph(commits: Vec<GraphCommit>) -> Vec<GraphRow> {
     rows
 }
 
+/// 提交装饰里可用于“只显示该分支”的分支显示名：`HEAD -> main` 取 `main`
+/// 并排在前面；跳过 detached `HEAD`、tag 与 stash 装饰。`%D` 里远端分支名
+/// 与 [`commit_graph_branches`] 一致（例如 `origin/main` 或测试里的
+/// `o/main`）。
+fn graph_branch_names_from_refs(refs: &[String]) -> Vec<String> {
+    let mut head = Vec::new();
+    let mut rest = Vec::new();
+    for decoration in refs {
+        if let Some(name) = decoration.strip_prefix("HEAD -> ") {
+            if !name.is_empty() && !head.iter().any(|n| n == name) {
+                head.push(name.to_string());
+            }
+        } else if decoration.is_empty()
+            || decoration == "HEAD"
+            || decoration.starts_with("tag: ")
+            || decoration.starts_with("stash@{")
+        {
+            continue;
+        } else if !head.iter().any(|n| n == decoration)
+            && !rest.iter().any(|n| n == decoration)
+        {
+            rest.push(decoration.clone());
+        }
+    }
+    for name in rest {
+        if !head.iter().any(|n| n == &name) {
+            head.push(name);
+        }
+    }
+    head
+}
+
+/// 该行 `lane` 列上属于该竖直分支轨道的字符；空格与只在横向合流线上
+/// 的 `─` 不属于某个 lane 的竖线。
+fn lane_track_char(row: &GraphRow, lane: usize) -> Option<char> {
+    let (ch, _) = row.cells.get(lane)?;
+    (*ch != ' ' && *ch != '─').then_some(*ch)
+}
+
+/// 根据 COMMITS 图某行上的一条 lane（列）找出这条连续分支线代表的分支
+/// 候选名（按 `HEAD ->` 指向分支优先，其余保持 `%D` 顺序）。用于分支连线
+/// 右键的 “Show Only This Branch”：沿该 lane 的竖直轨道确定它所在的连续
+/// 线段（合流/分支点与 lane 被别的分支复用都会截断），取段内第一个带
+/// 分支装饰且落在该 lane 上的提交节点（仅 tag/stash/匿名提交会跳过，继续
+/// 沿同一条线向下找分支 tip）；整段没有分支装饰时返回空。`row` 是提交在
+/// 图中的行下标（字符回退模式下连接两行的 `│` 也传入该提交行），`lane`
+/// 是列下标。
+pub fn graph_lane_branch_candidates(rows: &[GraphRow], row: usize, lane: usize) -> Vec<String> {
+    let Some(clicked) = rows.get(row) else {
+        return Vec::new();
+    };
+    if lane_track_char(clicked, lane).is_none() {
+        return Vec::new();
+    }
+    let mut start = row;
+    while start > 0 {
+        let prev = &rows[start - 1];
+        let Some(prev_ch) = lane_track_char(prev, lane) else {
+            break;
+        };
+        if !rail_continues_below(prev_ch, !prev.commit.parents.is_empty()) {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = row;
+    loop {
+        let cur = &rows[end];
+        let Some(cur_ch) = lane_track_char(cur, lane) else {
+            break;
+        };
+        if !rail_continues_below(cur_ch, !cur.commit.parents.is_empty()) {
+            break;
+        }
+        let Some(next) = rows.get(end + 1) else {
+            break;
+        };
+        if lane_track_char(next, lane).is_none() {
+            break;
+        }
+        end += 1;
+    }
+    for node_row in rows[start..=end].iter().filter(|r| r.node_lane == lane) {
+        let names = graph_branch_names_from_refs(&node_row.commit.refs);
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod graph_tests {
     use super::*;
@@ -1283,5 +1385,107 @@ mod graph_tests {
         ]);
         assert_eq!(rows[1].node_lane, 1);
         assert_eq!(rows[1].parent_lanes, vec![1, 0], "b 合流到左侧 lane 0");
+    }
+
+    /// 分支线识别：沿 lane 竖线追踪连续段，取段内第一个带分支装饰的节点；
+    /// 合流/分叉点与连接行都命中，HEAD 指向的分支排在最前，tag/HEAD/stash
+    /// 装饰不算分支。
+    #[test]
+    fn lane_branch_candidates_follow_merge_lane_and_prefer_head() {
+        let mut m = commit("m", &["a", "b"]);
+        m.refs = vec![
+            "origin/main".to_string(),
+            "main".to_string(),
+            "HEAD -> main".to_string(),
+        ];
+        let mut b = commit("b", &["r"]);
+        b.refs = vec!["feature".to_string()];
+        let rows = layout_graph(vec![m, commit("a", &["r"]), b, commit("r", &[])]);
+        assert_eq!(rails(&rows), vec!["●╮", "●│", "│●", "●╯"]);
+
+        // lane 0 主线：段内第一个分支节点是最新 tip，HEAD -> main 排在最前。
+        assert_eq!(
+            graph_lane_branch_candidates(&rows, 0, 0),
+            vec!["main", "origin/main"]
+        );
+        assert_eq!(
+            graph_lane_branch_candidates(&rows, 1, 0),
+            vec!["main", "origin/main"]
+        );
+        // lane 1 侧分支：合流角、竖线与侧 tip 属于同一段，识别为 feature。
+        for row in 0..=3 {
+            assert_eq!(
+                graph_lane_branch_candidates(&rows, row, 1),
+                vec!["feature"],
+                "row {row}"
+            );
+        }
+        // 超出 cells 的列与水平连接线 `─` 都不是某条 lane 的竖线。
+        assert!(graph_lane_branch_candidates(&rows, 1, 4).is_empty());
+        let mut bar = rows.clone();
+        bar[0].cells[1] = ('─', 1);
+        assert!(graph_lane_branch_candidates(&bar, 0, 1).is_empty());
+    }
+
+    /// 同一列 lane 在合流断开后被新分支复用：上下两段各自识别自己的分支，
+    /// 不会把下方分支的装饰带到上方线段（反之亦然）。
+    #[test]
+    fn lane_branch_candidates_stop_at_lane_end_so_reused_lane_has_its_own_branch() {
+        let mut main_tip = commit("m1", &["a"]);
+        main_tip.refs = vec!["main".to_string()];
+        let mut feature_tip = commit("f1", &["b"]);
+        feature_tip.refs = vec!["feature".to_string()];
+        let mut lower_tip = commit("x", &["root"]);
+        lower_tip.refs = vec!["branch2".to_string()];
+        let rows = layout_graph(vec![
+            main_tip,
+            feature_tip,
+            commit("a", &["base"]),
+            commit("b", &["base"]),
+            commit("base", &["root"]),
+            lower_tip,
+            commit("root", &[]),
+        ]);
+        assert_eq!(
+            rails(&rows),
+            vec!["●", "│●", "●│", "│●", "●╯", "│●", "●╯"]
+        );
+        assert_eq!(graph_lane_branch_candidates(&rows, 2, 1), vec!["feature"]);
+        assert_eq!(graph_lane_branch_candidates(&rows, 3, 1), vec!["feature"]);
+        assert_eq!(graph_lane_branch_candidates(&rows, 4, 1), vec!["feature"]);
+        assert_eq!(graph_lane_branch_candidates(&rows, 5, 1), vec!["branch2"]);
+        assert_eq!(graph_lane_branch_candidates(&rows, 6, 1), vec!["branch2"]);
+        assert_eq!(graph_lane_branch_candidates(&rows, 0, 0), vec!["main"]);
+    }
+
+    /// 只有 tag/HEAD/stash 装饰的线段不算分支；匿名 tip 压在分支历史顶端
+    /// 的同一线段仍向下找到分支 tip。
+    #[test]
+    fn lane_branch_candidates_ignore_tag_head_and_stash_decorations() {
+        let mut main_tip = commit("m", &["base"]);
+        main_tip.refs = vec!["main".to_string()];
+        let mut tagged = commit("t", &["base"]);
+        tagged.refs = vec![
+            "tag: v1".to_string(),
+            "HEAD".to_string(),
+            "stash@{0}".to_string(),
+        ];
+        let rows = layout_graph(vec![main_tip, tagged, commit("base", &[])]);
+        assert_eq!(rails(&rows), vec!["●", "│●", "●╯"]);
+        assert!(
+            graph_lane_branch_candidates(&rows, 1, 1).is_empty(),
+            "只有 tag/HEAD/stash 装饰的 lane 段不识别为分支"
+        );
+
+        let mut anonymous = commit("tip", &["m"]);
+        anonymous.refs = vec!["tag: v2".to_string()];
+        let mut main = commit("m", &["base"]);
+        main.refs = vec!["main".to_string()];
+        let rows = layout_graph(vec![anonymous, main, commit("base", &[])]);
+        assert_eq!(
+            graph_lane_branch_candidates(&rows, 0, 0),
+            vec!["main"],
+            "匿名/tag tip 下方同一条线上的分支 tip 仍可识别"
+        );
     }
 }

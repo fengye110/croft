@@ -898,6 +898,7 @@ impl App {
                 self.commit_graph_branches = branches;
                 self.sync_commit_graph_header();
                 self.commit_graph.set_rows(rows);
+                self.apply_graph_branch_color_pin();
                 // COMMITS took the keys before its history landed (#871):
                 // the newest commit is picked now, as Tab would have. 挂起的
                 // 居中恢复/导航会自己选中目标提交，不先落到 working tree。

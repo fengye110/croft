@@ -15355,6 +15355,253 @@ fn commit_graph_changes_click_keeps_selected_commit_centered() {
     );
 }
 
+/// 分支连线识别出的候选分支选一个：本地分支优先，其次已知远端分支；分支
+/// 列表里都没有时回退第一个候选，空候选返回 None。
+#[test]
+fn pick_commit_graph_rail_branch_prefers_local_then_known_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    git_init_with_identity(tmp.path());
+    let mut app = commit_graph_app(tmp.path());
+    app.commit_graph_branches = vec![
+        crate::git::GraphBranch {
+            name: "o/feature".to_string(),
+            full_ref: "refs/remotes/o/feature".to_string(),
+            is_remote: true,
+            age_secs: 0,
+        },
+        crate::git::GraphBranch {
+            name: "feature".to_string(),
+            full_ref: "refs/heads/feature".to_string(),
+            is_remote: false,
+            age_secs: 0,
+        },
+        crate::git::GraphBranch {
+            name: "o/main".to_string(),
+            full_ref: "refs/remotes/o/main".to_string(),
+            is_remote: true,
+            age_secs: 0,
+        },
+    ];
+    assert_eq!(
+        app.pick_commit_graph_rail_branch(&["o/feature".into(), "feature".into()]),
+        Some("feature".to_string()),
+        "本地与远端同名候选时优先本地分支"
+    );
+    assert_eq!(
+        app.pick_commit_graph_rail_branch(&["o/feature".into()]),
+        Some("o/feature".to_string()),
+        "只有远端分支时选远端分支"
+    );
+    assert_eq!(
+        app.pick_commit_graph_rail_branch(&["missing".into(), "o/main".into()]),
+        Some("o/main".to_string()),
+        "未知名字后回退分支列表里已知的候选"
+    );
+    assert_eq!(
+        app.pick_commit_graph_rail_branch(&["missing".into()]),
+        None,
+        "分支列表已加载时拒绝不在列表里的装饰"
+    );
+    app.commit_graph_branches.clear();
+    assert_eq!(
+        app.pick_commit_graph_rail_branch(&["missing".into()]),
+        Some("missing".to_string()),
+        "分支列表尚未加载时回退第一个候选"
+    );
+    assert_eq!(app.pick_commit_graph_rail_branch(&[]), None);
+}
+
+/// 右键 COMMITS 分支连线选择 “Show Only This Branch”：只选中该线对应的
+/// 单个分支并保持其原 lane 颜色；摘要文字区右键不出现新项；清除过滤恢复
+/// 全部分支后颜色固定也清掉。
+#[test]
+fn commit_graph_rail_right_click_shows_only_branch_and_keeps_lane_color() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit_dated = |message: &str, file: &str, ts: i64| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        let date = format!("@{ts} +0000");
+        let mut cmd = crate::test_git::test_git(p);
+        cmd.env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit", "-q", "-m", message]);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git commit {message}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let base = commit_dated("BASE", "base.txt", 1_700_000_000);
+    git_ok(p, &["checkout", "-q", "-b", "feature", &base]);
+    commit_dated("FEATURE1", "f1.txt", 1_700_000_060);
+    let feature2 = commit_dated("FEATURE2", "f2.txt", 1_700_000_120);
+    git_ok(p, &["checkout", "-q", "main"]);
+    commit_dated("MAIN1", "m1.txt", 1_700_000_240);
+    commit_dated("MAIN2", "m2.txt", 1_700_000_300);
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT;
+    draw(&mut app, 110, 60);
+
+    let old_lane = app
+        .commit_graph
+        .lane_of_branch("feature")
+        .expect("feature tip 应在图中");
+    assert_eq!(old_lane, 1, "feature 应位于独立 lane 1");
+    assert_eq!(app.commit_graph.lane_of_branch("main"), Some(0));
+
+    // 1) 摘要文字区右键：只有普通提交菜单，不追加分支线菜单项。
+    right_click_commit(&mut app, "FEATURE2");
+    let labels = menu_labels(&app.context_menu.as_ref().expect("文字区右键菜单").items);
+    assert!(
+        !labels.iter().any(|l| l.contains("Show Only This Branch")),
+        "摘要文字区不应出现 Show Only This Branch：{labels:?}"
+    );
+    assert!(labels
+        .iter()
+        .any(|l| l.starts_with("Show Only This Commit's Branch")));
+    app.context_menu = None;
+
+    // 2) 右键 feature 分支连线（字符图节点行下一行的 `│`），菜单追加
+    //    “Show Only This Branch (feature)”。
+    draw(&mut app, 110, 60);
+    let area = app.commit_graph.last_area;
+    let ys: Vec<u16> = (area.y..area.bottom())
+        .filter(|&y| {
+            app.commit_graph
+                .commit_at(y)
+                .is_some_and(|c| c.summary == "FEATURE2")
+        })
+        .collect();
+    assert!(
+        ys.len() >= 2,
+        "字符图每条提交应有节点行与连线行：{ys:?}"
+    );
+    let click_x = area.x + 1 + old_lane as u16;
+    let click_y = ys[1];
+    app.handle_mouse(mouse(
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right),
+        click_x,
+        click_y,
+    ));
+    let labels = menu_labels(&app.context_menu.as_ref().expect("分支连线右键菜单").items);
+    assert!(
+        labels.iter().any(|l| *l == "Show Only This Branch (feature)"),
+        "分支连线菜单应追加 Show Only This Branch (feature)：{labels:?}"
+    );
+    pick_commit_menu(&mut app, None, "Show Only This Branch (feature)");
+    settle_only_branch_graph(&mut app, "只显示分支连线 feature");
+
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(feature2.as_str()),
+        "此前未选中提交时定位到右键行的提交并保持选中"
+    );
+    let selected: Vec<&str> = app
+        .commit_graph_options
+        .selected_branches(&app.commit_graph_branches)
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(selected, vec!["feature"], "只选中分支连线对应的分支");
+    assert!(!commits_show(&mut app, "MAIN2"));
+    assert!(!commits_show(&mut app, "MAIN1"));
+    assert!(commits_show(&mut app, "FEATURE2"));
+    assert!(commits_show(&mut app, "BASE"));
+    let new_lane = app
+        .commit_graph
+        .lane_of_branch("feature")
+        .expect("过滤后 feature tip 仍在图中");
+    assert_eq!(new_lane, 0, "只显示单分支后主线应落在 lane 0");
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        Some((new_lane, old_lane)),
+        "分支主线应固定为原 lane 的颜色"
+    );
+    assert_eq!(
+        app.graph_branch_color_pin,
+        Some(("feature".to_string(), old_lane))
+    );
+
+    // 3) 改回显示全部：分支过滤/显示选项改动会清掉颜色固定与 pin。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.reset_graph_window_for_filter();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全部分支");
+    assert_eq!(app.commit_graph.lane_color_override(), None);
+    assert_eq!(app.graph_branch_color_pin, None);
+    assert_eq!(
+        app.commit_graph.lane_of_branch("feature"),
+        Some(old_lane),
+        "恢复全部分支后 feature 回到原 lane"
+    );
+    draw(&mut app, 110, 60);
+    assert!(commits_show(&mut app, "MAIN2"));
+}
+
+/// 直接以远端分支执行 Show Only This Branch 时自动打开 Show Remote
+/// Branches、只选中该远端分支并固定其原颜色。
+#[test]
+fn commit_graph_rail_show_only_remote_branch_enables_remotes_and_pins_color() {
+    let (tmp, _tag1) = only_branch_repo();
+    let p = tmp.path();
+    let main1 = git_stdout(p, &["rev-parse", "release"]);
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.commit_graph_options.show_remote_branches = false;
+    draw(&mut app, 110, 44);
+
+    app.show_only_graph_branch(&main1, "o/main", 2);
+    settle_only_branch_graph(&mut app, "只显示远端分支 o/main");
+    assert!(
+        app.commit_graph_options.show_remote_branches,
+        "选中远端分支时应自动打开 Show Remote Branches"
+    );
+    let selected: Vec<String> = app
+        .commit_graph_options
+        .selected_branches(&app.commit_graph_branches)
+        .into_iter()
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(selected, vec!["o/main".to_string()]);
+    let lane = app
+        .commit_graph
+        .lane_of_branch("o/main")
+        .expect("过滤后 o/main tip 应在图中");
+    assert_eq!(app.commit_graph.lane_color_override(), Some((lane, 2)));
+    assert_eq!(
+        app.graph_branch_color_pin,
+        Some(("o/main".to_string(), 2))
+    );
+}
+
 // ---------------------------------------------------------------------------
 // COMMITS 短 commit 号列与按 commit 号或 commit message 查找弹层
 // ---------------------------------------------------------------------------

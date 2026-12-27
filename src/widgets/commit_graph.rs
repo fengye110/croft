@@ -19,6 +19,7 @@ use ratatui::{
 use crate::commit_graph_image::{GraphImageEdge, GraphImageNode, GraphImageRequest};
 use crate::git::GraphCommit;
 use crate::git::GraphRow;
+use crate::git::rail_continues_below;
 use crate::widgets::scrollbar;
 use crate::widgets::view_cx::ViewCx;
 
@@ -145,17 +146,6 @@ pub fn lane_rgb(lane: usize) -> (u8, u8, u8) {
     }
 }
 
-/// 字符图 rail 字形所在 lane 在该行处理完后是否仍有向下延续的轨道。
-/// 用于生成每个提交项第二行（连线行）的 `│`；`●` 仅在提交有父提交时
-/// 才有向下的线，闭合/横线字形在该行结束。
-fn rail_continues_below(ch: char, node_has_parent: bool) -> bool {
-    match ch {
-        '●' => node_has_parent,
-        '│' | '┼' | '╮' | '╭' | '┤' | '├' => true,
-        _ => false,
-    }
-}
-
 /// 当前面板宽度下 COMMITS 是否使用内联图片模式。`inner_width` 是扣除
 /// 左侧缩进后的内容宽度；`None` 表示宽度尚未知（首帧布局），此时只要
 /// 协议可用就按图片模式估算，下一帧拿到实际宽度后再缩小。
@@ -212,6 +202,9 @@ struct GraphHitGeometry {
     row_height: u16,
     visible_rows: u16,
     viewport_rows: u16,
+    last_rail_x: u16,
+    last_rail_cols: u16,
+    last_image_mode: bool,
 }
 
 pub struct CommitGraphPanel {
@@ -276,6 +269,24 @@ pub struct CommitGraphPanel {
     row_height: u16,
     visible_rows: u16,
     viewport_rows: u16,
+    /// 最近一帧 rail 区左边界与宽度（字符模式下宽度为可见 lane 数；图片
+    /// 模式下为图片占用的列数），用于把鼠标列坐标命中到 lane。
+    last_rail_x: u16,
+    last_rail_cols: u16,
+    last_image_mode: bool,
+    /// 分支连线右键 “Show Only This Branch” 后固定分支主线颜色：
+    /// `(lane 位置, 颜色索引)`。`None` 时按 lane 位置默认配色。
+    lane_color_override: Option<(usize, usize)>,
+}
+
+/// 右键落在 COMMITS 图某条分支连线上时识别出的分支候选与当前线色。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RailBranchHit {
+    /// 分支显示名候选（`HEAD ->` 指向的分支在前）；由调用方结合分支列表
+    /// 选择本地分支或远端分支。
+    pub candidates: Vec<String>,
+    /// 该分支线当前使用的颜色 lane 索引（供“颜色保持不变”）。
+    pub color_lane: usize,
 }
 
 impl CommitGraphPanel {
@@ -313,6 +324,10 @@ impl CommitGraphPanel {
             row_height: 1,
             visible_rows: 0,
             viewport_rows: 0,
+            last_rail_x: 0,
+            last_rail_cols: 0,
+            last_image_mode: false,
+            lane_color_override: None,
         }
     }
 
@@ -327,6 +342,8 @@ impl CommitGraphPanel {
         let anchor = self.compare_anchor().map(|c| c.hash.clone());
         let peer = self.compare_peer().map(|c| c.hash.clone());
         self.rows = rows;
+        // 新布局的 lane 位置可能变化；颜色固定由 App 在图落地后按分支重新应用。
+        self.lane_color_override = None;
         self.loaded = true;
         if !same_tip {
             self.scroll = 0;
@@ -573,6 +590,8 @@ impl CommitGraphPanel {
         self.find_active = false;
         self.filter_names.clear();
         self.filter_active = false;
+        self.lane_color_override = None;
+        self.last_rail_cols = 0;
         self.clear_compare();
     }
 
@@ -633,6 +652,9 @@ impl CommitGraphPanel {
         self.row_height = 1;
         self.visible_rows = 0;
         self.viewport_rows = 0;
+        self.last_rail_x = 0;
+        self.last_rail_cols = 0;
+        self.last_image_mode = false;
     }
 
     /// 在非活动编辑分栏里绘制 COMMITS 的只读副本：内容使用同一份提交图和
@@ -654,6 +676,9 @@ impl CommitGraphPanel {
             row_height: self.row_height,
             visible_rows: self.visible_rows,
             viewport_rows: self.viewport_rows,
+            last_rail_x: self.last_rail_x,
+            last_rail_cols: self.last_rail_cols,
+            last_image_mode: self.last_image_mode,
         };
         let scroll = self.scroll;
         let scroll_mode = self.scroll_mode;
@@ -677,6 +702,9 @@ impl CommitGraphPanel {
         self.row_height = geometry.row_height;
         self.visible_rows = geometry.visible_rows;
         self.viewport_rows = geometry.viewport_rows;
+        self.last_rail_x = geometry.last_rail_x;
+        self.last_rail_cols = geometry.last_rail_cols;
+        self.last_image_mode = geometry.last_image_mode;
     }
 
     /// 按 commit 号或 commit message 查找：返回匹配的图行下标，保持图中
@@ -941,6 +969,110 @@ impl CommitGraphPanel {
         true
     }
 
+    /// “只显示该分支”后把分支主线所在的 lane 位置 `lane` 固定为颜色索引
+    /// `color_lane`，让过滤重排后的分支线保持原来的颜色。
+    pub fn set_lane_color_override(&mut self, lane: usize, color_lane: usize) {
+        self.lane_color_override = Some((lane, color_lane));
+    }
+
+    /// 清除分支线的颜色固定，恢复按 lane 位置默认配色。
+    pub fn clear_lane_color_override(&mut self) {
+        self.lane_color_override = None;
+    }
+
+    #[cfg(test)]
+    pub fn lane_color_override(&self) -> Option<(usize, usize)> {
+        self.lane_color_override
+    }
+
+    /// `col` 列在字符图中的颜色 lane：`cells` 第二项是布局给出的颜色
+    /// lane；分支线固定颜色按列位置覆盖（布局里颜色 lane 与列位置一致）。
+    fn cell_color_index(&self, col: usize, color_lane: usize) -> usize {
+        match self.lane_color_override {
+            Some((from, to)) if from == col => to,
+            _ => color_lane,
+        }
+    }
+
+    fn lane_color_index(&self, lane: usize) -> usize {
+        match self.lane_color_override {
+            Some((from, to)) if from == lane => to,
+            _ => lane,
+        }
+    }
+
+    /// 当前图中指向 `name` 的分支（本地或远端）tip 所在 lane 位置；用于
+    /// 记号笔刷新落地后重新应用分支线的固定颜色。
+    pub fn lane_of_branch(&self, name: &str) -> Option<usize> {
+        self.rows
+            .iter()
+            .find(|row| {
+                row.commit.refs.iter().any(|decoration| {
+                    decoration == name
+                        || decoration
+                            .strip_prefix("HEAD -> ")
+                            .is_some_and(|branch| branch == name)
+                })
+            })
+            .map(|row| row.node_lane)
+    }
+
+    /// 把 COMMITS 图内的鼠标位置 `(col, row)` 命中到一条分支连线上：返回
+    /// 该连续 lane 段对应分支的候选名与当前线色（见
+    /// [`crate::git::graph_lane_branch_candidates`]）。文字摘要区、空白列、
+    /// 水平连接线 `─`、字符回退模式下没有向下连线的第二行都不命中；没有
+    /// 分支装饰的 lane 段也不命中。
+    pub fn rail_branch_at(&self, col: u16, row: u16) -> Option<RailBranchHit> {
+        if self.collapsed
+            || self.visible_rows == 0
+            || self.last_rail_cols == 0
+            || row < self.first_row_y
+            || col < self.last_rail_x
+            || col >= self.last_rail_x.saturating_add(self.last_rail_cols)
+        {
+            return None;
+        }
+        let row_h = self.row_height.max(1);
+        let offset_y = row - self.first_row_y;
+        let line = offset_y % row_h;
+        let row_index = self.row_index_at(row)?;
+        let graph_row = self.rows.get(row_index)?;
+        let lane = if self.last_image_mode {
+            // 图形模式每 lane 占 2 列，lane 中心按绘制时同样的几何公式
+            // 分布；把点击列四舍五入到最近的 lane。
+            let lanes = (usize::from(self.last_rail_cols.saturating_sub(1)) / 2).max(1);
+            if lanes == 1 {
+                0
+            } else {
+                let cols = f32::from(self.last_rail_cols);
+                let offset = f32::from(col - self.last_rail_x);
+                let margin = 1.2f32.min(cols / 2.0);
+                let step = (cols - 2.0 * margin) / (lanes as f32 - 1.0);
+                ((offset - margin) / step)
+                    .round()
+                    .clamp(0.0, (lanes - 1) as f32) as usize
+            }
+        } else {
+            usize::from(col - self.last_rail_x)
+        };
+        let &(ch, color_lane) = graph_row.cells.get(lane)?;
+        if ch == ' ' || ch == '─' {
+            return None;
+        }
+        if line > 0 && !rail_continues_below(ch, !graph_row.commit.parents.is_empty()) {
+            // 字符回退模式的连线行只画向下延续的 `│`。
+            return None;
+        }
+        let candidates = crate::git::graph_lane_branch_candidates(&self.rows, row_index, lane);
+        if candidates.is_empty() {
+            return None;
+        }
+        Some(RailBranchHit {
+            candidates,
+            color_lane: self.cell_color_index(lane, color_lane),
+        })
+    }
+
     /// 测试用：当前滚动顶部对应的图行下标。
     #[cfg(test)]
     pub fn scroll_offset(&self) -> usize {
@@ -1180,6 +1312,8 @@ impl CommitGraphPanel {
         self.open_editor_area = Rect::default();
         self.working_tree_area = Rect::default();
         self.visible_rows = 0;
+        self.last_rail_cols = 0;
+        self.last_image_mode = false;
         if inner.height == 0 || inner.width == 0 {
             return;
         }
@@ -1311,6 +1445,13 @@ impl CommitGraphPanel {
         };
         let image_cols = (lanes_pre as u16).saturating_mul(2).saturating_add(1);
         let image_prefix = image_cols.saturating_add(1);
+        self.last_rail_x = inner.x;
+        self.last_rail_cols = if image_mode {
+            image_cols
+        } else {
+            lanes_pre.min(u16::MAX as usize) as u16
+        };
+        self.last_image_mode = image_mode;
         let wt_node_rgb = cx.theme.color_rgb(cx.theme.ui(COLOR_DIM));
         // 图片模式下图片自带 rail 区的行背景：hover 只给右侧文字区铺底色，
         // 不改变 rail 区背景，否则鼠标在行间移动会每帧触发图片重发（Sixel
@@ -1454,7 +1595,7 @@ impl CommitGraphPanel {
             if wt_h >= 2 && lane0_vertical {
                 let cell = &mut buf[(inner.x, body_y + 1)];
                 cell.set_symbol("│");
-                cell.set_fg(lane_color(0));
+                cell.set_fg(lane_color(self.lane_color_index(0)));
             }
         }
 
@@ -1731,10 +1872,10 @@ impl CommitGraphPanel {
                     image_cols,
                 )));
             } else {
-                for &(ch, lane) in &graph_row.cells {
+                for (col, &(ch, color_lane)) in graph_row.cells.iter().enumerate() {
                     spans.push(Span::styled(
                         ch.to_string(),
-                        Style::default().fg(lane_color(lane)),
+                        Style::default().fg(lane_color(self.cell_color_index(col, color_lane))),
                     ));
                 }
                 for _ in graph_row.cells.len()..rail_w + 1 {
@@ -1762,7 +1903,7 @@ impl CommitGraphPanel {
                         // 的背景，否则连线行会从高亮里缺一块。
                         let cell = &mut buf[(col, y + 1)];
                         cell.set_symbol("│");
-                        cell.set_fg(lane_color(color_lane));
+                        cell.set_fg(lane_color(self.cell_color_index(lane, color_lane)));
                     }
                 }
             }
@@ -1907,6 +2048,7 @@ impl CommitGraphPanel {
                 body_y,
                 image_cols,
                 wt_node_rgb,
+                self.lane_color_override,
             ));
         }
 
@@ -1928,7 +2070,12 @@ fn build_graph_image_request(
     y: u16,
     cols: u16,
     worktree_rgb: (u8, u8, u8),
+    lane_color_override: Option<(usize, usize)>,
 ) -> GraphImageRequest {
+    let lane_rgb_of = |lane: usize| match lane_color_override {
+        Some((from, to)) if from == lane => lane_rgb(to),
+        _ => lane_rgb(lane),
+    };
     let image_rows = 1u16 + visible as u16;
 
     let mut nodes = Vec::with_capacity(visible + 1);
@@ -1941,7 +2088,7 @@ fn build_graph_image_request(
         nodes.push(GraphImageNode {
             row: 1 + offset as i32,
             lane: row.node_lane.min(u16::MAX as usize) as u16,
-            rgb: lane_rgb(row.node_lane),
+            rgb: lane_rgb_of(row.node_lane),
         });
     }
 
@@ -1969,7 +2116,7 @@ fn build_graph_image_request(
                 carry_lane: (*carry_lane).min(u16::MAX as usize) as u16,
                 to_row: to_row.map(|to| to.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
                 end_lane,
-                rgb: lane_rgb(*carry_lane),
+                rgb: lane_rgb_of(*carry_lane),
             });
         }
     }
@@ -3845,5 +3992,141 @@ mod tests {
         assert!(p.find_matches("search fix").is_empty());
         assert_eq!(p.find_matches("中文"), vec![3]);
         assert_eq!(p.find_matches("提交信息"), vec![3]);
+    }
+
+    /// 鼠标命中分支连线：节点行与下一行 `│` 都按所在 lane 返回分支候选；
+    /// 摘要文字区、空白 lane 列、working tree 行、折叠状态都不命中；返回的
+    /// color_lane 反映当前颜色固定。
+    #[test]
+    fn rail_branch_at_hits_graph_lines_in_character_mode() {
+        let mut main = commit("m", &["a"]);
+        main.refs = vec!["main".to_string()];
+        let mut feature = commit("f", &["b"]);
+        feature.refs = vec!["feature".to_string()];
+        let rows = layout_graph(vec![
+            main,
+            feature,
+            commit("a", &["base"]),
+            commit("b", &["base"]),
+            commit("base", &[]),
+        ]);
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(rows);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 16,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(p.lane_of_branch("feature"), Some(1));
+        assert_eq!(p.lane_of_branch("main"), Some(0));
+        assert_eq!(p.lane_of_branch("missing"), None);
+
+        let feature_y = row_y(&p, area, 1);
+        let main_y = row_y(&p, area, 0);
+        // inner.x = area.x + 1（CONTENT_INDENT）：lane 0 在 x=1，lane 1 在 x=2。
+        let node_hit = p
+            .rail_branch_at(2, feature_y)
+            .expect("feature 节点行应命中");
+        assert_eq!(node_hit.candidates, vec!["feature"]);
+        assert_eq!(node_hit.color_lane, 1);
+        assert_eq!(
+            p.rail_branch_at(2, feature_y + 1)
+                .expect("feature 连线行应命中")
+                .candidates,
+            vec!["feature"]
+        );
+        assert_eq!(
+            p.rail_branch_at(1, main_y)
+                .expect("main 节点行应命中")
+                .candidates,
+            vec!["main"]
+        );
+        assert_eq!(
+            p.rail_branch_at(1, main_y + 1)
+                .expect("main 连线行应命中")
+                .candidates,
+            vec!["main"]
+        );
+        assert!(
+            p.rail_branch_at(8, feature_y).is_none(),
+            "摘要文字区不命中"
+        );
+        assert!(
+            p.rail_branch_at(2, main_y).is_none(),
+            "main 行该列尚无 lane 1 线"
+        );
+        assert!(
+            p.rail_branch_at(1, main_y - 2).is_none(),
+            "working tree 行不当作分支连线"
+        );
+        // 颜色固定后命中返回固定后的线色。
+        p.set_lane_color_override(1, 4);
+        assert_eq!(
+            p.rail_branch_at(2, feature_y).unwrap().color_lane,
+            4,
+            "命中返回当前固定后的分支线颜色"
+        );
+        p.collapsed = true;
+        let mut collapsed_buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut collapsed_buf);
+        assert!(
+            p.rail_branch_at(1, main_y).is_none(),
+            "折叠后不命中分支连线"
+        );
+    }
+
+    /// 分支线颜色固定把新图 lane 0 的节点、连线行 `│` 与 working tree
+    /// 下方连线都画成原颜色；图片渲染请求的节点与边颜色同样使用固定颜色；
+    /// `set_rows` 重新布局时清掉旧固定。
+    #[test]
+    fn lane_color_override_recolors_character_draw_and_image_request() {
+        let mut feature = commit("f", &["a"]);
+        feature.refs = vec!["feature".to_string()];
+        let rows = layout_graph(vec![feature, commit("a", &[])]);
+        let mut p = CommitGraphPanel::new();
+        p.set_rows(rows);
+        p.set_lane_color_override(0, 1);
+        assert_eq!(p.lane_color_override(), Some((0, 1)));
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 10,
+        };
+        let mut buf = Buffer::empty(area);
+        p.draw(&ViewCx::default(), area, &mut buf);
+        let node_y = row_y(&p, area, 0);
+        let green = lane_color(1);
+        assert_eq!(buf[(1, node_y)].symbol(), "●");
+        assert_eq!(buf[(1, node_y)].style().fg, Some(green));
+        assert_eq!(buf[(1, node_y + 1)].symbol(), "│");
+        assert_eq!(buf[(1, node_y + 1)].style().fg, Some(green));
+        // working tree 节点下方连向首条提交的竖线同样使用固定颜色。
+        let wt_connector_y = p.working_tree_area.bottom().saturating_sub(1);
+        assert_eq!(buf[(1, wt_connector_y)].symbol(), "│");
+        assert_eq!(buf[(1, wt_connector_y)].style().fg, Some(green));
+
+        let req = build_graph_image_request(
+            &p.rows,
+            0,
+            2,
+            0,
+            0,
+            3,
+            (0, 0, 0),
+            Some((0, 1)),
+        );
+        assert_eq!(req.nodes[1].rgb, lane_rgb(1));
+        assert!(!req.edges.is_empty());
+        assert!(
+            req.edges.iter().all(|edge| edge.rgb == lane_rgb(1)),
+            "图片渲染的 lane0 边也应使用固定颜色"
+        );
+
+        p.set_rows(layout_graph(vec![commit("next", &[])]));
+        assert_eq!(p.lane_color_override(), None, "新布局清掉旧 lane 固定");
     }
 }

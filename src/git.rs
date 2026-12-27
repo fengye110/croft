@@ -109,6 +109,8 @@ pub use history::commit_graph_branches_containing;
 pub use history::commit_graph_refs_containing_first_parent;
 pub use history::commit_graph_with_options;
 pub use history::graph_filter_state;
+pub use history::graph_lane_branch_candidates;
+pub use history::rail_continues_below;
 pub use history::commit_message;
 pub use history::commit_message_with_meta;
 pub use history::current_unix_seconds;
