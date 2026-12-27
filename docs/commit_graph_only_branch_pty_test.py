@@ -477,9 +477,29 @@ def run() -> None:
 
             # 2b. 已处于过滤状态（只剩 main/o/main/release）：图上仍画着
             #     MERGE 合入的 side 历史侧线（SIDE -> BASE），但 side 分支被
-            #     过滤隐藏且 tip 已前进到图外的 STIP。右键侧线上的 SIDE 应
-            #     识别出这条线对应的 side 分支（不能因为无分支徽标就没反应），
-            #     点击后切换为只显示 side 分支。
+            #     过滤隐藏且 tip 已前进到图外的 STIP。共享祖先 BASE 虽然
+            #     也在侧线第一父链上，但属于 merge base，不应因此恢复被过滤
+            #     的 side 分支。
+            right_click_commit(tui, "BASE")
+            assert_menu_label(
+                tui,
+                main1_label,
+                "过滤后共享祖先 BASE 不恢复 merge 标题提到的隐藏 side",
+            )
+            tui.send(ESC, settle=0.25)
+            wait_for(tui, lambda s: MENU_LABEL not in s, "关闭 BASE 菜单")
+            #     过滤后右键 MERGE 仍应补出被隐藏的合入侧分支 side（主线
+            #     main/o/main + 合入侧 side），不会漏成只有主线。
+            right_click_commit(tui, "MERGE")
+            assert_menu_label(
+                tui,
+                f"{MENU_LABEL} (side, main, o/main)",
+                "过滤后右键 MERGE 仍列出主线与合入侧 side",
+            )
+            tui.send(ESC, settle=0.25)
+            wait_for(tui, lambda s: MENU_LABEL not in s, "关闭 MERGE 菜单")
+            #     右键侧线上的 SIDE 则应识别出这条线对应的 side 分支（不能
+            #     因为无分支徽标就没反应），点击后切换为只显示 side 分支。
             assert "SIDE" in commit_graph_text(tui), (
                 "过滤后合入侧线 SIDE 仍应画在图里：\n" + tui.screen_text()
             )

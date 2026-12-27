@@ -14584,6 +14584,17 @@ fn commit_graph_menu_show_only_branch_uses_merge_title_for_advanced_side() {
     assert!(commits_show(&mut app, "SIDE"));
     assert!(!commits_show(&mut app, "STIP"), "side tip STIP 应在图外");
 
+    // 过滤状态下右键 MERGE 本身：主线 main 加上 merge 标题补出的被隐藏
+    // 合入侧 side，仍显示两个分支。
+    right_click_commit(&mut app, "Merge branch 'side' into 'main'");
+    let merge_label = show_only_branch_label(&app, &["side", "main"]);
+    let labels = menu_labels(&app.context_menu.as_ref().expect("MERGE 菜单").items);
+    assert!(
+        labels.iter().any(|label| *label == merge_label),
+        "过滤后右键 MERGE 应列出 (side, main)：{labels:?}"
+    );
+    app.context_menu = None;
+
     right_click_commit(&mut app, "SIDE");
     pick_show_only_branch_menu(&mut app, &["side"]);
     settle_only_branch_graph(&mut app, "过滤状态下点击侧线 SIDE 切到 side 分支");
@@ -15923,6 +15934,29 @@ fn commit_graph_rail_show_only_remote_branch_respects_show_remote_setting() {
         .graph_branch_color_pins
         .iter()
         .any(|(name, color)| name == "o/main" && *color == 2));
+
+    // 关闭 Show Remote Branches 后 Show All：可见分支只剩本地并全部选中，
+    // 同样应清除颜色固定与 pin，而不是因为被隐藏的远端分支长度不等而残留。
+    app.commit_graph_options.show_remote_branches = false;
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.reset_graph_window_for_filter();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "关闭远端后 Show All 清除颜色固定");
+    assert_eq!(
+        app.commit_graph.lane_color_override(),
+        None,
+        "关闭远端后的 Show All 应清除 lane 颜色映射"
+    );
+    assert!(
+        app.graph_branch_color_pins.is_empty(),
+        "关闭远端后的 Show All 应清空颜色 pin"
+    );
+    assert_eq!(
+        app.commit_graph.branch_color_lane("main"),
+        app.commit_graph.lane_of_branch("main"),
+        "main 应恢复默认 lane 配色而非残留固定色"
+    );
 }
 
 /// 右键 merge 行侧面分支的合流角 `╮`（鼠标行提交属于 main，不在目标分支

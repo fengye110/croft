@@ -2148,14 +2148,17 @@ impl App {
         }
     }
 
-    /// 图刷新落地后应用过滤分支的颜色保持：全部分支都选中（无分支过滤）
-    /// 时清除固定恢复默认配色；否则把新图中每个记住分支所在 lane 映射回
-    /// 它原来的颜色。
+    /// 图刷新落地后应用过滤分支的颜色保持：全部可见分支都选中（无分支过滤，
+    /// 包括关闭 Show Remote Branches 后的本地全选）时清除固定恢复默认配色；
+    /// 否则把新图中每个记住分支所在 lane 映射回它原来的颜色。
     pub(super) fn apply_graph_branch_color_pin(&mut self) {
         let selected = self
             .commit_graph_options
             .selected_branches(&self.commit_graph_branches);
-        if selected.len() == self.commit_graph_branches.len() {
+        let visible = self
+            .commit_graph_options
+            .visible_branches(&self.commit_graph_branches);
+        if selected.len() == visible.len() {
             self.clear_graph_branch_color_pin();
             return;
         }
