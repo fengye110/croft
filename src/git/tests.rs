@@ -2932,11 +2932,11 @@ fn commit_graph_branches_orders_local_and_remote_newest_first_and_skips_symrefs(
     assert_eq!(main.full_ref, "refs/heads/main");
 }
 
-/// 列出当前指向指定提交的本地与远端分支：同一提交上的多个分支（如
-/// `main` 与本地/远端跟踪分支）全部返回、符号引用排除；历史中间提交、
-/// 仅 tag 可达或不存在的提交返回空。
+/// 列出历史中包含指定提交的本地与远端分支：祖先与历史中间提交返回所有
+/// 以它为祖先的分支（无分支 tip 指向也包含），多个分支包含同一提交时全部
+/// 返回、符号引用排除；仅 tag 可达或不存在的提交返回空。
 #[test]
-fn commit_graph_branches_at_lists_only_branches_pointing_at_commit() {
+fn commit_graph_branches_containing_lists_branches_whose_history_includes_commit() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     init_empty_repo(&root);
@@ -2972,31 +2972,36 @@ fn commit_graph_branches_at_lists_only_branches_pointing_at_commit() {
     git_in(&root, &["checkout", "-q", "main"]);
     git_in(&root, &["branch", "-D", "remtmp"]);
 
-    let at = |hash: &str| commit_graph_branches_at(&root, hash);
-    assert!(
-        at(&base).is_empty(),
-        "共同祖先 BASE 没有分支指向它，不应列出包含它的后代分支"
+    let contains = |hash: &str| commit_graph_branches_containing(&root, hash);
+    assert_eq!(
+        contains(&base),
+        ["main", "o/main", "o/remote", "other", "release", "side"],
+        "共同祖先 BASE 被所有分支历史包含，排除 o/HEAD 符号引用"
     );
     assert_eq!(
-        at(&main1),
-        ["release"],
-        "只有 release 指向 MAIN1；main/o/main 已前进到 MERGE，不应列出"
+        contains(&main1),
+        ["main", "o/main", "release"],
+        "MAIN1 是 release 的 tip，也在 main/o/main 历史中"
     );
-    assert!(
-        at(&side).is_empty(),
-        "SIDE 已被 merge 进 main，side 分支也已前进到 STIP，没有分支指向它"
-    );
-    assert_eq!(at(&side_tip), ["side"]);
-    assert_eq!(at(&other), ["other"]);
     assert_eq!(
-        at(&merge),
+        contains(&side),
+        ["main", "o/main", "side"],
+        "SIDE 没有分支 tip 指向，但 main/o/main 历史与 side 分支都包含它"
+    );
+    assert_eq!(contains(&side_tip), ["side"]);
+    assert_eq!(contains(&other), ["other"]);
+    assert_eq!(
+        contains(&merge),
         ["main", "o/main"],
         "同一提交上的本地与远端分支都返回，排除 o/HEAD 符号引用"
     );
-    assert_eq!(at(&remote_only), ["o/remote"]);
-    assert!(at(&tag_only).is_empty(), "仅 tag 可达的提交没有分支指向");
+    assert_eq!(contains(&remote_only), ["o/remote"]);
     assert!(
-        at("0000000000000000000000000000000000000000").is_empty(),
+        contains(&tag_only).is_empty(),
+        "仅 tag 可达的提交没有分支历史包含"
+    );
+    assert!(
+        contains("0000000000000000000000000000000000000000").is_empty(),
         "不存在的提交返回空"
     );
 }

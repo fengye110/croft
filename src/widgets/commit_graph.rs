@@ -407,6 +407,11 @@ impl CommitGraphPanel {
         self.rows.iter().position(|r| r.commit.hash == hash)
     }
 
+    /// 当前已加载的 COMMITS 图中是否包含指定提交。
+    pub fn contains_commit(&self, hash: &str) -> bool {
+        self.row_of_hash(hash).is_some()
+    }
+
     /// 设置比较基准并清掉旧比较对象；hash 不在图中则清空基准。
     pub fn set_compare_anchor(&mut self, hash: &str) {
         self.compare_anchor = self.row_of_hash(hash);
@@ -923,6 +928,13 @@ impl CommitGraphPanel {
     #[cfg(test)]
     pub fn scroll_offset(&self) -> usize {
         self.scroll
+    }
+
+    /// 测试用：COMMITS 可见区的提交行容量（不含固定 working tree 行）。
+    /// 即使滚动到尾部下方留白区（实际可见行变少），居中计算仍以该容量为准。
+    #[cfg(test)]
+    pub fn viewport_commit_rows(&self) -> usize {
+        self.viewport_rows as usize
     }
 }
 

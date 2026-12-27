@@ -6007,9 +6007,9 @@ fn commit_graph_context_menu_actions_branch_tag_cherry_pick_revert_and_detach() 
             "Copy Commit Message",
             "Compare with Working Tree",
             "Select for Compare",
-            // fix crash 是 feature 的历史中间提交，没有分支指向它（UI 上也不显示
-            // 分支徽标），所以菜单项不带分支括号。
-            "Show Only This Commit's Branch",
+            // fix crash 是 feature 的历史中间提交（UI 上不显示分支徽标），
+            // 但它属于 feature 分支历史，菜单项列出包含它的分支。
+            "Show Only This Commit's Branch (feature)",
         ]
     );
     pick_commit_menu(&mut app, None, "Cherry-Pick");
@@ -12784,7 +12784,7 @@ fn graph_reply_installs_branches_and_syncs_commit_filter_header() {
         &[branches[1].name.clone()]
     );
 
-    // revspec 不匹配的旧 reply 不应覆盖分支缓存与标题摘要。
+    // revspec 不匹配的旧 reply 不应覆盖分支缓存与标题摘要，并清掉挂起的 j 导航。
     let stale = vec![crate::git::GraphBranch {
         name: "stale".to_string(),
         full_ref: "refs/heads/stale".to_string(),
@@ -12792,6 +12792,8 @@ fn graph_reply_installs_branches_and_syncs_commit_filter_header() {
         age_secs: 0,
     }];
     app.graph_revspec = Some("main..feature".to_string());
+    app.graph_nav_pending = Some(("deadbeefdeadbeef".to_string(), true));
+    app.graph_center_pending = Some(("deadbeefdeadbeef".to_string(), None));
     app.graph_fetch = Some(crate::jobs::Job::finished((
         app.active_scm_root.clone(),
         None,
@@ -12806,6 +12808,14 @@ fn graph_reply_installs_branches_and_syncs_commit_filter_header() {
     assert_eq!(
         app.commit_graph.filter_names(),
         &[branches[1].name.clone()]
+    );
+    assert!(
+        app.graph_nav_pending.is_none(),
+        "未应用到当前视图的图回复应清掉挂起导航"
+    );
+    assert!(
+        app.graph_center_pending.is_none(),
+        "未应用到当前视图的图回复应清掉挂起居中恢复"
     );
     app.graph_revspec = None;
 }
@@ -13199,6 +13209,275 @@ fn commit_graph_jk_navigation_opens_commit_detail_immediately() {
         "working tree 行按 k 不动"
     );
     assert_eq!(app.status, status_before);
+}
+
+/// j 导航的父提交落在当前加载窗口之外时：把窗口上限翻倍重新加载，落地后
+/// 自动继续导航到父提交并打开详情；根提交按 j 不扩图；行数小于窗口上限
+/// （已加载全部历史）时缺失的父提交不再扩图、保持不动。
+#[test]
+fn commit_graph_j_navigation_widens_window_for_unloaded_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str| {
+        std::fs::write(p.join("f.txt"), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", "f.txt"]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit("root");
+    let second = commit("second");
+    let third = commit("third");
+    let fourth = commit("fourth");
+    let second_short = git_stdout(p, &["rev-parse", "--short", &second]);
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    let opts = crate::git::CommitGraphOptions::default();
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 2, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = 2;
+    draw(&mut app, 110, 44);
+
+    // 窗口 2 条只加载 fourth/third；third 的父 second 在窗口外。
+    assert!(app.commit_graph.select_hash_centered(&third));
+    assert!(!app.commit_graph.contains_commit(&second));
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.graph_limit, 4, "父提交未加载时应把窗口 2 翻倍到 4");
+    assert_eq!(
+        app.graph_nav_pending
+            .as_ref()
+            .map(|(hash, older)| (hash.as_str(), *older)),
+        Some((third.as_str(), true)),
+        "扩图期间应挂起本次 j 导航"
+    );
+    assert!(app.graph_fetch.is_some(), "扩图应触发 COMMITS 图刷新");
+    settle_only_branch_graph(&mut app, "j 扩图刷新落地后继续导航");
+    assert!(app.graph_nav_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(second.as_str()),
+        "扩图落地后应跳到父提交 second"
+    );
+    assert!(
+        app.status.starts_with("Loading commit ") || app.status.contains(&second_short),
+        "j 跳转后应打开 second 详情：{}",
+        app.status
+    );
+    finish_git_view(&mut app, "j 扩图后打开父提交详情");
+    assert_eq!(app.status, format!("Showing commit {second_short}"));
+
+    // 根提交按 j：没有父提交，不扩图也不挂起。
+    assert!(app.commit_graph.select_hash_centered(&root));
+    let status_before = app.status.clone();
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.graph_nav_pending.is_none());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(root.as_str())
+    );
+    assert_eq!(app.status, status_before);
+
+    // 已加载全部历史（行数小于窗口上限）时缺失父提交不再扩图，保持不动。
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT;
+    app.commit_graph
+        .set_rows(crate::git::layout_graph(crate::git::commit_graph(p, 1)));
+    assert!(app.commit_graph.select_hash_centered(&fourth));
+    let status_before = app.status.clone();
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.graph_nav_pending.is_none());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(fourth.as_str()),
+        "已加载全部历史时父提交缺失应保持不动"
+    );
+    assert_eq!(app.status, status_before);
+}
+
+/// merge 提交按 j 时若有一个父提交还没加载：即使另一个父已在图中，也要先
+/// 扩图把全部父提交纳入候选，再打开分支选择弹窗，不能只跳到已加载的父。
+#[test]
+fn commit_graph_j_navigation_waits_for_all_merge_parents_before_choosing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str, file: &str| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit("root", "root.txt");
+    git_ok(p, &["checkout", "-q", "-b", "side", &root]);
+    let side = commit("side", "side.txt");
+    git_ok(p, &["checkout", "-q", "main"]);
+    let main_tip = commit("main-tip", "main.txt");
+    git_ok(p, &["merge", "--no-ff", "-q", "-m", "merge", "side"]);
+    let merge = git_stdout(p, &["rev-parse", "HEAD"]);
+
+    let commits = crate::git::commit_graph(p, 100);
+    let find = |summary: &str| {
+        commits
+            .iter()
+            .find(|c| c.summary == summary)
+            .cloned()
+            .unwrap_or_else(|| panic!("缺少 {summary} 提交"))
+    };
+    let merge_commit = find("merge");
+    let main_commit = find("main-tip");
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = crate::git::CommitGraphOptions::default();
+    app.graph_limit = 2;
+    // 初始窗口只含 merge 与已加载的父 main-tip，第二父 side 缺失。
+    app.commit_graph
+        .set_rows(crate::git::layout_graph(vec![merge_commit, main_commit]));
+    app.commit_graph.select(0);
+    draw(&mut app, 110, 44);
+
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.graph_limit, 4);
+    assert_eq!(
+        app.graph_nav_pending
+            .as_ref()
+            .map(|(hash, older)| (hash.as_str(), *older)),
+        Some((merge.as_str(), true))
+    );
+    settle_only_branch_graph(&mut app, "merge 父提交扩图后打开分支选择弹窗");
+    assert!(app.graph_nav_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(merge.as_str()),
+        "打开分支选择弹窗时应保持选中 merge 提交"
+    );
+    assert!(app.git_view_job.is_none(), "打开分支选择弹窗不应直接打开详情");
+    let popup = app
+        .commit_branch_popup
+        .as_ref()
+        .expect("另一父提交加载后应按 merge 节点打开分支选择弹窗");
+    assert!(popup.older);
+    let mut choices: Vec<&str> = popup
+        .choices
+        .iter()
+        .map(|c| c.commit.hash.as_str())
+        .collect();
+    choices.sort_unstable();
+    let mut expected = vec![main_tip.as_str(), side.as_str()];
+    expected.sort_unstable();
+    assert_eq!(choices, expected, "弹窗应列出全部两个父提交");
+}
+
+/// j 导航一次扩图仍没覆盖到父提交时继续翻倍，直到找到父提交；刷新落地前
+/// 用户改选其它提交则丢弃挂起导航；没有选中提交时直接清掉挂起。
+#[test]
+fn commit_graph_j_navigation_keeps_widening_and_drops_changed_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit_dated = |message: &str, file: &str, ts: i64| {
+        std::fs::write(p.join(file), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", file]);
+        let date = format!("@{ts} +0000");
+        let mut cmd = crate::test_git::test_git(p);
+        cmd.env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit", "-q", "-m", message]);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git commit {message}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit_dated("root", "root.txt", 1_700_000_000);
+    for idx in 1..=4 {
+        commit_dated(&format!("main-{idx}"), "f.txt", 1_700_000_000 + idx * 60);
+    }
+    git_ok(p, &["checkout", "-q", "-b", "topic", &root]);
+    let topic = commit_dated("topic", "topic.txt", 1_700_000_600);
+    let root_short = git_stdout(p, &["rev-parse", "--short", &root]);
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 2, &opts);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].hash, topic, "最新 tip 应是 topic 提交");
+    assert!(
+        !commits.iter().any(|c| c.hash == root),
+        "初始窗口 2 条不应包含 root 父提交"
+    );
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = opts.clone();
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = 2;
+    draw(&mut app, 110, 44);
+
+    // 2 -> 4 仍没加载到 root（完整历史 6 条），应继续翻倍到 8 后跳到 root。
+    app.commit_graph.select(0);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(app.graph_limit, 4);
+    settle_only_branch_graph(&mut app, "连续翻倍扩图直到父提交 root 加载");
+    assert_eq!(app.graph_limit, 8, "一次扩图不够时应继续翻倍到 8");
+    assert!(app.graph_nav_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(root.as_str()),
+        "最终应跳到父提交 root"
+    );
+    finish_git_view(&mut app, "连续扩图后打开 root 详情");
+    assert_eq!(app.status, format!("Showing commit {root_short}"));
+
+    // 刷新落地前用户改选其它提交：丢弃挂起导航，不覆盖用户新的选中。
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 2, &opts);
+    app.graph_limit = 2;
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.commit_graph.select(0);
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert!(app.graph_nav_pending.is_some());
+    app.commit_graph.select(1);
+    let chosen = app
+        .commit_graph
+        .selected_commit()
+        .map(|c| c.hash.clone())
+        .expect("选中窗口第 2 行");
+    settle_only_branch_graph(&mut app, "挂起期间用户改选其它提交");
+    assert!(app.graph_nav_pending.is_none(), "改选提交后应丢弃挂起导航");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(chosen.as_str()),
+        "用户新的选中不应被挂起导航覆盖"
+    );
+    assert_eq!(app.graph_limit, 4);
+
+    // 没有选中提交（working tree）时挂起导航直接清理。
+    app.graph_nav_pending = Some((topic.clone(), true));
+    app.commit_graph.select_working_tree();
+    app.continue_pending_graph_navigation();
+    assert!(app.graph_nav_pending.is_none());
 }
 
 /// 真实仓库线性历史：COMMITS 中方向键 ↑/↓、PageUp/PageDown、Home/End 移动
@@ -13697,11 +13976,11 @@ fn commit_graph_jk_navigation_centers_selected_commit_including_tail() {
     // 中段：c20 按 j 到 c21，选中行位于可见区正中。
     app.commit_graph.select(20);
     draw(&mut app, 110, 44);
-    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    let view = app.commit_graph.viewport_commit_rows();
     assert!(view >= 4, "COMMITS 应显示可滚动可见区，实际高度 {view}");
     press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     draw(&mut app, 110, 44);
-    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    let view = app.commit_graph.viewport_commit_rows();
     assert_eq!(app.commit_graph.selected_row(), Some(21));
     assert_eq!(
         app.commit_graph.scroll_offset(),
@@ -13713,7 +13992,7 @@ fn commit_graph_jk_navigation_centers_selected_commit_including_tail() {
     app.commit_graph.select(38);
     press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     draw(&mut app, 110, 44);
-    let view = usize::from(app.commit_graph.last_scrollbar.height);
+    let view = app.commit_graph.viewport_commit_rows();
     assert_eq!(app.commit_graph.selected_row(), Some(39));
     assert_eq!(
         app.commit_graph.scroll_offset(),
@@ -13815,6 +14094,20 @@ fn show_only_branch_label(app: &App, expected: &[&str]) -> String {
     format!("Show Only This Commit's Branch ({})", names.join(", "))
 }
 
+/// 解析状态栏“Showing only branch(es)”里的分支名集合，便于不依赖分支列表
+/// 顺序（同一秒提交时按名字排序）断言。
+fn showing_only_branch_names(status: &str) -> Option<std::collections::BTreeSet<String>> {
+    use std::collections::BTreeSet;
+    if let Some(name) = status.strip_prefix("Showing only branch ") {
+        return Some(BTreeSet::from([name.to_string()]));
+    }
+    status.strip_prefix("Showing only branches: ").map(|rest| {
+        rest.split(", ")
+            .map(ToString::to_string)
+            .collect::<BTreeSet<String>>()
+    })
+}
+
 /// 右键后从菜单选择“只显示当前 commit 所在分支”，并校验菜单标签括号里的
 /// 分支列表与期望一致。
 fn pick_show_only_branch_menu(app: &mut App, expected: &[&str]) {
@@ -13822,17 +14115,17 @@ fn pick_show_only_branch_menu(app: &mut App, expected: &[&str]) {
     pick_commit_menu(app, None, &label);
 }
 
-/// 右键菜单“Show Only This Commit's Branch”：只列出当前指向该提交的分支
-/// （与 COMMITS 图上该提交行显示的分支徽标一致）。多个分支指向同一提交时
-/// 全部选中并自动显示远端；没有分支指向提交（仅 tag 可达或历史中间提交）
-/// 时只提示、不改过滤。
+/// 右键菜单“Show Only This Commit's Branch”：列出历史中包含该提交的所有
+/// 分支（`--contains`）：历史中间提交即使没有分支 tip 指向也会列出所在分支，
+/// 多个分支包含同一提交时全部选中并自动显示远端；没有分支包含（仅 tag
+/// 可达）时只提示、不改过滤。成功应用过滤还会重置 j 导航扩图窗口与挂起。
 #[test]
-fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
+fn commit_graph_menu_show_only_branch_filters_branches_containing_commit() {
     use std::collections::BTreeSet;
     let (tmp, tag1) = only_branch_repo();
     let p = tmp.path();
-    let base_hash = git_stdout(p, &["log", "-1", "--format=%H", "--grep=BASE"]);
-    let side_hash = git_stdout(p, &["log", "-1", "--format=%H", "--grep=SIDE"]);
+    let main1_hash = git_stdout(p, &["rev-parse", "release"]);
+    let other_hash = git_stdout(p, &["rev-parse", "other"]);
     let mut app = commit_graph_app(p);
     let opts = crate::git::CommitGraphOptions::default();
     let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
@@ -13840,6 +14133,7 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
     app.commit_graph_branches = branches;
     app.commit_graph.set_rows(crate::git::layout_graph(commits));
     app.sync_commit_graph_header();
+    assert!(app.commit_graph.select_hash_centered(&main1_hash));
     draw(&mut app, 110, 44);
     for summary in [
         "BASE", "TAG1", "MAIN1", "SIDE", "MERGE", "STIP", "OTHER", "REM",
@@ -13847,13 +14141,13 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         assert!(commits_show(&mut app, summary), "初始图应显示 {summary}");
     }
 
-    // 1. 仅 tag 可达的提交：没有分支指向它，提示且不改变过滤、不触发刷新。
+    // 1. 仅 tag 可达的提交：没有分支历史包含它，提示且不改变过滤、不触发刷新。
     right_click_commit(&mut app, "TAG1");
     pick_show_only_branch_menu(&mut app, &[]);
     let short = app
         .status
         .strip_prefix("No branch at ")
-        .unwrap_or_else(|| panic!("应提示没有分支指向该提交：{}", app.status));
+        .unwrap_or_else(|| panic!("应提示没有分支包含该提交：{}", app.status));
     assert!(
         !short.is_empty() && tag1.starts_with(short),
         "提示应带该提交短 hash：{}",
@@ -13863,30 +14157,70 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
     assert!(!app.commit_graph.filter_active());
     assert!(
         app.graph_fetch.is_none() && !app.graph_refetch_queued,
-        "无分支指向不应触发图刷新"
+        "无分支包含不应触发图刷新"
     );
 
-    // 2. MAIN1 虽然被 main/o/main 作为祖先包含，但只有 release 指向它：
-    //    菜单只列 release，过滤后只显示 release 的历史（MAIN1、BASE）。
+    // 2. MAIN1 是 release 的 tip，同时也在 main/o/main 历史中：三个包含分支
+    //    全部列出并选中；过滤后显示三条分支历史（含 MERGE 与合入的 SIDE），
+    //    side 后来前进的 STIP 以及 other/o/remote 独有提交消失。
+    app.graph_limit = 800;
+    app.graph_nav_pending = Some(("deadbeefdeadbeef".to_string(), true));
+    app.graph_center_pending = Some(("deadbeefdeadbeef".to_string(), None));
     right_click_commit(&mut app, "MAIN1");
-    pick_show_only_branch_menu(&mut app, &["release"]);
-    settle_only_branch_graph(&mut app, "过滤 MAIN1 所在分支 release");
+    pick_show_only_branch_menu(&mut app, &["main", "o/main", "release"]);
+    settle_only_branch_graph(&mut app, "过滤包含 MAIN1 的 main/o/main/release");
     let expected: BTreeSet<String> = app
         .commit_graph_branches
         .iter()
-        .filter(|b| b.name != "release")
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main" | "release"))
         .map(|b| b.name.clone())
         .collect();
     assert_eq!(app.commit_graph_options.unselected, expected);
     assert!(app.commit_graph.filter_active());
-    assert_eq!(app.commit_graph.filter_names(), ["release"]);
-    assert_eq!(app.status, "Showing only branch release");
-    assert!(commits_show(&mut app, "MAIN1"));
-    assert!(commits_show(&mut app, "BASE"));
-    for hidden in ["MERGE", "SIDE", "STIP", "OTHER", "REM"] {
+    assert_eq!(
+        app.commit_graph.filter_names().iter().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "main".to_string(),
+            "o/main".to_string(),
+            "release".to_string(),
+        ])
+    );
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "main".to_string(),
+            "o/main".to_string(),
+            "release".to_string(),
+        ]))
+    );
+    assert_eq!(
+        app.graph_limit,
+        crate::app::scm::COMMIT_GRAPH_LIMIT,
+        "分支过滤后应恢复默认加载窗口"
+    );
+    assert!(
+        app.graph_nav_pending.is_none(),
+        "分支过滤后应丢弃挂起的 j 导航"
+    );
+    assert!(
+        app.graph_center_pending.is_none(),
+        "过滤刷新落地后应完成居中恢复并清掉挂起"
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(main1_hash.as_str()),
+        "过滤后当前选中的 MAIN1 应继续被选中"
+    );
+    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "包含 MAIN1 的分支历史应显示 {shown}"
+        );
+    }
+    for hidden in ["STIP", "OTHER", "REM"] {
         assert!(
             !commits_show(&mut app, hidden),
-            "只显示 release 时不应出现 {hidden}"
+            "未包含 MAIN1 的分支独有提交 {hidden} 应消失"
         );
     }
     assert!(
@@ -13896,33 +14230,33 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         "release 分支徽标应保留"
     );
 
-    // 3. 在已过滤状态右键共享祖先 BASE（没有分支指向它）：只提示，不改变
-    //    当前过滤。
+    // 3. 在已过滤状态右键共享祖先 BASE：所有分支历史都包含它，菜单列出全部
+    //    分支；点击后全部分支选中、过滤解除并恢复全量图。
     right_click_commit(&mut app, "BASE");
-    pick_show_only_branch_menu(&mut app, &[]);
-    let short = app
-        .status
-        .strip_prefix("No branch at ")
-        .unwrap_or_else(|| panic!("共享祖先应提示没有分支指向：{}", app.status));
-    assert!(
-        !short.is_empty() && base_hash.starts_with(short),
-        "提示应带 BASE 的短 hash：{}",
-        app.status
+    pick_show_only_branch_menu(
+        &mut app,
+        &["main", "o/main", "o/remote", "other", "release", "side"],
     );
-    assert_eq!(app.commit_graph.filter_names(), ["release"]);
-    assert!(
-        !commits_show(&mut app, "MERGE"),
-        "无分支指向时不应清掉原有过滤"
+    settle_only_branch_graph(&mut app, "共享祖先 BASE 选中所有包含分支");
+    assert!(app.commit_graph_options.unselected.is_empty());
+    assert!(!app.commit_graph.filter_active());
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "main".to_string(),
+            "o/main".to_string(),
+            "o/remote".to_string(),
+            "other".to_string(),
+            "release".to_string(),
+            "side".to_string(),
+        ]))
     );
-    assert!(!commits_show(&mut app, "OTHER"));
-
-    // 恢复全量图，继续单分支、历史中间提交与共享 tip 场景。
-    app.commit_graph_options.unselected.clear();
-    app.sync_commit_graph_header();
-    app.refresh_commit_graph();
-    settle_only_branch_graph(&mut app, "恢复全量图以检查 OTHER 与 MERGE");
-    assert!(commits_show(&mut app, "MERGE"));
-    assert!(commits_show(&mut app, "OTHER"));
+    for shown in ["MERGE", "SIDE", "MAIN1", "STIP", "OTHER", "REM", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "BASE 选中全部分支后应显示 {shown}"
+        );
+    }
 
     // 4. 单分支独占提交 OTHER：只选中 other，其他本地/远端全进未选集合。
     right_click_commit(&mut app, "OTHER");
@@ -13936,6 +14270,11 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         .collect();
     assert_eq!(app.commit_graph_options.unselected, expected);
     assert_eq!(app.status, "Showing only branch other");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(other_hash.as_str()),
+        "动作前选中的 MAIN1 被过滤掉时应退回菜单目标提交 OTHER 并选中"
+    );
     assert!(commits_show(&mut app, "OTHER"));
     assert!(commits_show(&mut app, "BASE"));
     for hidden in ["MAIN1", "MERGE", "SIDE", "STIP", "REM"] {
@@ -13951,25 +14290,57 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
     app.refresh_commit_graph();
     settle_only_branch_graph(&mut app, "恢复全量图以检查 SIDE 与 MERGE");
 
-    // 5. SIDE 已被 merge 且 side 分支已前进到 STIP：没有分支指向它，只提示。
+    // 5. SIDE 是历史中间提交：没有分支 tip 指向它（SIDE 已合入 main，side
+    //    分支已前进到 STIP），但 main/o/main 历史与 side 分支都包含它；菜单
+    //    列出这三个分支并一起过滤显示，release 等未包含它的分支徽标消失。
     right_click_commit(&mut app, "SIDE");
-    pick_show_only_branch_menu(&mut app, &[]);
-    let short = app
-        .status
-        .strip_prefix("No branch at ")
-        .unwrap_or_else(|| panic!("SIDE 应提示没有分支指向：{}", app.status));
-    assert!(
-        !short.is_empty() && side_hash.starts_with(short),
-        "提示应带 SIDE 的短 hash：{}",
-        app.status
+    pick_show_only_branch_menu(&mut app, &["main", "o/main", "side"]);
+    settle_only_branch_graph(&mut app, "过滤包含 SIDE 的 main/o/main/side");
+    let expected: BTreeSet<String> = app
+        .commit_graph_branches
+        .iter()
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main" | "side"))
+        .map(|b| b.name.clone())
+        .collect();
+    assert_eq!(app.commit_graph_options.unselected, expected);
+    assert!(app.commit_graph.filter_active());
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "main".to_string(),
+            "o/main".to_string(),
+            "side".to_string(),
+        ]))
     );
-    assert!(!app.commit_graph.filter_active());
-    assert!(commits_show(&mut app, "MERGE"));
+    for shown in ["MERGE", "MAIN1", "SIDE", "STIP", "BASE"] {
+        assert!(
+            commits_show(&mut app, shown),
+            "包含 SIDE 的分支历史应显示 {shown}"
+        );
+    }
+    for hidden in ["OTHER", "REM"] {
+        assert!(
+            !commits_show(&mut app, hidden),
+            "未包含 SIDE 的分支独有提交 {hidden} 应消失"
+        );
+    }
+    assert!(
+        !commit_refs(&mut app, "MAIN1")
+            .iter()
+            .any(|r| r == "release"),
+        "未选中的 release 徽标不应显示"
+    );
 
-    // 6. 多个分支指向同一提交 MERGE：main 与 o/main 都选中并一起过滤显示。
+    // 恢复全量图，继续多个分支包含同一 tip 提交 MERGE 的场景。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图以检查 MERGE");
+
+    // 6. 多个分支包含同一提交 MERGE：main 与 o/main 都选中并一起过滤显示。
     right_click_commit(&mut app, "MERGE");
     pick_show_only_branch_menu(&mut app, &["main", "o/main"]);
-    settle_only_branch_graph(&mut app, "过滤指向 MERGE 的 main/o/main");
+    settle_only_branch_graph(&mut app, "过滤包含 MERGE 的 main/o/main");
     let expected: BTreeSet<String> = app
         .commit_graph_branches
         .iter()
@@ -13978,17 +14349,23 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         .collect();
     assert_eq!(app.commit_graph_options.unselected, expected);
     assert!(app.commit_graph.filter_active());
-    assert_eq!(app.status, "Showing only branches: main, o/main");
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "main".to_string(),
+            "o/main".to_string(),
+        ]))
+    );
     for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
         assert!(
             commits_show(&mut app, shown),
-            "指向 MERGE 的分支历史应显示 {shown}"
+            "包含 MERGE 的分支历史应显示 {shown}"
         );
     }
     for hidden in ["STIP", "OTHER", "REM"] {
         assert!(
             !commits_show(&mut app, hidden),
-            "未指向 MERGE 的分支独有提交 {hidden} 应消失"
+            "未包含 MERGE 的分支独有提交 {hidden} 应消失"
         );
     }
     let merge_refs = commit_refs(&mut app, "MERGE");
@@ -14003,8 +14380,8 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         "未选中的 release 徽标不应显示"
     );
 
-    // 7. 关闭 Show Remote Branches 后再右键 MERGE：菜单仍列出指向它的
-    //    远端 o/main，动作应自动打开远端显示并一起过滤显示。
+    // 7. 关闭 Show Remote Branches 后再右键 SIDE：包含它的分支含远端
+    //    o/main，菜单仍列出远端分支名，动作应自动打开远端显示并一起过滤。
     app.commit_graph_options.show_remote_branches = false;
     app.commit_graph_options.unselected.clear();
     app.sync_commit_graph_header();
@@ -14019,25 +14396,26 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
         "关闭远端显示后 o/main 徽标不应显示"
     );
 
-    right_click_commit(&mut app, "MERGE");
-    pick_show_only_branch_menu(&mut app, &["main", "o/main"]);
-    settle_only_branch_graph(&mut app, "过滤 MERGE 并自动开启远端");
+    right_click_commit(&mut app, "SIDE");
+    pick_show_only_branch_menu(&mut app, &["main", "o/main", "side"]);
+    settle_only_branch_graph(&mut app, "过滤 SIDE 并自动开启远端");
     assert!(
         app.commit_graph_options.show_remote_branches,
-        "指向该提交的分支含远端分支时应自动打开 Show Remote Branches"
+        "包含该提交的分支含远端分支时应自动打开 Show Remote Branches"
     );
     let expected: BTreeSet<String> = app
         .commit_graph_branches
         .iter()
-        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main"))
+        .filter(|b| !matches!(b.name.as_str(), "main" | "o/main" | "side"))
         .map(|b| b.name.clone())
         .collect();
     assert_eq!(app.commit_graph_options.unselected, expected);
     assert!(app.commit_graph_options.unselected.contains("o/remote"));
     assert!(app.commit_graph_options.unselected.contains("release"));
+    assert!(app.commit_graph_options.unselected.contains("other"));
+    assert!(!commits_show(&mut app, "OTHER"));
     assert!(!commits_show(&mut app, "REM"));
-    assert!(!commits_show(&mut app, "STIP"));
-    for shown in ["MERGE", "SIDE", "MAIN1", "BASE"] {
+    for shown in ["MERGE", "MAIN1", "SIDE", "STIP", "BASE"] {
         assert!(
             commits_show(&mut app, shown),
             "自动开启远端并过滤后应显示 {shown}"
@@ -14050,7 +14428,7 @@ fn commit_graph_menu_show_only_branch_filters_branches_pointing_at_commit() {
 }
 
 /// 在 lane diff 留下的 `graph_revspec` 范围视图里执行“只显示当前 commit 所在
-/// 分支”：动作应清除范围视图，再按指向该提交的分支过滤显示完整分支历史。
+/// 分支”：动作应清除范围视图，再按包含该提交的分支过滤显示完整分支历史。
 #[test]
 fn commit_graph_menu_show_only_branch_clears_lane_range_revspec() {
     let (tmp, _tag1) = only_branch_repo();
@@ -14095,6 +14473,644 @@ fn commit_graph_menu_show_only_branch_clears_lane_range_revspec() {
             "过滤 side 后不应显示其他分支提交 {hidden}"
         );
     }
+}
+
+/// Show Only This Commit's Branch 刷新落地后保证当前选中提交继续选中并居中：
+/// 过滤改变行顺序/重置滚动时把选中行滚到可见区中央；动作前选中的提交仍在
+/// 过滤后的图中时优先保留它（即使右键目标不同）；动作前选中的提交被过滤掉
+/// 时退回菜单目标提交；刷新期间用户改选其它提交或 working tree 时不覆盖；
+/// 目标还没加载且窗口未到尽头时翻倍扩图直到找到或到达上限。
+#[test]
+fn commit_graph_show_only_branch_keeps_selected_commit_centered() {
+    use std::collections::BTreeSet;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str| {
+        std::fs::write(p.join("f.txt"), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", "f.txt"]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit("C00");
+    let mut hashes = vec![root];
+    for idx in 1..30 {
+        hashes.push(commit(&format!("C{idx:02}")));
+    }
+    git_ok(p, &["checkout", "-q", "-b", "feature"]);
+    commit("F_ONLY");
+    git_ok(p, &["checkout", "-q", "main"]);
+    git_ok(p, &["checkout", "-q", "-b", "side", &hashes[0]]);
+    let side_only = commit("S_ONLY");
+    git_ok(p, &["checkout", "-q", "main"]);
+    let c10 = hashes[10].clone();
+    let c11 = hashes[11].clone();
+
+    let opts = crate::git::CommitGraphOptions::default();
+    let mut app = commit_graph_app(p);
+    let restore_full_graph = |app: &mut App| {
+        app.commit_graph_options.unselected.clear();
+        app.sync_commit_graph_header();
+        app.refresh_commit_graph();
+        settle_only_branch_graph(app, "恢复全量图");
+        draw(app, 110, 44);
+    };
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.commit_graph_options = opts.clone();
+    let (commits, branches) = crate::git::commit_graph_with_options(p, 100, &opts);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT;
+    draw(&mut app, 110, 44);
+
+    // 1. 选中 C10 后对它执行 Show Only：过滤隐藏 side 分支，C10 继续选中且居中。
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    draw(&mut app, 110, 44);
+    right_click_commit(&mut app, "C10");
+    pick_show_only_branch_menu(&mut app, &["feature", "main"]);
+    settle_only_branch_graph(&mut app, "过滤包含 C10 的 feature/main");
+    assert!(app.graph_center_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str()),
+        "过滤后 C10 应继续被选中"
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert!(view >= 4, "COMMITS 可见区容量应足够居中：{view}");
+    assert!(row >= view / 2, "C10 上方应有足够行验证居中：row={row}");
+    assert_eq!(
+        app.commit_graph.scroll_offset(),
+        row - view / 2,
+        "过滤后选中的 C10 应居中显示"
+    );
+    assert!(!commits_show(&mut app, "S_ONLY"), "side 分支独有提交应被过滤");
+    assert_eq!(
+        showing_only_branch_names(&app.status),
+        Some(BTreeSet::from([
+            "feature".to_string(),
+            "main".to_string(),
+        ]))
+    );
+
+    // 2. 动作前选中的 C11 仍在过滤图中：即使右键 C10，也保持当前选中的 C11
+    //    并居中，不跳去菜单目标。
+    restore_full_graph(&mut app);
+    assert!(app.commit_graph.select_hash_centered(&c11));
+    draw(&mut app, 110, 44);
+    right_click_commit(&mut app, "C10");
+    pick_show_only_branch_menu(&mut app, &["feature", "main"]);
+    settle_only_branch_graph(&mut app, "保留当前选中的 C11");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c11.as_str()),
+        "当前选中的 C11 应保持选中"
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C11");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 3. 动作前选中的是 side 分支独有提交：过滤后该提交消失，退回菜单目标
+    //    C10 并居中（选中 S_ONLY 后视图滚动到侧分支，直接派发菜单动作）。
+    restore_full_graph(&mut app);
+    assert!(app.commit_graph.select_hash_centered(&side_only));
+    draw(&mut app, 110, 44);
+    let c10_short = git_stdout(p, &["rev-parse", "--short", &c10]);
+    app.dispatch_menu_action(
+        MenuAction::CommitAction {
+            action: crate::app::scm::CommitAction::ShowOnlyBranch,
+            hash: c10.clone(),
+            short: c10_short,
+        },
+        app.tree.root.clone(),
+    );
+    settle_only_branch_graph(&mut app, "选中提交被过滤后退回菜单目标 C10");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str()),
+        "动作前选中被过滤掉时应退回菜单目标 C10"
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 3b. 动作前没有选中具体提交（停在上面的 working tree）：直接派发 Show
+    //     Only 目标 C10 时立即定位到菜单目标，过滤刷新后仍选中并居中。
+    restore_full_graph(&mut app);
+    app.commit_graph.select_working_tree();
+    let c10_short = git_stdout(p, &["rev-parse", "--short", &c10]);
+    app.dispatch_menu_action(
+        MenuAction::CommitAction {
+            action: crate::app::scm::CommitAction::ShowOnlyBranch,
+            hash: c10.clone(),
+            short: c10_short,
+        },
+        app.tree.root.clone(),
+    );
+    assert_eq!(
+        app.graph_center_pending,
+        Some((c10.clone(), Some(c10.clone()))),
+        "动作前未选中提交时应立即选中菜单目标并挂起居中"
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str()),
+        "Show Only 应立即选中菜单目标提交"
+    );
+    settle_only_branch_graph(&mut app, "working tree 上 Show Only 目标 C10");
+    assert!(app.graph_center_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str())
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 4. 刷新期间用户改选到菜单回退目标时仍继续处理（不算改选冲突）；
+    //    改选其它提交或 working tree 时则丢弃恢复、不覆盖用户的新选择。
+    app.graph_center_pending = Some((side_only.clone(), Some(c10.clone())));
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str())
+    );
+    app.graph_center_pending = Some((c10.clone(), Some(c10.clone())));
+    let other_pick = hashes[3].clone();
+    assert!(app.commit_graph.select_hash_centered(&other_pick));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none(), "用户改选其它提交应丢弃居中恢复");
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(other_pick.as_str())
+    );
+    app.graph_center_pending = Some((c10.clone(), Some(c10.clone())));
+    app.commit_graph.select_working_tree();
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none(), "用户改选 working tree 应丢弃居中恢复");
+    assert!(app.commit_graph.selected_working_tree());
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.commit_graph.select_working_tree();
+    app.continue_pending_graph_center();
+    assert!(
+        app.graph_center_pending.is_none(),
+        "通用过滤刷新期间改选 working tree 也应丢弃居中恢复"
+    );
+    assert!(app.commit_graph.selected_working_tree());
+
+    // 5. 目标提交尚未加载且窗口未到尽头：翻倍扩图后再选中并居中。
+    let (commits2, branches2) = crate::git::commit_graph_with_options(p, 2, &opts);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = 2;
+    app.commit_graph_branches = branches2;
+    // 先让当前选中落在一个不在这 2 行里的提交，再装入 2 行图，模拟刷新
+    // 落地后 set_rows 把原选中清空（而非用户改选 working tree）。
+    assert!(app.commit_graph.select_hash_centered(&c11));
+    app.commit_graph.set_rows(crate::git::layout_graph(commits2));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.continue_pending_graph_center();
+    assert_eq!(app.graph_limit, 4, "目标未加载时应先翻倍扩图");
+    assert!(app.graph_center_pending.is_some());
+    assert!(app.graph_fetch.is_some());
+    settle_only_branch_graph(&mut app, "居中恢复翻倍扩图直到加载 C10");
+    assert!(app.graph_center_pending.is_none());
+    assert!(
+        app.graph_limit > 2,
+        "找到目标前的扩图应保留扩大后的窗口：{}",
+        app.graph_limit
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str()),
+        "扩图加载到 C10 后应选中它"
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 5b. Show Only 带菜单回退目标、原选中提交已不可恢复且回退目标未加载：
+    //     同样翻倍扩图，加载到回退目标后选中并居中。
+    let (commits2b, branches2b) = crate::git::commit_graph_with_options(p, 2, &opts);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = 2;
+    app.commit_graph_branches = branches2b;
+    assert!(app.commit_graph.select_hash_centered(&c11));
+    app.commit_graph.set_rows(crate::git::layout_graph(commits2b));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((
+        "0000000000000000000000000000000000000000".to_string(),
+        Some(c10.clone()),
+    ));
+    app.continue_pending_graph_center();
+    assert_eq!(app.graph_limit, 4, "回退目标未加载时也应先翻倍扩图");
+    assert!(app.graph_center_pending.is_some());
+    settle_only_branch_graph(&mut app, "回退目标翻倍扩图直到加载 C10");
+    assert!(app.graph_center_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str()),
+        "扩图加载到回退目标后应选中菜单目标 C10"
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 6. 到达扩图上限仍找不到目标：清掉挂起，不再刷新；空图回开头选中
+    //    working tree。
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT_MAX;
+    assert!(app.commit_graph.select_hash_centered(&c11));
+    app.commit_graph.set_rows(Vec::new());
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some(("missing".to_string(), None));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    assert!(app.commit_graph.selected_working_tree());
+
+    // 6b. Show Only 回退目标到达上限仍找不到：同样清掉挂起、不刷新，并回到
+    //     图开头（空图选中 working tree）。
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT_MAX;
+    app.commit_graph.set_rows(Vec::new());
+    app.commit_graph.select(0);
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((
+        "missing-preferred".to_string(),
+        Some("missing-target".to_string()),
+    ));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    assert!(app.commit_graph.selected_working_tree());
+}
+
+/// 已设置分支过滤后再修改过滤条件（Filter Branches 弹层的 Space 切换、
+/// Show All、Ctrl+R 远端开关与 COMMITS Settings 选项切换）：动作前选中的
+/// 提交继续选中并在刷新落地后居中；改选的分支不再包含它时，选中回到图
+/// 开头第一条提交；动作前选中 working tree 时修改过滤条件保持 working tree。
+#[test]
+fn commit_graph_filter_edit_keeps_selected_commit_centered_and_resets_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str| {
+        std::fs::write(p.join("f.txt"), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", "f.txt"]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit("C00");
+    let mut hashes = vec![root];
+    for idx in 1..30 {
+        hashes.push(commit(&format!("C{idx:02}")));
+    }
+    git_ok(p, &["checkout", "-q", "-b", "feature"]);
+    commit("F_ONLY");
+    git_ok(p, &["checkout", "-q", "main"]);
+    git_ok(p, &["checkout", "-q", "-b", "side", &hashes[0]]);
+    commit("S_ONLY");
+    git_ok(p, &["checkout", "-q", "main"]);
+    let c10 = hashes[10].clone();
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.show_tree = true;
+    let branches = crate::git::commit_graph_branches(p);
+    // 初始处于“只显示 main”的分支过滤状态。
+    app.commit_graph_options = crate::git::CommitGraphOptions::default();
+    app.commit_graph_options.unselected = branches
+        .iter()
+        .filter(|b| b.name != "main")
+        .map(|b| b.name.clone())
+        .collect();
+    let (commits, branches) =
+        crate::git::commit_graph_with_options(p, 100, &app.commit_graph_options);
+    app.commit_graph_branches = branches;
+    app.commit_graph.set_rows(crate::git::layout_graph(commits));
+    app.sync_commit_graph_header();
+    app.graph_limit = crate::app::scm::COMMIT_GRAPH_LIMIT;
+    draw(&mut app, 110, 44);
+
+    // 过滤后选中 C10 并居中。
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert!(view >= 4, "COMMITS 可见区容量应足够居中：{view}");
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+    let assert_c10_centered = |app: &mut App| {
+        assert_eq!(
+            app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+            Some(c10.as_str())
+        );
+        draw(app, 110, 44);
+        let row = app.commit_graph.selected_row().expect("应选中 C10");
+        let view = app.commit_graph.viewport_commit_rows();
+        assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+    };
+
+    // 1. 打开 Filter Branches 弹层，输入 feature 并 Space 加选 feature：
+    //    过滤后的新图顶部多出 feature 独有提交，C10 行位置变化，但继续选中
+    //    并在刷新落地后居中。
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some());
+    for ch in "feature".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(
+        app.graph_center_pending.is_some(),
+        "修改分支过滤条件应挂起当前选中提交的居中恢复"
+    );
+    settle_only_branch_graph(&mut app, "过滤弹层加选 feature");
+    assert!(app.graph_center_pending.is_none());
+    let names = app.commit_graph.filter_names().to_vec();
+    assert!(names.contains(&"main".to_string()), "names={names:?}");
+    assert!(names.contains(&"feature".to_string()), "names={names:?}");
+    assert_c10_centered(&mut app);
+
+    // 2. 弹层里清空查询并搜 side，把高亮移到 Show All 行按 Space 恢复全选：
+    //    C10 继续选中并居中。
+    for _ in 0.."feature".len() {
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    }
+    for ch in "side".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(
+        app.commit_graph_options.unselected.is_empty(),
+        "Show All 应清空过滤"
+    );
+    assert!(app.graph_center_pending.is_some());
+    settle_only_branch_graph(&mut app, "过滤弹层切回 Show All");
+    assert!(app.graph_center_pending.is_none());
+    assert_c10_centered(&mut app);
+
+    // 3. Show All 模式下选择 side（其历史不含 C10）：只保留 side，刷新落地
+    //    后 C10 消失，选中跳到图开头第一条提交 S_ONLY。
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.commit_filter.as_ref().unwrap().selected, 1);
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert_eq!(
+        app.commit_graph_options
+            .selected_branches(&app.commit_graph_branches)
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["side"]
+    );
+    assert!(app.graph_center_pending.is_some());
+    settle_only_branch_graph(&mut app, "只选 side 排除 C10");
+    assert!(app.graph_center_pending.is_none());
+    assert!(!app.commit_graph.contains_commit(&c10));
+    assert_eq!(
+        app.commit_graph.selected_row(),
+        Some(0),
+        "原选中提交不再属于所选分支时应回到图开头"
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.summary.as_str()),
+        Some("S_ONLY")
+    );
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+
+    // 4. 弹层里 Ctrl+R 切换 Show Remote Branches：同样记录当前选中的
+    //    S_ONLY，刷新落地后继续保持选中。
+    assert!(app.commit_filter.is_some());
+    let remote_before = app.commit_graph_options.show_remote_branches;
+    press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_ne!(app.commit_graph_options.show_remote_branches, remote_before);
+    assert!(app.graph_center_pending.is_some(), "Ctrl+R 应挂起居中恢复");
+    settle_only_branch_graph(&mut app, "过滤弹层 Ctrl+R 切换远端显示");
+    assert!(app.graph_center_pending.is_none());
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.summary.as_str()),
+        Some("S_ONLY"),
+        "切换远端显示后选中的 S_ONLY 应保持选中"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+
+    // 5. 恢复 Show All 并重新选中 C10 居中，再按 S 打开 Settings 切换显示
+    //    选项：同样保持 C10 选中并居中。
+    app.commit_graph_options.unselected.clear();
+    app.sync_commit_graph_header();
+    app.refresh_commit_graph();
+    settle_only_branch_graph(&mut app, "恢复全量图");
+    draw(&mut app, 110, 44);
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    draw(&mut app, 110, 44);
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.commit_settings.is_some());
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(!app.commit_graph_options.show_stashes);
+    assert!(
+        app.graph_center_pending.is_some(),
+        "切换 Settings 选项应挂起居中恢复"
+    );
+    settle_only_branch_graph(&mut app, "Settings 切换 Show Stashes");
+    assert!(app.graph_center_pending.is_none());
+    assert_c10_centered(&mut app);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_settings.is_none());
+
+    // 6. 动作前选中 working tree 时修改过滤条件不挂起提交居中恢复，刷新
+    //    落地后保持 working tree。
+    app.commit_graph.select_working_tree();
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.commit_filter.is_some());
+    for ch in "side".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(
+        app.graph_center_pending.is_none(),
+        "选中 working tree 时修改过滤条件不应挂起提交居中恢复"
+    );
+    settle_only_branch_graph(&mut app, "working tree 上修改过滤条件");
+    assert!(app.commit_graph.selected_working_tree());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.commit_filter.is_none());
+}
+
+/// 通用分支过滤刷新落地后的居中恢复：原选中提交仍在所选分支历史中但落在
+/// 加载窗口之外时翻倍扩图找回；原提交已不在所选分支历史中（即使窗口饱和）
+/// 时不扩图直接回到图开头；完整历史（未饱和）也回到开头；空图回开头选中
+/// working tree。
+#[test]
+fn commit_graph_filter_center_widens_window_only_when_commit_in_branches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    git_init_with_identity(p);
+    let commit = |message: &str| {
+        std::fs::write(p.join("f.txt"), format!("{message}\n")).unwrap();
+        git_ok(p, &["add", "f.txt"]);
+        git_ok(p, &["commit", "-q", "-m", message]);
+        git_stdout(p, &["rev-parse", "HEAD"])
+    };
+    let root = commit("C00");
+    let mut hashes = vec![root];
+    for idx in 1..30 {
+        hashes.push(commit(&format!("C{idx:02}")));
+    }
+    git_ok(p, &["checkout", "-q", "-b", "feature"]);
+    commit("F_ONLY");
+    git_ok(p, &["checkout", "-q", "main"]);
+    git_ok(p, &["checkout", "-q", "-b", "side", &hashes[0]]);
+    for idx in 1..=5 {
+        commit(&format!("S{idx:02}"));
+    }
+    git_ok(p, &["checkout", "-q", "main"]);
+    let c10 = hashes[10].clone();
+
+    let mut app = commit_graph_app(p);
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.focus = Pane::Tree;
+    app.source_control.keys = KeyStop::Commits;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.show_tree = true;
+
+    let branches = crate::git::commit_graph_branches(p);
+    let mut main_opts = crate::git::CommitGraphOptions::default();
+    main_opts.unselected = branches
+        .iter()
+        .filter(|b| b.name != "main")
+        .map(|b| b.name.clone())
+        .collect();
+    let mut side_opts = crate::git::CommitGraphOptions::default();
+    side_opts.unselected = branches
+        .iter()
+        .filter(|b| b.name != "side")
+        .map(|b| b.name.clone())
+        .collect();
+    let (main_full, branches) = crate::git::commit_graph_with_options(p, 100, &main_opts);
+    let (main_3, _) = crate::git::commit_graph_with_options(p, 3, &main_opts);
+    let (side_full, _) = crate::git::commit_graph_with_options(p, 100, &side_opts);
+    let (side_3, _) = crate::git::commit_graph_with_options(p, 3, &side_opts);
+    assert!(main_full.iter().any(|c| c.hash == c10));
+    assert_eq!(side_full.len(), 6, "side 分支历史应含 S01..S05 与 C00");
+    assert_eq!(main_3.len(), 3);
+    assert_eq!(side_3.len(), 3);
+
+    // 1. 只选 main、窗口 3 行，模拟过滤前选中 C10 但窗口装不下它：落地后
+    //    set_rows 清空选中，挂起恢复判断 C10 仍属于 main 历史并翻倍扩图，
+    //    直到加载 C10 后选中并居中。
+    app.commit_graph_options = main_opts.clone();
+    app.commit_graph_branches = branches.clone();
+    app.sync_commit_graph_header();
+    app.commit_graph.set_rows(crate::git::layout_graph(main_full));
+    draw(&mut app, 110, 44);
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    draw(&mut app, 110, 44);
+    app.graph_limit = 3;
+    app.commit_graph.set_rows(crate::git::layout_graph(main_3));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.continue_pending_graph_center();
+    assert_eq!(
+        app.graph_limit, 6,
+        "窗口饱和且提交仍属于所选分支时应翻倍扩图"
+    );
+    assert!(app.graph_center_pending.is_some());
+    settle_only_branch_graph(&mut app, "居中恢复翻倍扩图直到加载 C10");
+    assert!(app.graph_center_pending.is_none());
+    assert!(
+        app.graph_limit >= 24,
+        "应扩图到能容纳 C10：{}",
+        app.graph_limit
+    );
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.hash.as_str()),
+        Some(c10.as_str())
+    );
+    draw(&mut app, 110, 44);
+    let row = app.commit_graph.selected_row().expect("应选中 C10");
+    let view = app.commit_graph.viewport_commit_rows();
+    assert_eq!(app.commit_graph.scroll_offset(), row - view / 2);
+
+    // 2. 只选 side、窗口饱和（3 行）但 C10 已不在所选分支历史中：不得继续
+    //    扩图，直接回到图开头第一条提交 S05。
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    app.graph_fetch = None;
+    app.graph_refetch_queued = false;
+    app.graph_limit = 3;
+    app.commit_graph_options = side_opts.clone();
+    app.sync_commit_graph_header();
+    app.commit_graph.set_rows(crate::git::layout_graph(side_3));
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(
+        app.graph_fetch.is_none() && !app.graph_refetch_queued,
+        "提交不在所选分支历史中时不应扩图刷新"
+    );
+    assert_eq!(app.graph_limit, 3, "不应扩大加载窗口");
+    assert_eq!(app.commit_graph.selected_row(), Some(0));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.summary.as_str()),
+        Some("S05")
+    );
+    assert_eq!(app.commit_graph.scroll_offset(), 0);
+
+    // 3. 完整 history（6 行 < limit 100，未饱和）：同样回到开头且不刷新。
+    app.commit_graph_options = main_opts.clone();
+    app.sync_commit_graph_header();
+    let (main_full_again, _) = crate::git::commit_graph_with_options(p, 100, &main_opts);
+    app.commit_graph.set_rows(crate::git::layout_graph(main_full_again));
+    assert!(app.commit_graph.select_hash_centered(&c10));
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.commit_graph_options = side_opts.clone();
+    app.sync_commit_graph_header();
+    app.graph_limit = 100;
+    app.commit_graph.set_rows(crate::git::layout_graph(side_full));
+    assert!(!app.commit_graph.has_selection());
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
+    assert_eq!(app.graph_limit, 100);
+    assert_eq!(app.commit_graph.selected_row(), Some(0));
+    assert_eq!(
+        app.commit_graph.selected_commit().map(|c| c.summary.as_str()),
+        Some("S05")
+    );
+
+    // 4. 空图：回到开头时选中 working tree。
+    app.commit_graph.set_rows(Vec::new());
+    assert!(!app.commit_graph.has_selection());
+    app.graph_center_pending = Some((c10.clone(), None));
+    app.continue_pending_graph_center();
+    assert!(app.graph_center_pending.is_none());
+    assert!(app.commit_graph.selected_working_tree());
+    assert!(app.graph_fetch.is_none() && !app.graph_refetch_queued);
 }
 
 // ---------------------------------------------------------------------------

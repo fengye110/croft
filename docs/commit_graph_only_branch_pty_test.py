@@ -4,20 +4,25 @@
 用最新构建的 croft 二进制在真实伪终端里运行，按真实鼠标/键盘操作路径验证：
 
 * 右键 COMMITS 中的提交行，菜单末尾追加 “Show Only This Commit's Branch”，
-  并在括号里列出当前指向该提交的本地/远端分支（如 `(develop, main)`），
-  与 COMMITS 图上该提交行显示的分支徽标一致；没有分支指向该提交时不带括号；
-* 点击后只显示指向该提交的所有分支：一个分支指向它时只显示该分支；多个
-  分支指向同一提交时这些分支全部选中并一起过滤显示，其余分支的独有提交
+  并在括号里列出历史中包含该提交的本地/远端分支（`--contains`，如
+  `(main, o/main, release)`）：历史中间提交即使没有分支 tip 指向它，也会
+  列出包含它的分支；没有分支历史包含该提交（仅 tag 可达）时不带括号；
+* 点击后只显示包含该提交的所有分支：一个分支包含它时只显示该分支；多个
+  分支包含同一提交时这些分支全部选中并一起过滤显示，其余分支的独有提交
   消失；
-* 指向它的分支里有远端跟踪分支时，即使 Show Remote Branches 原本关闭也会
+* 包含它的分支里有远端跟踪分支时，即使 Show Remote Branches 原本关闭也会
   自动打开并一起过滤显示；
-* 没有分支指向的提交（仅 tag 可达或历史中间提交）点击该菜单项只提示、
-  不改变过滤；
-* 指向同一提交的分支列表太长时，菜单项自动折成多行（内容宽度上限 48 列），
-  分支名完整可见，点击首行或续行都能执行过滤；
+* 没有分支历史包含的提交（仅 tag 可达）点击该菜单项只提示、不改变过滤；
+* 包含同一 tip 提交的分支列表太长时，菜单项自动折成多行（内容宽度上限
+  48 列），分支名完整可见，点击首行或续行都能执行过滤；
+* 点击后当前选中的提交继续保持选中，并在过滤刷新落地后居中显示在 COMMITS
+  可见区；
+* 已设置分支过滤后再用 Filter Branches 弹层修改过滤条件（加选分支、改回
+  Show All）时，修改前选中的提交继续保持选中并居中；改选的分支不再包含该
+  提交时，选中回到 COMMITS 图开头第一条提交；
 * 过滤后的标题摘要与过滤激活状态同步更新；
 * 在 Agent: Diff Lane Against Its Base 留下的 `main..agent/resolve` 范围
-  视图中点击该项时，会退出范围视图并按当前 commit 所在分支重新过滤显示；
+  视图中点击该项时，会退出范围视图并按包含当前 commit 的分支重新过滤显示；
 * 在 40 行 x 120 列的小终端下，菜单里的新项（含分支括号后缀）仍完整可见
   且可点击过滤。
 
@@ -89,10 +94,10 @@ def make_repo(ws: Path) -> dict[str, str]:
     """构造包含单分支、多分支共享、远端与仅 tag 提交的仓库。
 
     提交：
-      BASE    -- main 起点
-      TAG1    -- tag v-tag1 指向、只从 BASE 分叉后删除分支（无分支指向）
-      MAIN1   -- main 上一提交；release 分支指向它
-      SIDE    -- side 分支上的一提交，已 merge 进 main
+      BASE    -- main 起点（所有分支历史都包含它）
+      TAG1    -- tag v-tag1 指向、只从 BASE 分叉后删除分支（无分支包含）
+      MAIN1   -- main 上一提交；release 分支指向它（main/o/main 历史也包含）
+      SIDE    -- side 分支上的一提交，已 merge 进 main（历史中间提交，无 tip 指向）
       MERGE   -- main 上 --no-ff 合并 side（父 MAIN1 + SIDE）
       STIP    -- merge 之后 side 分支追加的提交（只在 side）
       OTHER   -- other 分支独有提交
@@ -249,25 +254,74 @@ def right_click_commit_line(tui: vt.RealCroftPty, needle: str, what: str) -> Non
     raise AssertionError(f"COMMITS 中找不到包含 {needle!r} 的行：\n" + "\n".join(rows))
 
 
+def norm_ws(text: str) -> str:
+    return " ".join(text.split())
+
+
+def menu_item_span(screen: str, label: str) -> tuple[int, int, str] | None:
+    """定位菜单项 `label`（允许在菜单里折成多行）的起始屏幕行与点击列。
+
+    返回 `(起始行, 0 基点击列, 拼接后的菜单项文本)`；找不到返回 None。
+    """
+    lines = screen.splitlines()
+    needle = MENU_LABEL
+    target = norm_ws(label)
+    for y, line in enumerate(lines):
+        if needle not in line:
+            continue
+        start = line.find(needle)
+        left = line.rfind("\u258f", 0, start)
+        if left < 0:
+            continue
+        right = line.find("\u2595", start)
+        if right < 0:
+            right = len(line)
+        pieces = [line[left + 1 : right]]
+        click_y = y
+        click_col: int | None = None
+        yy = y
+        while target not in norm_ws(" ".join(pieces)) and yy + 1 < len(lines):
+            nxt = lines[yy + 1]
+            if (
+                len(nxt) <= right
+                or nxt[left] != "\u258f"
+                or nxt[right] != "\u2595"
+            ):
+                break
+            yy += 1
+            seg = nxt[left + 1 : right]
+            pieces.append(seg)
+            if click_col is None:
+                offset = len(seg) - len(seg.lstrip(" "))
+                click_col = left + 1 + offset
+                click_y = yy
+        joined = norm_ws(" ".join(pieces))
+        if target in joined:
+            if click_col is None:
+                click_col = start if label not in line else line.find(label)
+                click_y = y
+            return click_y, click_col, joined
+    return None
+
+
 def assert_menu_label(tui: vt.RealCroftPty, label: str, what: str) -> None:
-    lines = tui.screen_text().splitlines()
-    assert any(label in line for line in lines), (
-        f"{what}：菜单应显示 {label!r}\n" + "\n".join(lines)
+    screen = tui.screen_text()
+    assert menu_item_span(screen, label) is not None, (
+        f"{what}：菜单应显示 {label!r}\n" + "\n".join(screen.splitlines())
     )
 
 
 def click_menu_item(tui: vt.RealCroftPty, label: str) -> None:
-    for y, line in enumerate(tui.screen_text().splitlines()):
-        idx = line.find(label)
-        if idx >= 0:
-            col1, row1 = idx + 2, y + 1
-            tui.send(
-                f"\x1b[<0;{col1};{row1}M\x1b[<0;{col1};{row1}m", settle=0.45
-            )
-            wait_for(tui, lambda s: label not in s, "点击菜单项后菜单关闭")
-            return
-    raise AssertionError(
+    span = menu_item_span(tui.screen_text(), label)
+    assert span is not None, (
         f"屏幕上找不到菜单项 {label!r}：\n{tui.screen_text()}"
+    )
+    y, col, _joined = span
+    click_cell(tui, col, y, settle=0.45)
+    wait_for(
+        tui,
+        lambda s: menu_item_span(s, label) is None,
+        "点击菜单项后菜单关闭",
     )
 
 
@@ -343,20 +397,20 @@ def run() -> None:
             ):
                 wait_graph_has(tui, marker, f"初始 COMMITS 图包含 {marker}")
 
-            # 1. 仅 tag 可达的 TAG1 没有分支指向：菜单项不带分支括号，
+            # 1. 仅 tag 可达的 TAG1 没有分支历史包含：菜单项不带分支括号，
             #    点击后只提示，不改变过滤。
             right_click_commit(tui, "TAG1")
-            assert_menu_label(tui, MENU_LABEL, "TAG1 无分支指向")
+            assert_menu_label(tui, MENU_LABEL, "TAG1 无分支包含")
             assert f"{MENU_LABEL} (" not in tui.screen_text(), (
-                "没有分支指向 TAG1 时菜单项不应带分支括号：\n" + tui.screen_text()
+                "没有分支包含 TAG1 时菜单项不应带分支括号：\n" + tui.screen_text()
             )
             click_menu_item(tui, MENU_LABEL)
             wait_for(
                 tui,
                 lambda s: f"No branch at {sha['TAG1'][:7]}" in s,
-                "无分支指向 TAG1 时提示",
+                "无分支包含 TAG1 时提示",
             )
-            assert "$ All Branches" in commit_header(tui), (
+            assert "$ All" in commit_header(tui), (
                 f"无分支提交不应应用过滤：\n{tui.screen_text()}"
             )
             for marker in ("MAIN1", "MERGE", "STIP", "OTHER", "REM"):
@@ -364,9 +418,11 @@ def run() -> None:
                     f"无分支提交点击后不应改变图：缺少 {marker}\n{tui.screen_text()}"
                 )
 
-            # 2. MAIN1 的历史被 main/o/main 包含，但只有 release 指向它：
-            #    UI 的 MAIN1 行徽标只显示 release，菜单也只列出 release。
-            #    先看 UI（右键菜单会遮住被点击的行），再打开菜单。
+            # 2. MAIN1 是 release 的 tip，同时也在 main/o/main 历史中：菜单
+            #    按 --contains 列出所有包含它的 (main, o/main, release)，即使
+            #    UI 的 MAIN1 行徽标只有 release；过滤后 main/o/main/release
+            #    三条分支的历史都显示（包括 MERGE 与合入的 SIDE），side 后来
+            #    前进的 STIP 以及 other/o/remote 独有提交消失。
             main1_row = next(
                 (
                     line
@@ -385,29 +441,35 @@ def run() -> None:
                 f"UI 上 MAIN1 行不应显示 main 徽标：{main1_row!r}"
             )
             right_click_commit(tui, "MAIN1")
-            main1_label = f"{MENU_LABEL} (release)"
+            main1_label = f"{MENU_LABEL} (main, o/main, release)"
             assert_menu_label(
-                tui, main1_label, "MAIN1 所在分支只有 release，与 UI 徽标一致"
+                tui, main1_label, "MAIN1 列出所有包含它的 main/o/main/release"
             )
             click_menu_item(tui, main1_label)
-            for gone in ("MERGE", "SIDE", "STIP", "OTHER", "REM"):
-                wait_graph_not(tui, gone, f"过滤 release 后 {gone} 消失")
-            wait_graph_has(tui, "MAIN1", "过滤 release 后 MAIN1 仍显示")
-            wait_graph_has(tui, "BASE", "过滤 release 后祖先 BASE 仍显示")
+            for gone in ("STIP", "OTHER", "REM"):
+                wait_graph_not(tui, gone, f"过滤 MAIN1 包含分支后 {gone} 消失")
+            for marker in ("MERGE", "SIDE", "MAIN1", "BASE"):
+                wait_graph_has(tui, marker, f"过滤 MAIN1 包含分支后 {marker} 仍显示")
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
-                f"过滤 release 后标题不应是 All Branches：{header!r}"
+            assert "$ All" not in header, (
+                f"过滤 MAIN1 后标题不应是 All Branches：{header!r}"
             )
-            assert "release" in header, f"过滤 release 后标题摘要应显示 release：{header!r}"
-            assert "Showing only branch release" in tui.screen_text(), (
-                f"状态栏应提示只显示 release 分支：\n{tui.screen_text()[-1000:]}"
+            assert "main" in header, (
+                f"过滤 MAIN1 后标题摘要应显示 main：{header!r}"
             )
+            status = tui.screen_text().splitlines()[-1]
+            assert (
+                "Showing only branches:" in status
+                and "main" in status
+                and "o/main" in status
+                and "release" in status
+            ), f"状态栏应列出所有包含 MAIN1 的分支：{status!r}"
 
             # 恢复 Show All，继续单分支场景。
             click_filter_entry(tui)
             show_all_and_close(tui)
             wait_graph_has(tui, "MERGE", "恢复 Show All 后 MERGE 重新显示")
-            assert "$ All Branches" in commit_header(tui)
+            assert "$ All" in commit_header(tui)
 
             # 3. 单分支独占提交 OTHER：只显示 other 分支（OTHER 与祖先 BASE），
             #    其他分支的提交消失，标题摘要显示 other 且过滤激活。
@@ -422,7 +484,7 @@ def run() -> None:
             wait_graph_has(tui, "OTHER", "过滤 other 后 OTHER 仍显示")
             wait_graph_has(tui, "BASE", "过滤 other 后祖先 BASE 仍显示")
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
+            assert "$ All" not in header, (
                 f"过滤 other 后标题不应是 All Branches：{header!r}"
             )
             assert "other" in header, f"过滤 other 后标题摘要应显示 other：{header!r}"
@@ -430,13 +492,13 @@ def run() -> None:
                 f"状态栏应提示只显示 other 分支：\n{tui.screen_text()[-1000:]}"
             )
 
-            # 恢复 Show All，继续多分支指向同一提交场景。
+            # 恢复 Show All，继续多分支包含同一提交场景。
             click_filter_entry(tui)
             show_all_and_close(tui)
             wait_graph_has(tui, "MAIN1", "恢复 Show All 后 MAIN1 重新显示")
-            assert "$ All Branches" in commit_header(tui)
+            assert "$ All" in commit_header(tui)
 
-            # 4. 多个分支指向同一提交 MERGE：main 与 o/main 都指向它，菜单
+            # 4. 多个分支包含同一 tip 提交 MERGE：main 与 o/main 都包含它，菜单
             #    列出两者，过滤后两条分支都保留并一起过滤显示；side 分支
             #    后来前进的 STIP 以及 other/o/remote 的独有提交消失。
             right_click_commit(tui, "MERGE")
@@ -458,7 +520,7 @@ def run() -> None:
                 "过滤 MERGE 后 main 徽标显示",
             )
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
+            assert "$ All" not in header, (
                 f"过滤 MERGE 后标题不应是 All Branches：{header!r}"
             )
             assert "main" in header, f"过滤 MERGE 后标题摘要应含 main：{header!r}"
@@ -467,17 +529,59 @@ def run() -> None:
                 "Showing only branches:" in status
                 and "main" in status
                 and "o/main" in status
-            ), f"状态栏应列出指向 MERGE 的多个分支：{status!r}"
+            ), f"状态栏应列出包含 MERGE 的多个分支：{status!r}"
 
             # 恢复 Show All。
             click_filter_entry(tui)
             show_all_and_close(tui)
             wait_graph_has(tui, "STIP", "恢复 Show All 后 STIP 重新显示")
-            assert "$ All Branches" in commit_header(tui)
+            assert "$ All" in commit_header(tui)
 
-            # 5. 先关闭 Show Remote Branches（o/remote 独有 REM 与 o/main 徽标
-            #    从图中消失）；再右键 MERGE：指向它的分支含远端 o/main，动作
-            #    应自动打开远端显示并一起过滤。
+            # 5. 历史中间提交 SIDE：没有分支 tip 指向它（已 merge 进 main，
+            #    side 分支前进到 STIP），但 main/o/main 历史与 side 分支包含它。
+            #    菜单按 --contains 列出 (side, main, o/main)（从新到旧），过滤
+            #    后 STIP（side 分支）与 MERGE/MAIN1/SIDE/BASE 显示，other/
+            #    o/remote 独有提交消失，未选中的 release 徽标不显示。
+            right_click_commit(tui, "SIDE")
+            side_label = f"{MENU_LABEL} (side, main, o/main)"
+            assert_menu_label(
+                tui, side_label, "历史中间提交 SIDE 列出所有包含它的分支"
+            )
+            click_menu_item(tui, side_label)
+            wait_graph_not(tui, "OTHER", "过滤 SIDE 包含分支后 OTHER 消失")
+            wait_graph_not(tui, "REM", "过滤 SIDE 包含分支后 REM 消失")
+            for marker in ("MERGE", "MAIN1", "SIDE", "STIP", "BASE"):
+                wait_graph_has(tui, marker, f"过滤 SIDE 包含分支后 {marker} 仍显示")
+            wait_for(
+                tui,
+                lambda s: not any(
+                    "MAIN1" in line and "release" in line
+                    for line in commit_graph_text_of(s).splitlines()
+                ),
+                "过滤 SIDE 后未选中的 release 徽标消失",
+            )
+            header = commit_header(tui)
+            assert "$ All" not in header, (
+                f"过滤 SIDE 后标题不应是 All Branches：{header!r}"
+            )
+            assert "side" in header, f"过滤 SIDE 后标题摘要应含 side：{header!r}"
+            status = tui.screen_text().splitlines()[-1]
+            assert (
+                "Showing only branches:" in status
+                and "side" in status
+                and "main" in status
+                and "o/main" in status
+            ), f"状态栏应列出所有包含 SIDE 的分支：{status!r}"
+
+            # 恢复 Show All。
+            click_filter_entry(tui)
+            show_all_and_close(tui)
+            wait_graph_has(tui, "OTHER", "恢复 Show All 后 OTHER 重新显示")
+            assert "$ All" in commit_header(tui)
+
+            # 6. 先关闭 Show Remote Branches（o/remote 独有 REM 与 o/main 徽标
+            #    从图中消失）；再右键历史中间提交 SIDE：包含它的分支含远端
+            #    o/main，菜单仍列出远端分支名，动作应自动打开远端显示并一起过滤。
             click_filter_entry(tui)
             tui.send(CTRL_R, settle=0.45)
             wait_for(
@@ -494,24 +598,23 @@ def run() -> None:
             wait_graph_not(tui, "REM", "关闭远端显示后 o/remote 独有 REM 消失")
             wait_graph_not(tui, "o/main", "关闭远端显示后 o/main 徽标消失")
 
-            right_click_commit(tui, "MERGE")
+            right_click_commit(tui, "SIDE")
             assert_menu_label(
-                tui, merge_label, "关闭远端显示时 MERGE 仍列出 main、o/main"
+                tui, side_label, "关闭远端显示时 SIDE 仍列出 side、main、o/main"
             )
-            click_menu_item(tui, merge_label)
-            wait_graph_not(tui, "OTHER", "过滤 MERGE 后 other 独有的 OTHER 仍被排除")
-            wait_graph_not(tui, "REM", "过滤 MERGE 后 o/remote 独有的 REM 仍被排除")
-            wait_graph_not(tui, "STIP", "过滤 MERGE 后 side 独有的 STIP 不显示")
-            for marker in ("MERGE", "MAIN1", "SIDE", "BASE"):
-                wait_graph_has(tui, marker, f"过滤 MERGE 后 {marker} 仍显示")
+            click_menu_item(tui, side_label)
+            wait_graph_not(tui, "OTHER", "过滤 SIDE 后 other 独有的 OTHER 仍被排除")
+            wait_graph_not(tui, "REM", "过滤 SIDE 后 o/remote 独有的 REM 仍被排除")
+            for marker in ("MERGE", "MAIN1", "SIDE", "STIP", "BASE"):
+                wait_graph_has(tui, marker, f"过滤 SIDE 后 {marker} 仍显示")
             wait_graph_has(
-                tui, "o/main", "指向 MERGE 的远端 o/main 被自动开启并显示徽标"
+                tui, "o/main", "包含 SIDE 的远端 o/main 被自动开启并显示徽标"
             )
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
-                f"过滤 MERGE 后标题不应是 All Branches：{header!r}"
+            assert "$ All" not in header, (
+                f"过滤 SIDE 后标题不应是 All Branches：{header!r}"
             )
-            assert "main" in header, f"过滤 MERGE 后标题摘要应含 main/o/main：{header!r}"
+            assert "side" in header, f"过滤 SIDE 后标题摘要应含 side：{header!r}"
 
             print("COMMITS 右键只显示当前 commit 所在分支真实 PTY 测试通过！")
         finally:
@@ -523,11 +626,13 @@ def run() -> None:
     run_lane_revspec_phase(croft_bin)
     run_small_terminal_phase(croft_bin)
     run_wrapped_menu_phase(croft_bin)
+    run_center_phase(croft_bin)
+    run_filter_edit_phase(croft_bin)
 
 
 def run_lane_revspec_phase(croft_bin: str) -> None:
     """在 lane 范围视图里验证动作会清除 graph_revspec 并按分支过滤。"""
-    print("[2/4] lane 范围视图下只显示当前 commit 所在分支（真实 PTY）...")
+    print("[2/6] lane 范围视图下只显示当前 commit 所在分支（真实 PTY）...")
     with tempfile.TemporaryDirectory(
         prefix="croft-only-branch-lane-pty-"
     ) as tmp:
@@ -619,7 +724,7 @@ def run_lane_revspec_phase(croft_bin: str) -> None:
                 "过滤后不应仍停留在 lane diff 范围视图：\n" + tui.screen_text()
             )
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
+            assert "$ All" not in header, (
                 f"过滤后标题不应是 All Branches：{header!r}"
             )
             print("lane 范围视图过滤真实 PTY 测试通过！")
@@ -632,7 +737,7 @@ def run_lane_revspec_phase(croft_bin: str) -> None:
 
 def run_small_terminal_phase(croft_bin: str) -> None:
     """40x120 小终端下右键菜单新增项完整可见且点击后过滤生效。"""
-    print("[3/4] 小终端下右键菜单新增项可见并过滤（真实 PTY）...")
+    print("[3/6] 小终端下右键菜单新增项可见并过滤（真实 PTY）...")
     with tempfile.TemporaryDirectory(prefix="croft-only-branch-small-pty-") as tmp:
         ws = Path(tmp) / "repo"
         ws.mkdir()
@@ -685,7 +790,7 @@ def run_small_terminal_phase(croft_bin: str) -> None:
             wait_graph_has(tui, "OTHER", "小终端过滤 other 后 OTHER 仍显示")
             wait_graph_has(tui, "BASE", "小终端过滤 other 后 BASE 仍显示")
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
+            assert "$ All" not in header, (
                 f"小终端过滤后标题不应是 All Branches：{header!r}"
             )
             assert "other" in header, (
@@ -699,8 +804,8 @@ def run_small_terminal_phase(croft_bin: str) -> None:
 
 
 def run_wrapped_menu_phase(croft_bin: str) -> None:
-    """指向同一提交的长分支列表在菜单里折成多行显示并可点击过滤。"""
-    print("[4/4] 长分支列表多行折行显示与点击（真实 PTY）...")
+    """包含同一 tip 提交的长分支列表在菜单里折成多行显示并可点击过滤。"""
+    print("[4/6] 长分支列表多行折行显示与点击（真实 PTY）...")
     with tempfile.TemporaryDirectory(prefix="croft-only-branch-wrap-pty-") as tmp:
         ws = Path(tmp) / "repo"
         ws.mkdir()
@@ -796,14 +901,331 @@ def run_wrapped_menu_phase(croft_bin: str) -> None:
             wait_graph_has(tui, "BASE", "过滤后 BASE 仍显示")
             status = tui.screen_text().splitlines()[-1]
             assert "Showing only branches:" in status, (
-                f"状态栏应提示显示多个指向 MAIN 的分支：{status!r}"
+                f"状态栏应提示显示多个包含 MAIN 的分支：{status!r}"
             )
             header = commit_header(tui)
-            assert "$ All Branches" not in header, (
+            assert "$ All" not in header, (
                 f"过滤后标题不应是 All Branches：{header!r}"
             )
             assert "feature" in header, f"过滤后标题摘要应含分支名：{header!r}"
             print("长分支列表多行折行真实 PTY 测试通过！")
+        finally:
+            try:
+                tui.quit_and_wait()
+            except Exception:
+                pass
+
+
+def selected_graph_row(screen: str) -> str:
+    """返回当前 COMMITS 选中行的侧栏文本（左侧边框被 `▎` 覆盖的行）。"""
+    lines = screen.splitlines()
+    left, right = sidebar_geometry(lines)
+    for line in lines:
+        if len(line) > left and line[left] == "\u258e":
+            return line[left + 1 : right + 1]
+    raise AssertionError("COMMITS 中找不到选中行（▎）：\n" + "\n".join(lines))
+
+
+def selected_graph_y(screen: str) -> int:
+    lines = screen.splitlines()
+    left, _ = sidebar_geometry(lines)
+    for y, line in enumerate(lines):
+        if len(line) > left and line[left] == "\u258e":
+            return y
+    raise AssertionError("COMMITS 中找不到选中行（▎）：\n" + "\n".join(lines))
+
+
+def make_center_repo(ws: Path) -> dict[str, str]:
+    """构造足够长的分支历史，验证过滤刷新后选中提交继续选中并居中。
+
+    main 有 C00..C29 30 条历史；feature 从 main tip 分叉（提交 F_ONLY，较新），
+    side 从根 C00 分叉（提交 S_ONLY）。右键 main 历史的 C10 时包含它的分支是
+    feature 与 main（side 不含 C10），过滤后 side 的 S_ONLY 消失；C10 上方仍有
+    足够多提交，可以验证它被滚到 COMMITS 可见区垂直中央。
+    """
+    (ws / ".home").mkdir()
+    git(ws, "init", "-b", "main")
+    sha: dict[str, str] = {}
+    for idx in range(30):
+        sha[f"C{idx:02d}"] = commit_at(ws, f"C{idx:02d}", 50 - idx, "main.txt")
+    git(ws, "checkout", "-q", "-b", "feature")
+    sha["F_ONLY"] = commit_at(ws, "F_ONLY", 5, "feature.txt")
+    git(ws, "checkout", "-q", "main")
+    git(ws, "checkout", "-q", "-b", "side", sha["C00"])
+    sha["S_ONLY"] = commit_at(ws, "S_ONLY", 10, "side.txt")
+    git(ws, "checkout", "-q", "main")
+    return sha
+
+
+def run_center_phase(croft_bin: str) -> None:
+    """点击 Show Only 后当前选中的提交继续选中，并在刷新落地后居中。"""
+    print("[5/6] 过滤后当前选中提交继续选中并居中（真实 PTY）...")
+    with tempfile.TemporaryDirectory(prefix="croft-only-branch-center-pty-") as tmp:
+        ws = Path(tmp) / "repo"
+        ws.mkdir()
+        sha = make_center_repo(ws)
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "main.txt",
+            config={"suppress_terminal_warning": True},
+            rows=ROWS,
+            cols=COLS,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("main.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.8)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            wait_graph_has(tui, "F_ONLY", "初始图包含 feature 提交 F_ONLY")
+            wait_graph_has(tui, "C29", "初始图包含 main tip C29")
+
+            # 点击可见提交行让侧栏 COMMITS 接过按键，再用 Find Commit 定位 C10。
+            row_y, row_col = commit_row_position(tui, "F_ONLY")
+            click_cell(tui, row_col, row_y, settle=0.5)
+            wait_for(
+                tui,
+                lambda s: "Showing commit" in s,
+                "点击提交打开详情以聚焦 COMMITS",
+            )
+            tui.send("/", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: "Find Commit" in s,
+                "打开 Find Commit 弹层",
+            )
+            # 用完整短 hash 搜索，避免 "C10" 子串偶然命中其他提交的短 hash。
+            c10_short = git(ws, "rev-parse", "--short", sha["C10"]).strip()
+            tui.send(c10_short, settle=0.6)
+            wait_for(
+                tui,
+                lambda s: "1 / 1 match" in s,
+                "Find 定位 C10 唯一匹配",
+            )
+            tui.send(ESC, settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "C10" in selected_graph_row(s),
+                "Find 关闭后选中 C10",
+            )
+
+            right_click_commit(tui, "C10")
+            label = f"{MENU_LABEL} (feature, main)"
+            assert_menu_label(tui, label, "C10 列出包含它的 feature、main")
+            click_menu_item(tui, label)
+            wait_for(
+                tui,
+                lambda s: "Showing only branches: feature, main" in s,
+                "状态栏显示只显示 feature 与 main",
+            )
+            wait_graph_not(tui, "S_ONLY", "未包含 C10 的 side 独有提交 S_ONLY 消失")
+            wait_for(
+                tui,
+                lambda s: "C10" in selected_graph_row(s),
+                "过滤刷新后当前选中的 C10 继续被选中",
+            )
+            header = commit_header(tui)
+            assert "$ All" not in header, (
+                f"过滤后标题不应是 All Branches：{header!r}"
+            )
+            assert "feature" in header, f"过滤后标题摘要应含 feature：{header!r}"
+
+            screen = tui.screen_text()
+            lines = screen.splitlines()
+            rows = sidebar_rows(lines)
+            header_idx = next(
+                i for i, row in enumerate(rows) if "COMMITS" in row
+            )
+            body_top = header_idx + 1
+            body_bottom = ROWS - 2
+            center = (body_top + body_bottom) / 2
+            y = selected_graph_y(screen)
+            assert abs(y - center) <= 2, (
+                f"过滤后选中提交应居中：y={y}，可见区 {body_top}..{body_bottom}，"
+                f"中心 {center}\n{screen}"
+            )
+            print("过滤后选中提交保持选中并居中真实 PTY 测试通过！")
+        finally:
+            try:
+                tui.quit_and_wait()
+            except Exception:
+                pass
+
+
+def open_filter_query(tui: vt.RealCroftPty, query: str) -> None:
+    """点击过滤入口打开弹层并在查询框输入分支过滤词。"""
+    click_filter_entry(tui)
+    tui.send(query, settle=0.45)
+    wait_for(
+        tui,
+        lambda s: "Filter Branches" in s and "Show All" in s and query in s,
+        f"输入分支过滤词 {query!r}",
+    )
+
+
+def close_filter(tui: vt.RealCroftPty) -> None:
+    """关闭 Filter Branches 弹层并等它从屏幕消失。"""
+    tui.send(ESC, settle=0.3)
+    wait_for(
+        tui,
+        lambda s: "Filter Branches" not in s and "Show Remote Branches" not in s,
+        "关闭 Filter Branches 弹层",
+    )
+
+
+def selected_center_y(tui: vt.RealCroftPty) -> tuple[int, int]:
+    """当前选中行屏幕 y 与 COMMITS 可见区垂直中心（含体区）。"""
+    screen = tui.screen_text()
+    lines = screen.splitlines()
+    rows = sidebar_rows(lines)
+    header_idx = next(i for i, row in enumerate(rows) if "COMMITS" in row)
+    body_top = header_idx + 1
+    body_bottom = ROWS - 2
+    center = (body_top + body_bottom) / 2
+    return selected_graph_y(screen), int(center)
+
+
+def run_filter_edit_phase(croft_bin: str) -> None:
+    """已设置分支过滤后再修改过滤条件：保持选中居中，目标不再含有时回开头。"""
+    print("[6/6] 修改分支过滤条件保持选中居中 / 排除时回开头（真实 PTY）...")
+    with tempfile.TemporaryDirectory(
+        prefix="croft-filter-edit-center-pty-"
+    ) as tmp:
+        ws = Path(tmp) / "repo"
+        ws.mkdir()
+        sha = make_center_repo(ws)
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "main.txt",
+            config={"suppress_terminal_warning": True},
+            rows=ROWS,
+            cols=COLS,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("main.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.8)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            wait_graph_has(tui, "F_ONLY", "初始图包含 F_ONLY")
+            wait_graph_has(tui, "C29", "初始图包含 C29")
+
+            # 1. 在 Filter Branches 弹层里把分支过滤设置为只显示 main。
+            open_filter_query(tui, "main")
+            tui.send(b" ", settle=0.5)
+            close_filter(tui)
+            wait_graph_not(tui, "F_ONLY", "只显示 main 后 F_ONLY 消失")
+            wait_graph_not(tui, "S_ONLY", "只显示 main 后 S_ONLY 消失")
+            wait_graph_has(tui, "C29", "只显示 main 后 C29 仍在")
+            header = commit_header(tui)
+            assert "$ All" not in header and "main" in header, (
+                f"只显示 main 后标题摘要应含 main：{header!r}"
+            )
+
+            # 2. 用 Find Commit 选中 C10，确认选中并居中。
+            row_y, row_col = commit_row_position(tui, "C29")
+            click_cell(tui, row_col, row_y, settle=0.5)
+            wait_for(
+                tui,
+                lambda s: "Showing commit" in s,
+                "点击提交聚焦 COMMITS",
+            )
+            tui.send("/", settle=0.5)
+            wait_for(tui, lambda s: "Find Commit" in s, "打开 Find Commit")
+            c10_short = git(ws, "rev-parse", "--short", sha["C10"]).strip()
+            tui.send(c10_short, settle=0.6)
+            wait_for(tui, lambda s: "1 / 1 match" in s, "Find 定位 C10")
+            tui.send(ESC, settle=0.45)
+            wait_for(
+                tui,
+                lambda s: "C10" in selected_graph_row(s),
+                "Find 后选中 C10",
+            )
+            y, center = selected_center_y(tui)
+            assert abs(y - center) <= 2, (
+                f"C10 应居中：y={y} center={center}\n{tui.screen_text()}"
+            )
+
+            # 3. 加选 feature（main + feature）：新图顶部多了 feature 独有提交，
+            #    C10 行位置变化，但仍继续选中并居中。
+            open_filter_query(tui, "feature")
+            tui.send(b" ", settle=0.5)
+            close_filter(tui)
+            wait_for(
+                tui,
+                lambda s: "feature" in commit_header(tui),
+                "标题摘要应出现 feature",
+            )
+            wait_for(
+                tui,
+                lambda s: "C10" in selected_graph_row(s),
+                "修改过滤条件后 C10 继续选中",
+            )
+            y, center = selected_center_y(tui)
+            assert abs(y - center) <= 2, (
+                f"修改过滤条件后 C10 应居中：y={y} center={center}\n"
+                + tui.screen_text()
+            )
+
+            # 4. 改回 Show All：C10 仍存在，继续选中并居中。
+            open_filter_query(tui, "side")
+            tui.send(b"\x1b[A", settle=0.2)
+            tui.send(b" ", settle=0.5)
+            close_filter(tui)
+            wait_for(
+                tui,
+                lambda s: "$ All" in commit_header(tui),
+                "Show All 后标题应是 All Branches",
+            )
+            wait_for(
+                tui,
+                lambda s: "C10" in selected_graph_row(s),
+                "Show All 后 C10 继续选中",
+            )
+            y, center = selected_center_y(tui)
+            assert abs(y - center) <= 2, (
+                f"Show All 后 C10 应居中：y={y} center={center}\n"
+                + tui.screen_text()
+            )
+
+            # 5. 改为只显示 side（历史不包含 C10）：选中跳到图开头第一条提交。
+            open_filter_query(tui, "side")
+            tui.send(b"\x1b[A", settle=0.2)
+            tui.send(b" ", settle=0.5)
+            tui.send(b"\x1b[B", settle=0.2)
+            tui.send(b" ", settle=0.5)
+            close_filter(tui)
+            wait_graph_not(tui, "C10", "只显示 side 后 C10 消失")
+            wait_graph_has(tui, "S_ONLY", "只显示 side 后 S_ONLY 仍在")
+            wait_graph_has(tui, "C00", "只显示 side 后祖先 C00 仍在")
+            header = commit_header(tui)
+            assert "$ All" not in header and "side" in header, (
+                f"只显示 side 后标题摘要应含 side：{header!r}"
+            )
+            wait_for(
+                tui,
+                lambda s: "S_ONLY" in selected_graph_row(s),
+                "选中跳回图开头第一条提交 S_ONLY",
+            )
+            screen = tui.screen_text()
+            lines = screen.splitlines()
+            rows = sidebar_rows(lines)
+            header_idx = next(i for i, row in enumerate(rows) if "COMMITS" in row)
+            first_commit_y = next(
+                y
+                for y in range(header_idx + 1, len(lines))
+                if "\u25cf" in rows[y] and "working tree" not in rows[y]
+            )
+            y = selected_graph_y(screen)
+            assert y == first_commit_y, (
+                f"回开头时选中行应是图的第一条提交行：y={y}，"
+                f"第一条提交 {first_commit_y}\n{screen}"
+            )
+            print("修改分支过滤条件保持选中居中 / 排除时回开头真实 PTY 测试通过！")
         finally:
             try:
                 tui.quit_and_wait()

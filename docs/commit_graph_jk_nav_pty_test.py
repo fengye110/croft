@@ -22,7 +22,10 @@
 * j/k 导航后选中的提交固定在 COMMITS 可见区垂直居中，导航到最旧根提交时
   下方留白、不贴最后一行；尾部居中后滚轮向上可减少留白，再向下可滚回居中
   位置，而普通选择贴底后向下滚轮不会滚出尾部空白；
-* 根提交再按 `j`、最新提交再按 `k` 都不移动、不弹窗。
+* 根提交再按 `j`、最新提交再按 `k` 都不移动、不弹窗；
+* 默认加载窗口（400 条）里选中的提交，若其父提交落在窗口之外（多分支
+  topo-order 交错，即使该提交本身在窗口靠前位置），按 `j` 会自动翻倍扩图
+  并在刷新后跳到父提交、打开其详情；扩图后根提交再按 `j` 保持不动且不再扩图。
 
 用法（在仓库根目录，先构建最新二进制）：
     cargo build --bin croft
@@ -819,15 +822,16 @@ def run() -> None:
                     + tui.screen_text()
                 )
 
-            # 尾部居中时滚轮向上减少下方留白（选中行下移 3 行），再向下
-            # 滚轮能回到居中位置，不会卡在留白区间无响应。
+            # 尾部居中时滚轮向上减少下方留白（一次滚 3 个提交；字符回退
+            # 模式下每个提交占节点行 + 连线行 2 行，所以选中行下移 6 行），
+            # 再向下滚轮能回到居中位置，不会卡在留白区间无响应。
             wheel_commit_graph(tui, up=True)
             y_up, row_up, _, _ = selected_commit_graph_row(tui)
             assert "OLD00" in compact(row_up), (
                 f"滚轮向上后选中行仍是 OLD00，实际：{row_up!r}\n" + tui.screen_text()
             )
-            assert y_up == y_root + 3, (
-                f"滚轮向上应把选中行下移 3 行（减少留白），"
+            assert y_up == y_root + 6, (
+                f"滚轮向上应把选中行下移 3 个提交（6 行，减少留白），"
                 f"实际 {y_root} → {y_up}\n" + tui.screen_text()
             )
             wheel_commit_graph(tui, up=False)
@@ -856,8 +860,11 @@ def run() -> None:
                 f"方向键 ↓ 后选中行仍是 OLD00，实际：{row_tail!r}\n"
                 + tui.screen_text()
             )
-            assert y_tail == tail_bottom, (
-                f"普通选择后末尾提交应贴底，实际行 {y_tail}，可见区底 {tail_bottom}\n"
+            # 字符回退每个提交占节点行 + 连线行 2 行，贴底时节点行在可见区
+            # 底边界上方 2 行（紧接着连线行与底边框）。
+            assert y_tail == tail_bottom - 2, (
+                f"普通选择后末尾提交应贴底（节点行 {tail_bottom - 2}），"
+                f"实际行 {y_tail}，可见区底 {tail_bottom}\n"
                 + tui.screen_text()
             )
             wheel_commit_graph(tui, up=False)
@@ -872,6 +879,127 @@ def run() -> None:
             )
 
             print("COMMITS j/k branch navigation Real PTY test passed.")
+        finally:
+            try:
+                tui.quit_and_wait()
+            except Exception:
+                pass
+
+    run_window_widen_phase(croft_bin)
+
+
+def make_window_repo(ws: Path) -> dict[str, str]:
+    """构造父提交在默认 400 条加载窗口之外的提交图。
+
+    main 有 421 条线性提交（BASE + C001..C420，日期递增）；topic 分支从
+    BASE 分叉并提交 TOPIC，日期比 main tip 更新。`git log --topo-order -n400`
+    会把 TOPIC 排在第 1 条，而它的父 BASE 排在第 422 条，默认窗口里选不中
+    BASE（与多分支仓库中历史中间提交的父提交落在窗口外相同）。
+    """
+    (ws / ".home").mkdir()
+    git(ws, "init", "-q", "-b", "main")
+    base_ts = 1_700_000_000
+    buf = bytearray()
+    buf += b"blob\nmark :1\ndata 2\nx\n"
+
+    def add_commit(mark: int, parent: int | None, ts: int, message: str, ref: str) -> None:
+        data = message.encode()
+        buf.extend(
+            f"commit {ref}\nmark :{mark}\n"
+            f"committer Test <test@example.com> {ts} +0000\n"
+            f"data {len(data)}\n".encode()
+        )
+        buf.extend(data)
+        buf.extend(b"\n")
+        if parent is not None:
+            buf.extend(f"from :{parent}\n".encode())
+        buf.extend(b"M 100644 :1 f.txt\n\n")
+
+    add_commit(2, None, base_ts, "BASE", "refs/heads/main")
+    mark = 2
+    for idx in range(1, 421):
+        mark += 1
+        add_commit(mark, mark - 1, base_ts + idx * 60, f"C{idx:03d}", "refs/heads/main")
+    mark += 1
+    add_commit(mark, 2, base_ts + 500 * 60, "TOPIC", "refs/heads/topic")
+
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["HOME"] = str(ws / ".home")
+    subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=ws,
+        env=env,
+        input=bytes(buf),
+        check=True,
+    )
+    base = git(ws, "rev-parse", "main~420").strip()
+    topic = git(ws, "rev-parse", "topic").strip()
+    return {
+        "BASE": git(ws, "rev-parse", "--short", base).strip(),
+        "TOPIC": git(ws, "rev-parse", "--short", topic).strip(),
+    }
+
+
+def run_window_widen_phase(croft_bin: str) -> None:
+    """默认加载窗口外有父提交时，按 j 自动扩图并在刷新后继续导航。"""
+    print("[2/2] j 导航自动扩图越过 400 条加载窗口（真实 PTY）...")
+    with tempfile.TemporaryDirectory(prefix="croft-jk-window-pty-") as ws_str:
+        ws = Path(ws_str)
+        shas = make_window_repo(ws)
+        tui = vt.RealCroftPty(
+            croft_bin,
+            ws,
+            open_file=ws / "f.txt",
+            config={"suppress_terminal_warning": True},
+            rows=ROWS,
+            cols=COLS,
+            zen=False,
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=8.0)
+            tui.wait_contains("f.txt", timeout=5.0)
+            tui.send(CTRL_SHIFT_S, settle=0.8)
+            tui.wait_contains("SOURCE CONTROL", timeout=5.0)
+            tui.wait_contains("COMMITS", timeout=8.0)
+            for marker in ("TOPIC", "C420"):
+                wait_commit_graph_has(tui, marker, f"初始 COMMITS 图包含 {marker}")
+            assert "BASE" not in commit_graph_text(tui.screen_text()), (
+                "默认 400 条窗口不应加载第 422 条的 BASE：\n" + tui.screen_text()
+            )
+
+            # 点击 TOPIC 选中并退出详情，然后按 j 触发跨窗口导航。
+            focus_commit(tui, "TOPIC", shas["TOPIC"])
+            _y, row, _, _ = selected_commit_graph_row(tui)
+            assert "TOPIC" in compact(row), f"当前选中应是 TOPIC：{row!r}"
+            t0 = time.perf_counter()
+            tui.send(b"j", settle=0.05)
+            wait_for(
+                tui,
+                lambda s: f"Showing commit {shas['BASE']}" in s,
+                "j 扩图刷新后跳到父提交 BASE 并打开详情",
+                timeout=15.0,
+            )
+            dt_ms = (time.perf_counter() - t0) * 1000
+            _y, row, _, _ = selected_commit_graph_row(tui)
+            assert "BASE" in compact(row), f"扩图后选中行应为 BASE：{row!r}"
+            assert "BASE" in commit_graph_text(tui.screen_text()), (
+                "扩图后 COMMITS 图应加载并显示 BASE：\n" + tui.screen_text()
+            )
+            print(f"window widen j navigation took {dt_ms:.0f}ms")
+
+            # 退出 BASE 详情后根提交再按 j：保持不动，不弹窗也不再扩图。
+            leave_detail(tui, shas["BASE"], "BASE 详情")
+            tui.send(b"j", settle=0.5)
+            assert not screen_has_compact(tui.screen_text(), "选择要前往的分支"), (
+                "根提交按 j 不应弹窗：\n" + tui.screen_text()
+            )
+            _y, row, _, _ = selected_commit_graph_row(tui)
+            assert "BASE" in compact(row), f"根提交按 j 应保持选中 BASE：{row!r}"
+            assert f"Showing commit {shas['BASE']}" not in tui.screen_text(), (
+                "根提交按 j 无候选时不应重新打开详情：\n" + tui.screen_text()
+            )
+            print("COMMITS j/k window widen Real PTY test passed.")
         finally:
             try:
                 tui.quit_and_wait()

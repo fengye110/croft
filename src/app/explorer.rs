@@ -890,6 +890,7 @@ impl App {
         };
         if let Some(reply) = settled {
             self.graph_fetch = None;
+            let mut applied = false;
             if let Some((root, revspec, rows, branches)) = reply
                 && root == self.active_scm_root
                 && revspec == self.graph_revspec
@@ -898,19 +899,30 @@ impl App {
                 self.sync_commit_graph_header();
                 self.commit_graph.set_rows(rows);
                 // COMMITS took the keys before its history landed (#871):
-                // the newest commit is picked now, as Tab would have.
+                // the newest commit is picked now, as Tab would have. 挂起的
+                // 居中恢复/导航会自己选中目标提交，不先落到 working tree。
                 if self.source_control.keys == crate::widgets::source_control::KeyStop::Commits
                     && !self.commit_graph.has_selection()
+                    && self.graph_center_pending.is_none()
+                    && self.graph_nav_pending.is_none()
                 {
                     self.commit_graph.select_working_tree();
                 }
                 changed = true;
+                applied = true;
             }
             // A trigger arrived while this fetch was in flight: what it
             // asked for (new root, newer HEAD) is not what just landed.
             if self.graph_refetch_queued {
                 self.graph_refetch_queued = false;
                 self.refresh_commit_graph();
+            } else if applied {
+                // 回车过滤/右键只显示分支或 j 扩图后的挂起任务在刷新落地后继续。
+                self.continue_pending_graph_center();
+                self.continue_pending_graph_navigation();
+            } else {
+                self.graph_nav_pending = None;
+                self.graph_center_pending = None;
             }
         }
 

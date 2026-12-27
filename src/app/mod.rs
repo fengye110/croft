@@ -1657,6 +1657,18 @@ pub struct App {
     /// newer HEAD): re-fire once the stale reply drains instead of dropping
     /// the request (see [`Self::refresh_commit_graph`]).
     graph_refetch_queued: bool,
+    /// COMMITS 图当前加载窗口的提交条数上限：默认 400；`j` 导航遇到父提交
+    /// 落在窗口外时按需翻倍，直到父提交进入图或到达历史尽头。分支过滤、
+    /// 范围视图或仓库变化时恢复默认。
+    graph_limit: usize,
+    /// `j` 导航因父提交未加载而扩图后的挂起任务 `(当前提交 hash, older)`；
+    /// 图刷新落地后继续导航。
+    graph_nav_pending: Option<(String, bool)>,
+    /// 分支过滤/显示选项或 Show Only This Commit's Branch 刷新落地后要恢复
+    /// 选中并居中的提交：`(优先保持的提交 hash, 回退目标提交 hash)`。优先
+    /// 保持在动作前选中的提交；它不在新图中时尝试回退目标（Show Only 的菜单
+    /// 提交），没有回退目标则回到 COMMITS 列表开头。
+    graph_center_pending: Option<(String, Option<String>)>,
     pub run_debug: RunDebugPanel,
     /// The Testing side panel: the suite tree with live pass/fail status.
     pub testing: crate::widgets::testing::TestingPanel,
@@ -4224,6 +4236,9 @@ impl App {
             graph_revspec: None,
             graph_fetch: None,
             graph_refetch_queued: false,
+            graph_limit: scm::COMMIT_GRAPH_LIMIT,
+            graph_nav_pending: None,
+            graph_center_pending: None,
             run_debug,
             testing: crate::widgets::testing::TestingPanel::new(),
             codeql: crate::widgets::codeql::CodeqlPanel::new(),

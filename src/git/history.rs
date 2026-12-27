@@ -494,23 +494,23 @@ fn filter_graph_refs(
     }
 }
 
-/// 列出当前指向指定提交的本地与远端分支显示名（与 [`commit_graph_branches`]
-/// 的命名一致：本地 `main`、远端 `origin/main`），排除 `origin/HEAD` 等符号
-/// 引用。这里用 `--points-at` 而不是 `--contains`：COMMITS 图里提交行上的
-/// 分支徽标只来自指向该提交自己的分支；`--contains` 会列出所有以它为祖先
-/// 的后代分支，历史提交就会挂出一长串分支名。没有分支指向该提交（如 stash、
-/// 仅标签或 reflog 可达的提交、历史中间提交）或 git 查询失败时返回空。
-pub fn commit_graph_branches_at(root: &Path, commit: &str) -> Vec<String> {
+/// 列出历史中包含指定提交（即该提交可从这些分支到达）的本地与远端分支显示名
+/// （与 [`commit_graph_branches`] 的命名一致：本地 `main`、远端 `origin/main`），
+/// 排除 `origin/HEAD` 等符号引用。用于 “Show Only This Commit's Branch”：
+/// 历史中间提交没有分支 tip 指向它，但它仍在所在分支的历史中，菜单与过滤都应
+/// 按这些包含它的分支来显示（`--points-at` 会漏掉它们）。仅标签可达、stash 或
+/// 无分支包含的提交及 git 查询失败时返回空。
+pub fn commit_graph_branches_containing(root: &Path, commit: &str) -> Vec<String> {
     let Some(path_str) = root.to_str() else {
         return Vec::new();
     };
-    let points_at = format!("--points-at={commit}");
+    let contains = format!("--contains={commit}");
     let output = Git::new()
         .at(path_str)
         .without_optional_locks()
         .args([
             "for-each-ref",
-            points_at.as_str(),
+            contains.as_str(),
             "--format=%(refname)%09%(symref)",
             "refs/heads",
             "refs/remotes",

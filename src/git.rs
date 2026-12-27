@@ -105,7 +105,7 @@ pub use history::commit_datetime_label;
 #[allow(unused_imports)]
 pub use history::commit_graph;
 pub use history::commit_graph_branches;
-pub use history::commit_graph_branches_at;
+pub use history::commit_graph_branches_containing;
 pub use history::commit_graph_with_options;
 pub use history::graph_filter_state;
 pub use history::commit_message;

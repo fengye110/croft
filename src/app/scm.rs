@@ -167,6 +167,11 @@ pub enum BranchPurpose {
     Rebase,
 }
 
+/// COMMITS 图每次加载的提交条数窗口默认值。
+pub(super) const COMMIT_GRAPH_LIMIT: usize = 400;
+/// j 导航按需扩图的上限，避免极端仓库一次拉取过多历史。
+pub(super) const COMMIT_GRAPH_LIMIT_MAX: usize = 6400;
+
 /// A COMMITS graph reply: the root and revspec it answers, the laid-out rows,
 /// and the freshly read branch list (newest commit first).
 /// Tagged rather than bare so a reply for a since-left root or a superseded
@@ -484,6 +489,7 @@ impl App {
         // EMPTY vec rather than an error - so the panel would show a repo
         // with commits as having none, with nothing on screen saying why.
         self.graph_revspec = None;
+        self.reset_graph_window_for_filter();
         let w = self.git_worker_for_root_mut(&active);
         w.bypass_debounce();
         w.request_status_and_changes();
@@ -2054,13 +2060,14 @@ impl App {
         let root = self.active_scm_root.clone();
         let revspec = self.graph_revspec.clone();
         let options = self.commit_graph_options.clone();
+        let limit = self.graph_limit;
         let job = crate::jobs::Job::spawn("commit-graph", crate::jobs::Start::Now, move || {
             let (commits, branches) = match revspec.as_deref() {
                 Some(spec) => (
-                    crate::git::branch_history_range(&root, spec, 400),
+                    crate::git::branch_history_range(&root, spec, limit),
                     crate::git::commit_graph_branches(&root),
                 ),
-                None => crate::git::commit_graph_with_options(&root, 400, &options),
+                None => crate::git::commit_graph_with_options(&root, limit, &options),
             };
             let rows = crate::git::layout_graph(commits);
             (root, revspec, rows, branches)
@@ -2081,8 +2088,18 @@ impl App {
         self.commit_graph.set_filter_state(active, names);
     }
 
+    /// 分支过滤或显示选项的来源改变时，把 COMMITS 图的加载窗口恢复默认并
+    /// 丢弃挂起的 j 导航与居中恢复任务，避免沿用上一个视图为导航扩大的窗口
+    /// 上限。
+    pub(super) fn reset_graph_window_for_filter(&mut self) {
+        self.graph_limit = COMMIT_GRAPH_LIMIT;
+        self.graph_nav_pending = None;
+        self.graph_center_pending = None;
+    }
+
     /// 切换活动仓库时清掉属于旧仓库的分支勾选与弹层；全局显示选项保留。
     pub(super) fn reset_commit_graph_filter(&mut self) {
+        self.reset_graph_window_for_filter();
         let had_popup = self.commit_filter.is_some()
             || self.commit_find.is_some()
             || self.commit_settings.is_some()
@@ -2465,6 +2482,8 @@ impl App {
             }
         }
         self.sync_commit_graph_header();
+        self.reset_graph_window_for_filter();
+        self.arm_graph_center_after_filter();
         self.refresh_commit_graph();
     }
 
@@ -2476,6 +2495,8 @@ impl App {
             popup.clamp_selection(&opts);
         }
         self.sync_commit_graph_header();
+        self.reset_graph_window_for_filter();
+        self.arm_graph_center_after_filter();
         self.refresh_commit_graph();
     }
 
@@ -2658,6 +2679,8 @@ impl App {
             return;
         };
         crate::widgets::commit_settings::toggle_setting(&mut self.commit_graph_options, idx);
+        self.reset_graph_window_for_filter();
+        self.arm_graph_center_after_filter();
         self.refresh_commit_graph();
     }
 
@@ -2703,7 +2726,8 @@ impl App {
 
     /// COMMITS 图的 j/k 分支导航：`older` 为 true（j）沿当前提交的父提交去
     /// 较旧方向，否则（k）沿子提交去较新方向。单候选直接跳转；merge/分叉
-    /// 节点有多个候选时打开分支选择弹窗；没有候选时保持不动。跳转后选中
+    /// 节点有多个候选时打开分支选择弹窗；没有候选时保持不动。沿父提交方向
+    /// 的候选落在默认加载窗口之外时按需扩图并在刷新后继续导航。跳转后选中
     /// 提交在 COMMITS 可见区内垂直居中，并像鼠标点击 commit 行一样立即加载
     /// 其详情（同步更新 CHANGES 与 COMMIT），不需要再按 Enter。
     pub(super) fn commit_graph_navigate(&mut self, older: bool) {
@@ -2713,7 +2737,33 @@ impl App {
         let Some(current) = self.commit_graph.selected_commit().cloned() else {
             return;
         };
+        // 沿父提交（j）导航时，父提交可能落在 COMMITS 图默认 400 条的加载
+        // 窗口之外（多分支 topo-order 下其它分支的提交会占满窗口）。即使
+        // merge 的另一个父已在图中，也先扩图把全部父提交纳入候选，避免漏掉
+        // 窗口外的父分支；无法再扩图时按当前已加载的候选导航。
+        let missing_older_parent = older
+            && current
+                .parents
+                .iter()
+                .any(|parent| !self.commit_graph.contains_commit(parent));
+        if missing_older_parent && self.widen_graph_for_navigation(&current.hash) {
+            return;
+        }
         let targets = self.commit_graph.adjacent_commits(older);
+        if targets.is_empty() {
+            return;
+        }
+        self.navigate_to_graph_targets(&current, older, targets);
+    }
+
+    /// 按 j/k 导航候选跳转：单候选直接选中并居中；merge/分叉有多个候选时
+    /// 打开分支选择弹窗。
+    fn navigate_to_graph_targets(
+        &mut self,
+        current: &crate::git::GraphCommit,
+        older: bool,
+        targets: Vec<crate::widgets::commit_graph::CommitNavTarget>,
+    ) {
         match targets.as_slice() {
             [] => {}
             [only] => {
@@ -2721,8 +2771,156 @@ impl App {
                 self.select_commit_nav_target(&only.commit);
             }
             _ => {
-                self.open_commit_branch_popup(&current, older, targets);
+                self.open_commit_branch_popup(current, older, targets);
             }
+        }
+    }
+
+    /// `j` 导航在当前已加载的 COMMITS 图中缺少父提交时调用：若加载窗口
+    /// 尚未到达历史尽头（已加载行数达到窗口上限），把窗口上限翻倍并挂起本次
+    /// 导航，等图刷新完成后由 [`Self::continue_pending_graph_navigation`]
+    /// 继续，返回 true；已加载全部历史（例如根提交/父子关系被分支过滤排除）
+    /// 时保持不动并返回 false，由调用方按已有候选继续。
+    fn widen_graph_for_navigation(&mut self, current_hash: &str) -> bool {
+        if self.graph_limit >= COMMIT_GRAPH_LIMIT_MAX
+            || self.commit_graph.commit_count() < self.graph_limit
+        {
+            return false;
+        }
+        self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
+        self.graph_center_pending = None;
+        self.graph_nav_pending = Some((current_hash.to_string(), true));
+        self.refresh_commit_graph();
+        true
+    }
+
+    /// 分支过滤/显示选项或 Show Only This Commit's Branch 的图刷新落地后
+    /// 恢复选中并居中：优先保持动作前选中的提交（仍在过滤后的图中时）；
+    /// 否则有回退目标（Show Only 的菜单提交）时尝试回退目标并居中；都没有
+    /// 时回到 COMMITS 列表开头。提交尚未加载、仍属于当前选中的分支且窗口
+    /// 未到历史尽头时翻倍扩图找回。用户在刷新期间改选其它提交时不覆盖用户
+    /// 的新选择。
+    pub(super) fn continue_pending_graph_center(&mut self) {
+        let Some((preferred, fallback)) = self.graph_center_pending.clone() else {
+            return;
+        };
+        let current = self.commit_graph.selected_commit().map(|c| c.hash.clone());
+        if self.commit_graph.selected_working_tree() {
+            // 刷新期间用户改选 working tree：尊重用户选择。
+            self.graph_center_pending = None;
+            return;
+        }
+        if let Some(cur) = current.as_deref()
+            && cur != preferred
+            && fallback.as_deref() != Some(cur)
+        {
+            self.graph_center_pending = None;
+            return;
+        }
+        if self.commit_graph.contains_commit(&preferred) {
+            self.commit_graph.select_hash_centered(&preferred);
+            self.graph_center_pending = None;
+            return;
+        }
+        if let Some(target) = fallback {
+            if self.commit_graph.contains_commit(&target) {
+                self.commit_graph.select_hash_centered(&target);
+                self.graph_center_pending = None;
+                return;
+            }
+            if self.graph_limit < COMMIT_GRAPH_LIMIT_MAX
+                && self.commit_graph.commit_count() >= self.graph_limit
+            {
+                self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
+                self.refresh_commit_graph();
+                return;
+            }
+            self.jump_commit_graph_to_start();
+            self.graph_center_pending = None;
+            return;
+        }
+        // 通用分支过滤修改后原选中提交不在新图中：若它仍属于当前选中的
+        // 分支只是落在加载窗口之外，则翻倍扩图找回；否则说明已被过滤掉，
+        // 回到列表开头。
+        if self.graph_limit < COMMIT_GRAPH_LIMIT_MAX
+            && self.commit_graph.commit_count() >= self.graph_limit
+            && self.commit_in_selected_filter_branches(&preferred)
+        {
+            self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
+            self.refresh_commit_graph();
+            return;
+        }
+        self.jump_commit_graph_to_start();
+        self.graph_center_pending = None;
+    }
+
+    /// 判断提交是否仍在当前分支过滤选中的分支历史中（用于区分“已被过滤
+    /// 掉”与“只是在加载窗口之外”）。
+    fn commit_in_selected_filter_branches(&self, hash: &str) -> bool {
+        let selected = self
+            .commit_graph_options
+            .selected_branches(&self.commit_graph_branches);
+        if selected.is_empty() {
+            return false;
+        }
+        let containing = crate::git::commit_graph_branches_containing(&self.scm_root(), hash);
+        selected
+            .iter()
+            .any(|branch| containing.iter().any(|name| name == &branch.name))
+    }
+
+    /// 过滤后原选中提交已不在图中时回到 COMMITS 列表开头：选中第一个提交
+    /// 并滚动到顶部；空图选中 working tree。
+    fn jump_commit_graph_to_start(&mut self) {
+        if self.commit_graph.commit_count() == 0 {
+            self.commit_graph.select_working_tree();
+        } else {
+            self.commit_graph.select(0);
+        }
+    }
+
+    /// 分支过滤/显示选项变化前记录当前选中的提交，图刷新落地后让它继续
+    /// 选中并居中；若它已不在过滤后的分支历史中则回到开头。
+    fn arm_graph_center_after_filter(&mut self) {
+        self.graph_center_pending = self
+            .commit_graph
+            .selected_commit()
+            .map(|commit| (commit.hash.clone(), None));
+    }
+
+    /// 扩图刷新落地后继续挂起的 j 导航：全部父提交都已加载就按单候选/分支
+    /// 选择弹窗跳转；仍有父提交未加载且本次加载行数达到窗口上限（可能还有
+    /// 更多历史）时继续翻倍加载；到达历史尽头或选中提交已被用户改变时结束
+    /// 挂起。
+    pub(super) fn continue_pending_graph_navigation(&mut self) {
+        let Some((hash, older)) = self.graph_nav_pending.clone() else {
+            return;
+        };
+        let Some(current) = self.commit_graph.selected_commit().cloned() else {
+            self.graph_nav_pending = None;
+            return;
+        };
+        if current.hash != hash {
+            self.graph_nav_pending = None;
+            return;
+        }
+        let missing_older_parent = older
+            && current
+                .parents
+                .iter()
+                .any(|parent| !self.commit_graph.contains_commit(parent));
+        if missing_older_parent
+            && self.graph_limit < COMMIT_GRAPH_LIMIT_MAX
+            && self.commit_graph.commit_count() >= self.graph_limit
+        {
+            self.graph_limit = (self.graph_limit * 2).min(COMMIT_GRAPH_LIMIT_MAX);
+            self.refresh_commit_graph();
+            return;
+        }
+        self.graph_nav_pending = None;
+        let targets = self.commit_graph.adjacent_commits(older);
+        if !targets.is_empty() {
+            self.navigate_to_graph_targets(&current, older, targets);
         }
     }
 
@@ -7117,7 +7315,7 @@ impl App {
             });
         }
         items.push(MenuEntry::Separator);
-        let branches = self.commit_branches_at_names(&commit.hash);
+        let branches = self.commit_branches_containing_names(&commit.hash);
         let label = if branches.is_empty() {
             crate::i18n::tr("Show Only This Commit's Branch").into_owned()
         } else {
@@ -7277,13 +7475,14 @@ impl App {
         }
     }
 
-    /// 列出当前指向 `hash` 的分支显示名，按当前 `commit_graph_branches` 的
-    /// 从新到旧顺序排列；缓存里没有的新分支追加在后。没有分支指向该提交时
-    /// 返回空。
-    fn commit_branches_at_names(&self, hash: &str) -> Vec<String> {
+    /// 列出历史中包含 `hash`（以它为祖先）的分支显示名，按当前
+    /// `commit_graph_branches` 的从新到旧顺序排列；缓存里没有的新分支追加在
+    /// 后。历史中间提交没有分支 tip 指向它，但仍属于包含它的分支；没有任何
+    /// 分支包含该提交时返回空。
+    fn commit_branches_containing_names(&self, hash: &str) -> Vec<String> {
         let root = self.scm_root();
         let at: std::collections::BTreeSet<String> =
-            crate::git::commit_graph_branches_at(&root, hash)
+            crate::git::commit_graph_branches_containing(&root, hash)
                 .into_iter()
                 .collect();
         if at.is_empty() {
@@ -7303,15 +7502,16 @@ impl App {
         names
     }
 
-    /// 只显示当前指向 `hash` 的所有分支（本地与远端），与 COMMITS 图上该
-    /// 提交行显示的分支徽标一致：有远端分支指向它时打开 Show Remote
-    /// Branches，然后把其他所有分支加入未选集合，同步标题摘要并刷新
-    /// COMMITS 图。没有分支指向该提交（如 stash、仅标签可达的提交、历史
-    /// 中间提交）时只提示，不改变现有过滤。
+    /// 只显示历史中包含 `hash` 的所有分支（本地与远端，按 `--contains`：
+    /// 历史中间提交只要属于某分支就会选中该分支）：有远端分支包含它时打开
+    /// Show Remote Branches，然后把其他所有分支加入未选集合，同步标题摘要并
+    /// 刷新 COMMITS 图。没有任何分支包含该提交（如 stash、仅标签可达）时只
+    /// 提示，不改变现有过滤。
     fn show_only_branches_at(&mut self, hash: &str, short: &str) {
         let root = self.scm_root();
+        let selected_before = self.commit_graph.selected_commit().map(|c| c.hash.clone());
         let at: std::collections::BTreeSet<String> =
-            crate::git::commit_graph_branches_at(&root, hash)
+            crate::git::commit_graph_branches_containing(&root, hash)
                 .into_iter()
                 .collect();
         if at.is_empty() {
@@ -7345,7 +7545,18 @@ impl App {
         // 视图，否则 refresh_commit_graph 仍会走 branch_history_range
         // 而忽略新的过滤选项。
         self.graph_revspec = None;
+        self.reset_graph_window_for_filter();
         self.sync_commit_graph_header();
+        let target = hash.to_string();
+        self.graph_center_pending = Some(match selected_before {
+            Some(selected) => (selected, Some(target)),
+            None => {
+                // 动作前没有选中具体提交（如选中 working tree）：立即定位到
+                // 菜单目标提交，刷新落地后再按新图位置居中。
+                self.commit_graph.select_hash_centered(&target);
+                (target.clone(), Some(target))
+            }
+        });
         self.refresh_commit_graph();
         self.status = if targets.len() == 1 {
             format!("Showing only branch {}", targets[0])
