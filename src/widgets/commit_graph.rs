@@ -16,6 +16,7 @@ use ratatui::{
     widgets::{Borders, Paragraph, Widget},
 };
 
+use crate::commit_graph_image::{GraphImageEdge, GraphImageNode, GraphImageRequest};
 use crate::git::GraphCommit;
 use crate::git::GraphRow;
 use crate::widgets::scrollbar;
@@ -136,6 +137,49 @@ pub fn lane_color(lane: usize) -> Color {
     LANE_COLORS[lane % LANE_COLORS.len()]
 }
 
+/// lane 颜色的 RGB 值，供图形渲染生成 PNG 使用。
+pub fn lane_rgb(lane: usize) -> (u8, u8, u8) {
+    match lane_color(lane) {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (255, 255, 255),
+    }
+}
+
+/// 字符图 rail 字形所在 lane 在该行处理完后是否仍有向下延续的轨道。
+/// 用于生成每个提交项第二行（连线行）的 `│`；`●` 仅在提交有父提交时
+/// 才有向下的线，闭合/横线字形在该行结束。
+fn rail_continues_below(ch: char, node_has_parent: bool) -> bool {
+    match ch {
+        '●' => node_has_parent,
+        '│' | '┼' | '╮' | '╭' | '┤' | '├' => true,
+        _ => false,
+    }
+}
+
+/// 当前面板宽度下 COMMITS 是否使用内联图片模式。`inner_width` 是扣除
+/// 左侧缩进后的内容宽度；`None` 表示宽度尚未知（首帧布局），此时只要
+/// 协议可用就按图片模式估算，下一帧拿到实际宽度后再缩小。
+fn commit_graph_image_mode(rows: &[GraphRow], inner_width: Option<u16>) -> bool {
+    if !crate::commit_graph_image::picture_mode() {
+        return false;
+    }
+    let Some(width) = inner_width else {
+        return true;
+    };
+    let max_lanes = if rows.is_empty() {
+        1usize
+    } else {
+        rows.iter()
+            .map(|r| r.cells.len())
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    };
+    let max_image_cols = (max_lanes as u16).saturating_mul(2).saturating_add(1);
+    let max_image_prefix = max_image_cols.saturating_add(1);
+    max_image_prefix.saturating_add(MIN_SUMMARY_COLS) <= width.saturating_sub(2)
+}
+
 /// COMMITS 列表的滚动模式，用来区分 j/k 导航的居中留白与普通滚动。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScrollMode {
@@ -163,6 +207,9 @@ struct GraphHitGeometry {
     last_header_x: u16,
     last_header_w: u16,
     first_row_y: u16,
+    /// 每个列表项占用的终端行数：图片模式 1 行；字符回退每个提交占
+    /// 节点行 + 连线行两行，让相邻节点之间能画出 `│` 连接线。
+    row_height: u16,
     visible_rows: u16,
     viewport_rows: u16,
 }
@@ -226,6 +273,7 @@ pub struct CommitGraphPanel {
     last_header_x: u16,
     last_header_w: u16,
     first_row_y: u16,
+    row_height: u16,
     visible_rows: u16,
     viewport_rows: u16,
 }
@@ -262,6 +310,7 @@ impl CommitGraphPanel {
             last_header_x: 0,
             last_header_w: 0,
             first_row_y: 0,
+            row_height: 1,
             visible_rows: 0,
             viewport_rows: 0,
         }
@@ -478,18 +527,25 @@ impl CommitGraphPanel {
         self.rows.len().saturating_sub(1)
     }
 
-    /// The history row drawn at `y`, if any.
+    /// The history row drawn at `y`, if any. 字符回退模式下每个提交占
+    /// 节点行 + 连线行两行，两行都命中同一个提交。
     pub fn row_index_at(&self, y: u16) -> Option<usize> {
         if self.collapsed || self.visible_rows == 0 || y < self.first_row_y {
             return None;
         }
+        let row_h = usize::from(self.row_height.max(1));
         let offset = usize::from(y - self.first_row_y);
-        (offset < usize::from(self.visible_rows)).then_some(self.scroll + offset)
+        (offset < usize::from(self.visible_rows).saturating_mul(row_h))
+            .then_some(self.scroll + offset / row_h)
     }
 
-    /// `y` 是否落在固定在 COMMITS body 第一行的 `working tree` 行上。
+    /// `y` 是否落在固定在 COMMITS body 第一行的 `working tree` 行上
+    /// （包含字符模式下该行下方的连线行）。
     pub fn working_tree_at(&self, y: u16) -> bool {
-        !self.collapsed && self.working_tree_area.height > 0 && y == self.working_tree_area.y
+        !self.collapsed
+            && self.working_tree_area.height > 0
+            && y >= self.working_tree_area.y
+            && y < self.working_tree_area.bottom()
     }
 
     /// Whether a fetched graph has landed since the last [`Self::clear`]
@@ -569,6 +625,7 @@ impl CommitGraphPanel {
         self.last_header_x = 0;
         self.last_header_w = 0;
         self.first_row_y = 0;
+        self.row_height = 1;
         self.visible_rows = 0;
         self.viewport_rows = 0;
     }
@@ -589,6 +646,7 @@ impl CommitGraphPanel {
             last_header_x: self.last_header_x,
             last_header_w: self.last_header_w,
             first_row_y: self.first_row_y,
+            row_height: self.row_height,
             visible_rows: self.visible_rows,
             viewport_rows: self.viewport_rows,
         };
@@ -611,6 +669,7 @@ impl CommitGraphPanel {
         self.last_header_x = geometry.last_header_x;
         self.last_header_w = geometry.last_header_w;
         self.first_row_y = geometry.first_row_y;
+        self.row_height = geometry.row_height;
         self.visible_rows = geometry.visible_rows;
         self.viewport_rows = geometry.viewport_rows;
     }
@@ -741,7 +800,15 @@ impl CommitGraphPanel {
     /// commit, capped at half the Source Control strip so the change list
     /// above always keeps room. A height the user dragged the top edge to
     /// wins over the content and the half cap, still bounded by `available`.
+    #[cfg(test)]
     pub fn desired_height(&self, available: u16) -> u16 {
+        self.desired_height_for_width(available, self.last_area.width)
+    }
+
+    /// [`Self::desired_height`] with the width the COMMITS panel will be
+    /// drawn at; the width decides whether the inline-image mode fits or the
+    /// two-row character fallback (node row + connector row) is used.
+    pub fn desired_height_for_width(&self, available: u16, available_width: u16) -> u16 {
         const BORDER: u16 = 1;
         if available == 0 {
             return 0;
@@ -754,9 +821,22 @@ impl CommitGraphPanel {
         if let Some(h) = self.pinned_height {
             return h.clamp(floor.min(available), available);
         }
-        // 顶部固定一行 working tree，下面是 commit 行（空图时是 Loading /
-        // No commits 一行）。
-        let content = 1u16.saturating_add((self.rows.len() as u16).max(1));
+        let inner_width = (available_width > 0)
+            .then(|| available_width.saturating_sub(CONTENT_INDENT));
+        let per_row: u16 = if commit_graph_image_mode(&self.rows, inner_width) {
+            1
+        } else {
+            // 字符回退每项占两行（节点行 + 连线行）。
+            2
+        };
+        // 顶部固定 working tree 项也占 per_row 行；空图下面只有 Loading /
+        // No commits 一行，非空时每个 commit 占 per_row 行。
+        let content = if self.rows.is_empty() {
+            per_row.saturating_add(1)
+        } else {
+            let commits = self.rows.len().min(usize::from(u16::MAX)) as u16;
+            commits.saturating_add(1).saturating_mul(per_row)
+        };
         let half = (available / 2).max(floor);
         (header + content + BORDER).min(half)
     }
@@ -1079,6 +1159,9 @@ impl CommitGraphPanel {
             width: inner.width.saturating_sub(CONTENT_INDENT),
             ..inner
         };
+        if inner.width == 0 {
+            return;
+        }
 
         let header_y = inner.y;
         let header_row = Rect {
@@ -1110,9 +1193,21 @@ impl CommitGraphPanel {
 
         let body_y = header_y + 1;
         let body_h = inner.height - 1;
-        // body 第一行固定绘制 `working tree`，commit 行从下一行开始滚动。
-        self.first_row_y = body_y.saturating_add(1);
-        self.viewport_rows = body_h.saturating_sub(1);
+
+        // 图形模式（Kitty/iTerm2/Sixel 内联图片）：每 lane 占 2 列并在左右
+        // 留边距，图片后留 1 列空隙再起徽章/摘要。面板窄到放不下图片与
+        // 最小摘要宽度，或不支持图片协议时，走字符图回退。
+        //
+        // 字符回退模式下每个提交占两行（节点行 + 连线行）：相邻提交如果
+        // 都只占一行，同列的两个 `●` 之间没有任何单元格可以放 `│`，连续
+        // 提交之间看起来就完全没有线。连线行把上下两个节点连起来。
+        let image_mode = commit_graph_image_mode(&self.rows, Some(inner.width));
+        let row_h: u16 = if image_mode { 1 } else { 2 };
+        self.row_height = row_h;
+        // body 第一项固定绘制 `working tree`，commit 项从下一项开始滚动。
+        let wt_h = row_h.min(body_h);
+        self.first_row_y = body_y.saturating_add(wt_h);
+        self.viewport_rows = body_h.saturating_sub(wt_h) / row_h;
 
         let tones = crate::theme::tones(cx.theme);
         let compare_bg = match tones {
@@ -1157,7 +1252,7 @@ impl CommitGraphPanel {
                 x: inner.x + inner.width.saturating_sub(1),
                 y: self.first_row_y,
                 width: 1,
-                height: self.viewport_rows,
+                height: self.viewport_rows.saturating_mul(row_h),
             },
             self.rows.len(),
             self.viewport_rows as usize,
@@ -1168,13 +1263,48 @@ impl CommitGraphPanel {
         // 右边框（或滚动条所在列），右侧数据列不能画到这一列上。
         let row_area_w = content_w.saturating_sub(1);
 
-        // 固定在顶部的 working tree 行：点击回到可编辑的工作区视图，也可作为
-        // 比较的右端（working tree 始终在右侧）。
+        let visible_pre = if self.viewport_rows == 0 || self.rows.is_empty() {
+            0usize
+        } else {
+            (self.viewport_rows as usize).min(self.rows.len().saturating_sub(self.scroll))
+        };
+        let lanes_pre = if self.rows.is_empty() {
+            1usize
+        } else {
+            self.rows
+                .iter()
+                .skip(self.scroll)
+                .take(visible_pre)
+                .map(|r| r.cells.len())
+                .max()
+                .unwrap_or(1)
+                .max(1)
+        };
+        let image_cols = (lanes_pre as u16).saturating_mul(2).saturating_add(1);
+        let image_prefix = image_cols.saturating_add(1);
+        let wt_node_rgb = cx.theme.color_rgb(cx.theme.ui(COLOR_DIM));
+        // 图片模式下图片自带 rail 区的行背景：hover 只给右侧文字区铺底色，
+        // 不改变 rail 区背景，否则鼠标在行间移动会每帧触发图片重发（Sixel
+        // 重编码/终端重绘都很慢），造成鼠标不跟手。选中/比较高亮仍是整行。
+        let hover_fill_rect = |rect: Rect| -> Rect {
+            if image_mode {
+                Rect {
+                    x: inner.x.saturating_add(image_prefix),
+                    width: content_w.saturating_sub(image_prefix),
+                    ..rect
+                }
+            } else {
+                rect
+            }
+        };
+
+        // 固定在顶部的 working tree 项：点击回到可编辑的工作区视图，也可作为
+        // 比较的右端（working tree 始终在右侧）。字符回退时占节点行 + 连线行。
         let wt_rect = Rect {
             x: inner.x,
             y: body_y,
             width: content_w,
-            height: 1,
+            height: wt_h,
         };
         self.working_tree_area = wt_rect;
         let wt_picked = self.selected_working;
@@ -1183,7 +1313,36 @@ impl CommitGraphPanel {
         } else {
             None
         };
-        if wt_picked {
+        if image_mode {
+            // 图片模式下 rail 区背景由图片自带；状态底色只铺文字区，避免
+            // 点击/比较只改一行背景就触发整图重绘（Sixel 重编码很慢）。
+            let fill = hover_fill_rect(wt_rect);
+            if wt_picked {
+                let band = match tones {
+                    Some(t) => crate::gradient::rgb_color(
+                        crate::widgets::surface::selected_row_fill(
+                            t,
+                            t.chrome,
+                            cx.focused && self.has_keys,
+                        ),
+                    ),
+                    None => cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78)),
+                };
+                if fill.width > 0 {
+                    buf.set_style(fill, Style::default().bg(band));
+                }
+            } else if wt_compare_mark.is_some() {
+                if fill.width > 0 {
+                    buf.set_style(fill, Style::default().bg(compare_bg));
+                }
+            } else if let Some(bg) =
+                crate::widgets::hover::row_hover_bg(wt_rect, cx.pointer, cx.theme)
+            {
+                if fill.width > 0 {
+                    buf.set_style(fill, Style::default().bg(bg));
+                }
+            }
+        } else if wt_picked {
             match tones {
                 Some(t) => crate::widgets::surface::paint_selected_row(
                     buf,
@@ -1212,62 +1371,143 @@ impl CommitGraphPanel {
             );
         } else if let Some(bg) = crate::widgets::hover::row_hover_bg(wt_rect, cx.pointer, cx.theme)
         {
-            buf.set_style(wt_rect, Style::default().bg(bg));
+            let fill = hover_fill_rect(wt_rect);
+            if fill.width > 0 {
+                buf.set_style(fill, Style::default().bg(bg));
+            }
         }
         if let Some(mark) = wt_compare_mark {
-            let cell = &mut buf[(area.x, body_y)];
-            cell.set_symbol(crate::widgets::surface::ROW_BAR);
-            cell.set_fg(mark);
+            for dy in 0..wt_rect.height {
+                let cell = &mut buf[(area.x, body_y + dy)];
+                cell.set_symbol(crate::widgets::surface::ROW_BAR);
+                cell.set_fg(mark);
+            }
         }
-        let wt_spans = vec![
-            Span::styled("\u{25cf} ", Style::default().fg(cx.theme.ui(COLOR_DIM))),
-            Span::styled(
-                WORKING_TREE_LABEL,
-                Style::default().fg(cx.theme.ui(COLOR_SUMMARY)),
-            ),
-        ];
-        Paragraph::new(Line::from(wt_spans)).render(
-            Rect {
-                width: row_area_w,
-                ..wt_rect
-            },
-            buf,
-        );
-
-        if self.viewport_rows == 0 {
-            return;
-        }
-        if self.rows.is_empty() {
-            let msg = if self.loaded { "No commits" } else { "Loading" };
-            Paragraph::new(Line::from(Span::styled(
-                msg,
-                Style::default().fg(cx.theme.ui(COLOR_DIM)),
-            )))
-            .render(
+        if image_mode {
+            let wt_spans = vec![
+                Span::raw(crate::commit_graph_image::rail_prefix(image_cols)),
+                Span::styled(
+                    WORKING_TREE_LABEL,
+                    Style::default().fg(cx.theme.ui(COLOR_SUMMARY)),
+                ),
+            ];
+            Paragraph::new(Line::from(wt_spans)).render(
                 Rect {
-                    x: inner.x,
-                    y: self.first_row_y,
                     width: row_area_w,
                     height: 1,
+                    ..wt_rect
                 },
                 buf,
             );
+        } else {
+            let wt_spans = vec![
+                Span::styled("\u{25cf} ", Style::default().fg(cx.theme.ui(COLOR_DIM))),
+                Span::styled(
+                    WORKING_TREE_LABEL,
+                    Style::default().fg(cx.theme.ui(COLOR_SUMMARY)),
+                ),
+            ];
+            Paragraph::new(Line::from(wt_spans)).render(
+                Rect {
+                    width: row_area_w,
+                    height: 1,
+                    ..wt_rect
+                },
+                buf,
+            );
+            // working tree 节点的连线行：首条可见提交在 lane 0 有纵向轨道
+            // 时画 `│`，把 working tree 与下方提交链连起来；否则不悬空画线。
+            let lane0_vertical = self
+                .rows
+                .get(self.scroll)
+                .and_then(|r| r.cells.first())
+                .is_some_and(|&(ch, _)| rail_continues_below(ch, true));
+            if wt_h >= 2 && lane0_vertical {
+                let cell = &mut buf[(inner.x, body_y + 1)];
+                cell.set_symbol("│");
+                cell.set_fg(lane_color(0));
+            }
+        }
+
+        if self.rows.is_empty() {
+            // 空图只显示一行 Loading / No commits；字符回退下该行不占
+            // 完整的双行提交项，必须在 viewport_rows == 0 的早退之前绘制。
+            // 面板被 pinned_height / max_graph 压得很矮时 working tree
+            // 会占满 body，这时消息行落在面板外，不能往相邻面板里画。
+            let msg = if self.loaded { "No commits" } else { "Loading" };
+            let (msg_x, msg_w) = if image_mode {
+                (
+                    inner.x.saturating_add(image_prefix),
+                    row_area_w.saturating_sub(image_prefix),
+                )
+            } else {
+                (inner.x, row_area_w)
+            };
+            if self.first_row_y < body_y.saturating_add(body_h) && msg_w > 0 {
+                Paragraph::new(Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(cx.theme.ui(COLOR_DIM)),
+                )))
+                .render(
+                    Rect {
+                        x: msg_x,
+                        y: self.first_row_y,
+                        width: msg_w,
+                        height: 1,
+                    },
+                    buf,
+                );
+            }
+            if image_mode {
+                crate::commit_graph_image::push_request(GraphImageRequest {
+                    x: inner.x,
+                    y: body_y,
+                    cols: image_cols,
+                    rows: 1,
+                    nodes: vec![GraphImageNode {
+                        row: 0,
+                        lane: 0,
+                        rgb: wt_node_rgb,
+                    }],
+                    edges: Vec::new(),
+                    bg_rows: Vec::new(),
+                });
+            }
+            return;
+        }
+        if self.viewport_rows == 0 {
+            if image_mode {
+                crate::commit_graph_image::push_request(GraphImageRequest {
+                    x: inner.x,
+                    y: body_y,
+                    cols: image_cols,
+                    rows: 1,
+                    nodes: vec![GraphImageNode {
+                        row: 0,
+                        lane: 0,
+                        rgb: wt_node_rgb,
+                    }],
+                    edges: Vec::new(),
+                    bg_rows: Vec::new(),
+                });
+            }
             return;
         }
 
-        let visible =
-            (self.viewport_rows as usize).min(self.rows.len().saturating_sub(self.scroll));
+        let visible = visible_pre;
         self.visible_rows = visible as u16;
         // Rails align across rows: pad every row's rail run to the widest
         // visible one so subjects start in one column.
-        let rail_w = self
-            .rows
-            .iter()
-            .skip(self.scroll)
-            .take(visible)
-            .map(|r| r.cells.len())
-            .max()
-            .unwrap_or(1);
+        let rail_w = if image_mode {
+            usize::from(image_cols)
+        } else {
+            lanes_pre
+        };
+        let prefix_est = if image_mode {
+            image_prefix
+        } else {
+            PLAIN_PREFIX_COLS
+        };
         // 右侧数据列：提交人、短 commit 号与日期（北京时间）。按可见行的最大
         // 显示宽度对齐；宽度不足时先省掉日期，再压缩提交人列，最后才只保留
         // 短 hash 列（或退回只画左侧摘要）。日期格式与当年判断在每帧取一次
@@ -1309,7 +1549,7 @@ impl CommitGraphPanel {
         let mut right_kind: Option<RightColumnsKind> = None;
         if hash_cols > 0 {
             let full_w = MIN_SUMMARY_COLS
-                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(prefix_est)
                 .saturating_add(1)
                 .saturating_add(author_cols)
                 .saturating_add(1)
@@ -1317,19 +1557,19 @@ impl CommitGraphPanel {
                 .saturating_add(1)
                 .saturating_add(date_cols);
             let author_hash_w = MIN_SUMMARY_COLS
-                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(prefix_est)
                 .saturating_add(1)
                 .saturating_add(author_cols)
                 .saturating_add(1)
                 .saturating_add(hash_cols);
             let squeezed_w = MIN_SUMMARY_COLS
-                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(prefix_est)
                 .saturating_add(1)
                 .saturating_add(AUTHOR_MIN_COLS)
                 .saturating_add(1)
                 .saturating_add(hash_cols);
             let hash_only_w = MIN_SUMMARY_COLS
-                .saturating_add(PLAIN_PREFIX_COLS)
+                .saturating_add(prefix_est)
                 .saturating_add(1)
                 .saturating_add(hash_cols);
             if author_cols > 0 && row_area_w >= full_w {
@@ -1344,7 +1584,7 @@ impl CommitGraphPanel {
                 // 文本至少 MIN_SUMMARY_COLS 列（含固定前缀预留）。
                 let squeezed = row_area_w
                     .saturating_sub(MIN_SUMMARY_COLS)
-                    .saturating_sub(PLAIN_PREFIX_COLS)
+                    .saturating_sub(prefix_est)
                     .saturating_sub(hash_cols)
                     .saturating_sub(2);
                 author_cols = squeezed.min(AUTHOR_MAX_COLS);
@@ -1363,12 +1603,12 @@ impl CommitGraphPanel {
         for row in 0..visible {
             let index = self.scroll + row;
             let graph_row = &self.rows[index];
-            let y = self.first_row_y + row as u16;
+            let y = self.first_row_y + (row as u16).saturating_mul(row_h);
             let row_rect = Rect {
                 x: inner.x,
                 y,
                 width: content_w,
-                height: 1,
+                height: row_h,
             };
             // The picked row: the change list's selected-row anatomy, the
             // band (greyed while COMMITS has not the keys) on a card, the
@@ -1382,7 +1622,36 @@ impl CommitGraphPanel {
             } else {
                 None
             };
-            if picked {
+            if image_mode {
+                // 图片模式下选中/比较高亮也只铺文字区：rail 区背景保持
+                // 面板默认色，点击选中不会让 Sixel/iTerm2 整张图重发。
+                let fill = hover_fill_rect(row_rect);
+                if picked {
+                    let band = match tones {
+                        Some(t) => crate::gradient::rgb_color(
+                            crate::widgets::surface::selected_row_fill(
+                                t,
+                                t.chrome,
+                                cx.focused && self.has_keys,
+                            ),
+                        ),
+                        None => cx.theme.ui(Color::Rgb(0x26, 0x4f, 0x78)),
+                    };
+                    if fill.width > 0 {
+                        buf.set_style(fill, Style::default().bg(band));
+                    }
+                } else if compare_mark.is_some() {
+                    if fill.width > 0 {
+                        buf.set_style(fill, Style::default().bg(compare_bg));
+                    }
+                } else if let Some(bg) =
+                    crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
+                {
+                    if fill.width > 0 {
+                        buf.set_style(fill, Style::default().bg(bg));
+                    }
+                }
+            } else if picked {
                 match tones {
                     Some(t) => crate::widgets::surface::paint_selected_row(
                         buf,
@@ -1413,22 +1682,60 @@ impl CommitGraphPanel {
             } else if let Some(bg) =
                 crate::widgets::hover::row_hover_bg(row_rect, cx.pointer, cx.theme)
             {
-                buf.set_style(row_rect, Style::default().bg(bg));
+                let fill = hover_fill_rect(row_rect);
+                if fill.width > 0 {
+                    buf.set_style(fill, Style::default().bg(bg));
+                }
             }
             if let Some(mark) = compare_mark {
-                let cell = &mut buf[(area.x, y)];
-                cell.set_symbol(crate::widgets::surface::ROW_BAR);
-                cell.set_fg(mark);
+                for dy in 0..row_rect.height {
+                    let cell = &mut buf[(area.x, y + dy)];
+                    cell.set_symbol(crate::widgets::surface::ROW_BAR);
+                    cell.set_fg(mark);
+                }
             }
             let mut spans: Vec<Span> = Vec::new();
-            for &(ch, lane) in &graph_row.cells {
-                spans.push(Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(lane_color(lane)),
-                ));
-            }
-            for _ in graph_row.cells.len()..rail_w + 1 {
-                spans.push(Span::raw(" "));
+            if image_mode {
+                // rail 图形由内联图片覆盖；文本层只留专用占位符，避免
+                // 全局面板接缝覆盖图片区域（flush 前还原为空格）。
+                spans.push(Span::raw(crate::commit_graph_image::rail_prefix(
+                    image_cols,
+                )));
+            } else {
+                for &(ch, lane) in &graph_row.cells {
+                    spans.push(Span::styled(
+                        ch.to_string(),
+                        Style::default().fg(lane_color(lane)),
+                    ));
+                }
+                for _ in graph_row.cells.len()..rail_w + 1 {
+                    spans.push(Span::raw(" "));
+                }
+                // 连线行：把该行处理后仍然向下延续的 lane 画到底部，
+                // 让本项节点与下一项节点（同 lane 或分叉后的 lane）之间
+                // 有连续的 `│`。
+                if row_h > 1 {
+                    let has_parent = !graph_row.commit.parents.is_empty();
+                    for (lane, &(ch, color_lane)) in graph_row.cells.iter().enumerate() {
+                        if !rail_continues_below(ch, has_parent) {
+                            continue;
+                        }
+                        // 窄面板里并发 lane 可能超过摘要区宽度：Pargraph 会
+                        // 安全裁剪节点行，连线行也必须裁剪，不能越过滚动条
+                        // 列、侧栏边框或屏幕右缘直接索引 Buffer。
+                        if lane >= usize::from(row_area_w) {
+                            continue;
+                        }
+                        let Some(col) = inner.x.checked_add(lane as u16) else {
+                            continue;
+                        };
+                        // 只改符号与前景色，保留选中/比较/悬停行已经铺好
+                        // 的背景，否则连线行会从高亮里缺一块。
+                        let cell = &mut buf[(col, y + 1)];
+                        cell.set_symbol("│");
+                        cell.set_fg(lane_color(color_lane));
+                    }
+                }
             }
             for decoration in &graph_row.commit.refs {
                 let (name, is_tag, is_head) = badge_of(decoration);
@@ -1554,6 +1861,7 @@ impl CommitGraphPanel {
                 Paragraph::new(Line::from(spans)).render(
                     Rect {
                         width: row_area_w,
+                        height: 1,
                         ..row_rect
                     },
                     buf,
@@ -1561,10 +1869,90 @@ impl CommitGraphPanel {
             }
         }
 
+        if image_mode {
+            crate::commit_graph_image::push_request(build_graph_image_request(
+                &self.rows,
+                self.scroll,
+                visible,
+                inner.x,
+                body_y,
+                image_cols,
+                wt_node_rgb,
+            ));
+        }
+
         if let Some(metrics) = bar {
             self.last_scrollbar = metrics.area;
             scrollbar::render_vertical_on_chrome(buf, metrics, cx.focused, cx.theme);
         }
+    }
+}
+
+/// 把当前可见的提交图整理成 rail 图片请求：节点、边（含视口上方进入的
+/// 竖线与向下延伸出视口的部分）。图片行 0 是固定的 working tree 行，
+/// 提交行从图片行 1 开始；每行背景色由 post-draw flush 从最终帧读取。
+fn build_graph_image_request(
+    rows: &[GraphRow],
+    scroll: usize,
+    visible: usize,
+    x: u16,
+    y: u16,
+    cols: u16,
+    worktree_rgb: (u8, u8, u8),
+) -> GraphImageRequest {
+    let image_rows = 1u16 + visible as u16;
+
+    let mut nodes = Vec::with_capacity(visible + 1);
+    nodes.push(GraphImageNode {
+        row: 0,
+        lane: 0,
+        rgb: worktree_rgb,
+    });
+    for (offset, row) in rows.iter().skip(scroll).take(visible).enumerate() {
+        nodes.push(GraphImageNode {
+            row: 1 + offset as i32,
+            lane: row.node_lane.min(u16::MAX as usize) as u16,
+            rgb: lane_rgb(row.node_lane),
+        });
+    }
+
+    let last_image_row = i64::from(image_rows) - 1;
+    let scroll_i = scroll as i64;
+    let mut edges = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let from_row = 1 + index as i64 - scroll_i;
+        if from_row > last_image_row {
+            break;
+        }
+        for (parent, carry_lane) in row.parent_rows.iter().zip(row.parent_lanes.iter()) {
+            let to_row = parent.map(|p| 1 + p as i64 - scroll_i);
+            // 图片行 0 是固定的 working tree 行，父提交在首行提交之上时
+            // 这条边完全在视口之外，不能画进 working tree 行。
+            if to_row.is_some_and(|to| to < 1) {
+                continue;
+            }
+            let end_lane = parent
+                .and_then(|p| rows.get(p))
+                .map(|parent_row| parent_row.node_lane.min(u16::MAX as usize) as u16);
+            edges.push(GraphImageEdge {
+                from_row: from_row.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                from_lane: row.node_lane.min(u16::MAX as usize) as u16,
+                carry_lane: (*carry_lane).min(u16::MAX as usize) as u16,
+                to_row: to_row.map(|to| to.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
+                end_lane,
+                rgb: lane_rgb(*carry_lane),
+            });
+        }
+    }
+
+    GraphImageRequest {
+        x,
+        y,
+        cols,
+        rows: image_rows,
+        nodes,
+        edges,
+        bg_rows: Vec::new(),
     }
 }
 

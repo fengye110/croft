@@ -26,6 +26,7 @@ mod click;
 mod code_scanning;
 mod codeql;
 mod commands;
+mod commit_graph_images;
 mod completion;
 mod cursor_blink;
 mod debugger;
@@ -2366,6 +2367,8 @@ pub struct App {
     /// Font-free icon atlas column strips (docs/ICONS.md): per-column sent
     /// signatures and stable Kitty ids, flushed after ratatui's diff.
     icon_strips: icon_strips::IconStripState,
+    /// COMMITS 提交图的 Kitty/iTerm2 内联图片槽位与已发送签名。
+    commit_graph_images: commit_graph_images::CommitGraphImageState,
     /// Clipboard read entrypoint. Production uses the host clipboard; tests
     /// can swap in a deterministic reader for Cmd+V routing assertions.
     clipboard_reader: fn() -> Option<String>,
@@ -4486,6 +4489,7 @@ impl App {
             chrome_sent: std::collections::HashMap::new(),
             chrome_seen: std::collections::HashSet::new(),
             icon_strips: icon_strips::IconStripState::default(),
+            commit_graph_images: commit_graph_images::CommitGraphImageState::default(),
             clipboard_reader: read_system_clipboard,
             remote_launch: None,
             pending_remote_launch_host: None,
@@ -6957,6 +6961,8 @@ fn main_loop(
             // tabs, menus, buttons). Emitted after ratatui's diff, like the
             // chrome pictures above.
             app.flush_icon_strip_overlays_to(drawn, &mut post_overlay_buf);
+            // COMMITS 提交图 rail 区的图形渲染（Kitty / iTerm2 内联图片）。
+            app.flush_commit_graph_images_to(drawn, &mut post_overlay_buf);
             // Welcome-screen logo: same OSC-1337 trick, gated by its own
             // dirty flag and only emitted while the editor pane is in its
             // blank initial state.

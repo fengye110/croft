@@ -574,6 +574,9 @@ impl App {
         // terminal still get converted.
         let image_mode = self.icon_picture_mode();
         crate::icon_render::transform_buffer(frame.buffer_mut(), image_mode);
+        // 提交图 rail 区是专用占位符（不是 frame cell，`paint_surface_seams`
+        // 不会把接缝画进去）；这里把它还原为空格，留给 post-draw 图片覆盖。
+        crate::commit_graph_image::clear_rail_placeholders(frame.buffer_mut());
     }
 
     /// Place the terminal's hardware cursor for this frame, mirroring the
@@ -592,6 +595,8 @@ impl App {
     #[inline(never)]
     pub(super) fn render(&mut self, frame: &mut ratatui::Frame) {
         let _turn = crate::proc::UiTurn::enter();
+        // 提交图在支持内联图片协议的终端走图形渲染，其他终端走字符图回退。
+        crate::commit_graph_image::begin_frame(self.commit_graph_picture_mode());
         self.last_frame_cursor = None;
         if self.show_terminal {
             if self.terminal_session_unrestored {
@@ -2749,7 +2754,7 @@ impl App {
                         (if soft { 1u16 } else { 2u16 }).min(usable_area.height)
                     } else {
                         self.commit_graph
-                            .desired_height(usable_area.height)
+                            .desired_height_for_width(usable_area.height, usable_area.width)
                             .min(max_graph)
                     };
                     let scm_h = usable_area

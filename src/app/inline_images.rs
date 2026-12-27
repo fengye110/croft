@@ -3203,6 +3203,7 @@ impl App {
     pub(super) fn forget_sent_images(&mut self) {
         self.chrome_sent.clear();
         self.icon_strips.forget_sent();
+        self.commit_graph_images.forget_sent();
         self.overlays.activity.forget_sent();
         for side in 0..2 {
             self.overlays.editor[side].forget_sent();

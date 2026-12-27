@@ -1389,39 +1389,47 @@ pub fn delete_all_kitty_images() -> String {
     "\x1b_Ga=d,d=a,q=2\x1b\\".to_string()
 }
 
-/// Encode a straight-RGBA pixel buffer (`width`×`height`, 4 bytes/pixel) as a
-/// DEC sixel DCS string. Colours are quantised to sixel's ≤256 palette
-/// registers with NeuQuant (`color_quant`, already in-tree for GIF); only the
-/// registers that actually appear are declared, which keeps the payload small
-/// for the near-two-colour codicons. The image is emitted opaque — callers bake
-/// the surrounding pane bg into the source exactly like the OSC/Kitty paths, so
-/// no transparency handling is needed. Sixel values are 0–100 *percentages*,
-/// not 0–255. Pixels are written in horizontal bands of six rows, one pass per
-/// colour, with run-length compression (`!count char`).
+/// 把直通 RGBA（`width`×`height`，每像素 4 字节）编码成 DEC Sixel DCS。
+/// 调色板优先精确映射（≤256 色），否则按 RGB555/RGB444 量化到 ≤256 色，
+/// 只有极端情况才回退 NeuQuant。Sixel 颜色值是 0–100 百分比而不是 0–255；
+/// 每 6 行一个 band，按颜色输出位行并做游程压缩（`!count char`）。
 pub fn encode_sixel_rgba(rgba: &[u8], width: u32, height: u32) -> String {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return String::new();
     }
-    // NeuQuant wants `colors` >= 64 and treats the buffer as RGBA. samplefac=1
-    // is the highest quality; our overlays are tiny so the cost is negligible.
-    let nq = color_quant::NeuQuant::new(1, 256, &rgba[..w * h * 4]);
-    let palette = nq.color_map_rgb(); // 256 * 3 (R,G,B bytes)
-    // Pixels below this alpha are left unpainted so the host's existing cell
-    // content shows through (P2=1 below). The activity-bar icons bake an opaque
-    // bg, so every pixel is painted; only letterboxed overlays (SSH empty state)
-    // exercise the transparent path.
+    // alpha 低于阈值的像素不画（P2=1 透明背景），由宿主原来的 cell 内容
+    // 透出；图标/提交图都烘焙了不透明背景，所有像素都会绘制。
     const ALPHA_CUTOFF: u8 = 128;
-    let mut indices = vec![0u8; w * h];
-    let mut opaque = vec![false; w * h];
-    for i in 0..w * h {
-        let px = &rgba[i * 4..i * 4 + 4];
-        if px[3] >= ALPHA_CUTOFF {
-            opaque[i] = true;
-            indices[i] = nq.index_of(px) as u8;
+    // 小图优先精确调色板；大图颜色可能超过 256，直接量化走快速路径，
+    // 避免对大编辑器 COMMITS 图逐次做 NeuQuant 训练。
+    const EXACT_PIXEL_LIMIT: usize = 40_000;
+    if w * h > EXACT_PIXEL_LIMIT {
+        // 大图（编辑器 COMMITS 等）走 RGB444 单遍量化编码：量化与 band
+        // 编码合并成一次像素扫描，避免每帧再遍历 265k 像素两三次。
+        if let Some(out) = encode_sixel_rgba_quantized(rgba, w, h, ALPHA_CUTOFF, 4) {
+            return out;
         }
+        let (palette, indices, opaque) = neuquant_sixel_indices(rgba, w, h, ALPHA_CUTOFF);
+        return encode_sixel_from_indices(&palette, &indices, &opaque, w, h, width, height);
     }
+    let (palette, indices, opaque) = exact_sixel_indices(rgba, w, h, ALPHA_CUTOFF)
+        .or_else(|| quantized_sixel_indices(rgba, w, h, ALPHA_CUTOFF, 5))
+        .or_else(|| quantized_sixel_indices(rgba, w, h, ALPHA_CUTOFF, 4))
+        .unwrap_or_else(|| neuquant_sixel_indices(rgba, w, h, ALPHA_CUTOFF));
+    encode_sixel_from_indices(&palette, &indices, &opaque, w, h, width, height)
+}
 
+/// 把已量化的调色板/索引/不透明掩码编码成 Sixel DCS 字符串。
+fn encode_sixel_from_indices(
+    palette: &[u8],
+    indices: &[u8],
+    opaque: &[bool],
+    w: usize,
+    h: usize,
+    width: u32,
+    height: u32,
+) -> String {
     let mut out = String::with_capacity(w * h / 4 + 512);
     // P2=1: positions left unset stay transparent (show prior cell content).
     out.push_str("\x1bP0;1;0q");
@@ -1434,58 +1442,77 @@ pub fn encode_sixel_rgba(rgba: &[u8], width: u32, height: u32) -> String {
             used[indices[i] as usize] = true;
         }
     }
-    let scale = |v: u8| -> u32 { (v as u32 * 100 + 127) / 255 };
+    let mut used_colors: Vec<u8> = Vec::with_capacity(256);
     for (c, is_used) in used.iter().enumerate() {
-        if !is_used {
-            continue;
+        if *is_used {
+            used_colors.push(c as u8);
         }
+    }
+    let mut slot_of_color = [0u16; 256];
+    for (slot, &c) in used_colors.iter().enumerate() {
+        slot_of_color[c as usize] = slot as u16;
+    }
+    use std::fmt::Write as _;
+    let scale = |v: u8| -> u32 { (v as u32 * 100 + 127) / 255 };
+    for &c in &used_colors {
+        let c = c as usize;
         let (r, g, b) = (palette[c * 3], palette[c * 3 + 1], palette[c * 3 + 2]);
-        out.push_str(&format!("#{c};2;{};{};{}", scale(r), scale(g), scale(b)));
+        let _ = write!(
+            &mut out,
+            "#{c};2;{};{};{}",
+            scale(r),
+            scale(g),
+            scale(b)
+        );
     }
 
-    // One band per six rows; within a band, one left-to-right pass per colour.
+    // 每个 band 覆盖 6 行：先遍历一次该 band 的像素，按颜色填好各自的
+    // Sixel 位行，再只输出这个 band 实际出现的颜色（不再每个 band 扫描
+    // 全部调色板寄存器）。旧的按颜色扫描整个 band 是「颜色数 × band 数
+    // × 像素数」，重发时在 debug 构建下是主要开销。
+    let mut band_bits = vec![0u8; used_colors.len() * w];
+    let mut slot_seen = vec![false; used_colors.len()];
+    let mut band_slots: Vec<usize> = Vec::with_capacity(32);
     let mut band = 0usize;
     while band < h {
         let rows = (h - band).min(6);
-        let mut first_color_in_band = true;
-        for (c, is_used) in used.iter().enumerate() {
-            if !is_used {
-                continue;
-            }
-            // Build this colour's sixel chars for the whole row width.
-            let mut row: Vec<u8> = Vec::with_capacity(w);
-            let mut any = false;
+        band_slots.clear();
+        for r in 0..rows {
+            let y = band + r;
             for x in 0..w {
-                let mut bits = 0u8;
-                for r in 0..rows {
-                    let p = (band + r) * w + x;
-                    if opaque[p] && indices[p] as usize == c {
-                        bits |= 1 << r;
-                    }
+                let p = y * w + x;
+                if !opaque[p] {
+                    continue;
                 }
-                if bits != 0 {
-                    any = true;
+                let slot = slot_of_color[indices[p] as usize] as usize;
+                if !slot_seen[slot] {
+                    // 本 band 首次用到这个槽位：清掉上一个 band 留下的位行。
+                    slot_seen[slot] = true;
+                    band_slots.push(slot);
+                    band_bits[slot * w..(slot + 1) * w].fill(0);
                 }
-                row.push(0x3F + bits);
+                band_bits[slot * w + x] |= 1u8 << r;
             }
-            if !any {
-                continue; // this colour is absent from the band
-            }
+        }
+        let mut first_color_in_band = true;
+        for &slot in &band_slots {
+            let c = used_colors[slot];
+            let row = &band_bits[slot * w..(slot + 1) * w];
             if !first_color_in_band {
                 out.push('$'); // graphics carriage return: overlay next colour
             }
             first_color_in_band = false;
-            out.push_str(&format!("#{c}"));
+            let _ = write!(&mut out, "#{c}");
             // Run-length encode the row.
             let mut x = 0usize;
             while x < w {
-                let ch = row[x];
+                let ch = 0x3F + row[x];
                 let mut run = 1usize;
-                while x + run < w && row[x + run] == ch {
+                while x + run < w && row[x + run] == row[x] {
                     run += 1;
                 }
                 if run >= 4 {
-                    out.push_str(&format!("!{run}"));
+                    let _ = write!(&mut out, "!{run}");
                     out.push(ch as char);
                 } else {
                     for _ in 0..run {
@@ -1495,6 +1522,9 @@ pub fn encode_sixel_rgba(rgba: &[u8], width: u32, height: u32) -> String {
                 x += run;
             }
         }
+        for &slot in &band_slots {
+            slot_seen[slot] = false;
+        }
         out.push('-'); // graphics new line: advance to the next band
         band += 6;
     }
@@ -1503,10 +1533,253 @@ pub fn encode_sixel_rgba(rgba: &[u8], width: u32, height: u32) -> String {
     out
 }
 
-/// Decode a baked PNG back to RGBA and encode it as sixel. The OSC/Kitty paths
-/// base64 the PNG as-is; sixel needs raw pixels, so we pay one decode here. The
-/// caller has already sized the PNG to an exact cell-pixel multiple, so the
-/// sixel lands on the same cells.
+/// 精确调色板：图上实际颜色不超过 256 种时直接映射，否则返回 None。
+fn exact_sixel_indices(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    alpha_cutoff: u8,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<bool>)> {
+    let mut palette = vec![0u8; 256 * 3];
+    let mut indices = vec![0u8; w * h];
+    let mut opaque = vec![false; w * h];
+    let mut exact: std::collections::HashMap<u32, u8> =
+        std::collections::HashMap::with_capacity(256);
+    for i in 0..w * h {
+        let px = &rgba[i * 4..i * 4 + 4];
+        if px[3] < alpha_cutoff {
+            continue;
+        }
+        let key = (u32::from(px[0]) << 16) | (u32::from(px[1]) << 8) | u32::from(px[2]);
+        let idx = if let Some(&idx) = exact.get(&key) {
+            idx
+        } else {
+            if exact.len() >= 256 {
+                return None;
+            }
+            let idx = exact.len() as u8;
+            exact.insert(key, idx);
+            let o = idx as usize * 3;
+            palette[o] = px[0];
+            palette[o + 1] = px[1];
+            palette[o + 2] = px[2];
+            idx
+        };
+        opaque[i] = true;
+        indices[i] = idx;
+    }
+    Some((palette, indices, opaque))
+}
+
+/// 按每通道 `bits` 位（5=RGB555，4=RGB444）量化成最多 256 种颜色；颜色桶
+/// 超过 256 个时返回 None（调用方降一档再试）。
+fn quantized_sixel_indices(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    alpha_cutoff: u8,
+    bits: u32,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<bool>)> {
+    debug_assert!(bits >= 1 && bits < 8);
+    let shift = 8 - bits;
+    let levels = 1usize << bits;
+    let mut lut = vec![0xFFFFu16; levels * levels * levels];
+    let mut palette = vec![0u8; 256 * 3];
+    let mut indices = vec![0u8; w * h];
+    let mut opaque = vec![false; w * h];
+    let mut used = 0usize;
+    let half = 1u8 << (shift - 1);
+    for i in 0..w * h {
+        let px = &rgba[i * 4..i * 4 + 4];
+        if px[3] < alpha_cutoff {
+            continue;
+        }
+        let r = px[0] >> shift;
+        let g = px[1] >> shift;
+        let b = px[2] >> shift;
+        let key = ((r as usize) << (2 * bits)) | ((g as usize) << bits) | (b as usize);
+        let idx = if lut[key] == 0xFFFF {
+            if used >= 256 {
+                return None;
+            }
+            let idx = used as u8;
+            lut[key] = u16::from(idx);
+            let o = used * 3;
+            palette[o] = (r << shift) | half;
+            palette[o + 1] = (g << shift) | half;
+            palette[o + 2] = (b << shift) | half;
+            used += 1;
+            idx
+        } else {
+            lut[key] as u8
+        };
+        opaque[i] = true;
+        indices[i] = idx;
+    }
+    Some((palette, indices, opaque))
+}
+
+/// 超过 256 色且量化后仍超限的极少数图才走 NeuQuant；用 samplefac=10
+/// 加速训练，并用 RGB444 查找表缓存 `index_of`，避免逐像素扫调色板。
+fn neuquant_sixel_indices(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    alpha_cutoff: u8,
+) -> (Vec<u8>, Vec<u8>, Vec<bool>) {
+    let nq = color_quant::NeuQuant::new(10, 256, &rgba[..w * h * 4]);
+    let mut palette = vec![0u8; 256 * 3];
+    palette.copy_from_slice(&nq.color_map_rgb());
+    let mut indices = vec![0u8; w * h];
+    let mut opaque = vec![false; w * h];
+    let mut cache = vec![0xFFFFu16; 4096];
+    for i in 0..w * h {
+        let px = &rgba[i * 4..i * 4 + 4];
+        if px[3] < alpha_cutoff {
+            continue;
+        }
+        let key = (((px[0] >> 4) as usize) << 8)
+            | (((px[1] >> 4) as usize) << 4)
+            | ((px[2] >> 4) as usize);
+        let idx = if cache[key] == 0xFFFF {
+            let qpx = [
+                ((px[0] >> 4) << 4) | 8,
+                ((px[1] >> 4) << 4) | 8,
+                ((px[2] >> 4) << 4) | 8,
+                255,
+            ];
+            let idx = nq.index_of(&qpx) as u16;
+            cache[key] = idx;
+            idx
+        } else {
+            cache[key]
+        };
+        opaque[i] = true;
+        indices[i] = idx as u8;
+    }
+    (palette, indices, opaque)
+}
+
+/// 大图（>40k 像素）的 Sixel 量化编码：把 RGB 量化和 band 位图/游程输出
+/// 合并成单次像素扫描，直接在发现新颜色时分配槽位；某个 band 首次用到
+/// 颜色时再补写调色板定义。每通道 `bits` 位（4=RGB444），超过 256 个颜色
+/// 桶时返回 None，由调用方回退 NeuQuant。
+fn encode_sixel_rgba_quantized(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    alpha_cutoff: u8,
+    bits: u32,
+) -> Option<String> {
+    use std::fmt::Write as _;
+    debug_assert!(bits >= 1 && bits < 8);
+    let shift = 8 - bits;
+    let levels = 1usize << bits;
+    // LUT 保存槽位+1（0=尚未分配），避免 HashMap 与单独的索引数组。
+    let mut lut = vec![0u16; levels * levels * levels];
+    let mut palette = [0u8; 256 * 3];
+    let half = 1u8 << (shift - 1);
+    let scale = |v: u8| -> u32 { (v as u32 * 100 + 127) / 255 };
+    let mut out = String::with_capacity(w * h / 6 + 512);
+    out.push_str("\x1bP0;1;0q");
+    let _ = write!(&mut out, "\"1;1;{};{}", w, h);
+    // 每个槽位占一行 band 位图（256 × w 字节）；实际只使用前 slot_count 行。
+    let mut band_bits = vec![0u8; 256 * w];
+    let mut defined = [false; 256];
+    let mut slot_seen = [false; 256];
+    let mut band_slots: Vec<usize> = Vec::with_capacity(32);
+    let mut slot_count = 0usize;
+    let mut band = 0usize;
+    while band < h {
+        let rows = (h - band).min(6);
+        band_slots.clear();
+        for r in 0..rows {
+            let y = band + r;
+            let row = &rgba[y * w * 4..(y + 1) * w * 4];
+            let bit = 1u8 << r;
+            for x in 0..w {
+                let px = &row[x * 4..x * 4 + 4];
+                if px[3] < alpha_cutoff {
+                    continue;
+                }
+                let rq = px[0] >> shift;
+                let gq = px[1] >> shift;
+                let bq = px[2] >> shift;
+                let key = ((rq as usize) << (2 * bits)) | ((gq as usize) << bits) | (bq as usize);
+                let mut slot_p1 = lut[key];
+                if slot_p1 == 0 {
+                    if slot_count >= 256 {
+                        return None;
+                    }
+                    let slot = slot_count;
+                    slot_count += 1;
+                    slot_p1 = (slot + 1) as u16;
+                    lut[key] = slot_p1;
+                    let o = slot * 3;
+                    palette[o] = (rq << shift) | half;
+                    palette[o + 1] = (gq << shift) | half;
+                    palette[o + 2] = (bq << shift) | half;
+                }
+                let slot = (slot_p1 - 1) as usize;
+                if !slot_seen[slot] {
+                    slot_seen[slot] = true;
+                    band_slots.push(slot);
+                    // 清掉该槽位在前一个 band 留下的位行。
+                    band_bits[slot * w..(slot + 1) * w].fill(0);
+                }
+                band_bits[slot * w + x] |= bit;
+            }
+        }
+        let mut first = true;
+        for &slot in &band_slots {
+            if !first {
+                out.push('$');
+            }
+            first = false;
+            let c = slot as usize;
+            if !defined[c] {
+                defined[c] = true;
+                let _ = write!(
+                    &mut out,
+                    "#{c};2;{};{};{}",
+                    scale(palette[c * 3]),
+                    scale(palette[c * 3 + 1]),
+                    scale(palette[c * 3 + 2])
+                );
+            }
+            let _ = write!(&mut out, "#{c}");
+            let row = &band_bits[slot * w..(slot + 1) * w];
+            let mut x = 0usize;
+            while x < w {
+                let ch = 0x3F + row[x];
+                let mut run = 1usize;
+                while x + run < w && row[x + run] == row[x] {
+                    run += 1;
+                }
+                if run >= 4 {
+                    let _ = write!(&mut out, "!{run}");
+                    out.push(ch as char);
+                } else {
+                    for _ in 0..run {
+                        out.push(ch as char);
+                    }
+                }
+                x += run;
+            }
+        }
+        for &slot in &band_slots {
+            slot_seen[slot] = false;
+        }
+        out.push('-');
+        band += 6;
+    }
+    out.push_str("\x1b\\");
+    Some(out)
+}
+
+/// 把已烘焙的 PNG 解码成 RGBA 再编码成 Sixel（通用路径；COMMITS 图直接传
+/// RGBA，省掉这一步解码）。调用方已经把 PNG 尺寸对齐到整 cell 像素，所以
+/// Sixel 会落在同样的单元格上。
 pub fn build_inline_image_sixel(png: &[u8]) -> Option<String> {
     let img = image::load_from_memory(png).ok()?.to_rgba8();
     let (w, h) = (img.width(), img.height());
@@ -1643,6 +1916,11 @@ pub const KITTY_ID_FILE_MENU: u32 = KITTY_ID_BASE + 31;
 pub const KITTY_ID_ICON_STRIP_BASE: u32 = KITTY_ID_BASE + 32;
 /// One strip id per screen column, capped well below the id space.
 pub const KITTY_ID_ICON_STRIP_MAX: u32 = 512;
+/// COMMITS 提交图图片槽位（Kitty 图片/放置 id）：每次绘制一个屏幕区域，
+/// 紧接 icon strip 的 id 区间之后分配。
+pub const KITTY_ID_COMMIT_GRAPH_BASE: u32 = KITTY_ID_ICON_STRIP_BASE + KITTY_ID_ICON_STRIP_MAX;
+/// 提交图同一帧最多同时绘制多少个区域（侧栏 + 编辑器活动/只读分栏）。
+pub const KITTY_ID_COMMIT_GRAPH_MAX: u32 = 16;
 
 /// Apply tmux DCS passthrough wrapping to an inline-image escape when needed.
 /// Sixel passes through tmux natively (tmux built with sixel support renders it

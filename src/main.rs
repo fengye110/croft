@@ -36,6 +36,7 @@ mod collab_agent;
 mod color_depth;
 mod command_history;
 mod command_registry;
+mod commit_graph_image;
 mod config_layers;
 mod config_sync;
 mod cpp_build;

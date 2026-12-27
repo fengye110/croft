@@ -964,6 +964,10 @@ pub struct GraphRow {
     /// 每个父提交在图上延伸到的 lane（与 `commit.parents` 一一对应）：
     /// 主父继承节点 lane，merge 的额外父使用展开或合流后的 lane。
     pub parent_lanes: Vec<usize>,
+    /// 每个父提交在当前图行列表中的下标（与 `commit.parents` 一一对应）；
+    /// 父提交不在当前图里（被过滤或截断）时为 `None`。图形渲染据此确定
+    /// 边终点与合流弯角的位置。
+    pub parent_rows: Vec<Option<usize>>,
 }
 
 /// Lay the topo-ordered commit list (newest first) out into lanes.
@@ -1072,10 +1076,30 @@ pub fn layout_graph(commits: Vec<GraphCommit>) -> Vec<GraphRow> {
             cells,
             node_lane,
             parent_lanes,
+            parent_rows: Vec::new(),
         });
         while lanes.last().is_some_and(|l| l.is_none()) {
             lanes.pop();
         }
+    }
+    let parent_rows: Vec<Vec<Option<usize>>> = {
+        let index_by_hash: std::collections::HashMap<&str, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.commit.hash.as_str(), i))
+            .collect();
+        rows.iter()
+            .map(|row| {
+                row.commit
+                    .parents
+                    .iter()
+                    .map(|parent| index_by_hash.get(parent.as_str()).copied())
+                    .collect()
+            })
+            .collect()
+    };
+    for (row, parents) in rows.iter_mut().zip(parent_rows) {
+        row.parent_rows = parents;
     }
     rows
 }
