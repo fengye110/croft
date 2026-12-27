@@ -114,6 +114,9 @@ pub(super) enum CommitAction {
 /// of the operation, applied to the app when it arrives.
 pub(super) type GitNetDone = Box<dyn FnOnce(&mut App) + Send>;
 
+/// What runs once a commit has landed, with the name the user knows it by.
+pub(super) type FollowUp = (&'static str, GitNetDone);
+
 /// A Source Control write that records the files on disk (#1438): a commit
 /// variant or a stash. Held while the unsaved-changes prompt is open, and
 /// across a format-on-save write, so the choice runs the request it
@@ -171,6 +174,18 @@ pub enum BranchPurpose {
 pub(super) const COMMIT_GRAPH_LIMIT: usize = 400;
 /// j 导航按需扩图的上限，避免极端仓库一次拉取过多历史。
 pub(super) const COMMIT_GRAPH_LIMIT_MAX: usize = 6400;
+
+impl BranchPurpose {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Checkout => "Checkout / Create Branch",
+            Self::CreateFrom => "Create Branch from",
+            Self::Delete => "Delete Branch",
+            Self::Merge => "Merge Branch",
+            Self::Rebase => "Rebase onto Branch",
+        }
+    }
+}
 
 /// A COMMITS graph reply: the root and revspec it answers, the laid-out rows,
 /// and the freshly read branch list (newest commit first).
@@ -759,6 +774,14 @@ impl App {
         self.editor.overwrite = self.overwrite_mode;
         self.editor.whitespace_mode =
             whitespace_mode_in(&self.language_prefs, self.whitespace_mode, scope);
+        self.editor.indent_prefs = indent_prefs_in(&self.language_prefs, self.indent_prefs, scope);
+        self.editor.save_cleanup = save_cleanup_in(&self.language_prefs, self.save_cleanup, scope);
+        let wrap = self
+            .language_prefs
+            .get(scope)
+            .and_then(|p| p.word_wrap)
+            .unwrap_or(self.word_wrap);
+        self.editor.set_wrap_default(wrap);
         if !self.inline_blame_enabled {
             self.blame_refetch_queued = false;
             return;
@@ -3734,6 +3757,10 @@ impl App {
             .to_string();
         let working_path = root.join(&path);
         let encoding = self.open_tab_encoding(&working_path);
+        // 点击 CHANGES 文件后 COMMITS 编辑器标签页让位给文件 diff：仅当
+        // COMMITS 原本在编辑器区（图会切回侧栏较小的可见区）时才需要让
+        // 选中的提交重新居中；COMMITS 一直在侧栏时不应改变滚动位置。
+        let graph_was_in_editor = self.commit_graph_in_editor();
         self.status = format!("Loading {label}\u{2026}");
         self.spawn_git_view(move || {
             let result = match &mode {
@@ -3857,10 +3884,12 @@ impl App {
                                 }
                             }
                         }
-                        // 点击 CHANGES 文件后 COMMITS 编辑器标签页让位给文件
-                        // diff：若 COMMITS 原本在编辑器区，图会切回侧栏较小的
-                        // 可见区；让刚选中的提交继续居中，避免切回后滚出视口。
-                        app.commit_graph.recenter_selected();
+                        // 若 COMMITS 原本在编辑器区，图会切回侧栏较小的可见区；
+                        // 让刚选中的提交继续居中，避免切回后滚出视口。仅对
+                        // 这种场景生效，侧栏 COMMITS 的滚动位置保持不变。
+                        if graph_was_in_editor {
+                            app.commit_graph.recenter_selected();
+                        }
                         app.status = format!("Showing {label}");
                     }
                     Err(e) => {
@@ -4583,8 +4612,8 @@ impl App {
         let Some(op) = self.git_operation_or_say() else {
             return;
         };
-        let r = crate::git::continue_operation(&self.scm_root(), op);
-        self.report_git_operation_step(op, r, "Continued");
+        let root = self.scm_root();
+        self.spawn_git_step(root, op, crate::git::continue_operation, "Continued", None);
     }
 
     /// Skip the commit the rebase, cherry-pick or revert stopped on
@@ -4596,8 +4625,14 @@ impl App {
         let Some(op) = self.git_operation_or_say() else {
             return;
         };
-        let r = crate::git::skip_operation(&self.scm_root(), op);
-        self.report_git_operation_step(op, r, "Skipped a commit of");
+        let root = self.scm_root();
+        self.spawn_git_step(
+            root,
+            op,
+            crate::git::skip_operation,
+            "Skipped a commit of",
+            None,
+        );
     }
 
     /// Mark the commit a bisect is on good or bad (#1356).
@@ -4614,15 +4649,17 @@ impl App {
         );
     }
 
-    /// Report a Continue or Skip, saying where the operation stands now:
+    /// Report a Continue or Skip in the repository at `root`, which the
+    /// panel may have left meanwhile, saying where the operation stands now:
     /// finished, or stopped again (the next conflict, with its step).
     pub(super) fn report_git_operation_step(
         &mut self,
+        root: &Path,
         op: crate::git::RepoOp,
         r: Result<String, String>,
         verb: &str,
     ) {
-        let now = crate::git::repo_operation(&self.scm_root());
+        let now = crate::git::repo_operation(root);
         let done = match now {
             None => format!("{verb} the {}, which is done", op.command()),
             Some(next) => format!("{verb} the {}, now {}", op.command(), next.label()),
@@ -4630,18 +4667,82 @@ impl App {
         self.run_scm_op(op.command(), r, &done, &format!("Git {}", op.command()));
     }
 
+    /// Continuing or skipping can sign the next commit. Keep the same
+    /// worker and terminal rules as a new commit.
+    fn spawn_git_step(
+        &mut self,
+        root: PathBuf,
+        op: crate::git::RepoOp,
+        step: fn(&std::path::Path, crate::git::RepoOp) -> Result<String, String>,
+        verb: &'static str,
+        follow_up: Option<FollowUp>,
+    ) {
+        self.spawn_git_net(op.command(), move || {
+            let result = step(&root, op);
+            Box::new(move |app| {
+                let success = result.is_ok();
+                app.report_git_operation_step(&root, op, result, verb);
+                if success {
+                    app.run_follow_up(&root, follow_up);
+                }
+            })
+        });
+    }
+
+    /// Run what was asked for after a commit in the repository at `root`.
+    /// Never push or sync a repository selected in the meantime: say that
+    /// it did not run, so the user can go back and do it there.
+    fn run_follow_up(&mut self, root: &Path, follow_up: Option<FollowUp>) {
+        let Some((what, then)) = follow_up else {
+            return;
+        };
+        if self.scm_root() == root {
+            then(self);
+        } else {
+            self.say_left_undone(root, &format!("{what} did not run"));
+        }
+    }
+
+    fn say_left_undone(&mut self, root: &Path, undone: &str) {
+        let line = format!(
+            "Committed in {}, but {undone}: Source Control moved to another repository",
+            self.status_path(root)
+        );
+        self.git_output_log.push(line.clone());
+        self.status = line;
+    }
+
     /// After a commit made from Source Control mid-rebase (#1356, the #989
     /// path): carry on with the rebase, as VS Code's Commit button does
     /// there, instead of leaving HEAD detached with the rest unapplied.
-    pub(super) fn continue_rebase_after_commit(&mut self) -> bool {
-        let root = self.scm_root();
+    /// `root` is the repository that committed. When the panel has moved to
+    /// another one since, nothing more runs in either.
+    pub(super) fn continue_rebase_after_commit(
+        &mut self,
+        root: PathBuf,
+        follow_up: Option<FollowUp>,
+    ) {
         let Some(op @ crate::git::RepoOp::Rebase { .. }) = crate::git::repo_operation(&root) else {
-            return true;
+            self.run_follow_up(&root, follow_up);
+            return;
         };
-        let r = crate::git::continue_operation(&root, op);
-        let continued = r.is_ok();
-        self.report_git_operation_step(op, r, "Committed and continued");
-        continued
+        if self.scm_root() != root {
+            let undone = match follow_up {
+                Some((what, _)) => {
+                    format!("the rebase was not continued and {what} did not run")
+                }
+                None => String::from("the rebase was not continued"),
+            };
+            self.say_left_undone(&root, &undone);
+            return;
+        }
+        self.spawn_git_step(
+            root,
+            op,
+            crate::git::continue_operation,
+            "Committed and continued",
+            follow_up,
+        );
     }
 
     /// Run an immediate git operation: log it, surface its summary or error
@@ -4665,6 +4766,12 @@ impl App {
                 let summary = crate::git::result_line(&summary);
                 let line = if summary.is_empty() {
                     ok_prefix.to_string()
+                } else if summary
+                    .strip_prefix(ok_prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                {
+                    // Git already names some actions, e.g. "Deleted branch spike".
+                    summary.to_string()
                 } else {
                     format!("{ok_prefix}: {summary}")
                 };
@@ -4698,7 +4805,11 @@ impl App {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        let signing = self.git_signing.clone();
         std::thread::spawn(move || {
+            if let Some(terminal) = signing {
+                terminal.install_for_worker();
+            }
             let _ = tx.send(job());
         });
         self.git_net_job = Some((what.to_string(), self.active_scm_root.clone(), rx));
@@ -5074,14 +5185,15 @@ impl App {
         }
         let root = self.scm_root();
         let committed = message.clone();
+        let committed_in = root.clone();
         self.spawn_commit(
             message,
             move || crate::git::commit_staged(&root, &committed),
-            |app, r| {
+            move |app, r| {
                 let committed = r.is_ok();
                 app.run_scm_op("commit -m", r, "Committed staged", "Commit staged");
                 if committed {
-                    app.continue_rebase_after_commit();
+                    app.continue_rebase_after_commit(committed_in, None);
                 }
             },
         );
@@ -5103,17 +5215,18 @@ impl App {
         }
         let root = self.scm_root();
         let committed = message.clone();
+        let committed_in = root.clone();
         self.spawn_commit(
             message,
             move || {
                 crate::git::stage_all(&root).map_err(|err| format!("stage all failed: {err}"))?;
                 crate::git::commit_staged(&root, &committed)
             },
-            |app, r| {
+            move |app, r| {
                 let committed = r.is_ok();
                 app.run_scm_op("commit (all)", r, "Committed all", "Commit all");
                 if committed {
-                    app.continue_rebase_after_commit();
+                    app.continue_rebase_after_commit(committed_in, None);
                 }
             },
         );
@@ -5190,20 +5303,21 @@ impl App {
         }
         let root = self.scm_root();
         let committed = message.clone();
+        let committed_in = root.clone();
         self.spawn_commit(
             message,
             move || crate::git::commit(&root, &committed),
-            |app, commit| {
+            move |app, commit| {
                 app.log_git("commit", &commit);
                 if let Err(err) = commit {
                     app.report_commit_failure(&err);
                     return;
                 }
                 // Mid-rebase, sync only once the rebase is back on its branch.
-                if !app.continue_rebase_after_commit() {
-                    return;
-                }
-                app.sync_source_control();
+                app.continue_rebase_after_commit(
+                    committed_in,
+                    Some(("Sync", Box::new(App::sync_source_control))),
+                );
             },
         );
     }
@@ -5531,6 +5645,14 @@ impl App {
         if self.repo_git_busy() {
             return;
         }
+        // These two wait for a running clone too. Keep the picked branch.
+        if matches!(
+            self.branch_purpose,
+            BranchPurpose::Merge | BranchPurpose::Rebase
+        ) && self.git_net_busy()
+        {
+            return;
+        }
         let Some(picker) = self.branch_picker.as_ref() else {
             return;
         };
@@ -5543,7 +5665,7 @@ impl App {
                 }
             }
             BranchPurpose::CreateFrom => {
-                let Some(base) = picker.selected_existing_branch() else {
+                let Some(base) = picker.selected_existing_ref() else {
                     return;
                 };
                 self.close_branch_picker();
@@ -5558,24 +5680,46 @@ impl App {
                     return;
                 };
                 self.close_branch_picker();
-                let r = crate::git::delete_branch(&self.scm_root(), &name);
+                let root = self.scm_root();
+                let r = crate::git::delete_branch(&root, &name);
+                if let Err(ref err) = r
+                    && crate::git::is_unmerged_branch_error(err)
+                    && let Some(tip) = crate::git::local_branch_tip(&root, &name)
+                {
+                    self.log_git("branch -d", &r);
+                    self.open_input_prompt(crate::widgets::input_prompt::InputPrompt::confirm(
+                        crate::widgets::input_prompt::InputPurpose::ForceDeleteBranch {
+                            root,
+                            tip,
+                            name: name.clone(),
+                        },
+                        format!("Branch '{name}' is not fully merged. Delete anyway?"),
+                        "Enter or Y to force delete · Esc or N to keep",
+                    ));
+                    self.status = format!(
+                        "Branch '{name}' is not fully merged — press Enter/Y to force delete or Esc to keep"
+                    );
+                    return;
+                }
                 self.run_scm_op("branch -d", r, "Deleted branch", "Delete branch");
             }
             BranchPurpose::Merge => {
-                let Some(name) = picker.selected_existing_branch() else {
+                let Some(branch_ref) = picker.selected_existing_ref() else {
                     return;
                 };
                 self.close_branch_picker();
-                let r = crate::git::merge_branch(&self.scm_root(), &name);
-                self.run_scm_op("merge", r, "Merged", "Merge");
+                self.spawn_scm_op("merge", "Merged", "Merge", move |root| {
+                    crate::git::merge_branch(root, &branch_ref)
+                });
             }
             BranchPurpose::Rebase => {
-                let Some(name) = picker.selected_existing_branch() else {
+                let Some(branch_ref) = picker.selected_existing_ref() else {
                     return;
                 };
                 self.close_branch_picker();
-                let r = crate::git::rebase_branch(&self.scm_root(), &name);
-                self.run_scm_op("rebase", r, "Rebased", "Rebase");
+                self.spawn_scm_op("rebase", "Rebased", "Rebase", move |root| {
+                    crate::git::rebase_branch(root, &branch_ref)
+                });
             }
         }
     }
@@ -5718,10 +5862,11 @@ impl App {
         }
         let root = self.scm_root();
         let committed = message.clone();
+        let committed_in = root.clone();
         self.spawn_commit(
             message,
             move || crate::git::commit(&root, &committed),
-            |app, r| {
+            move |app, r| {
                 app.log_git("commit", &r);
                 let commit_summary = match r {
                     Ok(s) => crate::git::headline(&s).to_string(),
@@ -5732,17 +5877,17 @@ impl App {
                 };
                 // Mid-rebase, push only once the rebase is back on its
                 // branch, never from the detached HEAD it works on.
-                if !app.continue_rebase_after_commit() {
-                    return;
-                }
-                let root = app.scm_root();
-                app.spawn_git_net("push", move || {
-                    let r = crate::git::push_or_publish(&root);
-                    Box::new(move |app: &mut App| app.finish_commit_and_push(commit_summary, r))
-                });
-                app.active_git_bypass_debounce();
-                app.refresh_git_status_debounced();
-                app.refresh_source_control();
+                let push = move |app: &mut App| {
+                    let root = app.scm_root();
+                    app.spawn_git_net("push", move || {
+                        let r = crate::git::push_or_publish(&root);
+                        Box::new(move |app: &mut App| app.finish_commit_and_push(commit_summary, r))
+                    });
+                    app.active_git_bypass_debounce();
+                    app.refresh_git_status_debounced();
+                    app.refresh_source_control();
+                };
+                app.continue_rebase_after_commit(committed_in, Some(("Push", Box::new(push))));
             },
         );
     }
@@ -6007,18 +6152,12 @@ impl App {
         let rel = self
             .repo_relative_path(&diff.right_path)
             .ok_or_else(|| String::from("File is outside the repository"))?;
-        let last = diff.rows.len().saturating_sub(1);
-        let sel = diff.selection.filter(|s| s.has_area()).and_then(|s| {
+        let sel = if let Some(s) = diff.selection.filter(|s| s.has_area()) {
             let (start, end) = s.normalized();
-            let (lo, hi) = (start.0.min(end.0), start.0.max(end.0).min(last));
-            let has_change = (lo..=hi).any(|i| {
-                !matches!(
-                    diff.rows.get(i),
-                    Some(crate::diff::DiffRow::Equal { .. }) | None
-                )
-            });
-            has_change.then_some((lo, hi))
-        });
+            diff.raw_selection(start.0, end.0)?
+        } else {
+            None
+        };
         let picked = sel
             .or_else(|| diff.hunk_range_at(diff.action_row()))
             .ok_or_else(|| String::from("No change hunk at the cursor"))?;
@@ -6667,10 +6806,11 @@ impl App {
         }
         let root = self.scm_root();
         let committed = message.clone();
+        let committed_in = root.clone();
         self.spawn_commit(
             message,
             move || crate::git::commit(&root, &committed),
-            |app, r| {
+            move |app, r| {
                 app.log_git("commit", &r);
                 match r {
                     Ok(summary) => {
@@ -6681,7 +6821,7 @@ impl App {
                         app.active_git_bypass_debounce();
                         app.refresh_git_status_debounced();
                         app.refresh_source_control();
-                        app.continue_rebase_after_commit();
+                        app.continue_rebase_after_commit(committed_in, None);
                     }
                     Err(err) => app.report_commit_failure(&err),
                 }
@@ -6739,16 +6879,67 @@ impl App {
             return;
         }
         self.close_scm_menus();
-        match crate::git::list_branches(&self.scm_root()) {
-            Ok(branches) => {
+        let purpose = self.branch_purpose;
+        let root = self.scm_root();
+        let choices = match purpose {
+            BranchPurpose::Checkout | BranchPurpose::Delete => crate::git::list_branches(&root),
+            _ => crate::git::list_branch_bases(&root),
+        };
+        match choices {
+            Ok(mut branches) => {
+                let empty_msg = match purpose {
+                    BranchPurpose::Checkout => None,
+                    BranchPurpose::CreateFrom => Some("No branches to branch from"),
+                    BranchPurpose::Merge | BranchPurpose::Rebase => {
+                        branches.retain(|b| !b.is_current);
+                        Some(if purpose == BranchPurpose::Merge {
+                            "No other branches to merge"
+                        } else {
+                            "No other branches to rebase onto"
+                        })
+                    }
+                    BranchPurpose::Delete => {
+                        branches.retain(|b| !b.is_current && !b.is_remote);
+                        Some("No other local branches to delete")
+                    }
+                };
+                if branches.is_empty()
+                    && let Some(msg) = empty_msg
+                {
+                    self.branch_purpose = BranchPurpose::Checkout;
+                    self.status = String::from(msg);
+                    return;
+                }
                 let n = branches.len();
                 self.branch_picker =
-                    Some(crate::widgets::branch_picker::BranchPicker::new(branches));
+                    Some(crate::widgets::branch_picker::BranchPicker::for_purpose(
+                        branches,
+                        purpose.title(),
+                        purpose == BranchPurpose::Checkout,
+                    ));
                 self.overlays.popup_clear.request();
-                self.status =
-                    format!("Branches: {n} — type to filter or name a new branch, Esc to close");
+                self.status = match purpose {
+                    BranchPurpose::Checkout => {
+                        format!("Branches: {n} — type to filter or name a new branch, Esc to close")
+                    }
+                    BranchPurpose::CreateFrom => {
+                        format!("Create branch from: {n} — select a base branch, Esc to close")
+                    }
+                    BranchPurpose::Merge => {
+                        format!("Merge branch: {n} — select a branch to merge, Esc to close")
+                    }
+                    BranchPurpose::Rebase => {
+                        format!("Rebase onto: {n} — select a branch to rebase onto, Esc to close")
+                    }
+                    BranchPurpose::Delete => {
+                        format!(
+                            "Delete branch: {n} — select a local branch to delete, Esc to close"
+                        )
+                    }
+                };
             }
             Err(err) => {
+                self.branch_purpose = BranchPurpose::Checkout;
                 self.source_control.commit_feedback = Some(format!("branches: {err}"));
                 self.source_control.commit_feedback_is_error = true;
                 self.status = format!("Branch picker: {err}");
@@ -6758,6 +6949,7 @@ impl App {
 
     pub(super) fn close_branch_picker(&mut self) {
         if self.branch_picker.take().is_some() {
+            self.branch_purpose = BranchPurpose::Checkout;
             self.overlays.popup_clear.request();
             self.overlays.activity.mark_dirty();
             self.overlays.welcome.mark_dirty();

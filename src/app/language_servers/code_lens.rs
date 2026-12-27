@@ -93,6 +93,7 @@ impl App {
                     is_build: false,
                     is_default: false,
                     problem_matcher: None,
+                    runs_pytest: false,
                     is_background: false,
                     vscode: None,
                 });
@@ -106,7 +107,7 @@ impl App {
                 if let (Some(lsp), Some(path)) =
                     (self.lsp.manager.as_mut(), self.editor.path.clone())
                 {
-                    lsp.execute_command(path, command, arguments);
+                    lsp.execute_command(path, None, command, arguments);
                     self.status = format!("Ran \u{201c}{}\u{201d}", lens.title);
                 }
             }

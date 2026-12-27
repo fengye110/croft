@@ -222,7 +222,9 @@ def run() -> None:
             tui.wait_contains("SOURCE CONTROL", timeout=5.0)
             tui.wait_contains("CHANGES", timeout=8.0)
             tui.wait_contains("COMMITS", timeout=8.0)
-            tui.wait_contains("commit number 7", timeout=8.0)
+            # 字符回退窄侧栏下带编号的 commit 摘要会因右侧提交人/短 hash 列
+            # 被截断；等待最新提交摘要（完整可见）确认图已加载。
+            tui.wait_contains("extra files", timeout=8.0)
             tui.pump(0.2)
 
             g = geometry(tui)

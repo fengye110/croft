@@ -61,6 +61,7 @@ def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> str:
 
 ACTIVE_FILE_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.34)
 ACTIVE_FOLDER_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.16)
+FOCUSED_SELECTION_BG = _mix(THEME_CHROME, THEME_ACCENT, 0.46)
 # On a 16-colour terminal the accent tints collapse to ANSI Black with the
 # chrome, so the tree paints these bands in ANSI Blue (SGR 44, ansi4).
 ANSI16_ACTIVE_BG = "ansi4"
@@ -531,6 +532,8 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
         (ws / "gamma").mkdir()
         clicked = ws / "gamma" / "clicked.txt"
         clicked.write_text("gamma-clicked-highlight\n")
+        clicked_after = ws / "gamma" / "z-after.txt"
+        clicked_after.write_text("gamma-after-highlight\n")
         for i in range(20):
             (ws / f"zz-{i:02}").mkdir()
         root_file = ws / "root.txt"
@@ -615,16 +618,20 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
             assert tui.wait_contains("delta-target-highlight", timeout=2.0)
 
             # 4. Real mouse click: expand gamma with one SGR click, then click
-            # clicked.txt. Opening clicked.txt hands focus to the editor,
-            # expands its folder, centers its row, and moves the active
-            # highlight to clicked.txt and gamma.
+            # clicked.txt. A single click previews the file with the keyboard
+            # still in the tree (the focused selection wears the stronger
+            # band), expands its folder, centers its row, and moves the active
+            # folder highlight to gamma. Enter then pins the tab and hands the
+            # editor the keyboard, where the active-file band appears.
             gamma_y, _ = find_tree_row(tui, "gamma")
             sgr_left_click(tui, left + 5, gamma_y + 1)
             wait_tree_row(tui, "clicked.txt")
             clicked_y, _ = find_tree_row(tui, "clicked.txt")
             sgr_left_click(tui, left + 5, clicked_y + 1)
             tui.wait_contains("gamma-clicked-highlight", timeout=4.0)
-            clicked_y, _ = wait_active_file_highlight(tui, "clicked.txt")
+            clicked_y, _ = wait_active_file_highlight(
+                tui, "clicked.txt", bg=FOCUSED_SELECTION_BG
+            )
             gamma_y, _ = find_tree_row(tui, "gamma")
             assert gamma_y == clicked_y - 1, (
                 f"gamma must remain expanded above clicked.txt:\n{tui.screen_text()}"
@@ -640,8 +647,58 @@ def run_active_file_reveal_and_highlight(croft_bin: str) -> None:
                 f"{tui.screen_text()}"
             )
 
+            # j / k keep following the preview like Up/Down (the tree still
+            # holds the keys): j moves to z-after.txt and previews it, k returns
+            # to clicked.txt, while gamma stays the active folder.
+            tui.send("j", settle=0.35)
+            tui.wait_contains("gamma-after-highlight", timeout=3.0)
+            after_y, _ = wait_active_file_highlight(
+                tui, "z-after.txt", bg=FOCUSED_SELECTION_BG
+            )
+            clicked_after_j, _ = find_tree_row(tui, "clicked.txt")
+            assert after_y > clicked_after_j, (
+                f"z-after.txt must sit below clicked.txt:\n{tui.screen_text()}"
+            )
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert gamma_y == clicked_after_j - 1, (
+                f"gamma must stay expanded while j previews a neighbour:\n{tui.screen_text()}"
+            )
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ACTIVE_FOLDER_BG, (
+                "j preview keeps gamma as the active folder"
+            )
+            tui.send("k", settle=0.35)
+            tui.wait_contains("gamma-clicked-highlight", timeout=3.0)
+            clicked_y, _ = wait_active_file_highlight(
+                tui, "clicked.txt", bg=FOCUSED_SELECTION_BG
+            )
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert gamma_y == clicked_y - 1, (
+                f"gamma must remain above clicked.txt after k:\n{tui.screen_text()}"
+            )
+
+            # Enter pins the preview tab and focuses the editor: with the tree
+            # out of focus the active-file band (#244352 + bar) returns while
+            # gamma keeps the softer active-folder band.
+            tui.send(b"\r", settle=0.40)
+            clicked_y, _ = wait_active_file_highlight(tui, "clicked.txt")
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert gamma_y == clicked_y - 1, (
+                f"gamma must remain expanded above clicked.txt:\n{tui.screen_text()}"
+            )
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ACTIVE_FOLDER_BG, (
+                "the active folder keeps its band after the editor is focused"
+            )
+            rows = tree_rows(tui)
+            center_y = (rows[0][0] + rows[-1][0]) // 2
+            assert abs(clicked_y - center_y) <= 1, (
+                f"clicked.txt row {clicked_y} is not centered in "
+                f"{rows[0][0]}..{rows[-1][0]} (center {center_y}):\n"
+                f"{tui.screen_text()}"
+            )
+
             assert bravo.read_text() == "beta-bravo-highlight\n"
             assert clicked.read_text() == "gamma-clicked-highlight\n"
+            assert clicked_after.read_text() == "gamma-after-highlight\n"
             assert target.read_text() == "delta-target-highlight\n"
             assert root_file.read_text() == "root-highlight\n"
             rc = tui.quit_and_wait()
@@ -714,41 +771,36 @@ def run_ansi16_active_file_highlight(croft_bin: str) -> None:
                 "clicking a file moves the 16-colour active band to its folder"
             )
 
-            # Focus the tree (editor -> terminal -> tree) and move the
-            # selection to bravo.txt: the focused selection also wears a
-            # visible ANSI blue band and the bar, while the editor's active
-            # file and folder keep theirs.
-            tui.send(F6, settle=0.20)
-            tui.send(F6, settle=0.35)
-            tui.pump(0.10)
-            tui.send("k", settle=0.15)  # clicked.txt -> gamma
-            tui.send("k", settle=0.20)  # gamma -> bravo.txt
-            bravo_y, _ = wait_tree_row(tui, "bravo.txt")
-            bravo_bg = row_cell_style(tui, bravo_y, "bravo.txt")[1]
-            assert bravo_bg == ANSI16_ACTIVE_BG, (
-                f"focused selection should wear {ANSI16_ACTIVE_BG}, got {bravo_bg}"
+            # The single click left the keyboard in the tree: k moves the
+            # focused selection up to the gamma folder, which also wears the
+            # visible ANSI blue band and the bar while the preview keeps
+            # clicked.txt active and its folder gamma highlighted.
+            tui.send("k", settle=0.20)  # clicked.txt -> gamma
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG, (
+                f"focused selection should wear {ANSI16_ACTIVE_BG}, got "
+                f"{row_cell_style(tui, gamma_y, 'gamma')[1]}"
             )
             lines = tui.screen_text().splitlines()
-            assert lines[bravo_y][left] == "\u258e", (
+            assert lines[gamma_y][left] == "\u258e", (
                 "the focused selection row wears the accent bar"
             )
             clicked_y, _ = wait_active_file_highlight(
                 tui, "clicked.txt", bg=ANSI16_ACTIVE_BG
             )
-            gamma_y, _ = find_tree_row(tui, "gamma")
             assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG
 
-            # Click the editor to drop tree focus: the selected bravo.txt row
-            # stays visibly banded (without the bar), and the active rows
-            # remain highlighted.
+            # Click the editor to drop tree focus: the selected gamma row
+            # stays visibly banded as the active folder (without the bar),
+            # and clicked.txt remains the active file.
             sgr_left_click(tui, 80, 10)
             tui.pump(0.20)
-            bravo_y, _ = find_tree_row(tui, "bravo.txt")
-            assert row_cell_style(tui, bravo_y, "bravo.txt")[1] == ANSI16_ACTIVE_BG, (
+            gamma_y, _ = find_tree_row(tui, "gamma")
+            assert row_cell_style(tui, gamma_y, "gamma")[1] == ANSI16_ACTIVE_BG, (
                 "the unfocused selection keeps its 16-colour band"
             )
             lines = tui.screen_text().splitlines()
-            assert lines[bravo_y][left] == "\u258f", (
+            assert lines[gamma_y][left] == "\u258f", (
                 "the unfocused selection row keeps the pane border instead of a bar"
             )
             clicked_y, _ = wait_active_file_highlight(

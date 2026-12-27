@@ -154,12 +154,14 @@ fn tick_agents_and_collaborators(app: &mut App) -> bool {
     app.sync_approval_check();
     app.persist_agent_ledger(false);
     let kernel_changed = app.poll_notebook_kernels();
+    let python_changed = app.poll_python_interpreters();
     let ports_changed = app.drain_ports_and_poll();
     let session_presence_changed = app.poll_session_presence();
     let session_typing_changed = app.poll_session_typing();
     let collab_changed = app.poll_collab();
     crate::startup_trace::mark("agents, ports and collaborators polled");
     kernel_changed
+        || python_changed
         || ports_changed
         || session_presence_changed
         || session_typing_changed
@@ -171,7 +173,8 @@ fn tick_agents_and_collaborators(app: &mut App) -> bool {
 /// save and hot exit.
 #[inline(never)]
 fn tick_panes_and_saves(app: &mut App, symbol_views_settled: bool) -> bool {
-    let symbol_views_changed = app.sync_symbol_views() | symbol_views_settled;
+    let symbol_views_changed =
+        app.sync_symbol_views() | symbol_views_settled | app.sync_active_diff_buffer();
     let bells_changed = app.drain_terminal_bells();
     // A block whose command has finished gets its output box (#354).
     let captures_changed = app.settle_block_captures();
@@ -446,9 +449,19 @@ fn tick_timers_and_installs(app: &mut App) -> bool {
                 lsp.probe_installed_servers(lang);
             }
         }
-        app.lsp
-            .last_seen
-            .retain(|path, _| !just_installed_covers_path(&just_installed, path));
+        let covered_open: std::collections::HashSet<PathBuf> = app
+            .editor_layout
+            .all_groups(&app.editor)
+            .flat_map(|g| g.iter_tabs())
+            .filter_map(|tab| {
+                let path = tab.path.as_ref()?;
+                let lang = tab_lsp_language(tab)?;
+                just_installed_covers_lang(&just_installed, lang).then(|| path.clone())
+            })
+            .collect();
+        app.lsp.last_seen.retain(|path, _| {
+            !covered_open.contains(path) && !just_installed_covers_path(&just_installed, path)
+        });
     }
     voice_changed
         || zen_hint_changed
@@ -467,7 +480,8 @@ impl App {
     /// - active CodeQL query runs (`M:SS` elapsed clock)
     /// - active terminal asciicast recordings (`M:SS` elapsed clock)
     /// - agent auto-approval countdowns (`M:SS` remaining)
-    /// - visible F8 performance HUD 1-second samples
+    /// - elapsed time for an in-flight HTTP request (one second)
+    /// - visible performance HUD 1-second samples
     /// - unanswered manual approval checks crossing `CHECK_PATIENCE` (one-shot)
     /// - active SSH workspace offers crossing `SSH_OFFER_TTL` (one-shot)
     /// - collaborator caret name fadeouts (`CARET_LABEL_FADE`, one-shot)
@@ -480,6 +494,10 @@ impl App {
         let codeql = self.codeql_jobs.run.as_ref().map_or(0u128, |(_, since)| {
             u128::from(since.elapsed().as_secs()) + 1
         });
+        let http = self
+            .http_run
+            .as_ref()
+            .map_or(0u128, |run| u128::from(run.started.elapsed().as_secs()) + 1);
         let cast = self
             .recording
             .as_ref()
@@ -545,5 +563,6 @@ impl App {
             | ((collab_labels & 0x3f) << 52)
             | ((progress_tick & 0xffff) << 36)
             | ((connect_tick & 0xffff) << 20)
+            | (http & 0xf_ffff)
     }
 }

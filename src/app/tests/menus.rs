@@ -21,14 +21,13 @@ fn context_menu_clamps_to_frame_and_hit_tests_clipped_rows() {
         assert!(r.width <= w && r.height <= h, "{r:?} in {w}x{h}");
     }
 
-    // Frame is 60 wide, 12 tall. Menu has 7 items + 2 borders = 9 rows. Origin
-    // at y=6 would run off-screen (rows 6..14), so renderer and hit-test clamp
-    // y to 12 - 9 = 3.
+    // The 11 actions and two borders won't fit at y=6. Both drawing
+    // and hit-testing should shift the menu up to y=3.
     app.last_frame_area = Rect {
         x: 0,
         y: 0,
         width: 60,
-        height: 12,
+        height: 16,
     };
     let f = tmp.path().join("file.txt");
     std::fs::write(&f, "x").unwrap();
@@ -39,6 +38,7 @@ fn context_menu_clamps_to_frame_and_hit_tests_clipped_rows() {
         expanded: false,
         loaded: true,
         folded: 0,
+        symlink: None,
     };
     let target = f.parent().unwrap().to_path_buf();
     let items = build_tree_context_menu_items(
@@ -49,15 +49,15 @@ fn context_menu_clamps_to_frame_and_hit_tests_clipped_rows() {
         None,
         None,
     );
-    assert!(matches!(&items[5].1, MenuAction::SelectForCompare(_)));
+    assert!(matches!(&items[9].1, MenuAction::SelectForCompare(_)));
     app.context_menu = Some(ContextMenu::flat((10, 6), items, target));
-    // Visible "Select for Compare" row: clipped.y (3) + top border (1) + idx (5) = 9.
+    // Visible "Select for Compare" row: clipped.y (3) + top border (1) + idx (9) = 13.
     let idx = app
-        .menu_item_at(11, 9)
+        .menu_item_at(11, 13)
         .expect("hit must land inside the menu");
     assert_eq!(
-        idx, 5,
-        "click on visible row 9 must map to item 5 (Select for Compare)"
+        idx, 9,
+        "click on visible row 13 must map to item 9 (Select for Compare)"
     );
 }
 
@@ -371,7 +371,7 @@ fn editor_context_menu_clipboard_and_palette_actions() {
         .collect();
     assert_eq!(
         tail,
-        ["Cut", "Copy", "Paste", "---", "Command Palette"],
+        ["Copy", "Paste", "Select All", "---", "Command Palette"],
         "{labels:?}"
     );
     assert!(labels.contains(&String::from("Cut")), "{labels:?}");
@@ -403,6 +403,15 @@ fn editor_context_menu_clipboard_and_palette_actions() {
     );
     run_menu_item_1117(&mut app, "Command Palette");
     assert!(app.command_palette.is_some());
+
+    let (_tmp, mut selected) = editor_menu_1117(false);
+    run_menu_item_1117(&mut selected, "Select All");
+    assert!(
+        selected
+            .editor
+            .selection_text()
+            .starts_with("let name = value;")
+    );
 
     // 3) Rendered Markdown preview: source selection yields no clipboard items;
     // dragging over rendered text offers only Copy and leaves source untouched.
@@ -758,11 +767,11 @@ fn long_menu_item_wraps_to_multiple_lines() {
          topic/long-review-branch-name, upstream/main)",
     );
     let mut items: Vec<(String, MenuAction)> = (0..4)
-        .map(|i| (format!("top {i}"), MenuAction::SetLanguage(None)))
+        .map(|i| (format!("top {i}"), MenuAction::ToggleMinimap))
         .collect();
-    items.push((long_label.clone(), MenuAction::SetLanguage(None)));
+    items.push((long_label.clone(), MenuAction::ToggleMinimap));
     for i in 0..4 {
-        items.push((format!("tail {i}"), MenuAction::SetLanguage(None)));
+        items.push((format!("tail {i}"), MenuAction::ToggleMinimap));
     }
     let mut menu = ContextMenu::flat((40, 8), items, dir);
     menu.selected = 4;
@@ -827,11 +836,11 @@ fn long_menu_item_wraps_to_multiple_lines() {
     // 默认主题走卡片渲染路径（render_menu_card），两条都要能折行。
     app2.theme = crate::theme::Theme::BLACK;
     let mut items2: Vec<(String, MenuAction)> = (0..8)
-        .map(|i| (format!("top {i}"), MenuAction::SetLanguage(None)))
+        .map(|i| (format!("top {i}"), MenuAction::ToggleMinimap))
         .collect();
-    items2.push((long_label, MenuAction::SetLanguage(None)));
+    items2.push((long_label, MenuAction::ToggleMinimap));
     for i in 0..4 {
-        items2.push((format!("tail {i}"), MenuAction::SetLanguage(None)));
+        items2.push((format!("tail {i}"), MenuAction::ToggleMinimap));
     }
     let mut menu2 = ContextMenu::flat((40, 8), items2, tmp2.path().to_path_buf());
     menu2.selected = 8;

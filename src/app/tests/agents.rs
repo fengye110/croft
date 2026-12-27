@@ -111,6 +111,7 @@ fn collab_participant_actions_rows_and_caret_colors() {
         ("grant:3", Some((ParticipantVerb::Grant, 3))),
         ("revoke:0", Some((ParticipantVerb::Revoke, 0))),
         ("kick:12", Some((ParticipantVerb::Kick, 12))),
+        ("deny:5", Some((ParticipantVerb::Deny, 5))),
         ("grant:", None),
         ("promote:1", None),
         ("grant", None),
@@ -1318,8 +1319,9 @@ fn fix_with_navigator_lands_on_the_diagnostic_and_refuses_without_a_seat() {
     let make_action = || {
         vec![crate::lsp::manager::CodeActionItem {
             title: String::from("Remove unused import"),
+            kind: None,
             server: String::from("rust-analyzer"),
-            edits: Vec::new(),
+            edits: Ok(Vec::new()),
             command: None,
             needs_resolve: false,
             resolve_action: None,
@@ -2373,6 +2375,47 @@ fn agent_lane_verifies_the_prior_bytes_even_in_the_same_clock_tick() {
     assert_eq!(std::fs::read(copy).unwrap(), b"first");
 }
 
+/// #983: the prior text of a file reached by a link is found in the history
+/// kept under the link too, and croft's copy of it stays found once the link
+/// leads to another file.
+#[cfg(unix)]
+#[test]
+fn agent_lane_baselines_survive_a_redirected_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let hist = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let path = dir.path().join("link");
+    std::fs::write(&path, "second").unwrap();
+    crate::history::record_in(hist.path(), &path, b"first", 42).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    for name in ["real", "other"] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, "second").unwrap();
+        crate::history::record_in(hist.path(), &file, b"not it", 42).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.path().join("real"), &path).unwrap();
+    let read = crate::app::agents_collab::PreAgentRead {
+        path: path.clone(),
+        token: 1,
+        written_hash: crate::agent_lane::content_hash(b"second"),
+        before_hash: Some(crate::agent_lane::content_hash(b"first")),
+        prior_millis: Some(1),
+        buffer: None,
+        created: false,
+        cutoff: std::time::UNIX_EPOCH + std::time::Duration::from_millis(43),
+    };
+    let baseline =
+        crate::app::agents_collab::read_pre_agent_baseline(hist.path(), store.path(), &read);
+    let crate::agent_lane::PreAgentBaseline::HistoryCopy { copy_millis, .. } = baseline else {
+        panic!("expected a verified copy of the first write, got {baseline:?}");
+    };
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("other"), &path).unwrap();
+    let copy =
+        crate::history::snapshot_file_in_resolved(store.path(), &path, &path, copy_millis).unwrap();
+    assert_eq!(std::fs::read(copy).unwrap(), b"first");
+}
+
 /// #345: reviewing an agent-written file records a fresh snapshot of the
 /// reviewed bytes rather than adopting an older unrelated save, opens diffs
 /// against that reviewed baseline, and updates `+added −removed` counts in the
@@ -2934,6 +2977,10 @@ fn closing_a_lane_guards_dirty_tabs_and_sheets_then_closes_clean_tabs_and_pane()
     app.editor.insert_str("edited ");
     app.split_editor();
     app.editor.open_pinned(&main_file).unwrap();
+    // A split inherits the edits. Close that duplicate to keep this
+    // exercise specific to the lane tab in the unfocused group.
+    let shared = app.editor.find_buffer_tab(&lane_file).unwrap();
+    app.request_close_tab(shared);
     assert!(!app.editor.editors.iter().any(|e| e.dirty));
     app.active_scm_root = lane.clone();
     app.close_worktree_lane();
@@ -3731,6 +3778,32 @@ fn lsp_inline_completions_ghost_replacement_strikeout_and_staleness() {
         app2.editor
             .live_ghost()
             .is_none_or(|text| text == "println!()")
+    );
+}
+
+/// #1066: a proposal for a file is checked under the mode picked for it, and
+/// is not sent anywhere when that mode is Plain Text.
+#[test]
+fn a_proposal_check_honours_the_picked_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app_with_open_file(root.path(), "main.py", "x = 1\n");
+    let path = app.editor.path.clone().unwrap();
+    app.sync_lsp();
+    app.set_editor_language("plaintext");
+    app.sync_lsp();
+    let _hook = queue_edit_proposal(&mut app, root.path(), &path, "1", "2");
+    app.sync_approval_check();
+    assert!(app.approval_check.is_none());
+    let lsp = app.lsp.manager.as_ref().unwrap();
+    assert_eq!(lsp.synced_language_for_test(&path), None);
+
+    app.set_editor_language("shellscript");
+    app.sync_approval_check();
+    assert!(app.approval_check.is_some());
+    let lsp = app.lsp.manager.as_ref().unwrap();
+    assert_eq!(
+        lsp.synced_language_for_test(&path),
+        Some(Some(crate::lsp::Language::BASH))
     );
 }
 
@@ -4874,6 +4947,37 @@ fn show_thinking_follows_the_reasoning_as_it_streams_in() {
         app.thinking_popup.is_some(),
         "can open while waiting for data"
     );
+}
+
+/// What lies under the Show Thinking window is not hovered: a pointer moving
+/// over it arms no tooltip for the editor text behind it.
+#[test]
+fn nothing_under_the_thinking_popup_is_hovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.txt");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_in_new_tab(&file).unwrap();
+    app.focus_pane(Pane::Editor);
+    draw(&mut app, 120, 40);
+    app.pair.thinking = (0..80).map(|n| format!("line {n}\n")).collect();
+    app.show_navigator_thinking();
+    draw(&mut app, 120, 40);
+    let area = app.thinking_popup.as_ref().unwrap().last_area;
+    // Arm the dwell as if the pointer had rested on the text, then move
+    // inside the window.
+    app.hover
+        .dwell
+        .on_move(std::time::Instant::now(), area.x + 3, area.y + 3);
+    assert!(app.hover.dwell.is_armed());
+    app.handle_mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Moved,
+        column: area.x + 4,
+        row: area.y + 3,
+        modifiers: KeyModifiers::empty(),
+    });
+    assert!(!app.hover.dwell.is_armed(), "no hover under the window");
+    assert!(app.hover.popup.is_none());
 }
 
 /// The editor's caret is hidden while the reasoning popup is open; its `↓ N more lines` note is

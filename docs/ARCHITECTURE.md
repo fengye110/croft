@@ -17,8 +17,11 @@ Resizes call `master.resize(...)` and `term.resize(...)` so programs like `htop`
 ## Project layout
 
 ```
-src/
+src/                     root `croft-software` binary crate (app, cli, remote, cloud, launch/install glue)
 ├── main.rs              entry point + module declarations
+├── build_meta.rs        build provenance embedded in the binary: the generated `.croft.build` ELF section, the local decode `--build-info` and `croft update` share, and the compile-time provenance tests
+├── build_meta/          the embedded build-metadata format, beside build_meta.rs
+│   └── format.rs        the fixed 168-byte `.croft.build` payload layout (magic, format version, Unix timestamp, UTC text, git short/full hashes, crate version), shared by build.rs and the runtime so encoding and decoding cannot drift
 ├── cli.rs               clap CLI: open path, setup-terminal / setup-iterm2 / setup-cross / remote / view / keys subcommands: what every part shares (the clap root, `Cli`); the command line's own code is in the files in `cli/` below, while a subcommand that drives a feature (remote, attach, record, view, ...) calls into that feature's module
 ├── cli/                 the command line's feature files, beside cli.rs; each file's `//!` doc says what it holds
 │   ├── commands.rs       every subcommand and its flags, as clap parses them
@@ -38,95 +41,16 @@ src/
 │   ├── update.rs         `croft update`: URL/env selection, explicit update invocation, and the human-readable outcome report
 │   ├── version.rs        the plain version `--version` prints, and the provenance line `--build-info` prints
 │   ├── vscode_import.rs  `croft import-vscode`: converting a VS Code profile, and the report of what came across
-│   ├── workspace.rs      the `PATH` and `--open-file` arguments: the workspace root, the file to open and its `file:line[:col]` location
 ├── build_meta.rs        build provenance embedded in the binary: the generated `.croft.build` ELF section, the local decode `--build-info` and `croft update` share, and the compile-time provenance tests
 ├── build_meta/          the embedded build-metadata format, beside build_meta.rs
 │   └── format.rs        the fixed 168-byte `.croft.build` payload layout (magic, format version, Unix timestamp, UTC text, git short/full hashes, crate version), shared by build.rs and the runtime so encoding and decoding cannot drift
-├── clipboard.rs         native macOS clipboard read/write (NSPasteboard) with pbpaste fallback, wl-paste / xclip / xsel on Linux, and croft's own last copy, which a paste inside croft falls back to where the host clipboard can't be read (an SSH host with no clipboard tool); `osc52_copy_seq` builds the OSC 52 sequence that asks the host terminal to copy
-├── command_history.rs    durable cross-session shell command history as JSONL under `~/.config/croft/command_history.jsonl` (cwd / exit / duration), read off OSC 133 marks with no shell hooks; Ctrl+Shift+H opens the search popup; `human_duration` is how a command's duration is written everywhere
-├── command_registry.rs   every built-in command: the `Command` enum, its palette order, titles, shortcut hints, `keybindings.json` ids and search words, and how a hint is spelled on each platform; the palette, menus and keybindings read it here
-├── dependencies.rs       the workspace's package dependencies: which ecosystems its root manifests name (Cargo.toml, pyproject.toml / requirements.txt, package.json, go.mod) and their packages, read through `cargo metadata` or straight from the manifest; the Explorer's DEPENDENCIES section (`widgets/dependencies.rs`) draws them
-├── diff.rs               the line diff under every diff croft shows: which lines of two texts pair up as equal, removed, added or replaced, within a time budget (`DIFF_DEADLINE`, #1152), and which characters of a replaced line changed; the diff tab (`widgets/diff.rs`), the editor's gutter, the merge editor, SARIF fixes and fleet build on it
-├── fleet.rs              running one command across N ssh hosts and diffing the results, behind "Terminal: Fleet Run"; the fleet must be named (`hosts: command`, `*` for explicit broadcast)
-├── gh.rs                the GitHub CLI: `Client`, the one way the review tab, its write side and code scanning start `gh` (program, folder, time limit; an error that says why, worded as each caller words it); what croft says when `gh` is missing or signed out, shared by every caller (`croft pr`, PR review, code scanning, CodeQL); and the installed-and-signed-in check `croft pr` runs before taking the terminal (offline `gh auth token` first)
-├── ghostty.rs           Ghostty config keybinds (setup-ghostty): re-emit every croft chord as its CSI-u sequence so Ghostty's own binds don't swallow them
-├── docx.rs               docx/odt read-only preview: walks the zip+XML and emits markdown (headings, runs, lists, pipe tables, extracted images) for the markdown renderer; structure fidelity, not layout; 50MB source cap
-├── word97.rs             Word 97-2003 `.doc` read-only preview for docx.rs: reads the compound file's piece table for the body text (cp1252 or UTF-16 per piece) and the PAPX pages for each paragraph's heading style, list and table role; emits the same markdown, field codes dropped and results kept
-├── file_index.rs        Quick Open's file index: every file under the workspace roots, walked in parallel under the ignore rules, with dependency caches, build output, VCS stores and macOS's protected folders left out (`is_noise_dir`); Quick Open, the file watcher, CodeQL and test discovery build on it, and the picker that draws it is `widgets/file_finder.rs`
-├── file_ref.rs          `path:line[:col]` references detected in terminal text (rustc / grep / pytest / Python-traceback forms); backs Cmd/Ctrl+click-to-jump from any terminal pane with zero per-tool problem-matcher config
-├── find.rs              Find and Replace inside one buffer's lines: each line's matches, the count, the next and previous match, Replace All and a replacement's case and escapes, each optionally limited to a range (Find in Selection); the editor's Find bar (`widgets/editor_find.rs`) and the log view search with it
-├── quickfix.rs           parses the last `grep`/`rg`/`git grep` command line into a pattern plus Search toggles and include/exclude globs, so "Search & Replace from Last grep/rg" seeds and runs the Search sidebar via `SearchPanel::seed`
-├── git.rs                git for the status line, the Source Control panel and the Explorer, one `GitWorker` per workspace root: the runner every part shares (`run_git`, `git_raw`, `repo_toplevel` and the mutation wrappers that never prompt and leave the terminal alone); each feature lives in a file in `git/` below
-├── git/                  git's feature files, beside git.rs; each file's `//!` doc says what it holds
-│   ├── blame.rs          which commit last changed each line of a file
-│   ├── branches.rs       the default branch; list, switch, track, create, rename, delete, merge and rebase branches
-│   ├── changes.rs        changed files from `git status --porcelain`: kind, section and badge; Explorer decorations; line counts
-│   ├── command.rs        how croft starts git: one builder that names what each call asks of git (no optional locks, never prompt, not an inherited repository)
-│   ├── commits.rs        commit and amend with their refusals, undo the last commit, the commit graph's cherry-pick, revert, checkout, tag and reset
-│   ├── contents.rs       a file at HEAD, a commit or an index stage; a conflict re-merged in diff3 style; a path's clean/smudge filter
-│   ├── diffs.rs          staged diffs; against a branch, its merge base or the previous commit; against a commit or between two commits; submodule diffs
-│   ├── history.rs        a file's history across renames, the commit graph and its lane layout (`layout_graph`, pure, run on the fetch thread), a branch's commits, a commit's files, diffs, message and card
-│   ├── messages.rs       one-line summaries of git's output: results, conflicts, errors and refusals
-│   ├── operations.rs     a merge, rebase, cherry-pick, revert or bisect in progress; continuing, skipping or aborting it
-│   ├── patches.rs        applying a hunk or line patch to the index or working tree, CRLF endings kept
-│   ├── remotes.rs        pull, push, publish, fetch and clone; add and remove remotes; a file's web link
-│   ├── staging.rs        stage, unstage, remove and discard paths, one or all
-│   ├── stash.rs          stash, list, show, apply, pop and drop stashes
-│   ├── state_watch.rs    noticing git used outside croft: stamps on the few files in git's own folder a commit, checkout, staging, fetch or push writes
-│   ├── status.rs         the status snapshot: branch, ahead/behind, changes, ignored paths, the prepared commit message, repositories one folder down
-│   ├── tags.rs           list, create, delete and push tags, here and on a remote
-│   ├── tests.rs          git.rs's own tests
-│   ├── worker.rs         the background git worker: requests, coalescing and answers
-│   ├── worktrees.rs      lanes and pull-request checkouts in worktrees of their own, and when one is kept
-├── magic.rs              content-based format detection: a magic-byte signature table (images, PDF, zip family, gzip, xz, bzip2, zstd, tar, SQLite) used as the SECOND routing hint in `Editor::open` — extension first, sniffing decides when it gave no answer or lied
-├── markdown.rs           rendered Markdown preview (Cmd/Ctrl+Shift+V): pulldown-cmark events to styled ratatui lines, tree-sitter fenced code, inline local images; pure, the editor holds the state
-├── media.rs              audio/video info view for `.mp3`/`.wav`/`.flac`/`.m4a`/`.mp4`/`.m4v`/`.mov`: pure-Rust header parsers over a bounded head read, never decoding streams, rendered as a markdown card with an optional ffmpeg poster frame
-├── mem_relief.rs         hands freed heap back to the OS (`malloc_trim` on glibc, zone pressure relief on macOS) once the resident size has grown well past its low-water mark, which starts at launch so a restored tab's parse peak is not kept; a release that frees little backs off rather than repeating every tick
-├── merge.rs              merge-conflict marker scanning into ConflictBlocks plus Accept Current / Incoming / Both splicing; the editor caches blocks per `edit_seq`, Cmd+. opens the resolve picker, F7/Shift+F7 walk blocks, and "Complete Merge" refuses while any remain
-├── merge_editor.rs       three-way merge editor (`MergeView`): diffs base→ours and base→theirs, clusters overlapping hunks, auto-resolves one-sided ones; the Result IS the host editor's ordinary buffer, so LSP, undo and save need nothing special
-├── glob_list.rs          comma-separated glob lists as VS Code settings and the Search include/exclude boxes write them (`*.{ts,tsx}, docs/**` is two entries, since commas inside braces are alternates); a leaf, so quickfix's rg seeding reads them without the Search widget
-├── gradient.rs          shared orange→green corner gradient: the welcome activity box border and the Black-theme focused-pane border
-├── gui_path.rs           PATH repair for GUI launches, run once at the top of `Cli::run`: detects a launchd/no-rc PATH and puts back the login shell's PATH as last remembered, asking the shell again in the background for the next launch
-├── ansi_backend.rs       custom zero-allocation ratatui ANSI compositor: independent fg/bg/modifier SGR delta tracking, relative cursor moves, allowlisted ECMA-48 REP, and single-syscall ?2026h/?2026l synchronized frame batching
-├── ansi_text.rs          SGR span parser for colour-bearing text: one pass into visible text plus styled spans, dropping every non-SGR escape, and `ansi_color_to_tui`, which resolves a parsed colour through the theme at paint time; `parse_into` reuses a caller-owned line for bulk scans, and this is the ONE implementation of the stripping rules
-├── http_file.rs          `.http`/`.rest` request files: REST-Client format parsed with `{{variables}}`, sent through `ureq` on a worker thread, response opened as an ordinary tab; an unresolved variable refuses to send rather than leak the hole
-├── log_view.rs           windowed backing store for the rendered ANSI log view: a `memchr` line-offset index plus a 256 KiB parsed window around the viewport, head indexed sync and the tail in a background thread
-├── hex.rs                hex viewer/editor core and the routing fallback for files the text heuristic rejects; pure state + windowed file IO, never loads the file whole
-├── asciicast.rs          writing a session as an asciicast v2 recording, behind "Session: Record Terminal as Asciicast"; payloads go through `serde_json`, backwards timestamps are clamped
-├── archive.rs            archive browser core: zip-based packages (zip/jar/whl/apk/vsix/epub/...) and tar/tar.gz/tar.xz/tar.bz2/tar.zst member listing without payload reads, size-gated before the parse; extract_member writes one member under a strictly lexical containment check; the tab is read-only
-├── highlight.rs          tree-sitter highlight registry per language; every span, captured or not, styles from the active theme's `SyntaxPalette`, snapshotted once per pass rather than a hardcoded Base16 literal; Markdown alone resolves injections (the inline grammar, fenced code by its language, front matter), each with its children included since the block grammar leaves delimiter hints inside the ranges it hands off
-├── hot_exit.rs           hot exit (#862): the workspace's unsaved buffers backed up while unsaved under `~/.local/state/croft/hot-exit/<workspace digest>/<pid>.json`, one file per running croft; a launch restores only the files of crofts that are gone, as unsaved tabs, and a clean quit removes its own
-├── history.rs            local history: per-save snapshots under `~/.config/croft/history` (raw bytes, deduped, capped, 10s merge window), merged into the Explorer timeline, backing snapshot diff/restore plus a per-line `.seats` authorship sidecar
-├── icon_atlas.rs        generated table of croft's PUA icon tokens -> cells in assets/icons/glyphs-atlas.png (scripts/export_icon_glyphs.py)
-├── icon_render.rs       font-free icon conversion: swaps finished-frame icon token cells for atlas slots (Kitty/iTerm2) or plain non-PUA fallbacks; atlas decode + strip composition
-├── icons.rs             per-language colours and icon-token constants mapped to the atlas (font-free rendering design: [ICONS.md](ICONS.md))
+│   ├── workspace.rs      the `PATH` and `--open-file` arguments: the workspace root and the file to open, including `file:line[:col]` locations. A relative `--open-file` starts in the primary folder
+├── devcontainer.rs      build, install and attach to development containers, including user selection and lifecycle hooks
+├── devcontainer/
+│   └── config.rs        transfer the allowed settings on attach and preserve edits in the container
 ├── install_session.rs   streams install-progress events while a remote host builds / installs the croft binary, failing the connect when its thread crashes
-├── inline_complete.rs    inline suggestions (#607): ghost text from a model after a pause in typing, or from the file's language server when it offers LSP 3.18 inline completions; a server's replace-range answer that only types ahead becomes plain ghost text, any other is applied whole by Tab
-├── iterm2.rs             iTerm2 plist mutation helpers for fonts and Croft key mappings; forwarders are tracked in a `Croft User Keymap Forwarders` ledger and swept before inserts, only while still the exact croft forwarder
-├── iterm2_inline.rs      inline-image baking pipeline and protocol dispatch (iTerm2 OSC 1337 / Kitty graphics / DEC sixel): wordmark, image and PDF previews, activity-bar icons, minimap
-├── jobs.rs               background work that hands the UI one result, streams that send several updates and then end, and long-lived workers that answer many: started now or after the first frame, on a thread named after the job, a job or stream read as dead and a worker started again once when its thread ends
-├── jsonc.rs              JSONC (VS Code's JSON with comments and trailing commas) to strict JSON: the one stripper every settings, tasks, launch, keybindings and theme reader shares; a leaf, so readers need not depend on `tasks`
-├── keymap.rs             user key bindings from `~/.config/croft/keybindings.json`: parses chord strings into normalized Chords mapped to palette Command ids, consulted ahead of the built-in chords; tolerant JSONC, reloads on save
 ├── launcher.rs           macOS `croft install-launcher`: builds a clickable Croft.app via `osacompile` (an AppleScript applet, so double-clicked documents arrive as `odoc` events), brands the plist with PlistBuddy, then ad-hoc `codesign` and `lsregister`
-├── node.rs               where Node.js is: one lookup (PATH, nvm, Volta, Homebrew, `/usr/local/bin`, then the login shell, asked once) shared by the language servers, the JavaScript debugger, Prettier, vitest and jest, the TypeScript check and the ▷ on a JavaScript fence; a Node program croft starts gets that node's folder first on its PATH (#2809)
-├── notebook.rs           Jupyter rendered view: .ipynb parses into the SAME (lines, images) state the Markdown preview renders, so wrap, scroll, image overlays and Reopen as Text all reuse; code cells run in a Jupyter kernel via notebook_kernel.rs
-├── notebook_kernel.rs    Jupyter kernels for notebook cells: jupyter_client bridge (assets/jupyter/bridge.py) over JSON lines, outputs folded into the .ipynb buffer
-├── notifications.rs      notification sinks: the `notifications` config key, one delivery worker behind a bounded queue, pure request builders for ntfy and webhooks, plus `termux-notification` and `command` sinks
-├── outline_syntax.rs     tree-sitter outline provider: extracts the OUTLINE panel's symbol tree straight from the buffer's syntax tree via per-language queries so the panel paints before a cold LSP answers; the LSP reply supersedes it
-├── output.rs             in-process OUTPUT bus behind the panel group's OUTPUT tab: named channels, each a capped ring buffer of levelled lines, pushed to across the codebase and mirrored to `lsp.log`, with a generation counter for re-pulls
-├── packed_lines.rs       lines held in one `String` plus their end offsets, for the copies kept beside a buffer (the highlight pass's base, the git gutter's HEAD text, blamed lines): a `Vec<String>` cost each line ~45 bytes on top of its text
-├── paths.rs              where croft keeps its files: the config directory (`$XDG_CONFIG_HOME/croft`, else `~/.config/croft`), the state directory for user data that must outlive a cache clean (`$XDG_STATE_HOME/croft`, else `~/.local/state/croft`) and the cache directory (`~/.cache/croft`); leaf helpers any module can call without reaching into `prefs` or `app`
-├── pdf.rs                PDF rasteriser (pdftoppm, falling back to macOS sips) plus link extraction via `pdftohtml -xml` and click hit-testing against cached link rects
-├── plot.rs               `croft plot`: numbers, CSV/TSV or JSON lines on stdin drawn as a line, bar, spark or histogram chart — an SVG emitted with the inline-image escape, or braille/block characters with `--text`; long series bucketed to the dot width
-├── port_detect.rs        loopback-port detection behind the PORTS panel: an output-stream scraper in the terminal reader thread plus a subtree-scoped lsof/ss poll, and the Cmd/Ctrl+click URL resolver; the scoped scan says what to SURFACE, never what is still up
-├── problem_matchers.rs   user-defined problem matchers from `matchers.json`: regex sequences compiled to `CompiledMatcher`s, tasks.json `problemMatcher` mapping, and background `begins`/`ends` watching
-├── proc.rs               where croft starts outside programs: every git, gh, ssh, rsync and scp call (and fleet's per-host command) names its program through `proc::program`, so a test can put a stand-in in its place for its own thread; a release build starts exactly the name given; a key press, click, paste, command or frame is a `UiTurn`, and in a test a wait on a program during one fails
-├── proc/                 the process module's parts, beside proc.rs
-│   └── info.rs           what the operating system says about a running process, by pid: its name, command line, working folder and, for a terminal's session leader, the foreground group; the pane label, a split's starting folder, session recording and the ssh offer read it
-├── python_env.rs         which Python a project runs under: the venv folder names croft knows and the walk up from a file to the nearest venv, shared by Run, Debug, Debug Test, Run Test, the Python tasks and the notebook kernel (#2810)
-├── provenance.rs         which SEAT wrote each line (`Seat` plus a per-buffer line map) for the gutter overlay and inline blame; the invariant is that a line croft did not watch being written is Unknown, never guessed
-├── prefs.rs              durable user preferences (theme, layout chrome, format-on-save, auto-save) at `~/.config/croft/config.json` behind the "Preferences: Open Settings" hub; `host_accents` rules drive per-host terminal pane dressing
-├── quick_select.rs       WezTerm-style quick-select pure core for the terminal pane (Ctrl+Shift+Space): a priority-ordered pattern set matched over soft-wrap-stitched logical lines, with home-row labels
+├── recent.rs             recent workspaces for File → Open Recent: local folders, `.code-workspace` files and SSH targets stored in `~/.config/croft/recent.json`, newest first, deduped and capped at 30; checked load, sibling-lock + atomic owner-only writes, `~` collapse, `[SSH: host]` suffixes and display-cell label clipping
 ├── release_notes.rs      hand-curated "IN THIS RELEASE" highlights on the welcome panel; the text is DATA, one file per version in `src/release_notes/<version>.md`, or the pending fragments in `src/release_notes/unreleased/` for a build past its release (headed "IN THIS BUILD"), baked in by `build.rs` through `release_notes/select.rs` — no git log, no network, and a build with neither is a build error
 ├── recent.rs             recent workspaces for File → Open Recent: local folders, `.code-workspace` files and SSH targets stored in `~/.config/croft/recent.json`, newest first, deduped and capped at 30; checked load, sibling-lock + atomic owner-only writes, `~` collapse, `[SSH: host]` suffixes and display-cell label clipping
 ├── remote.rs             remote (SSH) sessions, the ssh-pane re-root offer and installs: what every part shares (the `SshControl` connection, the config re-push's state, `shell_quote`); each feature lives in a file in `remote/` below
@@ -137,7 +61,6 @@ src/
 │   ├── control.rs        the SSH control master: starting or adopting it, commands over its socket, and closing one an install could not use (#2610)
 │   ├── cross_build.rs    building a static croft for the remote here: toolchain probes, the build, shipping it
 │   ├── forward.rs        the relay's open and forward requests: links in the local browser, forwarded ports
-│   ├── hosts.rs          the hosts in ~/.ssh/config, and the host a running ssh's argv names
 │   ├── install.rs        whether the remote needs croft, the release binary, the remote build, swapping the binary in
 │   ├── install_stream.rs the install the connect dialog runs, its output streamed and logged; the background install
 │   ├── launch_command.rs the command line that starts croft on the remote, and the sockets it names
@@ -151,438 +74,562 @@ src/
 │   ├── tests.rs          remote.rs's own tests
 ├── remote_bulk.rs       bulk lane for background installs: dedicated BatchMode SSH connection when key auth works (throttled shared mux otherwise) so update bytes never queue ahead of live-session keystrokes
 ├── remote_connect.rs    interactive SSH connect flow (host + password prompt phases) behind the connect dialog
-├── review_ops.rs         the write side of review (#366): reply, resolve, submit a review, as `gh` jobs off the frame loop
-├── review_threads.rs     GitHub review threads as the editor's comment boxes, behind "Review: Load PR Comments for This File"; distinguishes a thread's current `line` from `original_line`
 ├── scrubber.rs           moving through a branch's history, the cursor behind "Source Control: Scrub History"; the working tree is a `Position::Working` in the cursor, so leaving restores the live buffer exactly
-├── search.rs             the workspace search engine behind the Search view, the search editor, the log view and the find bars: `SearchHit`, `SearchOpts` and the parts below; nothing here draws (the view is `widgets/search.rs`)
-├── search/               the search engine's parts, beside search.rs; each file's `//!` doc says what it holds
-│   ├── highlight.rs      splitting a hit's line around its matches, for highlighting
-│   ├── matcher.rs        the query's matcher and its toggles, the pattern the Find bar shares, an invalid query's error
-│   ├── path_filter.rs    the files to include / exclude globs, and the test a path must pass
-│   ├── replace.rs        replacement text with $1, ${name} and Preserve Case; replacing in a line, a text or a file
-│   ├── tests.rs          the search engine's own tests
-│   ├── walk.rs           walking the workspace and streaming each file's hits; searching an unsaved buffer
-│   ├── worker.rs         the background search worker, its requests and events, and the typing pause; each search run is numbered and its events carry the number, so the view keeps only the run it shows, and a run stopped part-way ends `Cancelled`, never `Done` (#2608); each scan is a `search-scan` job the worker watches while it waits, so a run whose scan crashed ends `Crashed` (#2611)
-├── session.rs            the files behind local persistent sessions: per-workspace socket paths (mux, legacy dtach, collab relay, hook, pair records), the start-time sidecar, the liveness probe (a probe that fails because the machine is out of file descriptors or memory counts as alive, so nothing respawns over a live server) and the owner-only socket bind; shared by the session host, collab relay, web view and agent hooks, so it sits below all of them
 ├── session_cli.rs        local session persistence: `croft attach` / `croft ls` run croft under the session host so terminals/LSP/DAP survive closing the window; legacy dtach sessions keep reattaching, and `ls` lists only session sockets, never the relay, hook or pane-host sockets beside them
-├── session_host.rs       the multiplayer session mux: a hidden `croft session-host` subcommand owning the inner croft's PTY and broadcasting it verbatim to N unix-socket clients, with write control and a presence roster: what every part shares (the `Host` and `Client` structs, the swap handoff's descriptors, a client's outbox, the inner channel); each feature lives in a file in `session_host/` below
-├── session_host/         the session host's feature files, beside session_host.rs; each file's `//!` doc says what it holds
-│   ├── attach.rs         the attaching client: the pump, the version banner, reconnects across a swap, the exit
-│   ├── connection.rs     one client's connection: its thread, typing attribution, write control, kicks
-│   ├── detach_chord.rs   spotting the detach chord in a client's own keystrokes
-│   ├── frame_write.rs    writing one frame to a socket within a deadline
-│   ├── identity.rs       a client's roster name and its stable identity across reconnects
-│   ├── inner_channel.rs  the inner croft's privileged channel: typing, write control, kicks
-│   ├── launch.rs         attach-or-create: spawning the detached server, ending a stale one
-│   ├── outbox.rs         each client's outbound queue, its delivery count, and the writer thread that drains it
-│   ├── protocol.rs       the wire format: frame tags, control messages, encoding and decoding frames
-│   ├── pty.rs            the PTY master and the inner command, held fresh or inherited: resize and wait
-│   ├── roster.rs         what the roster says: stale clients, the session's version, the detach target, the shared size
-│   ├── server.rs         the host proper: starting a session, broadcasting output, the shared PTY size, the roster
-│   ├── sidecars.rs       the files beside the socket: the presence roster, the stale-binary marker, the host's version
-│   ├── swap.rs           moving a live session onto an updated binary: the watch, the handoff, the adoption, the fence
-│   ├── tests.rs          the session host's own tests
-├── session_record.rs     `croft record`: a 0x0 observer client writing a session to an asciicast; its pidfile names the recorder by pid and start time, so `--stop` never signals a recycled pid (see docs/MULTIPLAYER.md)
-├── collab.rs             multiplayer Phase D, the collab layer below the app: `CollabDoc` over the `cola` text CRDT, `text_delta_ops` diffing, remote-op integration and `CollabMsg`
-├── collab_agent.rs       a headless collab guest exposed as an MCP server on stdio (`croft collab-agent --workspace <path>`): joins the relay and serves five `collab_*` tools over JSON-RPC NDJSON so an external AI co-edits with a live named caret; croft itself contains no LLM code
-├── pair.rs               the AI pilot core ("croft pair" / resident navigator): spawns the `claude` CLI as a persistent stream-json conversation and parses its fenced `<<<EDIT>>>` / `<<<NOTE>>>` protocol: what every part shares (the pilot's state, `PairState`); each feature lives in a file in `pair/` below
-├── pair/                 the pilot's feature files, beside pair.rs; each file's `//!` doc says what it holds
-│   ├── apply.rs          applying fence events to the collab seat: the bootstrap wait, the streamed region and its revert, and the pump tick
-│   ├── caret.rs          the navigator's caret: parking it at a row until the file is live, and this seat's site ids
-│   ├── claude_cli.rs     the claude CLI: its sandbox, finding it on a GUI PATH, its launch command, its stream-json events, and the tests' fake claude
-│   ├── fence.rs          the fence machine: the `<<<EDIT>>>` / `<<<NOTE>>>` markers, the events it resolves from streamed text, and its header parsers
-│   ├── local.rs          the navigator's local-model transport: one Anthropic-compatible `/v1/messages` streaming call per turn (Ollama, LM Studio, llama.cpp, vLLM), deliberately not the claude CLI; selected by `croft pair --provider local [--base-url <url>] --model <m>`
-│   ├── notes.rs          the navigator's anchored notes: listing, dropping and replying to them, and landing one from the app side
-│   ├── offsets.rs        byte offsets into the replica text: a fence range or a note row as offsets, kept true through remote edits
-│   ├── proactive.rs      the proactive-look detector (pure text-in/row-out): tree-sitter judges that the driver completed a new construct since the navigator's last look; `App::tick_proactive_navigator` owns the gates and hands the seat a comment-only yield turn
-│   ├── provider.rs       the provider (the claude CLI or a local endpoint), `PairConfig`, and the system prompt each model is taught
-│   ├── repl.rs           `croft pair --repl`, the debug REPL driver
-│   ├── seat.rs           seating the pilot: the claude and local-endpoint seats, their threads, and teardown
-│   ├── state.rs          the turn books: arming a turn and undoing a staged one, what the navigator last saw, and the bounded lock the App's threads take
-│   ├── tests.rs          the pilot's own tests
-│   ├── turns.rs          user turns: the sink, composing task, ask, yield and reply turns, and sending one
-│   ├── voice.rs          the pilot's voice and diagnostics: to the in-process host inside croft, else stdout and stderr
-├── pair_host.rs          the resident navigator's in-process host: the App spawns the pilot from the workspace's `<hash>.pair.json` record, drains `PairEvent`s per tick, and drives ask / yield turns
-├── session_state.rs     captures open tabs / layout so a self-update re-exec can restore them, and is what a clean exit saves for the next launch: one file per workspace under `~/.local/state/croft/sessions/<workspace digest>.json` holding the open files, carets, layout and bookmarks but no unsaved text (hot exit keeps that), read after the first frame off the UI thread; its tabs come back only into a blank editor, its bookmarks always, each on the text its line read when saved if the file changed since
-├── settings_table.rs     one row per setting: who may set it (a workspace layer, or the user's alone), when a change applies (on save, in the next terminal pane, at the next start) and the values Settings (UI) offers; `Prefs` keeps the names, types and defaults, and a test fails when the two disagree
-├── sheet.rs             CSV / TSV / XLSX / XLS / XLSB / ODS parsing via the csv and calamine crates
-├── shell_integration.rs  OSC 133 / 7 / 9 shell integration: `OscSniffer` intercepts the marks alacritty drops (and OSC 7501 status reports), plus the per-shell rc shims that emit them
-├── word_suggest.rs       word-based completion (#1566, VS Code's `editor.wordBasedSuggestions`): the words of the open documents, nearest the caret first, offered on Ctrl+Space when no language server reports on the file (at once) or a server answers with nothing; `word_based_suggestions` picks the documents (current, same language, all, or off), and a `.` typed never opens them
-├── snippets.rs           user snippets from `~/.config/croft/snippets.json` (VS Code format); `parse_body` turns tab-stop syntax and variables into insert text plus ordered stops, and matches are injected into the completion popup; reloads on save
-├── sqlite_view.rs        read-only SQLite browser: each table and view becomes a worksheet in the existing sheet grid, rows capped at 500 with the true count in the name, opened `SQLITE_OPEN_READONLY` over bundled sqlite3 so a live database is never locked or mutated
-├── startup_gate.rs       holds startup's background jobs (highlight prewarm, file index, git, watcher, downloads, icon bakes) until the first frame is flushed, so the UI thread has the CPU to itself on the way to it
-├── startup_trace.rs      where a launch's time goes: each startup step's wall and CPU time, headed by when the terminal and login wrapper that started croft began, written to `~/.cache/croft/startup-trace.txt` once the first frame is up
-├── svg.rs                SVG file-preview rasterisation: `usvg` parse plus resvg render into a PNG the standard image-overlay pipeline consumes; the vector render happens once per open, resizes refit the stored PNG, and a parse failure falls through to the XML source
-├── symbol_range.rs       keeping a symbol view pointed at its symbol while the file changes: an edit above shifts the range, below moves nothing, inside grows or shrinks it
-├── tasks.rs              auto-detected project tasks read from the manifests the repo already has (tasks.json, Makefile, justfile, package.json, Cargo.toml, pyproject.toml, go.mod, CMakeLists.txt); backs "Tasks: Run Task" and the Cmd+Shift+B default build in a reused named terminal pane
-├── terminal_session.rs   terminal session restore: pane order, per-pane cwd, names and active index persisted per workspace root in `~/.config/croft/terminal_sessions.json`
-├── text_edit.rs          `TextSpanEdit`, the one text replacement (UTF-16 or char columns) that language servers, formatters and the editor hand each other, and how a set of them applies to plain lines (bottom-up, edits at one position joined in the order sent) and moves a position; with the char, byte and UTF-16 column conversions and newline normalising they rest on; a leaf, so the LSP layer and prettier produce and apply edits without depending on the editor widget
-├── theme.rs              IDE color theme: a `Theme` palette plus `SyntaxPalette`, loaded as data from `[[themes]]` manifest blocks, with `Theme::LOCH` (Croft Loch) as a const fallback and Dark 2026 as the default, light-theme chrome adaptation, and the `Surfaces` a `surfaces` theme (Croft Loch) paints instead of pane boxes
-├── theme/                the theme's parts, beside theme.rs
-│   └── tones.rs          the `Tones` a `surfaces` theme draws its chrome from (canvas, chrome and raised surfaces, seams, three text inks, the accent), derived once from the theme's colours; the theme's colour getters and `widgets/surface.rs` read them
-├── user_menu.rs          the user's menu from `~/.config/croft/menu.json`: palette command ids as rows, groups and dividers; shown as the `Cmd+K Shift+J` drop-down and as the starred block heading the Command Palette
-├── triggers.rs           iTerm2-style terminal triggers from `~/.config/croft/triggers.json`: regex rules driving render-time `highlight`, plus `notify`/`bell` scanned in the PTY reader thread
-├── agent_lane.rs         per-agent ledger of files an agent changed while you looked elsewhere; each row carries a review baseline content hash so it leaves the queue only once seen, and a write during two agents is flagged `shared` rather than guessed
-├── agents.rs             agent lanes: which panes are running a coding agent (claude, codex, aider, gemini, crush built in, extended by `~/.config/croft/agents.json`) and whether it is working, waiting or idle, taken from the agent's own OSC 7501 report when it gives one, else judged from output stamps and prompt patterns rather than OSC 133 marks
-├── program_status.rs     OSC 7501, the program status protocol: parses a program's idle / working / blocked / done / error reports per spec revision 0.4, keeps one record per id per pane with the spec's lifetimes, and holds the probe answer the pane reader sends back
-├── undo_rebase.rs        carries a collab peer's edit into this user's undo and redo states (#919), so Ctrl+Z reverts only your own steps: text a step left alone maps by offset, and an edit ending inside text the step wrote ends at its edge
 ├── self_update.rs       explicit `croft update` and the five-minute startup popup: Range-only reading of a remote ELF's `.croft.build` build time and version, strictly-newer comparison, `--check`/`--force`, download progress, and atomic in-place replacement of the running executable with create_new temp files and post-download re-validation; separate from update_check.rs's GitHub Release popup
 ├── update_check.rs       release-availability check plus staged upgrade: once a day it asks GitHub's latest-release endpoint off-thread, keeps the release's date and this machine's download size from the same answer, and offers Update / Skip / Later, staging into `~/.cache/croft/staged` so the binary on PATH is untouched until Relaunch; never automatic
 ├── update_temp.rs       exclusive temp-file naming and creation (`create_new` + `0755`) shared by update_check.rs's staged upgrade and self_update.rs's explicit update, so both replacement paths agree on names and permissions
-├── update_watch.rs      remote self-update: watch for a newer binary installed under a running remote croft
-├── import_vscode.rs      one-shot VS Code profile import (`croft import-vscode`): settings, keybindings, snippets and the colour theme converted into croft's own files; merge never overwrite, and everything unmapped is REPORTED rather than dropped
+├── vim_registers.rs     Vim registers (`\"`, `0`-`9`, `a`-`z`, `+`/`*`) backing yank/put/paste in vim mode and the unnamed register sync with the clipboard
 ├── marketplace.rs        fetching a theme from a marketplace: resolves an id or URL to an `ExtensionId`, downloads the `.vsix` and lifts one member out; nothing is installed or executed
-├── net.rs                the setup every ureq 2 request shares: the proxy from `https_proxy` / `http_proxy` / `all_proxy` unless `no_proxy` (or loopback) exempts the host, and a trust store of the platform CAs (or `SSL_CERT_FILE` / `SSL_CERT_DIR`) on top of the Mozilla roots, so downloads work behind a TLS-inspecting proxy; `describe` turns a failure into a reason fit for the status bar, and `read_capped` reads a body up to a cap and refuses a longer one rather than truncating it
-├── vscode_theme.rs       VS Code colour theme import: converts a theme `.json` into a croft `[[themes]]` manifest under `~/.config/croft/extensions/`, behind `croft theme-import`
-├── workspace.rs          the workspace's root-folder set: `WorkspaceRoots` (ordered, never empty) with `primary`/`owning_root`/`replace_primary`, persisted per primary root, plus `.code-workspace` parsing
-├── view_ipc.rs           `croft view <file>` (#362): the channel a pane uses to ask the croft hosting it to open a file, so a shell prompt can reach the paged-PDF / sheet / SQLite viewers that only exist as editor tabs. The pane's shell is a child of that croft, so both ends share a host and uid and a 0600 socket suffices; the CLIENT resolves the path (croft's idea of a pane cwd is a scraped approximation) and it travels as raw BYTES in a JSON line, since `to_string_lossy` would open a different file. Croft binds `view-<pid>-<nonce>.sock` under the cache dir, accepts non-blocking from the frame loop, and sweeps stale sockets by `kill(pid, 0)` on the pid in the NAME rather than by connecting, which would race a concurrent bind. `croft view -` stages piped bytes under a sniffed extension in `~/.cache/croft/view-stdin/`, 0600 under 0700, swept after 24h
-├── vim.rs               native modal (vim-style) editing: a pure key state machine (modes, counts, operators, text objects, f/t, search, ex-commands) that emits editing intents the app applies; toggled with Cmd+E
-├── voice.rs              voice input for the Termux OSK mic key: delegates to `termux-dialog speech`, auto-installs `termux-api`, and injects the transcript via handle_key; a tap opens the dialog, a second tap cancels
-├── zoxide.rs            zoxide integration: strict query + typo-tolerant fuzzy fallback (Damerau-Levenshtein) + install only on the user's y to the popup's offer, never at launch (pkg on Termux, curl script elsewhere), its outcome and failure reason kept for the session + InstallState surfaced to the Cmd+Z jump popup
-├── app/                 event loop, three-pane layout + activity bar, key dispatch, status bar, mouse, clipboard, splitters, preview overlays, Customize Layout (compute_chrome_layout / panel_band_rect pure geometry, secondary side bar, Zen Mode)
-│   ├── mod.rs           the `App` struct and the state types it holds, `App::new`, start-up (`run`) and the main loop, focus and pane helpers; each feature lives in its own file below
-│   ├── agents_collab.rs coding agents in panes, agent and worktree lanes, approving agent edits, the AI navigator, and multiplayer sessions: relay, presence and peer carets
-│   ├── bottom_panel.rs  the bottom panel and its tab strip, the OUTPUT picker, PROBLEMS and the diagnostics store, the whole-project check, build matchers, and the PORTS panel
-│   ├── click.rs         double / triple click detection
-│   ├── code_scanning.rs SARIF results viewer (list, open, preview, baselines, export, fixes and step marks), GitHub code scanning (pick, download, follow branch, dismiss) and SARIF logs shown as problems
-│   ├── codeql.rs        the CodeQL side bar: databases, query history and logs, running queries, suites and packs, result viewers, AST and CFG, the model editor, the run queue, variant analysis, and downloading and updating the CLI: what every part shares (the run mode, the results its worker threads send back, the database sources and the variant analysis poll intervals); each feature is in a file in `codeql/` below
-│   ├── codeql/          the CodeQL side bar's feature files, beside codeql.rs; each file's `//!` doc says what it holds
-│   │   ├── cli_install.rs      the CodeQL CLI: which `codeql` runs, its version, downloading it and checking for updates
-│   │   ├── contextual.rs       contextual queries: View AST and View CFG
-│   │   ├── database_sources.rs adding a database from a folder, an archive, a URL or GitHub, and its source to the workspace
-│   │   ├── databases.rs        the database list: removing, renaming, sorting, upgrading, deleting unused copies, and where databases are kept
-│   │   ├── history.rs          the query history: its entries, their queries, logs and results folders
-│   │   ├── logs.rs             a run's evaluator and query logs, the log viewer, and Compare Performance
-│   │   ├── model_editor.rs     the model editor: endpoints, their models, and the model pack
-│   │   ├── packs.rs            suites and packs: installing, downloading and running them
-│   │   ├── queries.rs          the workspace's queries: finding and creating them, Quick Query, query help
-│   │   ├── queue.rs            the run queue: many queries in turn, or one query on several databases
-│   │   ├── results.rs          a run's results: result sets, the alert and raw views, Compare Results, Export Results
-│   │   ├── run.rs              running a query, quick evaluation and Debug Query, cancelling and recording a run
-│   │   ├── side_bar.rs         the side bar itself: availability, its keys and what each row does
-│   │   ├── test_runs.rs        CodeQL: Run Tests through the Testing view, and Accept Test Output
-│   │   ├── variant_repos.rs    variant analysis targets: the controller, lists, repositories, owners and Code Search
-│   │   ├── variant_runs.rs     variant analysis runs: submitting, following, fetching and exporting results
-│   ├── commands.rs      `run_command`, the Command Palette, the Extensions view, extension commands (MCP tools, viewers) and Show Memory Usage
-│   ├── completion.rs    the completion popup, auto-imports, snippets, signature help, ghost-text suggestions and Emmet
-│   ├── cursor_blink.rs  caret blink timing
-│   ├── debugger.rs      Run and Debug: launch configs and Add Configuration, compounds and preLaunchTask waits, adapters, debug builds, attach pickers, the paused view, watches, the console, stepping, every kind of breakpoint, Debug Test and inline values: what every part shares (a launch parked behind its `preLaunchTask` and how it waits, what became of a compound member, whether a launch replaces the running set or joins it, what runs once a launch's `${input:...}` questions are answered, and the js-debug teardown grace); each feature is in a file in `debugger/` below
-│   ├── debugger/        the Run and Debug feature files, beside debugger.rs; each file's `//!` doc says what it holds
-│   │   ├── active_file.rs      running and debugging the active file, the adapter picked by its kind
-│   │   ├── adapters.rs         finding lldb-dap, telling a runnable binary, and installing delve
-│   │   ├── attach.rs           the attach process pickers and attaching to the chosen process
-│   │   ├── breakpoint_list.rs  the BREAKPOINTS list: its rows, clicks and removal
-│   │   ├── breakpoints.rs      line, conditional, hit-count, function and data breakpoints, logpoints, exceptions
-│   │   ├── builds.rs           debug builds: `cargo`, C/C++ and single Rust files, then lldb-dap on the binary
-│   │   ├── compounds.rs        compounds, preLaunchTask waits, postDebugTask and switching sessions
-│   │   ├── configs.rs          Add Configuration and the Select and Start Debugging picker
-│   │   ├── console.rs          the debug console, its REPL and OUTPUT mirror, and hover-to-evaluate
-│   │   ├── controls.rs         continue, pause, stepping, Step Into Target, Run to Cursor, restart and stop
-│   │   ├── debug_test.rs       Debug Test: the test at the caret or by name, its build, launch and failure breakpoint
-│   │   ├── events.rs           the sessions' events, drained each frame: stops, output and endings
-│   │   ├── inline_values.rs    inline values beside the paused lines
-│   │   ├── launch.rs           F5 and launching a configuration: saving first, resolving, spawning, installing
-│   │   ├── python.rs           which Python a debugged program runs under, and the note on an old one
-│   │   ├── view.rs             the view: its keys, button, paused-state tree, clicks, row menu and errors
-│   │   ├── watches.rs          watch expressions: adding, removing and evaluating them
-│   ├── diff_merge.rs    diff editor upkeep and navigation, merge conflicts and the three-way merge editor, the history scrubber, local history and the who-wrote-this lens
-│   ├── editor_input.rs  editor keys, vim mode, macros, multi-cursor and line commands, typing toggles, copy, cut and paste routing and the clipboard, and reading dropped file paths out of a paste
-│   ├── editor_layout.rs the tree of editor groups: splitting, moving focus between and collapsing them, and each group's rectangle; the focused group's tabs live in `App::editor`
-│   ├── editor_tabs.rs   tabs and editor groups, tab menus and pickers, Go Back/Forward, bookmarks, symbol tabs, and moving or copying an editor into a new window
-│   ├── explorer.rs      the file tree (keys, type-to-jump, cut, copy and paste, rename and move with server fixes, delete, drag targets), Explorer sections, workspace folders and .code-workspace files, re-rooting, file watching and outside changes, zoxide jump
-│   ├── frame.rs         drawing each frame (`render`), the status-bar text, caret visibility and the screen-reader descriptions
-│   ├── fs_watch.rs      filesystem watch + poll fallback feeding tree / editor / terminal refresh. The poll stats the file behind EVERY open tab, not just the focused one: a boundary dir carries no watch at all (see the storm rules — never root a stream at or above `target/`, `node_modules/`, `.git/`) and an in-place write does not move its parent dir's mtime, so for a file sitting directly in one this stat is the only thing that can notice a change; cost is one stat per open tab per (adaptively backed-off) tick
-│   ├── git_worker.rs    off-thread git status / changes worker
-│   ├── host_integration.rs the host terminal: escape sequences, restoring it on exit or panic, the panic log, the unsupported-terminal notice, the `croft view` and `edit --wait` socket and rebase-todo editing, self-update and relaunch, and the update card
-│   ├── hover.rs         LSP hover dwell timing
-│   ├── icon_strips.rs   post-frame flush of the font-free icon atlas: transparent full-column strips for Kitty's layer, opaque contiguous-row strips (with per-cell background) for cell-buffer iTerm2/WezTerm (docs/ICONS.md)
-│   ├── inline_images.rs pictures in the terminal: support detection, the background chrome bake, sending and clearing each picture every frame (the activity-bar icons included; every picture goes out through `write_inline_images`, which hides the caret around it: one at a time through `write_inline_image`, or the activity bar's icons together in one guard), the editor, terminal and Markdown overlays, and the minimap
-│   ├── key_input.rs     `handle_key` and `handle_key_inner`, Cmd+K chords, every `is_*_key` predicate, the key and mouse contexts for user keymaps, voice input and the on-screen keyboard
-│   ├── language_servers.rs language servers: sync, messages and progress, decorations, go-to and peek, hierarchies, rename, code actions, formatting, linked editing, smart select, highlights, symbol pickers, code lens, outline, breadcrumbs, sticky scroll, restart: the types and constants its parts share (what an on-type formatting reply means, what a crumb stands for, the outline's key and its parse channel, a place Peek References shows, the shell server and its missing-tool notices, CodeLens's settle time, sticky scroll's row cap, the inline-outline size cap, the restart notice during an update build, and the hover's divider and empty-caret message); each feature is in a file in `language_servers/` below
-│   ├── language_servers/ the language server feature files, beside language_servers.rs; each file's `//!` doc says what it holds
-│   │   ├── breadcrumbs.rs       breadcrumbs, their pickers, and the sticky-scroll headers
-│   │   ├── capabilities.rs      the active file's language and which features its server supports
-│   │   ├── code_actions.rs      Quick Fix: requesting, picking, resolving and applying code actions
-│   │   ├── code_lens.rs         CodeLens: requesting, landing, running and toggling lenses
-│   │   ├── decorations.rs       document links, folding ranges, colors and Change Color Presentation
-│   │   ├── format.rs            Format Document and Selection, Prettier, and format-on-save
-│   │   ├── go_to_symbol.rs      Go to Symbol in Editor: the picker, its keys, mouse and drawing
-│   │   ├── hierarchy.rs         call and type hierarchies: the requests and the picker of answers
-│   │   ├── hover_text.rs        the hover's text: diagnostics first, then the server's answer
-│   │   ├── inlay_hints.rs       inlay hints: their replies, refresh, requests and the toggle
-│   │   ├── messages.rs          server progress, messages, questions and show-document requests
-│   │   ├── navigation.rs        Go to Definition and its kin: requests, jumps and the multi-location picker
-│   │   ├── outline.rs           the OUTLINE: syntax and server symbols, and the secondary side bar
-│   │   ├── peek.rs              Peek Definition and Peek References: the popup, its excerpt and stepping
-│   │   ├── rename.rs            Rename Symbol: the prompt, prepare-rename and landing the reply
-│   │   ├── rust_analyzer.rs     rust-analyzer's `Rust:` commands: sending them and acting on the answers
-│   │   ├── selection.rs         Expand and Shrink Selection, and occurrence highlights
-│   │   ├── semantic.rs          semantic tokens, their refresh, and the background syntax pass landing
-│   │   ├── sync.rs              keeping servers in step with the open files, their diagnostics, and restarts
-│   │   ├── typing.rs            on-type formatting, linked editing, parameter-hint triggers and snippet items
-│   │   ├── workspace_edits.rs   applying workspace edits to buffers and files, and refusing stale ones
-│   │   ├── workspace_symbols.rs Go to Symbol in Workspace: the debounced query, replies and the picker
-│   ├── memory_report.rs Developer: Show Memory Usage: the per-subsystem figures laid out as Markdown, opened as a rendered preview so typing can't edit it
-│   ├── menus.rs         right-click and dropdown menus: shortcut hints, ContextMenu methods, geometry, keys, drawing, `dispatch_menu_action`, and the status-bar click menus
-│   ├── mouse_input.rs   all mouse handling (`handle_mouse_inner`), hover popups and tooltips, and closing stale popups on a click
-│   ├── nav.rs           editor back / forward navigation history
-│   ├── overlay.rs       inline-image overlay state + clear-on-hide latches (iTerm2 cell eviction; the Kitty path adds a delete-all on the same clear frames)
-│   ├── path_picker.rs   the File menu's Open File / Open Folder path picker: background completion/listing via `jobs::Latest`, editable path input, suggestions and folder browsing, clicks, wheel and paste, opening any file in a pinned tab, and re-rooting the workspace to a chosen folder (current primary root is a no-op)
-│   ├── perf_hud.rs      F8 performance HUD
-│   ├── popups.rs        every pop-up drawn over the middle of the screen, in one list, and whether pictures are held back while one is open; and, from what each frame drew, which pictures any other pop-up landed on
-│   ├── prompts.rs       the input popup and the list picker (opening, keys, clicks, drawing), `submit_input_prompt` and `confirm_list_picker`, and the small inline prompt
-│   ├── recent.rs        the File menu's Open Recent submenu: rows from `crate::recent`, reopening folders/workspace files/SSH targets through the existing re-root and remote flows, clearing the store, and recording workspace changes/startups
-│   ├── remote_sessions.rs SSH connect and install, the ssh-pane offer, handing off to a remote croft, Remote Explorer keys, config sync, drop relay and scp uploads, port forwarding, and opening URLs on the local machine
-│   ├── review.rs        pull-request review tabs (fetching with gh, viewed marks, checks, per-file diffs, worktree checkout) and the comment boxes in the editor: review threads, navigator notes and sticky notes
-│   ├── right_click.rs   what a right-click lands on (`right_click_target`), what the keys are on for Show Context Menu (`show_context_menu`), and the menu each of those things opens (`open_context_menu`)
-│   ├── runners.rs       the Testing view, Tasks (Run Task, the build task, task inputs, problem matchers), runnable Markdown blocks, notebooks and kernels, Fleet, Live Run and .http requests
-│   ├── save_restore.rs  saving (save all, auto save, format on save, sudo save, encoding loss), unsaved prompts, hot exit, session save and restore, Revert, New Untitled, Save As and the launch file
-│   ├── scm.rs           Source Control: the panel and its keys, background git and its log, commits, push, pull and sync, stash, branches and pickers, hunks, permalinks, the commit graph, its dialogs, change gutters and inline blame
-│   ├── screencast.rs    Screencast Mode (Shift+F8): the keys pressed, the command each ran and the cell a click hit, drawn over the frame for a recording
-│   ├── search.rs        the Search view and Replace All, Search Editor tabs, the find/replace bar (also over diffs and logs), Quick Open, and Switch Header/Source
-│   ├── settings.rs      the Settings editor and hub, live and per-language settings, watching config files, snippets, file associations and encodings, the Keyboard Shortcuts editor and the F1 overlay, the theme picker and profiles
-│   ├── sidebar_dwell.rs side bar auto-hide's grace delay: how long focus must stay away before the side bar collapses
-│   ├── terminal_panes.rs terminal panes: split, layout, collapse, maximize and rail, reorder, profiles, rename, notes, close and undo, saving and restoring the panel, redraw tracking, recordings, bells and exits, labels and pane buttons
-│   ├── terminal_tools.rs typing into terminals (key encoding, broadcast, paste confirm, redaction, timestamps), find, quick select, copy mode, command history and decorations, CAPTURES, links and inline suggestions
-│   ├── tick.rs          the main loop's background pass: every poll and drain, in a fixed order of named steps, before anything is drawn, and whether the screen needs drawing; a test calls it to run one real pass
-│   ├── viewers.rs       read-only viewers: the spreadsheet, CSV and SQLite grid, PDF, archives, hex, rendered logs, and the Markdown preview with its scroll sync
-│   ├── welcome.rs       welcome-screen state: the "IN THIS RELEASE" highlights, read synchronously from `release_notes::release_notes()` (no thread, no network)
-│   ├── welcome_screen.rs the welcome page (logo picture and its bake, wordmark, Start list, release-note card, Loch layout) and the guided tour
-│   ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges (including the top File menu icon and its Open File… / Open Folder… / Open Recent / Exit popup), the gear (Manage) menu with Color Theme / Customize Layout / Show GitLens (quick toggle of disable_inline_blame) / Command Palette / Help / Update, side-bar auto-hide, splitter drags and screencast mode
-│   └── tests/           whole-app tests, one file per area; `mod.rs` holds the helpers more than one file uses. `golden.rs` draws whole screens the way the main loop does and compares every cell, colour and the caret with the snapshots in `golden/` (`CROFT_BLESS=1` rewrites them; its module doc lists what it pins and masks)
-├── dap/                 debugger stack: Debug Adapter Protocol client. debugpy (Python: the adapter on a private 3.14+ venv, the program on the project's own interpreter, #864) is the verified mechanism; Rust/C/C++ route to lldb-dap; JS/TS route to vscode-js-debug; Go routes to delve (`dlv dap` over TCP, single-session, #264). Which file types each handles is a data-driven extension axis (see registry.rs)
-│   ├── mod.rs
-│   ├── transport.rs     DAP wire framing (Content-Length + seq envelope, not JSON-RPC, so async-lsp can't be reused); spawns the adapter detached via setsid (so the debuggee can't tcsetpgrp-background and SIGTTIN-suspend croft, and so teardown can killpg the whole group), blocking reader thread frames stdout into an mpsc channel; Drop signals the process group and reaps the child, except after a `disconnect` (#1536): then a detached teardown thread gives the adapter up to 2 s to answer and end the debuggee, kills the group, and SIGKILLs the debuggee pid from the `process` event if a launched program is still running (debugpy's launcher puts it in its own group, out of `killpg`'s reach); quit stops every session and joins these teardowns
-│   ├── session.rs            one debug launch session: the initialize → setBreakpoints → configurationDone → stopped state machine, event classifier, the stackTrace → scopes → variables chain, evaluate, breakpoints and logpoints, over one adapter-agnostic launch_with: what its parts share (`DapSession` and the types its fields hold: its phase, a source breakpoint, a stack frame, a scope, a variable and delve's build folder; and the `DapEvent`s `poll` returns); each part is in a file in `session/` below
-│   ├── session/         the debug session's feature files, beside session.rs; each file's `//!` doc says what it holds
-│   │   ├── breakpoints.rs       line, function and data breakpoints, what the adapter reports back, and Run to Cursor
-│   │   ├── child_sessions.rs    vscode-js-debug's `startDebugging` reverse request, the answer every reverse request needs, and opening the child
-│   │   ├── events.rs            a raw DAP message classified into a `DapEvent`, the output worth showing, and why an adapter refused to start
-│   │   ├── exceptions.rs        the exception filters an adapter offers, breaking on raised exceptions, and what was thrown
-│   │   ├── inspection.rs        threads, the call stack, scopes and variables, evaluate, and the locals inline values draw from
-│   │   ├── launch.rs            spawning or reaching each adapter, delve's build folder, the fresh session, and disconnecting
-│   │   ├── messages.rs          the per-frame poll: the handshake, each message's effect on the session, and the adapter's capabilities
-│   │   ├── running_set.rs       the sessions in flight: their names, console streams and backlogs, and which one is focused
-│   │   ├── session_set_tests.rs the tests of the set of debug sessions in flight
-│   │   ├── start_requests.rs    `initialize`, each adapter family's `launch`, `configurationDone` and `disconnect`
-│   │   ├── stepping.rs          pause, continue, step over, into and out, and Step Into Target
-│   │   ├── tests.rs             the debug session's own tests
-│   ├── configs.rs            launch.json, `.croft` over `.vscode`: its configurations and compounds, `inputs`, `presentation`, `${...}` variables and `envFile`, each entry resolved into its adapter's DAP request, and the entry Debug: Add Configuration… writes: what its parts share (`DebugConfig`, its `RequestKind` and its `preLaunchTask`); each part is in a file in `configs/` below
-│   ├── configs/         launch.json's feature files, beside configs.rs; each file's `//!` doc says what it holds
-│   │   ├── add_configuration.rs Debug: Add Configuration…: its fields, the entry it makes, and writing `.croft/launch.json`
-│   │   ├── compounds.rs         compounds: reading them and resolving their members
-│   │   ├── debug_test.rs        the configuration for debugging tests, laid over croft's pytest launch
-│   │   ├── discovery.rs         finding every launch.json and what it declares, and the folders a name points at
-│   │   ├── env_files.rs         reading a dotenv `envFile`: quotes, escapes, comments and `${NAME}` references
-│   │   ├── go.rs                delve's requests, `auto` mode, and Connect to server
-│   │   ├── inputs.rs            the `inputs` array, the `${input:id}` ids a configuration uses, and which are still to ask
-│   │   ├── js.rs                vscode-js-debug's requests: browsers, `node-terminal`, and what a Node launch must name
-│   │   ├── lldb.rs              lldb-dap's requests, the processes to attach to, and building a `cargo` block
-│   │   ├── presentation.rs      `presentation` blocks: hidden entries, groups and order, and the picker's sort
-│   │   ├── python.rs            debugpy's `launch` and `attach` requests
-│   │   ├── resolve.rs           resolving a configuration: substitution, `envFile`, the mapped fields and the adapter a `type` maps to
-│   │   ├── substitution.rs      `${...}` variables: expanding them, with an unknown one an error
-│   │   ├── tests.rs             the launch configurations' own tests
-│   ├── registry.rs           data-driven debug-adapter registry: maps a file extension to an AdapterKind from the `[[debug_adapters]]` blocks in bundled + user manifests, skipping adapters whose extension is disabled in the Extensions panel
-│   ├── log.rs           optional DAP wire log at ~/.croft/dap.log (gated by CROFT_DAP_LOG), mirroring lsp/log_file.rs
-│   ├── install.rs       provisions a private debugpy venv at ~/.croft/debug-venv via uv (PEP 668 forbids pip-ing into the uv-managed CPython; mirrors ~/.croft/servers), and the vscode-js-debug server at ~/.croft/js-debug from a release pinned by version and SHA-256
-│   ├── remote_attach.rs pure attach planning: parse / gate the CPython version (>=3.14 ships sys.remote_exec), the platform-aware sudo-elevation decision (macOS always, Linux unless Yama ptrace_scope is relaxed), and the `pdb -p` command builder
-│   ├── discovery.rs     enumerate attachable CPython 3.14+ processes via sysinfo (argv included, for the picker row; `-m pdb -p` attach clients left out, #868) plus a per-candidate `--version` probe
-│   └── reaper.rs             sweeps orphaned vscode-js-debug processes (server plus its detached watchdog) left by a crash or force-quit; kills only `~/.croft/js-debug` scripts reparented to pid 1, so a live session is never touched
-├── testing/              Test Runner: a background worker runs the project's test tool off the render loop (cargo/pytest/vitest/jest/go/codeql, picked by `registry::runner_for`) and streams parsed cases into the Testing panel
-│   ├── mod.rs           shared NO_RUNNER_STATUS, `suite_pattern` (anchors a suite as `parse::` so cargo's substring filter and the panel's marking cannot sweep `parse_utils::b`), and `regex_escape` (shared by the JS `-t` argv builders and the locator; test titles are arbitrary strings)
-│   ├── codeqltest.rs         `codeql test run` (#578): test packs (a pack file declaring `tests:`, or `extractor:` with tests), `.ql`/`.qlref` tests with a `.expected` beside them as `dir::File.ql` ids, and a streaming parser pairing each result line with its diff or compile errors
-│   ├── gotest.rs             `go test -json` (#264): `./pkg::TestName` ids from the module path, the event and `-list` parsers, per-level anchored `-run` selectors, and the cover profile turned into LCOV
-│   ├── failure_site.rs       where a failing test actually failed: parses libtest, pytest and jest/vitest frames to a `file:line` in the user's own code, rejecting registry/`node_modules`/`site-packages`/stdlib locations; the last location in a block wins
-│   ├── locate.rs             test-name → source location: `find_test_source` walks the workspace grepping `fn <leaf>` and ranks by module path, while pytest and JS node IDs grep just their own file; run on a background thread so a big workspace cannot freeze the render loop
-│   ├── model.rs         TestStatus (NotRun/Running/Passed/Failed/Skipped) + TestCase; suite_and_leaf splits a `module::name` path for the tree
-│   ├── registry.rs           data-driven test-runner registry: maps a workspace root to a Runner from the `[[test_runners]]` blocks in bundled + user manifests, skipping runners whose extension is disabled in the Extensions panel
-│   ├── parse.rs              per-tool output parsers — libtest, pytest (plain `-v` lines and pytest-xdist's outcome-first `[gwN]` lines), vitest, jest — with all node IDs normalised to `::` separators so one panel tree serves every runner
-│   ├── worker.rs             the test-runner command layer: RunAll / RunOne / RunFilter / RunSuite / Discover per runner, building each tool's argv and streaming cases over an mpsc channel: what its parts share (`Runner`, `TestRequest` and the numbered `Sent` that carries it, `TestResponse` with the `CoverageError` it carries, `TestWorker`, the handle the app holds, and the `RunControl` and `EpochTx` structs whose fields several parts read); each part is in a file in `worker/` below
-│   └── worker/          the test runner's feature files, beside worker.rs; each file's `//!` doc says what it holds
-│       ├── commands.rs          cargo's command line, and its build-status lines as progress
-│       ├── control.rs           cancelling a run by killing its runner's process group, as for a thread that crashed
-│       ├── coverage.rs          coverage runs: LCOV, scopes, and each runner's coverage tool
-│       ├── discovery.rs         listing each runner's tests without running them
-│       ├── go_and_codeql.rs     `go test -json` and `codeql test run`: their command lines and results
-│       ├── handle.rs            queueing runs and discoveries, cancelling, re-rooting, draining results, and a thread that crashed
-│       ├── js_args.rs           vitest's and jest's command lines, and the arguments that pick a test, a suite or a file
-│       ├── main_loop.rs         the worker thread's loop
-│       ├── pytest.rs            pytest's command line: which Python or script runs it, and its verbosity
-│       ├── runners.rs           which runner runs a folder's, a file's or a test's tests
-│       ├── runs.rs              running every test, one, several, or a filter's
-│       ├── streaming.rs         streaming a runner's output, tagged with its request, and its exit code
-│       ├── test_binaries.rs     the cargo test harnesses built, and the one that holds a test
-│       ├── tests.rs             the test runner's own tests
-├── mcp/                 MCP sidecar host (Tier-1 extensions): croft is a DETERMINISTIC MCP host — a human invokes a contributed palette command and croft calls one pre-known tool on one vetted local server (no LLM picks tools), which removes MCP's whole prompt-injection/tool-poisoning attack family
-│   ├── mod.rs           module overview + McpOutcome (the off-thread worker's result)
-│   ├── transport.rs     JSON-RPC 2.0 over newline-delimited JSON on the server's stdio (the MCP stdio framing; simpler than DAP's Content-Length); setsid-detached child, reader thread -> mpsc, stderr drained into an 8 KiB tail whose last line names why a server exited before answering, least-privilege env_clear()+envs()
-│   ├── client.rs        the MCP lifecycle, dual-era: a server/discover probe settles each server's era once, then 2026-07-28 per-request _meta with no handshake, or the legacy initialize -> notifications/initialized fallback, before tools/list -> tools/call; synchronous id-correlated calls; tool_fingerprint for trust-on-first-use rug-pull detection
-│   ├── registry.rs           data-driven command registry: `contributed_commands_in_dir()` for eager palette registration and `resolve_command_in_dir()` for lazy tool/server resolution from `[[commands]]`/`[[mcp_servers]]`, plus the `[[viewers]]` lookups
-│   ├── catalog.rs            the curated MCP catalog (AVAILABLE tier of the Extensions panel): bundled CATALOG_MANIFESTS merged with the remote signed index, with install/uninstall gated by provenance so croft removes only what it added, never a hand-dropped user manifest
-│   └── registry_index.rs the remote vetted index (extensions.croft.software): fetches index.json plus its signature and verifies ed25519 against a baked `INDEX_PUBLIC_KEY` BEFORE caching; stale-while-revalidate, disarmed when the key is all-zero
-├── lsp/                 LSP client stack
-│   ├── mod.rs
-│   ├── client.rs             async-lsp client wrapper: routes diagnostics (pushed and pulled) and `$/progress` to the status bar, acknowledges refresh requests into shared re-pull flags, declares `workspace.workspaceFolders` and answers the server→client folder request from the same list initialize carried
-│   ├── config.rs             per-language LSP config (basedpyright, ruff, ty, vtsls, rust-analyzer, gopls); the ServerConfig factories are the executable spec the bundled manifests reproduce, and Language is an open newtype so extensions can add one
-│   ├── rust_analyzer.rs      rust-analyzer's non-LSP requests (expandMacro, parentModule, openCargoToml, rebuildProcMacros, reloadWorkspace) sent as raw JSON, their params and how their answers read
-│   ├── install.rs            croft-managed server provisioning: lazy background installs into `~/.croft/servers` via four backends — npm, uv (rerouted to Termux `pkg` on Android), Binary (per-platform release download, PATH-first), and Go (`go install` with the user's toolchain, PATH-first); owns the detached, marker-based shell probe for `node` that the JavaScript debugger shares
-│   ├── languages.rs     language table: file-extension -> language, root markers, and server family, all built from extension manifests' [[languages]] blocks (replaces the old hardcoded Language enum match arms), rebuilt when an extension is added or removed
-│   ├── log_file.rs      LSP stderr / debug log sink at ~/.croft/lsp.log
-│   ├── manager.rs            the language-server manager: the `LspManager` type, its constructor and the command enum, the worker's and each server's state, and the helpers several features share; each feature lives in a file in `manager/` below
-│   ├── manager/              the language-server manager's feature files, beside manager.rs; each file's `//!` doc says what it holds
-│   │   ├── capabilities.rs      what croft tells a server it can do: the client capabilities sent at initialize, and the standard semantic token types and modifiers it declares
-│   │   ├── code_actions.rs      code actions: asking for them with the diagnostics at hand, resolving one, and running a server command
-│   │   ├── completion.rs        completion and its kin: completion lists and resolving an item, trigger characters, signature help, and inline (ghost text) completion
-│   │   ├── decorations.rs       what servers lay over the text besides tokens: inlay hints, document links, code lenses, folding ranges, and document colours and their presentations
-│   │   ├── diagnostics.rs       diagnostics: the problems servers report, pushed or pulled per document and for the whole workspace, with their result ids, debounce and timeouts
-│   │   ├── discovery.rs         finding each file's server: its language and project root, the server's config, and the executable on PATH, in a toolchain's folders or through rustup, and the note shown once when a server is missing
-│   │   ├── documents.rs         keeping servers in step with open documents: open, change, save and close, the text each server last saw, and the files the workspace watcher reports changed
-│   │   ├── formatting.rs        formatting: a whole document, a range, and as you type
-│   │   ├── hover.rs             hover, and rust-analyzer's own requests (expand macro, parent module and others)
-│   │   ├── navigation.rs        going to code: definition, declaration, type definition, implementation, references, and the call and type hierarchies
-│   │   ├── rename.rs            renaming: rename and prepare rename, and the edits servers make when files are renamed
-│   │   ├── semantic_tokens.rs   semantic tokens: whole-document and range requests, the server's legend, and turning its token stream into the editor's batches
-│   │   ├── servers.rs           running the servers: starting the ones a file needs, pre-warming the workspace, restarting a server that died, swapping in a new registry, and which server serves a document
-│   │   ├── symbols.rs           symbols: a document's outline, and workspace symbol search
-│   │   ├── tests.rs             the language-server manager's own tests
-│   │   ├── text_ranges.rs       ranges a server reports around the caret: occurrences of the symbol, linked editing ranges, and the selection ranges that expand and shrink a selection
-│   │   ├── worker.rs            the worker loop: the manager's thread that takes each command and routes it to the servers
-│   ├── manifest.rs           declarative `extension.toml` loader for the extension system: parses a manifest's `[[languages]]`, `[[language_servers]]`, `[[themes]]`, `[[debug_adapters]]`, `[[test_runners]]`, `[[mcp_servers]]`, `[[commands]]` and `[[viewers]]` blocks
-│   ├── registry.rs      ServerRegistry (language -> ordered servers); built from the bundled manifests in assets/extensions/* plus user-installed extensions, instead of hardcoding configs
-│   ├── runtime.rs       Tokio runtime owned by the LSP manager
-│   ├── semantic_cache.rs content-keyed disk cache of semantic-token batches at `~/.croft/sem-cache`; a batch is applied or stored only while its `seq` still matches the live buffer, so a stale reply is never decoded over rewritten lines
-│   ├── trace.rs         raw JSON-RPC trace tee (OUTPUT panel RPC toggle): TraceRead/TraceWrite wrap a server's stdio and, only while tracing is enabled, reassemble Content-Length frames each way into the server's "<name> (trace)" channel (Zed's RPC-messages equivalent)
-│   └── watched_files.rs the globs each server registers for `workspace/didChangeWatchedFiles` (#908); the manager forwards the workspace watcher's file events to every server whose globs cover them, less the documents it has open
-└── widgets/
-    ├── mod.rs
-    ├── command_palette.rs   VS Code Command Palette (Cmd/Ctrl+Shift+P): the fuzzy-filtered picker over command_registry.rs; the App's run_command dispatches each entry
-    ├── commit_graph.rs       the Source Control COMMITS section: a repo-wide commit graph with box-drawing lane rails, laid out by `git::layout_graph`
-    ├── completion_popup.rs  LSP completion popup (anchored at the cursor, filterable; a list the server marked `isIncomplete` re-asks it on each keystroke with trigger kind 3, keeping the old matches up until the reply replaces them (#1529); `area_for` clamps to the editor pane on all four edges — a popup wider than a narrow pane used to be pushed left past the pane's own edge and paint over the Explorer; rows are sized for label and signature, and `details_area_for` places the selected item's signature and documentation beside the list, or on the far side of it from the caret (#1527))
-    ├── signature_help_popup.rs  LSP signature help / parameter hints: a one-line popup above the caret with the active parameter bolded, auto-triggered on `(`/`,` and dismissed on `)`/Esc (manager `RequestSignatureHelp` + `normalise_signature_help`)
-    ├── connect_dialog.rs    remote SSH connect modal (host + auth prompt phases)
-    ├── confirm_frame.rs     the frame the confirm dialogs share: centred, 50 to 96 columns wide, bordered and titled in the dialog's accent, the warning card laid over it; each dialog gives its title, accent, height and inset and draws its own body
-    ├── dependencies.rs       collapsible, language-aware DEPENDENCIES section: shows the workspace's package ecosystems and their packages, resolved off-thread; display-only, gated on detection; the reading is `src/dependencies.rs`
-    ├── diff.rs               side-by-side file diff renderer behind the explorer's Compare action; also derives hunk ranges and the unified patches behind the diff pane's stage / unstage / revert keys
-    ├── editor.rs             the `Editor` type and its constructor, the data types its parts share (undo snapshots, diff inks, tab state and others) and the small helpers every part uses; each feature lives in a file in `editor/` below
-    ├── editor/               the editor's feature files, beside editor.rs; each file's `//!` doc says what it holds
-    │   ├── align.rs         Cursor Align: padding every caret's selection into one column with spaces at both ends, at the front only (right-aligning the text), or with tabs snapped to the buffer's own tab stops, and padding whole lines so their selection ends line up
-    │   ├── brackets.rs      brackets: matching pairs, jumping and selecting to the matching bracket, and highlighting the pair at the caret
-    │   ├── comments.rs      comment toggling: line and block comments for each language, JSX comments, and the comment tokens each language uses
-    │   ├── diff_view.rs     the diff and merge views: side-by-side and inline diffs, the three-way merge panes and their accept chips, merge conflicts, and a file as it was at a commit
-    │   ├── disk.rs          opening, reloading and saving a file: reading and decoding it, line endings and encodings, outside changes and conflicts, write protection, and the cleanups on save
-    │   ├── folding.rs       folding and indent guides: fold ranges from indentation, language servers and #region markers, hidden lines, and the guides drawn at each indent
-    │   ├── gutter.rs        the gutter and its marks: breakpoints, bookmarks, git change marks and blame, the overview ruler, line numbers, and keeping marks on their lines as text moves
-    │   ├── highlighting.rs  syntax colouring: highlight passes on and off the UI thread, carrying colours across an edit, bracket-pair colours and colour swatches
-    │   ├── language.rs      language and indentation settings: picking a buffer's language, detecting and setting its indentation, whitespace display and rulers
-    │   ├── line_commands.rs whole-line commands: move, duplicate, delete, join and sort lines, indent and dedent, trim whitespace, replace in place, and converting indentation
-    │   ├── lsp_overlays.rs  what language servers report, laid over the text: semantic tokens, inlay hints, links, colours, occurrences, diagnostics, inline values, code lenses and ghost text
-    │   ├── mouse.rs         the mouse in the editor: clicks, double and triple clicks, drags, and what lies under the pointer (a word, a diagnostic, a hover region)
-    │   ├── multi_cursor.rs  several carets at once: adding carets, selecting occurrences, box and column selection, and applying an edit at every caret
-    │   ├── navigation.rs    moving the caret and the view: arrows, words, Home and End, pages, Go to Line, scrolling, the minimap and the scrollbar
-    │   ├── on_enter.rs      what Enter does: auto-indent, continuing comments and lists, the per-language Enter rules (Markdown, YAML and others), and re-indenting a paste
-    │   ├── render.rs        drawing the editor: each row's text, colours and overlays, the caret, selections and search matches, diagnostics, and how wide each character is drawn
-    │   ├── selection.rs     selections: making and clearing them, the selected text, linked editing, and expanding or shrinking a selection by syntax
-    │   ├── snippets.rs      snippets and their tab stops, and Emmet: expanding abbreviations, wrapping, and editing the tag at the caret
-    │   ├── span_edits.rs    edits that arrive from elsewhere: language servers, formatters and peers, applied (through `text_edit.rs`) as text spans that keep the caret, the view and the undo history in step
-    │   ├── symbol_tabs.rs   symbol tabs and sibling tabs of one file: keeping a symbol tab on its symbol, and mirroring a sibling's text, unsaved state and caret
-    │   ├── tabs.rs          the editor's tabs: opening, closing, pinning and moving them, previews and diff tabs, the tab strip and its labels, and the breadcrumbs
-    │   ├── tests.rs         the editor's own tests
-    │   ├── transforms.rs    text transforms: changing case, bumping the number at the caret, and transposing characters
-    │   ├── typing.rs        typing and deleting: inserting and pasting text, overwrite mode, auto-closed pairs, quotes and tags, and what completion needs to know about the caret
-    │   ├── undo.rs          undo and redo: snapshots, undo groups and coalescing, the stack limits, and the history a closed tab keeps for when its file is opened again
-    │   ├── viewers.rs       files the editor shows rather than edits as text: pictures and SVG, PDF pages, spreadsheet and SQLite grids (their edits and saves too), archives, hex, logs and gzip, SARIF, and the Markdown and notebook previews
-    │   ├── wrap.rs          soft wrap and comment boxes: the rows each line takes on screen, and drawing and clicking the comment boxes shown between lines
-    ├── editor_find.rs        VS Code-style inline Find bar (`Cmd+F`) with match highlight, Enter/Shift+Enter walk, case/whole-word/regex toggles and a Replace row (toggled by the Replace in File command, no default chord); Replace All runs through the same `split_for_highlight` as count and paint; the matching itself is `src/find.rs`
-    ├── extensions.rs         Extensions sidebar widget: projects bundled and user manifests into a theme-aware list grouped under BUILT-IN/INSTALLED/AVAILABLE, with pill toggles, +Add, trash, a local filter box and clear/refresh; reports clicks back to App, which owns the state
-    ├── file_finder.rs   VS Code-style Quick Open (Cmd+P) fuzzy file picker with tiered match ranking (exact filename > prefix > substring > path > subsequence); the index it searches is `src/file_index.rs`
-    ├── file_tree.rs          `ignore::WalkBuilder` backed file tree: lazy children, fs-watcher refresh, multi-select, drag-drop, bulk trash, reveal-path, multi-root section rows, sticky scroll and compact folders: what its parts share (`FileTree`, its constructor, and `Node`, the row its fields hold); each part is in a file in `file_tree/` below
-    ├── file_tree/        the Explorer's file tree's feature files, beside file_tree.rs; each file's `//!` doc says what it holds
-    │   ├── android_trash.rs   the freedesktop home trash on Android, where the `trash` crate has none
-    │   ├── decorations.rs     a row's git decoration, name and icon colours, the active indent guide, and ignored or agent-changed paths
-    │   ├── deletion.rs        which rows may be deleted, and moving paths to the system's trash
-    │   ├── drawing.rs         drawing the rows, icons, guides, sticky band and scrollbar
-    │   ├── filter.rs          the tree filter's fuzzy match, and the matched letters bold in a row's name
-    │   ├── listing.rs         reading a folder, Explorer order, compact folders, and refreshing children on file system events
-    │   ├── move_and_copy.rs   pasting and dropping: a free destination name, no folder into itself, moving and copying
-    │   ├── navigation.rs      the arrow, page, Home and End keys, scrolling, expanding and collapsing, revealing a path, and type-to-find
-    │   ├── new_and_rename.rs  New File, New Folder and Rename: where an entry goes, checking its name, and renaming
-    │   ├── roots.rs           the workspace roots: replacing the primary, adding and removing the others, and which owns a path
-    │   ├── selection.rs       the cursor, the multi-selection and its anchor, and the paths an action takes
-    │   ├── sticky.rs          the folders pinned at the top while their contents scroll
-    │   ├── tests.rs           the file tree's own tests
-    ├── header_pill.rs   shared section-header pill button (chip-backed codicon affordance + theme colours) used by both the Remote Explorer (+ / refresh) and Source Control (refresh) headers
-    ├── captures.rs           the panel group's CAPTURES tab (iTerm2's Capture Output): lines collected by `capture` triggers, with Enter jumping to the originating pane row; pure widget capped at 500 entries, and it also shapes the "Ask Navigator about this line" turn
-    ├── history_popup.rs      `Ctrl+Shift+H` command-history popup over command_history.rs: query line, newest-first deduped results with exit/duration/cwd meta, `Ctrl+R` scope filter
-    ├── hover.rs         shared hover-feedback helpers (pointer hit-test + theme-aware row-hover background) used by the side panels, header pills and Markdown preview links
-    ├── hover_popup.rs        anchored 300 ms-dwell popup: LSP hover, tab-path tooltips and compact button hints off one `ui_tooltip_at` dispatch; also renders Peek Definition (Alt+F12) as a caret-anchored excerpt that Enter converts to the real jump
-    ├── open_editors.rs  collapsible OPEN EDITORS section: the open editor tabs projected from EditorTabs each frame (dirty dot, active highlight), click-to-activate; one of the Explorer sub-views toggled by the ⋯ "Views and More Actions" menu on the EXPLORER title line
-    ├── outline.rs            collapsible OUTLINE section under the file tree: the active editor's symbol tree, painted instantly from tree-sitter and refined by the LSP documentSymbol reply, with `apply_outline_symbols` the sole judge filtering on active path and exact edit-seq
-    ├── osk.rs                on-screen keyboard for Termux: a bottom-docked tappable band synthesizing KeyEvents through `handle_key`, with shift, symbol pages, caps lock and a split foldable layout
-    ├── output.rs             the panel group's OUTPUT tab: a read-only viewer over the `output.rs` bus with a channel dropdown, minimum-level filter, RPC trace toggle and clear action, auto-following the tail; the dropdown windows and scrolls long channel lists
-    ├── problems.rs           the panel group's PROBLEMS tab: aggregated workspace diagnostics with severity, text and group-by-file filters, plus build problem matchers scanning finished command output
-    ├── ports.rs              the panel group's PORTS tab: the registry of detected loopback ports with a `⇄ host` marker for forwarded remote ports; pure widget, App runs open/forward/copy/stop, and `reconcile_live` compares against every loopback listener, never the pane-subtree scan
-    ├── process_picker.rs centered selectable list of attachable Python 3.14+ processes for "Debug: Attach to Python Process"; selecting one has the App spawn `pdb -p <pid>` in a PTY
-    ├── remote.rs        Remote (SSH) sidebar widget with empty-state hero illustration
-    ├── run_debug.rs          Run and Debug sidebar widget: the Run button empty state, and when a session is live the call stack, expandable variables, WATCH, a debug console and a `❯` REPL prompt; the App builds the rows and maps clicks back to frames and variables
-    ├── testing.rs            Testing sidebar widget: the test suite tree with pass/fail/skip glyphs, the Activity summary line, and the failing-test count feeding the beaker activity badge
-    ├── scrollbar.rs     shared vertical- and horizontal-scrollbar geometry
-    ├── search.rs        the Search view (query/replace/include/exclude inputs, results and Replace All): the `SearchPanel` type, its constructor and the types its parts share (`SearchField`, `SearchToggle`, `SearchProgress`); the engine it drives is `src/search.rs`; each feature lives in a file in `search/` below
-    ├── search/          the search panel's feature files, beside search.rs; each file's `//!` doc says what it holds
-    │   ├── fields.rs        the input fields: caret, selection, typing, focus, the Replace and details rows
-    │   ├── hit_test.rs      what a click or the pointer lands on: toggles, buttons, fields, result rows
-    │   ├── render.rs        drawing the panel and each input field
-    │   ├── replace.rs       Replace All on disk, over the files the hits came from
-    │   ├── results.rs       the results list: hits in order, counts, selection, scrolling, the mode toggles
-    │   ├── tests.rs         the Search view's own tests
-    ├── shortcuts.rs     F1 shortcuts modal: every binding grouped by pane, scrollable
-    ├── branch_picker.rs Checkout / Create Branch quick-pick overlay: type to filter the repo's branches, Enter to switch or create-and-switch (also drives the Branch submenu's merge / rebase / delete / create-from via `branch_purpose`); pure widget fed by `git::list_branches`
-    ├── input_prompt.rs  single-line text modal for SCM ops that need a typed value (clone URL, branch rename, remote name/URL, tag name), tagged by `InputPurpose`; `InputPrompt::confirm` is the same box with no field, a Y/N question (trash, uninstall, remove, consent) that nothing typed can answer
-    ├── list_picker.rs   generic single-choice picker for SCM ops that act on one of a git-owned list (apply/pop/drop a stash, delete a tag, remove/push-to a remote), tagged by `ListPurpose`
-    ├── path_picker.rs   the File menu's path picker modal: `PathPickerMode` (Open File / Open Folder), editable path field with live completion, `Suggestions` and `Current folder` rows in one selectable model, `×` clear and footer buttons, rendering and pure listing/completion helpers (directory listing, entry sorting and match ranking)
-    ├── picker_colours.rs the colours the pickers draw with on a boxed theme, each named for what it paints (border, body, text, prompt, dim, detail, selection); every use still passes through `Theme::ui`
-    ├── picker_query.rs  the query field the pickers share: inserting and removing a character at the caret, and moving the caret, counted in characters; each picker keeps its own text and caret and decides what an edit does to its results
-    ├── picker_rows.rs   what the nine pickers share under the mouse: the wheel moves the selection three rows, a press outside closes the picker, a left press on a row takes it; each picker says only how it closes and what taking a row does
-    ├── scm_menu.rs      the Source Control "⋯" title menu: a static tree of leaves + one-level fly-out submenus (Commit/Changes/Pull-Push/Branch/Remote/Stash/Tags); every leaf is an `ScmAction` dispatched in `App::dispatch_scm_action`
-    ├── surface.rs            pane and overlay chrome for a `surfaces` theme (Croft Loch), painted with the theme's `Tones`: padding frames on the bordered inset, hairline seams, section hairlines, the focused pane's rule and the overlay card with its shadow
-    ├── source_control.rs     Source Control sidebar widget: multi-root REPOSITORIES overview, branch summary, commit input, change list, inline stage/unstage/discard actions, commit split-button and menu: what every part shares (the `SourceControlPanel` type, its constructor and the row action areas); each feature lives in a file in `source_control/` below
-    ├── source_control/       the Source Control panel's feature files, beside source_control.rs; each file's `//!` doc says what it holds
-    │   ├── buttons.rs        the primary button every view draws, the Commit split button, their colours and hover
-    │   ├── change_list.rs    the change list: git's status, selecting and moving through rows, scrolling, and its layout
-    │   ├── clicks.rs         what a click lands on: the header pills, the branch, a row's action icons and the buttons
-    │   ├── commit_menu.rs    the Commit button's dropdown: its items, labels and icons, and the clicks that open and pick from it
-    │   ├── empty_state.rs    the "No repository detected" card and its Git fork drawing
-    │   ├── message.rs        the commit message box: typing, the caret across subject and body, git's prepared message, and clearing it
-    │   ├── palette.rs        the panel's colours and glyphs, and the width of a row's action icons
-    │   ├── render.rs         drawing the panel: header, branch, message box, Commit button, change list and feedback, with space reserved for the first change and its staging controls
-    │   ├── repositories.rs   the multi-root REPOSITORIES overview: its rows, drawing them, and the click that picks one
-    │   ├── tests.rs          the Source Control panel's own tests
-    ├── symbol_picker.rs VS Code "Go to Symbol in Editor" (Cmd/Ctrl+Shift+O): a fuzzy picker over the active file's outline symbols (kind-iconed, depth-indented); a `:` prefix switches to Go to Line; the App jumps via go_to_definition
-    ├── workspace_symbols.rs  Go to Symbol in Workspace picker: query fans out to every running server as `workspace/symbol`, rows show kind icon, name and workspace-relative path; Enter opens the definition
-    ├── terminal.rs           the embedded terminal pane (`portable-pty` + `alacritty_terminal` drawn through ratatui): the `PtyTerminal` type, the scrollback size, and the structs its parts share (selection anchors, marks, images, notes, captured rows, the scroll clock); each feature lives in a file in `terminal/` below
-    ├── terminal/             the terminal pane's feature files, beside terminal.rs; each file's `//!` doc says what it holds
-    │   ├── annotations.rs   notes pinned to output, and the text under a masked secret for click-to-reveal
-    │   ├── backend.rs       the process behind a pane: the local pty or the session host, waiting on its output, resizing it, noticing it exit, and shutting it down
-    │   ├── captures.rs      what a clear wipes away: spotting a program clearing the screen, keeping the rows it cleared, finding a captured line again, and the rewind buffer
-    │   ├── clock.rs         the scroll clock and row times: how far output has scrolled, which keeps selections and notes on their text, and the time each row was printed
-    │   ├── commands.rs      shell integration: the prompt and command marks the shell reports, finished commands and their decorations, a command's input and output text, jumping between prompts, and the prompt line as typed
-    │   ├── images.rs        pictures a program prints into the pane: keeping them and placing them on the grid
-    │   ├── input.rs         writing to the pane: typed input, pastes and bracketed paste, and the clipboard sequences
-    │   ├── mouse.rs         mouse reporting: whether the program in the pane asked for mouse events, a click, drag or wheel encoded as the report it expects, and which grid cell a screen point falls on
-    │   ├── overlays.rs      what is painted over the text: find matches, quick-select hints, trigger highlights, problem-matcher watches, links and the colour palette
-    │   ├── processes.rs     the pane's processes: the shell and the foreground process, their names, command lines and working directories (asked of `proc/info.rs`), and changing directory
-    │   ├── render.rs        drawing the pane: each cell's text and colours, selections, overlays, decorations and notes
-    │   ├── scroll.rs        scrolling and resizing: the scrollback offset, scrolling to a line, clearing the screen and scrollback, and reflowing the grid on resize
-    │   ├── selection.rs     selecting text: making, extending and clearing a selection, words and blocks, keeping it on its text as output scrolls, alt-screen selections, the copy cursor, and the text a selection holds
-    │   ├── shell_env.rs     the environment a pane's shell starts in: shell integration for each shell, the terminal and locale variables, and croft's helpers on PATH
-    │   ├── spawn.rs         starting a pane: spawning the shell or a program, attaching to a hosted pane, the reader thread that parses its output, and replaying a saved transcript
-    │   ├── status.rs        the pane's state the app reads each frame: its label and name, the agent in it, its reported status and progress, bells, notifications and ports, and whether it is quiet or untouched
-    │   ├── tests.rs         the terminal pane's own tests
-    │   ├── text.rs          reading the grid as text: visible and wrapped lines, logical rows across soft wraps, find lines, and the screen as ANSI with its colours
-    ├── update_popup.rs   the update popup as a card in the manner of Ghostty's: glyph and title, a label / value grid of the release, rounded pill buttons with the one primary action flush right, and a link row under a divider; framed per theme (gradient box, `surfaces` card, accent line) and pure, handing back where each control landed
-    ├── timeline.rs      collapsible TIMELINE section: the active file's git history (`git log --follow`) fetched off-thread, two rows per commit (summary + author/age), click-to-open the commit's diff; a ⋯-menu Explorer sub-view
-    ├── view_cx.rs        `ViewCx`, what a side-bar or panel view draws with this frame (the theme, whether it has the keyboard, the cell under the pointer), built by the app when it draws and passed to the view's `draw`, so no view keeps a copy that can go stale; the Explorer's sections (OPEN EDITORS, OUTLINE, TIMELINE, DEPENDENCIES, the agent lane) the panel's PROBLEMS, OUTPUT, PORTS and CAPTURES, and the side bar's Remote, Extensions, Testing and COMMITS take it so far, and the secondary side bar draws its Outline with one that says unfocused
-    └── zoxide_jump.rs   Cmd+Z zoxide jump popup: fuzzy directory jumper that re-roots + cd's the terminal
+└── app/                 event loop, three-pane layout + activity bar, key dispatch, status bar, mouse, clipboard, splitters, preview overlays, Customize Layout (compute_chrome_layout / panel_band_rect pure geometry, secondary side bar, Zen Mode)
+    ├── mod.rs           the `App` struct and the state types it holds, `App::new`, start-up (`run`) and the main loop, focus and pane helpers; each feature lives in its own file below
+    ├── agents_collab.rs coding agents in panes, agent and worktree lanes, approving agent edits, the AI navigator, and multiplayer sessions: relay, presence and peer carets
+    ├── bottom_panel.rs  the bottom panel and its tab strip, the OUTPUT picker, PROBLEMS and the diagnostics store, the whole-project check, build matchers, and the PORTS panel
+    ├── click.rs         double / triple click detection
+    ├── code_scanning.rs SARIF results viewer (list, open, preview, baselines, export, fixes and step marks), GitHub code scanning (pick, download, follow branch, dismiss) and SARIF logs shown as problems
+    ├── codeql.rs        the CodeQL side bar: databases, query history and logs, running queries, suites and packs, result viewers, AST and CFG, the model editor, the run queue, variant analysis, and downloading and updating the CLI: what every part shares (the run mode, the results its worker threads send back, the database sources and the variant analysis poll intervals); each feature is in a file in `codeql/` below
+    ├── codeql/          the CodeQL side bar's feature files, beside codeql.rs; each file's `//!` doc says what it holds
+    │   ├── cli_install.rs      the CodeQL CLI: which `codeql` runs, its version, downloading it and checking for updates
+    │   ├── contextual.rs       contextual queries: View AST and View CFG
+    │   ├── database_sources.rs adding a database from a folder, an archive, a URL or GitHub, and its source to the workspace
+    │   ├── databases.rs        the database list: removing, renaming, sorting, upgrading, deleting unused copies, and where databases are kept
+    │   ├── history.rs          the query history: its entries, their queries, logs and results folders
+    │   ├── logs.rs             a run's evaluator and query logs, the log viewer, and Compare Performance
+    │   ├── model_editor.rs     the model editor: endpoints, their models, and the model pack
+    │   ├── packs.rs            suites and packs: installing, downloading and running them
+    │   ├── queries.rs          the workspace's queries: finding and creating them, Quick Query, query help
+    │   ├── queue.rs            the run queue: many queries in turn, or one query on several databases
+    │   ├── results.rs          a run's results: result sets, the alert and raw views, Compare Results, Export Results
+    │   ├── run.rs              running a query, quick evaluation and Debug Query, cancelling and recording a run
+    │   ├── side_bar.rs         the side bar itself: availability, its keys and what each row does
+    │   ├── test_runs.rs        CodeQL: Run Tests through the Testing view, and Accept Test Output
+    │   ├── variant_repos.rs    variant analysis targets: the controller, lists, repositories, owners and Code Search
+    │   ├── variant_runs.rs     variant analysis runs: submitting, following, fetching and exporting results
+    ├── commit_graph_images.rs COMMITS 图的内联图片发送：消费 commit_graph_image 收集的每帧请求，按终端协议发送/清理图片
+    ├── commands.rs      `run_command`, the Command Palette, the Extensions view, extension commands (MCP tools, viewers) and Show Memory Usage
+    ├── completion.rs    the completion popup, auto-imports, snippets, signature help, ghost-text suggestions and Emmet
+    ├── cursor_blink.rs  caret blink timing
+    ├── debugger.rs      Run and Debug: launch configs and Add Configuration, compounds and preLaunchTask waits, adapters, debug builds, attach pickers, the paused view, watches, the console, stepping, every kind of breakpoint, Debug Test and inline values: what every part shares (a launch parked behind its `preLaunchTask` and how it waits, what became of a compound member, whether a launch replaces the running set or joins it, what runs once a launch's `${input:...}` questions are answered, and the js-debug teardown grace); each feature is in a file in `debugger/` below
+    ├── debugger/        the Run and Debug feature files, beside debugger.rs; each file's `//!` doc says what it holds
+    │   ├── active_file.rs      running and debugging the active file, the adapter picked by its kind
+    │   ├── adapters.rs         finding lldb-dap, telling a runnable binary, and installing delve
+    │   ├── attach.rs           the attach process pickers and attaching to the chosen process
+    │   ├── breakpoint_list.rs  the BREAKPOINTS list: its rows, clicks and removal
+    │   ├── breakpoints.rs      line, conditional, hit-count, function and data breakpoints, logpoints, exceptions
+    │   ├── builds.rs           debug builds: `cargo`, C/C++ and single Rust files, then lldb-dap on the binary
+    │   ├── compounds.rs        compounds, preLaunchTask waits, postDebugTask and switching sessions
+    │   ├── configs.rs          Add Configuration and the Select and Start Debugging picker
+    │   ├── console.rs          the debug console, its REPL and OUTPUT mirror, and hover-to-evaluate
+    │   ├── controls.rs         continue, pause, stepping, Step Into Target, Run to Cursor, restart and stop
+    │   ├── debug_test.rs       Debug Test: the test at the caret or by name, its build, launch and failure breakpoint
+    │   ├── events.rs           the sessions' events, drained each frame: stops, output and endings
+    │   ├── inline_values.rs    inline values beside the paused lines
+    │   ├── launch.rs           F5 and launching a configuration: saving first, resolving, spawning, installing
+    │   ├── python.rs           which Python a debugged program runs under, and the note on an old one
+    │   ├── view.rs             the view: its keys, button, paused-state tree, clicks, row menu and errors
+    │   ├── watches.rs          watch expressions: adding, removing and evaluating them
+    ├── diff_edit.rs     maps the editable right column of a working-tree or file comparison to a shared text tab for typing, undo, save and conflict detection
+    ├── diff_merge.rs    diff editor upkeep and navigation, merge conflicts and the three-way merge editor, the history scrubber, local history and the who-wrote-this lens
+    ├── editor_input.rs  editor keys, vim mode, macros, multi-cursor movement, word edits and line commands, typing toggles, copy, cut and paste routing and the clipboard, and reading dropped file paths out of a paste
+    ├── editor_layout.rs the tree of editor groups: splitting, moving focus between and collapsing them, and each group's rectangle; the focused group's tabs live in `App::editor`
+    ├── editor_tabs.rs   tabs and editor groups, tab menus and pickers, Go Back/Forward, bookmarks, shared split buffers, symbol tabs, and moving or copying an editor into a new window
+    ├── explorer.rs      the file tree (keys, type-to-jump, preview and pin gestures, context actions for paths, search, terminals and side editors, cut, copy and paste, rename and move with server fixes, delete, drag targets), Explorer sections, workspace folders and .code-workspace files, re-rooting, file watching and outside changes, zoxide jump
+│   ├── explorer_undo.rs the last 50 Explorer file operations, undo and redo checks, multi-item confirmation and restoring the exact Trash entry
+    ├── frame.rs         drawing each frame (`render`), the status-bar text, caret visibility and the screen-reader descriptions
+    ├── fs_watch.rs      filesystem watch + poll fallback feeding tree / editor / terminal refresh. The poll stats the file behind EVERY open tab, not just the focused one: a boundary dir carries no watch at all (see the storm rules — never root a stream at or above `target/`, `node_modules/`, `.git/`) and an in-place write does not move its parent dir's mtime, so for a file sitting directly in one this stat is the only thing that can notice a change; cost is one stat per open tab per (adaptively backed-off) tick
+    ├── git_worker.rs    off-thread git status / changes worker
+    ├── host_integration.rs the host terminal: escape sequences, restoring it on exit or panic, the panic log, the unsupported-terminal notice, the `croft view` and `edit --wait` socket and rebase-todo editing, self-update and relaunch, and the update card
+    ├── hover.rs         LSP hover dwell timing
+    ├── inline_images.rs pictures in the terminal: support detection, the background chrome bake, sending and clearing each picture every frame (the activity-bar icons included; every picture goes out through `write_inline_images`, which hides the caret around it: one at a time through `write_inline_image`, or the activity bar's icons together in one guard), the editor, terminal and Markdown overlays, and the minimap
+    ├── key_input.rs     `handle_key` and `handle_key_inner`, Cmd+K chords, every `is_*_key` predicate, the key and mouse contexts for user keymaps, voice input and the on-screen keyboard
+    ├── language_servers.rs language servers: sync, messages and progress, decorations, go-to and peek, hierarchies, rename, code actions, formatting, linked editing, smart select, highlights, symbol pickers, code lens, outline, breadcrumbs, sticky scroll, restart: the types and constants its parts share (what an on-type formatting reply means, what a crumb stands for, the outline's key and its parse channel, a place Peek References shows, the shell server and its missing-tool notices, CodeLens's settle time, sticky scroll's row cap, the inline-outline size cap, the restart notice during an update build, and the hover's divider and empty-caret message); each feature is in a file in `language_servers/` below
+    ├── language_servers/ the language server feature files, beside language_servers.rs; each file's `//!` doc says what it holds
+    │   ├── breadcrumbs.rs       breadcrumbs with absolute paths outside the workspace, their pickers, and the sticky-scroll headers
+    │   ├── capabilities.rs      the active file's language and which features its server supports
+    │   ├── code_actions.rs      Quick Fix, Source Action and Organize Imports, including resolution before a follow-up command
+    │   ├── code_lens.rs         CodeLens: requesting, landing, running and toggling lenses
+    │   ├── decorations.rs       document links, folding ranges, colors and Change Color Presentation
+    │   ├── format.rs            Format Document and Selection, Prettier, and format-on-save
+    │   ├── go_to_symbol.rs      Go to Symbol in Editor: the picker, its keys, mouse and drawing
+    │   ├── hierarchy.rs         call and type hierarchies: the requests and the picker of answers
+    │   ├── hover_text.rs        the hover's text: diagnostics first, then the server's answer
+    │   ├── inlay_hints.rs       inlay hints: their replies, refresh, requests and the toggle
+    │   ├── messages.rs          server progress, messages, queued questions, workspace edits and show-document requests
+    │   ├── navigation.rs        Go to Definition and its kin: requests, jumps and the multi-location picker
+    │   ├── outline.rs           the OUTLINE: syntax and server symbols, and the secondary side bar
+    │   ├── peek.rs              Peek Definition and Peek References: the popup, its excerpt and stepping
+    │   ├── rename.rs            Rename Symbol: preselecting the identifier, prepare-rename and landing the reply
+    │   ├── rust_analyzer.rs     rust-analyzer's `Rust:` commands: sending them and acting on the answers
+    │   ├── selection.rs         Expand and Shrink Selection, and occurrence highlights
+    │   ├── semantic.rs          semantic tokens, their refresh, and the background syntax pass landing
+    │   ├── server_edits.rs      workspace/applyEdit and code actions: validate ordered text edits and file operations, confirm destructive changes and report the outcome
+    │   ├── source_save.rs       per-language source actions on save, run in sequence on the saving tab before formatting
+    │   ├── sync.rs              keeping servers in step with the open files, their diagnostics, and restarts
+    │   ├── typing.rs            on-type formatting, linked editing, parameter-hint triggers and snippet items
+    │   ├── workspace_edits.rs   preflighting workspace edits, applying them to buffers and disk, and coordinating multi-file undo and redo across splits
+    │   ├── workspace_symbols.rs Go to Symbol in Workspace: the debounced query, replies and the picker
+    ├── memory_report.rs Developer: Show Memory Usage: the per-subsystem figures laid out as Markdown, opened as a rendered preview so typing can't edit it
+    ├── menus.rs         right-click and dropdown menus: shortcut hints, ContextMenu methods, geometry, keys, drawing, `dispatch_menu_action`, and the status-bar click menus
+    ├── mouse_input.rs   all mouse handling (`handle_mouse_inner`), Explorer click and double-click focus, hover popups and tooltips, and closing stale popups on a click
+    ├── nav.rs           editor back / forward navigation history
+    ├── overlay.rs       inline-image overlay state + clear-on-hide latches (iTerm2 cell eviction; the Kitty path adds a delete-all on the same clear frames)
+    ├── perf_hud.rs      performance HUD (Developer: Toggle Performance HUD)
+    ├── popups.rs        every pop-up drawn over the middle of the screen, in one list, and whether pictures are held back while one is open; and, from what each frame drew, which pictures any other pop-up landed on
+    ├── project_check.rs decides which project tools to run, executes each checker, and combines diagnostics and per-tool outcomes
+    ├── prompts.rs       the input popup and the list picker (opening, keys, clicks, drawing), `submit_input_prompt` and `confirm_list_picker`, and caret movement, selection and replacement in the small inline prompt
+    ├── recent.rs        the File menu's Open Recent submenu: rows from `crate::recent`, reopening folders/workspace files/SSH targets through the existing re-root and remote flows, clearing the store, and recording workspace changes/startups
+    ├── remote_sessions.rs SSH connect and install, the ssh-pane offer, handing off to a remote croft, Remote Explorer keys, config sync, drop relay and scp uploads, port forwarding, and opening URLs on the local machine
+    ├── review.rs        pull-request review tabs (fetching with gh, viewed marks, checks, per-file diffs, worktree checkout) and the comment boxes in the editor: review threads, navigator notes and sticky notes
+    ├── right_click.rs   what a right-click lands on (`right_click_target`), what the keys are on for Show Context Menu (`show_context_menu`), and the menu each of those things opens (`open_context_menu`)
+    ├── runners.rs       the Testing view, Tasks (Run Task, the build task, task inputs, problem matchers), runnable Markdown blocks, notebooks and kernels, Fleet, Live Run and .http requests
+    ├── save_restore.rs  saving (save all, auto save, format on save, sudo save, encoding loss, explicit confirmation for protected workbooks), unsaved prompts, hot exit, session save and restore, Revert, New Untitled, Save As and the launch file
+    ├── scm.rs           Source Control: the panel and its keys, background git and its log, commits, push, pull and sync, stash, branches and pickers, hunks, mapping selected diff lines to Git, permalinks, the commit graph, its dialogs, change gutters and inline blame
+    ├── screencast.rs    Screencast Mode (Ctrl+Shift+F8): the keys pressed, the command each ran and the cell a click hit, drawn over the frame for a recording
+    ├── search.rs        the Search view and Replace All, Search Editor tabs, the find/replace bar (including patch gutters, diffs and logs), Quick Open, and Switch Header/Source
+    ├── settings.rs      the Settings editor and hub, live and per-language settings, watching config files, snippets, file associations and encodings, the Keyboard Shortcuts editor and the F1 overlay, the theme picker and profiles
+    ├── shortcut_capture.rs    Keyboard Shortcuts recording, conflict preview, confirmation and reset
+    ├── sidebar_dwell.rs side bar auto-hide's grace delay: how long focus must stay away before the side bar collapses
+    ├── terminal_panes.rs terminal panes: split, layout, collapse, maximize and rail, reorder, profiles, rename, notes, close and undo, saving and restoring the panel, redraw tracking, recordings, bells and exits, labels and pane buttons
+    ├── terminal_tools.rs typing into terminals (key encoding, broadcast, paste confirm, redaction, timestamps), find, quick select, copy mode, command history and decorations, CAPTURES, links and inline suggestions
+    ├── tick.rs          the main loop's background pass: every poll and drain, in a fixed order of named steps, before anything is drawn, and whether the screen needs drawing; a test calls it to run one real pass
+    ├── viewers.rs       viewer controls, including spreadsheet edits, undo and redo shortcuts and consent resets, the CSV and SQLite grid, PDF, archives, hex, rendered logs, and the Markdown preview with its scroll sync
+    ├── welcome.rs       welcome-screen state: the "IN THIS RELEASE" highlights, read synchronously from `release_notes::release_notes()` (no thread, no network)
+    ├── welcome_screen.rs the welcome page (logo picture and its bake, wordmark, Start list, release-note card, Loch layout) and the guided tour
+    ├── workbench.rs     screen layout and Customize Layout, the activity bar and its badges, the Manage menu, side-bar auto-hide, splitter drags and screencast mode
+    └── tests/           whole-app tests, one file per area; `mod.rs` holds the helpers more than one file uses. `golden.rs` draws whole screens the way the main loop does and compares every cell, colour and the caret with the snapshots in `golden/` (`CROFT_BLESS=1` rewrites them; its module doc lists what it pins and masks)
+crates/                  workspace library crates (parallel Layer 0 -> Layer 1 -> Layer 2 -> root binary)
+├── croft-software-ts-pack/  compressed tree-sitter grammar blobs and cold-pager (Layer 0, builds in parallel with core)
+│   ├── build.rs         compresses the 23 tree-sitter grammars into zstd blobs at build time
+│   └── src/
+│       ├── cold_pager.rs        anonymous-file pager that backs rarely-touched grammar tables
+│       └── ts_pack.rs           lazy on-demand inflation of compressed tree-sitter grammar tables
+├── croft-software-core/     foundational primitives, process runner, git backend, session host, and CRDT collab (Layer 0)
+│   └── src/
+│       ├── command_history.rs    durable cross-session shell command history as JSONL under `~/.config/croft/command_history.jsonl` (cwd / exit / duration), read off OSC 133 marks with no shell hooks; Ctrl+Shift+H opens the search popup; `human_duration` is how a command's duration is written everywhere
+│       ├── command_registry.rs   every built-in command: the `Command` enum, its palette order, titles, shortcut hints, `keybindings.json` ids and search words, and how a hint is spelled on each platform; the palette, menus and keybindings read it here
+│       ├── diff.rs               the line diff under every diff croft shows: which lines of two texts pair up as equal, removed, added or replaced, within a time budget (`DIFF_DEADLINE`, #1152), and which characters of a replaced line changed; the diff tab (`widgets/diff.rs`), the editor's gutter, the merge editor, SARIF fixes and fleet build on it
+│       ├── file_index.rs        Quick Open's file index: every file under the workspace roots, walked in parallel under the ignore rules, with dependency caches, build output, VCS stores and macOS's protected folders left out (`is_noise_dir`); Quick Open, the file watcher, CodeQL and test discovery build on it, and the picker that draws it is `widgets/file_finder.rs`
+│       ├── git.rs                git for the status line, the Source Control panel and the Explorer, one `GitWorker` per workspace root: the runner every part shares (`run_git`, `git_raw`, `repo_toplevel` and the mutation wrappers that never prompt and leave the terminal alone); each feature lives in a file in `git/` below
+│       ├── git/                  git's feature files, beside git.rs; each file's `//!` doc says what it holds
+│       │   ├── blame.rs          which commit last changed each line of a file
+│       │   ├── branches.rs       the default branch; list, switch, track, create, rename, delete, merge and rebase branches
+│       │   ├── changes.rs        changed files from `git status --porcelain`: kind, section and badge; Explorer decorations; line counts
+│       │   ├── command.rs        how croft starts git: one builder that names what each call asks of git (no optional locks, never prompt, not an inherited repository)
+│       │   ├── commits.rs        commit and amend with their refusals, undo the last commit, the commit graph's cherry-pick, revert, checkout, tag and reset
+│       │   ├── contents.rs       a file at HEAD, a commit or an index stage; a conflict re-merged in diff3 style; a path's clean/smudge filter
+│       │   ├── diffs.rs          staged diffs; against a branch, its merge base or the previous commit; submodule diffs
+│       │   ├── history.rs        a file's history across renames, the commit graph and its lane layout (`layout_graph`, pure, run on the fetch thread), a branch's commits, a commit's files, diffs, message and card
+│       │   ├── messages.rs       one-line summaries of git's output: results, conflicts, errors and refusals
+│       │   ├── operations.rs     a merge, rebase, cherry-pick, revert or bisect in progress; continuing, skipping or aborting it
+│       │   ├── patches.rs        applying a hunk or line patch to the index or working tree, CRLF endings kept
+│       │   ├── remotes.rs        pull, push, publish, fetch and clone; add and remove remotes; a file's web link
+│       │   ├── signing.rs        let a signing worker use GPG_TTY while the private terminal yields to pinentry
+│       │   ├── staging.rs        stage, unstage, remove and discard paths, one or all
+│       │   ├── stash.rs          stash, list, show, apply, pop and drop stashes
+│       │   ├── state_watch.rs    noticing git used outside croft: stamps on the few files in git's own folder a commit, checkout, staging, fetch or push writes
+│       │   ├── status.rs         the status snapshot: branch, ahead/behind, changes, ignored paths, the prepared commit message, repositories one folder down
+│       │   ├── tags.rs           list, create, delete and push tags, here and on a remote
+│       │   ├── tests.rs          git.rs's own tests
+│       │   ├── worker.rs         the background git worker: requests, coalescing and answers
+│       │   ├── worktrees.rs      lanes and pull-request checkouts in worktrees of their own, and when one is kept
+│       ├── magic.rs              content-based format detection: a magic-byte signature table (images, PDF, zip family, gzip, xz, bzip2, zstd, tar, SQLite) used as the SECOND routing hint in `Editor::open` — extension first, sniffing decides when it gave no answer or lied
+│       ├── glob_list.rs          comma-separated glob lists as VS Code settings and the Search include/exclude boxes write them (`*.{ts,tsx}, docs/**` is two entries, since commas inside braces are alternates); a leaf, so quickfix's rg seeding reads them without the Search widget
+│       ├── gradient.rs          shared orange→green corner gradient: the welcome activity box border and the Black-theme focused-pane border
+│       ├── asciicast.rs          writing a session as an asciicast v2 recording, behind "Session: Record Terminal as Asciicast"; payloads go through `serde_json`, backwards timestamps are clamped
+│       ├── hot_exit.rs           hot exit (#862): the workspace's unsaved buffers backed up while unsaved under `~/.local/state/croft/hot-exit/<workspace digest>/<pid>.json`, one file per running croft; a launch restores only the files of crofts that are gone, as unsaved tabs, and a clean quit removes its own
+│       ├── jobs.rs               background work that hands the UI one result, streams that send several updates and then end, and long-lived workers that answer many: started now or after the first frame, on a thread named after the job, a job or stream read as dead and a worker started again once when its thread ends
+│       ├── jsonc.rs              JSONC (VS Code's JSON with comments and trailing commas) to strict JSON: the one stripper every settings, tasks, launch, keybindings and theme reader shares; a leaf, so readers need not depend on `tasks`
+│       ├── keymap.rs             user key bindings from `~/.config/croft/keybindings.json`: parses chord strings into normalized Chords mapped to palette Command ids, consulted ahead of the built-in chords; tolerant JSONC, reloads on save
+│       ├── output.rs             in-process OUTPUT bus behind the panel group's OUTPUT tab: named channels, each a capped ring buffer of levelled lines, pushed to across the codebase and mirrored to `lsp.log`, with a generation counter for re-pulls
+│       ├── packed_lines.rs       lines held in one `String` plus their end offsets, for the copies kept beside a buffer (the highlight pass's base, the git gutter's HEAD text, blamed lines): a `Vec<String>` cost each line ~45 bytes on top of its text
+│       ├── paths.rs              where croft keeps its files: the config directory (`$XDG_CONFIG_HOME/croft`, else `~/.config/croft`), the state directory for user data that must outlive a cache clean (`$XDG_STATE_HOME/croft`, else `~/.local/state/croft`) and the cache directory (`~/.cache/croft`); leaf helpers any module can call without reaching into `prefs` or `app`
+│       ├── proc.rs               where croft starts outside programs: every git, gh, ssh, rsync and scp call (and fleet's per-host command) names its program through `proc::program`, so a test can put a stand-in in its place for its own thread; a release build starts exactly the name given; a key press, click, paste, command or frame is a `UiTurn`, and in a test a wait on a program during one fails
+│       ├── proc/                 the process module's parts, beside proc.rs
+│       │   └── info.rs           what the operating system says about a running process, by pid: its name, command line, working folder and, for a terminal's session leader, the foreground group; the pane label, a split's starting folder, session recording and the ssh offer read it
+│       ├── python_env.rs         workspace Python selection, private saved paths, nearest venv lookup and background interpreter discovery for Run, Debug, Testing, tasks, language servers and notebook kernels (#2810, #1373)
+│       ├── ssh_hosts.rs         the hosts in ~/.ssh/config, and the host a running ssh's argv names
+│       ├── session.rs            the files behind local persistent sessions: per-workspace socket paths (mux, legacy dtach, collab relay, hook, pair records), the start-time sidecar, the liveness probe (a probe that fails because the machine is out of file descriptors or memory counts as alive, so nothing respawns over a live server) and the owner-only socket bind; shared by the session host, collab relay, web view and agent hooks, so it sits below all of them
+│       ├── session_host.rs       the multiplayer session mux: a hidden `croft session-host` subcommand owning the inner croft's PTY and broadcasting it verbatim to N unix-socket clients, with write control and a presence roster: what every part shares (the `Host` and `Client` structs, the swap handoff's descriptors, a client's outbox, the inner channel); each feature lives in a file in `session_host/` below
+│       ├── session_host/         the session host's feature files, beside session_host.rs; each file's `//!` doc says what it holds
+│       │   ├── attach.rs         the attaching client: the pump, the version banner, reconnects across a swap, the exit
+│       │   ├── connection.rs     one client's connection: its thread, typing attribution, write control, kicks
+│       │   ├── detach_chord.rs   spotting the detach chord in a client's own keystrokes
+│       │   ├── frame_write.rs    writing one frame to a socket within a deadline
+│       │   ├── identity.rs       a client's roster name and its stable identity across reconnects
+│       │   ├── inner_channel.rs  the inner croft's privileged channel: typing, write control, kicks
+│       │   ├── launch.rs         attach-or-create: spawning the detached server, ending a stale one
+│       │   ├── outbox.rs         each client's outbound queue, its delivery count, and the writer thread that drains it
+│       │   ├── protocol.rs       the wire format: frame tags, control messages, encoding and decoding frames
+│       │   ├── pty.rs            the PTY master and the inner command, held fresh or inherited: resize and wait
+│       │   ├── roster.rs         what the roster says: stale clients, the session's version, the detach target, the shared size
+│       │   ├── server.rs         the host proper: starting a session, broadcasting output, the shared PTY size, the roster
+│       │   ├── sidecars.rs       the files beside the socket: the presence roster, the stale-binary marker, the host's version
+│       │   ├── swap.rs           moving a live session onto an updated binary: the watch, the handoff, the adoption, the fence
+│       │   ├── tests.rs          the session host's own tests
+│       ├── session_record.rs     `croft record`: a 0x0 observer client writing a session to an asciicast; its pidfile names the recorder by pid and start time, so `--stop` never signals a recycled pid (see docs/MULTIPLAYER.md)
+│       ├── collab.rs             multiplayer Phase D, the collab layer below the app: `CollabDoc` over the `cola` text CRDT, `text_delta_ops` diffing, remote-op integration and `CollabMsg`
+│       ├── session_state.rs     captures open tabs / layout so a self-update re-exec can restore them, and is what a clean exit saves for the next launch: one file per workspace under `~/.local/state/croft/sessions/<workspace digest>.json` holding the open files, carets, layout and bookmarks but no unsaved text (hot exit keeps that), read after the first frame off the UI thread; its tabs come back only into a blank editor, its bookmarks always, each on the text its line read when saved if the file changed since; private files and verified executables are published atomically with owner-only permissions
+│       ├── shell_integration.rs  OSC 133 / 7 / 9 shell integration: `OscSniffer` intercepts the marks alacritty drops (and OSC 7501 status reports), plus the per-shell rc shims that emit them
+│       ├── snippets.rs           user snippets from `~/.config/croft/snippets.json` (VS Code format); `parse_body` resolves variables and repeated placeholders into insert text and ordered stop groups, and matches are injected into the completion popup; reloads on save
+│       ├── startup_gate.rs       holds startup's background jobs (highlight prewarm, file index, git, watcher, downloads, icon bakes) until the first frame is flushed, so the UI thread has the CPU to itself on the way to it
+│       ├── text_edit.rs          `TextSpanEdit`, the one text replacement (UTF-16 or char columns) that language servers, formatters and the editor hand each other, and how a set of them applies to plain lines (bottom-up, edits at one position joined in the order sent) and moves a position; with the char, byte and UTF-16 column conversions and newline normalising they rest on; a leaf, so the LSP layer and prettier produce and apply edits without depending on the editor widget
+│       ├── program_status.rs     OSC 7501, the program status protocol: parses a program's idle / working / blocked / done / error reports per spec revision 0.4, keeps one record per id per pane with the spec's lifetimes, and holds the probe answer the pane reader sends back
+│       ├── vim_remap.rs          Vim-style key mapping: vim notation parsing, per-mode remap tries, the pending-sequence state machine, and the VimPrefs config schema consumed by keymap::compile_vim_remap
+│       └── workspace.rs          the workspace's root-folder set: `WorkspaceRoots` (ordered, never empty) with `primary`/`owning_root`/`replace_primary`, persisted per primary root, plus `.code-workspace` parsing
+├── croft-software-formats/  document, spreadsheet, archive, media, SVG, inline-image, and utility format engines (Layer 1)
+│   └── src/
+│       ├── clipboard.rs         native macOS clipboard read/write (NSPasteboard) with pbpaste fallback, wl-paste / xclip / xsel on Linux, and croft's own last copy, which a paste inside croft falls back to where the host clipboard can't be read (an SSH host with no clipboard tool); `osc52_copy_seq` builds the OSC 52 sequence that asks the host terminal to copy
+│       ├── commit_graph_image.rs COMMITS 提交图的图形渲染：把 commit graph 光栅化成按 cell 对齐的 PNG（Kitty/iTerm2/Sixel 内联图片），含节点、lane 连线、merge 曲线分支合流
+│       ├── dependencies.rs       the workspace's package dependencies: which ecosystems its root manifests name (Cargo.toml, pyproject.toml / requirements.txt, package.json, go.mod) and their packages, read through `cargo metadata` or straight from the manifest; the Explorer's DEPENDENCIES section (`widgets/dependencies.rs`) draws them
+│       ├── fleet.rs              running one command across N ssh hosts and diffing the results, behind "Terminal: Fleet Run"; the fleet must be named (`hosts: command`, `*` for explicit broadcast)
+│       ├── gh.rs                the GitHub CLI: `Client`, the one way the review tab, its write side and code scanning start `gh` (program, folder, time limit; an error that says why, worded as each caller words it); what croft says when `gh` is missing or signed out, shared by every caller (`croft pr`, PR review, code scanning, CodeQL); and the installed-and-signed-in check `croft pr` runs before taking the terminal (offline `gh auth token` first)
+│       ├── ghostty.rs           Ghostty config keybinds (setup-ghostty): re-emit every croft chord as its CSI-u sequence so Ghostty's own binds don't swallow them
+│       ├── docx.rs               docx/odt read-only preview: walks the zip and XML to emit Markdown headings, styled runs, links, lists, pipe tables and extracted images under a 50MB source cap
+│       ├── docx/styles.rs        resolves Word and OpenDocument style inheritance, direct formatting, list levels and numbering
+│       ├── word97.rs             Word 97-2003 `.doc` read-only preview for docx.rs: reads the compound file's piece table for the body text (cp1252 or UTF-16 per piece) and the PAPX pages for each paragraph's heading style, list and table role; emits the same markdown, field codes dropped and results kept
+│       ├── file_ref.rs          `path:line[:col]` references detected in terminal text (rustc / grep / pytest / Python-traceback forms); backs Cmd/Ctrl+click-to-jump from any terminal pane with zero per-tool problem-matcher config
+│       ├── quickfix.rs           parses the last `grep`/`rg`/`git grep` command line into a pattern plus Search toggles and include/exclude globs, so "Search & Replace from Last grep/rg" seeds and runs the Search sidebar via `SearchPanel::seed`
+│       ├── media.rs              audio/video info cards from bounded header reads, optional ffprobe stream details and ffmpeg posters
+│       ├── mem_relief.rs         hands freed heap back to the OS (`malloc_trim` on glibc, zone pressure relief on macOS) once the resident size has grown well past its low-water mark, which starts at launch so a restored tab's parse peak is not kept; a release that frees little backs off rather than repeating every tick
+│       ├── merge.rs              merge-conflict marker scanning into ConflictBlocks plus Accept Current / Incoming / Both splicing; the editor caches blocks per `edit_seq`, Cmd+. opens the resolve picker, F7/Shift+F7 walk blocks, and "Complete Merge" refuses while any remain
+│       ├── merge_editor.rs       three-way merge editor (`MergeView`): diffs base→ours and base→theirs, clusters overlapping hunks, auto-resolves one-sided ones; the Result IS the host editor's ordinary buffer, so LSP, undo and save need nothing special
+│       ├── gui_path.rs           PATH repair for GUI launches, run once at the top of `Cli::run`: detects a launchd/no-rc PATH and puts back the login shell's PATH as last remembered, asking the shell again in the background for the next launch
+│       ├── ansi_backend.rs       custom zero-allocation ratatui ANSI compositor: independent fg/bg/modifier SGR delta tracking, relative cursor moves, allowlisted ECMA-48 REP, and single-syscall ?2026h/?2026l synchronized frame batching
+│       ├── live_run.rs           Python Live Run, its worker and its line-by-line report. `assets/live_run/instrument.py` records attribute and subscript assignments from the right-hand value after a successful store, without invoking a getter.
+│       ├── hex.rs                hex viewer/editor core and the routing fallback for files the text heuristic rejects; pure state + windowed file IO, never loads the file whole
+│       ├── archive.rs            archive browser core: zip-based packages (zip/jar/whl/apk/vsix/epub/...) and tar/tar.gz/tar.xz/tar.bz2/tar.zst member listing without payload reads, size-gated before the parse; extract_member writes one member under a strictly lexical containment check; the tab is read-only
+│       ├── history.rs            local history: per-save snapshots and labelled Replace All checkpoints under `~/.config/croft/history` (raw bytes, deduped, capped, 10s merge window), merged into the Explorer timeline, backing snapshot diff/restore plus a per-line `.seats` authorship sidecar
+│       ├── icon_atlas.rs        generated table of croft's PUA icon tokens -> cells in assets/icons/glyphs-atlas.png (scripts/export_icon_glyphs.py)
+│       ├── icon_render.rs       font-free icon conversion: swaps finished-frame icon token cells for atlas slots (Kitty/iTerm2) or plain non-PUA fallbacks; atlas decode + strip composition
+│       ├── iterm2.rs             iTerm2 plist mutation helpers for fonts and Croft key mappings; forwarders are tracked in a `Croft User Keymap Forwarders` ledger and swept before inserts, only while still the exact croft forwarder
+│       ├── iterm2_inline.rs      inline-image baking pipeline and protocol dispatch (iTerm2 OSC 1337 / Kitty graphics / DEC sixel): wordmark, image and PDF previews, activity-bar icons, minimap
+│       ├── notebook_kernel.rs    Jupyter kernels for notebook cells: jupyter_client bridge (assets/jupyter/bridge.py) over JSON lines, outputs folded into the .ipynb buffer
+│       ├── pdf.rs                PDF rasteriser (pdftoppm, falling back to macOS sips) plus link extraction via `pdftohtml -xml` and click hit-testing against cached link rects
+│       ├── plot.rs               `croft plot`: numbers, CSV/TSV or JSON lines on stdin drawn as a line, bar, spark or histogram chart — an SVG emitted with the inline-image escape, or braille and blocks with `--text`, a width-aware series legend, TTY colours, and distinct bar labels. Long series are bucketed to the dot width
+│       ├── port_detect.rs        loopback-port detection behind the PORTS panel: an output-stream scraper in the terminal reader thread plus a subtree-scoped lsof/ss poll, and the Cmd/Ctrl+click URL resolver; the scoped scan says what to SURFACE, never what is still up
+│       ├── provenance.rs         which SEAT wrote each line (`Seat` plus a per-buffer line map) for the gutter overlay and inline blame; the invariant is that a line croft did not watch being written is Unknown, never guessed
+│       ├── quick_select.rs       WezTerm-style quick-select pure core for the terminal pane (Ctrl+Shift+Space): a priority-ordered pattern set matched over soft-wrap-stitched logical lines, with home-row labels
+│       ├── review_ops.rs         the write side of review (#366): reply, resolve, submit a review, as `gh` jobs off the frame loop
+│       ├── review_threads.rs     GitHub review threads as the editor's comment boxes, behind "Review: Load PR Comments for This File"; distinguishes a thread's current `line` from `original_line`
+│       ├── sheet.rs             CSV / TSV / XLSX / XLS / XLSB / ODS parsing via the csv and calamine crates, delimiter detection and preservation of CSV records, BOM and Excel separator headers
+│       ├── sheet/
+│       │   └── history.rs       per-tab undo and redo for grid edits and sorting, with per-cell save tracking in xlsx
+│       ├── sqlite_view.rs        read-only SQLite browser: each table and view becomes a worksheet in the existing sheet grid, rows capped at 500 with the true count in the name, opened `SQLITE_OPEN_READONLY` over bundled sqlite3 so a live database is never locked or mutated
+│       ├── startup_trace.rs      where a launch's time goes: each startup step's wall and CPU time, headed by when the terminal and login wrapper that started croft began, written to `~/.cache/croft/startup-trace.txt` once the first frame is up
+│       ├── svg.rs                SVG file-preview rasterisation: `usvg` parse plus resvg render into a PNG the standard image-overlay pipeline consumes; the vector render happens once per open, resizes refit the stored PNG, and a parse failure falls through to the XML source
+│       ├── terminal_session.rs   terminal session restore: pane order, per-pane cwd, names and active index persisted per workspace root in `~/.config/croft/terminal_sessions.json`
+│       ├── user_menu.rs          the user's menu from `~/.config/croft/menu.json`: palette command ids as rows, groups and dividers; shown as the `Cmd+K Shift+J` drop-down and as the starred block heading the Command Palette
+│       ├── triggers.rs           iTerm2-style terminal triggers from `~/.config/croft/triggers.json`: regex rules driving render-time `highlight`, plus `notify`/`bell` scanned in the PTY reader thread
+│       ├── agent_lane.rs         per-agent ledger of files an agent changed while you looked elsewhere; each row carries a review baseline content hash so it leaves the queue only once seen, and a write during two agents is flagged `shared` rather than guessed
+│       ├── agents.rs             agent lanes: which panes are running a coding agent (claude, codex, aider, gemini, crush built in, extended by `~/.config/croft/agents.json`) and whether it is working, waiting or idle, taken from the agent's own OSC 7501 report when it gives one, else judged from output stamps and prompt patterns rather than OSC 133 marks
+│       ├── undo_rebase.rs        carries a collab peer's edit into this user's undo and redo states (#919), so Ctrl+Z reverts only your own steps: text a step left alone maps by offset, and an edit ending inside text the step wrote ends at its edge
+│       ├── update_watch.rs      remote self-update: watch for a newer binary installed under a running remote croft
+│       └── vim.rs               native modal (vim-style) editing: a pure key state machine (modes, counts, operators, text objects, f/t, search, ex-commands) that emits editing intents the app applies; toggled with Cmd+E
+├── croft-software-lang/     LSP, DAP, SARIF, CodeQL, tree-sitter highlighting, Markdown, search, prefs, themes, and web server (Layer 1)
+│   └── src/
+│       ├── find.rs              Find and Replace inside one buffer's lines: each line's matches, the count, the next and previous match, Replace All and a replacement's case and escapes, each optionally limited to a range (Find in Selection); the editor's Find bar (`widgets/editor_find.rs`) and the log view search with it
+│       ├── guarded_replace.rs   replaces a file only while it still holds what croft last saw there: the new contents are staged beside it and swapped in atomically (or by way of a link where the filesystem has no swap) through a pinned folder descriptor, so a save landing in between is put back instead of overwritten; hard links, other owners, read-only files and files open for writing elsewhere are refused untouched; a note of each swap under way is kept in `~/.local/state/croft/replaced-underway`, so the next start puts right one that was cut short; where the system can't say who has a file open (macOS, some network filesystems), the replaced file itself is linked into `~/.local/state/croft/replaced`, where it stays for at least a week and until no program can still have it open (a restart of the computer rules that out), and for good if it is written to, and is refused when it can't be
+│       ├── markdown.rs           rendered Markdown preview (Cmd/Ctrl+Shift+V): pulldown-cmark events and inline underlines to styled ratatui lines, tree-sitter fenced code, inline local images; pure, the editor holds the state
+│       ├── notebook_edit.rs      in-place cell editor, cell structure and output changes to the notebook JSON (#1048)
+│       ├── ansi_text.rs          SGR span parser for colour-bearing text: one pass into visible text plus styled spans, dropping every non-SGR escape, and `ansi_color_to_tui`, which resolves a parsed colour through the theme at paint time; `parse_into` reuses a caller-owned line for bulk scans, and this is the ONE implementation of the stripping rules
+│       ├── http_file.rs          `.http`/`.rest` request files: REST-Client format parsed with `{{variables}}`, sent through `ureq` on a worker thread, response opened as an ordinary tab; an unresolved variable refuses to send rather than leak the hole
+│       ├── log_view.rs           windowed backing store for the rendered ANSI log view: a `memchr` line-offset index plus a 256 KiB parsed window around the viewport, head indexed sync and the tail in a background thread
+│       ├── highlight.rs          tree-sitter highlight registry per language; every span, captured or not, styles from the active theme's `SyntaxPalette`, snapshotted once per pass rather than a hardcoded Base16 literal; Markdown alone resolves injections (the inline grammar, fenced code by its language, front matter), each with its children included since the block grammar leaves delimiter hints inside the ranges it hands off
+│       ├── icons.rs             Codicon and file-type Nerd Font glyphs and per-language colors
+│       ├── inline_complete.rs    inline suggestions (#607): ghost text from a model after a pause in typing, or from the file's language server when it offers LSP 3.18 inline completions; a server's replace-range answer that only types ahead becomes plain ghost text, any other is applied whole by Tab; the model request uses shared TLS and proxy settings with redirects disabled
+│       ├── node.rs               where Node.js is: one lookup (PATH, nvm, Volta, Homebrew, `/usr/local/bin`, then the login shell, asked once) shared by the language servers, the JavaScript debugger, Prettier, vitest and jest, the TypeScript check and the ▷ on a JavaScript fence; a Node program croft starts gets that node's folder first on its PATH (#2809)
+│       ├── notifications.rs      notification sinks: the `notifications` config key, one delivery worker behind a bounded queue, pure request builders for ntfy and webhooks, plus `termux-notification` and `command` sinks; HTTP delivery uses the shared trust store and proxy selection and refuses redirects
+│       ├── outline_syntax.rs     tree-sitter outline provider: extracts the OUTLINE panel's symbol tree straight from the buffer's syntax tree via per-language queries so the panel paints before a cold LSP answers; the LSP reply supersedes it
+│       ├── problem_matchers.rs   user-defined problem matchers from `matchers.json`: regex sequences compiled to `CompiledMatcher`s, tasks.json `problemMatcher` mapping, and background `begins`/`ends` watching
+│       ├── prefs.rs              durable user preferences (theme, layout chrome including minimap visibility, word wrap, format-on-save, auto-save) at `~/.config/croft/config.json` behind the "Preferences: Open Settings" hub; `host_accents` rules drive per-host terminal pane dressing
+│       ├── search.rs             the workspace search engine behind the Search view, the search editor, the log view and the find bars: `SearchHit`, `SearchOpts` and the parts below; nothing here draws (the view is `widgets/search.rs`)
+│       ├── search/               the search engine's parts, beside search.rs; each file's `//!` doc says what it holds
+│       │   ├── highlight.rs      splitting a hit's line around its matches, for highlighting
+│       │   ├── matcher.rs        query scope, UTF-8 match spans shared by Search and Replace All, Find patterns and invalid query errors
+│       │   ├── path_filter.rs    the files to include / exclude globs, exact folder scopes and the test a path must pass
+│       │   ├── replace.rs        replacement text with $1, ${name} and Preserve Case; replacing in a line, a text or a file
+│       │   ├── tests.rs          the search engine's own tests
+│       │   ├── walk.rs           following workspace links with cycle checks, skipping VCS stores and dirty aliases, streaming lines or scanning bounded whole files for explicit multi-line queries
+│       │   ├── worker.rs         the background search worker, its requests and events, and the typing pause; each search run is numbered and its events carry the number, so the view keeps only the run it shows, and a run stopped part-way ends `Cancelled`, never `Done` (#2608); each scan is a `search-scan` job the worker watches while it waits, so a run whose scan crashed ends `Crashed` (#2611)
+│       ├── collab_agent.rs       a headless collab guest exposed as an MCP server on stdio (`croft collab-agent --workspace <path>`): joins the relay and serves five `collab_*` tools over JSON-RPC NDJSON so an external AI co-edits with a live named caret; croft itself contains no LLM code
+│       ├── pair.rs               the AI pilot core ("croft pair" / resident navigator): spawns the `claude` CLI as a persistent stream-json conversation and parses its fenced `<<<EDIT>>>` / `<<<NOTE>>>` protocol: what every part shares (the pilot's state, `PairState`); each feature lives in a file in `pair/` below
+│       ├── pair/                 the pilot's feature files, beside pair.rs; each file's `//!` doc says what it holds
+│       │   ├── apply.rs          applying fence events to the collab seat: the bootstrap wait, the streamed region and its revert, and the pump tick
+│       │   ├── caret.rs          the navigator's caret: parking it at a row until the file is live, and this seat's site ids
+│       │   ├── claude_cli.rs     the claude CLI: its sandbox, finding it on a GUI PATH, its launch command, its stream-json events, and the tests' fake claude
+│       │   ├── fence.rs          the fence machine: the `<<<EDIT>>>` / `<<<NOTE>>>` markers, the events it resolves from streamed text, and its header parsers
+│       │   ├── local.rs          the navigator's local-model transport: one Anthropic-compatible `/v1/messages` streaming call per turn (Ollama, LM Studio, llama.cpp, vLLM), deliberately not the claude CLI; selected by `croft pair --provider local [--base-url <url>] --model <m>`; the selected model route determines the proxy while the turn deadline covers headers and streamed reads
+│       │   ├── models.rs         endpoint model discovery, wire selection metadata and caching. The authenticated model list uses the shared proxy and certificate settings with redirects disabled.
+│       │   ├── notes.rs          the navigator's anchored notes: listing, dropping and replying to them, and landing one from the app side
+│       │   ├── offsets.rs        byte offsets into the replica text: a fence range or a note row as offsets, kept true through remote edits
+│       │   ├── proactive.rs      the proactive-look detector (pure text-in/row-out): tree-sitter judges that the driver completed a new construct since the navigator's last look; `App::tick_proactive_navigator` owns the gates and hands the seat a comment-only yield turn
+│       │   ├── provider.rs       the provider (the claude CLI or a local endpoint), `PairConfig`, and the system prompt each model is taught
+│       │   ├── repl.rs           `croft pair --repl`, the debug REPL driver
+│       │   ├── seat.rs           seating the pilot: the claude and local-endpoint seats, their threads, and teardown
+│       │   ├── state.rs          the turn books: arming a turn and undoing a staged one, what the navigator last saw, and the bounded lock the App's threads take
+│       │   ├── tests.rs          the pilot's own tests
+│       │   ├── turns.rs          user turns: the sink, composing task, ask, yield and reply turns, and sending one
+│       │   ├── voice.rs          the pilot's voice and diagnostics: to the in-process host inside croft, else stdout and stderr
+│       ├── pair_host.rs          the resident navigator's in-process host: the App spawns the pilot from the workspace's `<hash>.pair.json` record, drains `PairEvent`s per tick, and drives ask / yield turns
+│       ├── settings_table.rs     one row per setting: who may set it (a workspace layer, or the user's alone), when a change applies (on save, in the next terminal pane, at the next start) and the values Settings (UI) offers; `Prefs` keeps the names, types and defaults, and a test fails when the two disagree
+│       ├── word_suggest.rs       word-based completion (#1566, VS Code's `editor.wordBasedSuggestions`): the words of the open documents, nearest the caret first, offered on Ctrl+Space when no language server reports on the file (at once) or a server answers with nothing; `word_based_suggestions` picks the documents (current, same language, all, or off), and a `.` typed never opens them
+│       ├── symbol_range.rs       keeping a symbol view pointed at its symbol while the file changes: an edit above shifts the range, below moves nothing, inside grows or shrinks it
+│       ├── tasks.rs              auto-detected project tasks read from the manifests the repo already has (tasks.json, Makefile, justfile, package.json, Cargo.toml, pyproject.toml, go.mod, CMakeLists.txt); backs "Tasks: Run Task" and the Cmd+Shift+B default build in a reused named terminal pane
+│       ├── termux.rs            Termux font auto-install: downloads Meslo Nerd Font Mono into ~/.termux/font.ttf (background, no-clobber) so the activity-bar codicon glyphs render
+│       ├── theme.rs              IDE color theme: a `Theme` palette plus `SyntaxPalette`, loaded as data from `[[themes]]` manifest blocks, with `Theme::LOCH` (Croft Loch, the default) as a const fallback, light-theme chrome adaptation, and the `Surfaces` a `surfaces` theme (Croft Loch) paints instead of pane boxes
+│       ├── theme/                the theme's parts, beside theme.rs
+│       │   └── tones.rs          the `Tones` a `surfaces` theme draws its chrome from (canvas, chrome and raised surfaces, seams, three text inks, the accent), derived once from the theme's colours; the theme's colour getters and `widgets/surface.rs` read them
+│       ├── import_vscode.rs      one-shot VS Code profile import (`croft import-vscode`): settings, keybindings, snippets with transform warnings and the colour theme converted into croft's own files; merge never overwrite, and everything unmapped is REPORTED rather than dropped
+│       ├── net.rs                the setup every ureq request shares: the proxy from `https_proxy` / `http_proxy` / `all_proxy` unless `no_proxy` (or loopback) exempts the host, and a trust store of the platform CAs (or `SSL_CERT_FILE` / `SSL_CERT_DIR`) on top of the Mozilla roots, so downloads work behind a TLS-inspecting proxy; `describe` turns a failure into a reason fit for the status bar, and `read_capped` reads a body up to a cap and refuses a longer one rather than truncating it. Transport errors can report an untrusted issuer without including resolved URLs, headers or certificate identities.
+│       ├── net/cancel.rs         interruptible socket for a single HTTP request, below the shared TLS transport
+│       ├── vscode_theme.rs       VS Code colour theme import: converts a theme `.json` into a croft `[[themes]]` manifest under `~/.config/croft/extensions/`, behind `croft theme-import`
+│       ├── view_ipc.rs           `croft view <file>` (#362): the channel a pane uses to ask the croft hosting it to open a file, so a shell prompt can reach the paged-PDF / sheet / SQLite viewers that only exist as editor tabs. The pane's shell is a child of that croft, so both ends share a host and uid and a 0600 socket suffices; the CLIENT resolves the path (croft's idea of a pane cwd is a scraped approximation) and it travels as raw BYTES in a JSON line, since `to_string_lossy` would open a different file. Croft binds `view-<pid>-<nonce>.sock` under the cache dir, accepts non-blocking from the frame loop, and sweeps stale sockets by `kill(pid, 0)` on the pid in the NAME rather than by connecting, which would race a concurrent bind. `croft view -` stages piped bytes under a sniffed extension in `~/.cache/croft/view-stdin/`, 0600 under 0700, swept after 24h
+│       ├── voice.rs              voice input for the Termux OSK mic key: delegates to `termux-dialog speech`, auto-installs `termux-api`, and injects the transcript via handle_key; a tap opens the dialog, a second tap cancels
+│       ├── zoxide.rs            Explorer directory ranking through zoxide query, typo-tolerant fuzzy fallback (Damerau-Levenshtein), user consent in the jump popup, the shell hook and background installation status. Only an explicit y installs or retries. Launching croft never runs an installer or edits shell files.
+│       │   └── installer.rs     verified zoxide release archives on Linux and macOS, direct pkg install on Termux, failure notes per version and target
+│       ├── dap/                 debugger stack: Debug Adapter Protocol client. debugpy (Python: the adapter on a private 3.14+ venv, the program on the project's own interpreter, #864) is the verified mechanism; Rust/C/C++ route to lldb-dap; JS/TS route to vscode-js-debug; Go routes to delve (`dlv dap` over TCP, single-session, #264). Which file types each handles is a data-driven extension axis (see registry.rs)
+│       │   ├── mod.rs
+│       │   ├── transport.rs     DAP wire framing (Content-Length + seq envelope, not JSON-RPC, so async-lsp can't be reused); spawns the adapter detached via setsid (so the debuggee can't tcsetpgrp-background and SIGTTIN-suspend croft, and so teardown can killpg the whole group), blocking reader thread frames stdout into an mpsc channel; Drop signals the process group and reaps the child, except after a `disconnect` (#1536): then a detached teardown thread gives the adapter up to 2 s to answer and end the debuggee, kills the group, and SIGKILLs the debuggee pid from the `process` event if a launched program is still running (debugpy's launcher puts it in its own group, out of `killpg`'s reach); quit stops every session and joins these teardowns
+│       │   ├── session.rs            one debug launch session: the initialize → setBreakpoints → configurationDone → stopped state machine, event classifier, the stackTrace → scopes → variables chain, evaluate, breakpoints and logpoints, over one adapter-agnostic launch_with: what its parts share (`DapSession` and the types its fields hold: its phase, a source breakpoint, a stack frame, a scope, a variable and delve's build folder; and the `DapEvent`s `poll` returns); each part is in a file in `session/` below
+│       │   ├── session/         the debug session's feature files, beside session.rs; each file's `//!` doc says what it holds
+│       │   │   ├── breakpoints.rs       line, function and data breakpoints, what the adapter reports back, and Run to Cursor
+│       │   │   ├── child_sessions.rs    vscode-js-debug's `startDebugging` reverse request, the answer every reverse request needs, and opening the child
+│       │   │   ├── completions.rs       selected-frame console suggestions, adapter insertion text, and UTF-16 replacement ranges
+│       │   │   ├── events.rs            a raw DAP message classified into a `DapEvent`, the output worth showing, and why an adapter refused to start
+│       │   │   ├── exceptions.rs        the exception filters an adapter offers, breaking on raised exceptions, and what was thrown
+│       │   │   ├── inspection.rs        threads, the call stack, frame-scoped variable reads and writes, evaluate, and locals for inline values
+│       │   │   ├── launch.rs            spawning or reaching each adapter, delve's build folder, the fresh session, and disconnecting
+│       │   │   ├── messages.rs          the per-frame poll: the handshake, each message's effect on the session, and the adapter's capabilities
+│       │   │   ├── running_set.rs       the sessions in flight: their names, console streams and backlogs, and which one is focused
+│       │   │   ├── session_set_tests.rs the tests of the set of debug sessions in flight
+│       │   │   ├── start_requests.rs    `initialize`, each adapter family's `launch`, `configurationDone` and `disconnect`
+│       │   │   ├── stepping.rs          pause, continue, step over, into and out, Step Into Target, and Jump to Cursor
+│       │   │   ├── tests.rs             the debug session's own tests
+│       │   ├── configs.rs            launch.json, `.croft` over `.vscode`: its configurations and compounds, `inputs`, `presentation`, `${...}` variables and `envFile`, each entry resolved into its adapter's DAP request, and the entry Debug: Add Configuration… writes: what its parts share (`DebugConfig`, its `RequestKind` and its `preLaunchTask`); each part is in a file in `configs/` below
+│       │   ├── configs/         launch.json's feature files, beside configs.rs; each file's `//!` doc says what it holds
+│       │   │   ├── add_configuration.rs Debug: Add Configuration…: its fields, the entry it makes, and writing `.croft/launch.json`
+│       │   │   ├── compounds.rs         compounds: reading them and resolving their members
+│       │   │   ├── debug_test.rs        the configuration for debugging tests, laid over croft's pytest launch
+│       │   │   ├── discovery.rs         finding every launch.json and what it declares, and the folders a name points at
+│       │   │   ├── env_files.rs         reading a dotenv `envFile`: quotes, escapes, comments and `${NAME}` references
+│       │   │   ├── go.rs                delve's requests, `auto` mode, and Connect to server
+│       │   │   ├── inputs.rs            the `inputs` array, the `${input:id}` ids a configuration uses, and which are still to ask
+│       │   │   ├── js.rs                vscode-js-debug's requests: browsers, `node-terminal`, and what a Node launch must name
+│       │   │   ├── lldb.rs              lldb-dap's requests, the processes to attach to, and building a `cargo` block
+│       │   │   ├── presentation.rs      `presentation` blocks: hidden entries, groups and order, and the picker's sort
+│       │   │   ├── python.rs            debugpy's `launch` and `attach` requests
+│       │   │   ├── resolve.rs           resolving a configuration: substitution, `envFile`, the mapped fields and the adapter a `type` maps to
+│       │   │   ├── substitution.rs      `${...}` variables: expanding them, with an unknown one an error
+│       │   │   ├── tests.rs             the launch configurations' own tests
+│       │   ├── registry.rs           data-driven debug-adapter registry: maps a file extension to an AdapterKind from the `[[debug_adapters]]` blocks in bundled + user manifests, skipping adapters whose extension is disabled in the Extensions panel
+│       │   ├── log.rs           optional DAP wire log at ~/.croft/dap.log (gated by CROFT_DAP_LOG), mirroring lsp/log_file.rs
+│       │   ├── install.rs       provisions a private debugpy venv at ~/.croft/debug-venv via uv (PEP 668 forbids pip-ing into the uv-managed CPython; mirrors ~/.croft/servers), and the vscode-js-debug server at ~/.croft/js-debug from a release pinned by version and SHA-256
+│       │   ├── remote_attach.rs pure attach planning: parse / gate the CPython version (>=3.14 ships sys.remote_exec), the platform-aware sudo-elevation decision (macOS always, Linux unless Yama ptrace_scope is relaxed), and the `pdb -p` command builder
+│       │   ├── discovery.rs     enumerate attachable CPython 3.14+ processes via sysinfo (argv included, for the picker row; `-m pdb -p` attach clients left out, #868) plus a per-candidate `--version` probe
+│       │   └── reaper.rs             sweeps orphaned vscode-js-debug processes (server plus its detached watchdog) left by a crash or force-quit; kills only `~/.croft/js-debug` scripts reparented to pid 1, so a live session is never touched
+│       ├── mcp/                 MCP sidecar host (Tier-1 extensions): croft is a DETERMINISTIC MCP host — a human invokes a contributed palette command and croft calls one pre-known tool on one vetted local server (no LLM picks tools), which removes MCP's whole prompt-injection/tool-poisoning attack family
+│       │   ├── mod.rs           module overview + McpOutcome (the off-thread worker's result)
+│       │   ├── transport.rs     JSON-RPC 2.0 over newline-delimited JSON on the server's stdio (the MCP stdio framing; simpler than DAP's Content-Length); setsid-detached child, reader thread -> mpsc, stderr drained into an 8 KiB tail whose last line names why a server exited before answering, least-privilege env_clear()+envs()
+│       │   ├── client.rs        the MCP lifecycle, dual-era: a server/discover probe settles each server's era once, then 2026-07-28 per-request _meta with no handshake, or the legacy initialize -> notifications/initialized fallback, before tools/list -> tools/call; synchronous id-correlated calls; tool_fingerprint for trust-on-first-use rug-pull detection
+│       │   ├── registry.rs           data-driven command registry: `contributed_commands_in_dir()` for eager palette registration and `resolve_command_in_dir()` for lazy tool/server resolution from `[[commands]]`/`[[mcp_servers]]`, plus the `[[viewers]]` lookups
+│       │   ├── catalog.rs            the curated MCP catalog (AVAILABLE tier of the Extensions panel): bundled CATALOG_MANIFESTS merged with the remote signed index, with install/uninstall gated by provenance so croft removes only what it added, never a hand-dropped user manifest
+│       │   └── registry_index.rs the remote vetted index (extensions.croft.software): fetches index.json plus its signature and verifies ed25519 against a baked `INDEX_PUBLIC_KEY` BEFORE caching; stale-while-revalidate, disarmed when the key is all-zero
+│       └── lsp/                 LSP client stack
+│           ├── mod.rs
+│           ├── client.rs             async-lsp client wrapper: routes diagnostics (pushed and pulled) and `$/progress` to the status bar, acknowledges refresh requests into shared re-pull flags, declares `workspace.workspaceFolders` and answers the server→client folder request from the same list initialize carried
+│           ├── config.rs             per-language LSP config (basedpyright, ruff, ty, vtsls, rust-analyzer, gopls); the ServerConfig factories are the executable spec the bundled manifests reproduce, and Language is an open newtype so extensions can add one
+│           ├── rust_analyzer.rs      rust-analyzer's non-LSP requests (expandMacro, parentModule, openCargoToml, rebuildProcMacros, reloadWorkspace) sent as raw JSON, their params and how their answers read
+│           ├── install.rs            croft-managed server provisioning: lazy background installs into `~/.croft/servers` via four backends — npm, uv (rerouted to Termux `pkg` on Android), Binary (per-platform release download, PATH-first), and Go (`go install` with the user's toolchain, PATH-first); owns the detached, marker-based shell probe for `node` that the JavaScript debugger shares
+│           ├── languages.rs     language table: filenames, extensions, first-line patterns, root markers and server family, all built from extension manifests' [[languages]] blocks (replaces the old hardcoded Language enum match arms), rebuilt when an extension is added or removed
+│           ├── settings.rs      per-server settings from the merged preferences, initial and live LSP configuration, default JSON associations and bounded offline schema cache (#1026)
+│           ├── log_file.rs      LSP stderr / debug log sink at ~/.croft/lsp.log
+│           ├── manager.rs            the language-server manager: the `LspManager` type, its constructor and the command enum, the worker's and each server's state, and the helpers several features share; each feature lives in a file in `manager/` below
+│           ├── manager/              the language-server manager's feature files, beside manager.rs; each file's `//!` doc says what it holds
+│           │   ├── capabilities.rs      what croft tells a server it can do: the client capabilities sent at initialize, and the standard semantic token types and modifiers it declares
+│           │   ├── code_actions.rs      code actions: filter by source kind when requested, match diagnostics, resolve data and retain ordered workspace operations
+│           │   ├── completion.rs        completion and its kin: completion lists and resolving an item, trigger characters, signature help, and inline (ghost text) completion
+│           │   ├── decorations.rs       what servers lay over the text besides tokens: inlay hints, document links, code lenses, folding ranges, and document colours and their presentations
+│           │   ├── diagnostics.rs       diagnostics: the problems servers report, pushed or pulled per document and for the whole workspace, with their result ids, debounce and timeouts
+│           │   ├── discovery.rs         finding each file's server: its language and project root, the server's config, and the executable on PATH, in a toolchain's folders or through rustup, and the note shown once when a server is missing
+│           │   ├── documents.rs         keeping servers in step with open documents: open, change, save and close, the text each server last saw, and the files the workspace watcher reports changed
+│           │   ├── eslint.rs            discover project configs and dependencies inside the owning root, request session consent and attach the linter to open files (#1281)
+│           │   ├── formatting.rs        formatting: a whole document, a range, and as you type
+│           │   ├── hover.rs             hover, and rust-analyzer's own requests (expand macro, parent module and others)
+│           │   ├── navigation.rs        going to code: definition, declaration, type definition, implementation, references, and the call and type hierarchies
+│           │   ├── rename.rs            renaming: rename and prepare rename, and the edits servers make when files are renamed
+│           │   ├── semantic_tokens.rs   semantic tokens: whole-document and range requests, the server's legend, and turning its token stream into the editor's batches
+│           │   ├── servers.rs           running the servers: sharing one client set per matching language family and project root, pre-warming the workspace, restarting a server that died, swapping in a new registry, and which server serves a document
+│           │   ├── symbols.rs           symbols: a document's outline, and workspace symbol search
+│           │   ├── tests.rs             the language-server manager's own tests
+│           │   ├── text_ranges.rs       ranges a server reports around the caret: occurrences of the symbol, linked editing ranges, and the selection ranges that expand and shrink a selection
+│           │   ├── worker.rs            the worker loop: the manager's thread that takes each command and routes it to the servers
+│           ├── manifest.rs           declarative `extension.toml` loader for the extension system: parses a manifest's `[[languages]]`, `[[language_servers]]`, `[[themes]]`, `[[debug_adapters]]`, `[[test_runners]]`, `[[mcp_servers]]`, `[[commands]]` and `[[viewers]]` blocks
+│           ├── registry.rs      ServerRegistry (language -> ordered servers), sharing a family only when all server configurations agree; built from the bundled manifests in assets/extensions/* plus user-installed extensions, instead of hardcoding configs
+│           ├── runtime.rs       Tokio runtime owned by the LSP manager
+│           ├── semantic_cache.rs content-keyed disk cache of semantic-token batches at `~/.croft/sem-cache`; a batch is applied or stored only while its `seq` still matches the live buffer, so a stale reply is never decoded over rewritten lines
+│           ├── trace.rs         raw JSON-RPC trace tee (OUTPUT panel RPC toggle): TraceRead/TraceWrite wrap a server's stdio and, only while tracing is enabled, reassemble Content-Length frames each way into the server's "<name> (trace)" channel (Zed's RPC-messages equivalent)
+│           └── watched_files.rs the globs each server registers for `workspace/didChangeWatchedFiles` (#908); the manager forwards the workspace watcher's file events to every server whose globs cover them, less the documents it has open
+└── croft-software-widgets/  interactive ratatui widgets, test-runner views, notebook controller, and terminal pane host (Layer 2)
+    └── src/
+        ├── notebook.rs           Jupyter rendered view: .ipynb parses into the SAME (lines, images) state the Markdown preview renders, so wrap, scroll, image overlays and Reopen as Text all reuse; code cells run in a Jupyter kernel via notebook_kernel.rs
+        ├── testing/              Test Runner: a background worker runs the project's test tool off the render loop (cargo/pytest/vitest/jest/go/codeql, picked by `registry::runner_for`) and streams parsed cases into the Testing panel
+        │   ├── mod.rs           shared NO_RUNNER_STATUS, `suite_pattern` (anchors a suite as `parse::` so cargo's substring filter and the panel's marking cannot sweep `parse_utils::b`), and `regex_escape` (shared by the JS `-t` argv builders and the locator; test titles are arbitrary strings)
+        │   ├── codeqltest.rs         `codeql test run` (#578): test packs (a pack file declaring `tests:`, or `extractor:` with tests), `.ql`/`.qlref` tests with a `.expected` beside them as `dir::File.ql` ids, and a streaming parser pairing each result line with its diff or compile errors
+        │   ├── gotest.rs             `go test -json` (#264): `./pkg::TestName` ids from the module path, the event and `-list` parsers, per-level anchored `-run` selectors, and the cover profile turned into LCOV
+        │   ├── failure_site.rs       per-run failure reasons and locations, parsing libtest, pytest, Go and jest/vitest frames to a `file:line` in the user's own code, rejecting registry/`node_modules`/`site-packages`/stdlib locations; the last location in a block wins
+        │   ├── locate.rs             test-name → source location: `find_test_source` walks the workspace grepping `fn <leaf>` and ranks by module path, while pytest and JS node IDs grep just their own file; run on a background thread so a big workspace cannot freeze the render loop
+        │   ├── model.rs         TestStatus (NotRun/Running/Passed/Failed/Skipped) + TestCase; suite_and_leaf splits a `module::name` path for the tree
+        │   ├── nodetest.rs           recognize Node test projects and use Tree-sitter to discover literal Node and Mocha declarations without evaluating project code
+        │   ├── registry.rs           data-driven test-runner registry: maps a workspace root to a Runner from the `[[test_runners]]` blocks in bundled + user manifests, skipping runners whose extension is disabled in the Extensions panel
+        │   ├── parse.rs              per-tool output parsers — libtest, pytest (plain `-v` lines and pytest-xdist's outcome-first `[gwN]` lines), vitest, jest — with all node IDs normalised to `::` separators so one panel tree serves every runner
+        │   ├── worker.rs             the test-runner command layer: RunAll / RunOne / RunFilter / RunSuite / Discover per runner, building each tool's argv and streaming cases over an mpsc channel: what its parts share (`Runner`, `TestRequest` and the numbered `Sent` that carries it, `TestResponse` with the `CoverageError` it carries, `TestWorker`, the handle the app holds, and the `RunControl` and `EpochTx` structs whose fields several parts read); each part is in a file in `worker/` below
+        │   ├── worker/          the test runner's feature files, beside worker.rs; each file's `//!` doc says what it holds
+        │       └── cargo_tests.rs       attach package and target identities to libtest rows using Cargo artifacts and ordered runner banners, then scope reruns to the chosen executable
+        │       ├── commands.rs          cargo's command line, and its build-status lines as progress
+        │       ├── control.rs           cancelling a run by killing its runner's process group, as for a thread that crashed
+        │       ├── coverage.rs          coverage runs, LCOV, scopes and coverage tool installation in the selected test environment
+        │       ├── discovery.rs         listing each runner's tests without running them
+        │       ├── go_and_codeql.rs     `go test -json` and `codeql test run`: their command lines and results
+        │       ├── handle.rs            queueing runs and discoveries, cancelling, re-rooting, draining results, and a thread that crashed
+        │       ├── node_runs.rs         stream structured node:test events, Mocha JSON reports and the exit status of custom npm test scripts
+        │       ├── js_args.rs           vitest's and jest's command lines, and the arguments that pick a test, a suite or a file
+        │       ├── main_loop.rs         the worker thread's loop
+        │       ├── pytest.rs            pytest's command line: which Python or script runs it, and its verbosity
+        │       ├── runners.rs           which runner runs a folder's, a file's or a test's tests
+        │       ├── runs.rs              running every test, one, several, or a filter's
+        │       ├── streaming.rs         streaming a runner's output, tagged with its request, and its exit code
+        │       ├── test_binaries.rs     the cargo test harnesses built, and the one that holds a test
+        │       ├── tests.rs             the test runner's own tests
+        └── widgets/
+            ├── mod.rs
+            ├── command_palette.rs   VS Code Command Palette (Cmd/Ctrl+Shift+P): the fuzzy-filtered picker over command_registry.rs; the App's run_command dispatches each entry
+            ├── commit_graph.rs       the Source Control COMMITS section: a repo-wide commit graph with box-drawing lane rails, laid out by `git::layout_graph`
+            ├── completion_popup.rs  LSP completion popup (anchored at the cursor, ranked once per typed word by subword match and server sort key, deprecated labels struck through at the end, preselected live item honoured (#1528); a list the server marked `isIncomplete` re-asks it on each keystroke with trigger kind 3, keeping the old matches up until the reply replaces them (#1529); `area_for` clamps to the editor pane on all four edges — a popup wider than a narrow pane used to be pushed left past the pane's own edge and paint over the Explorer; rows are sized for label and signature, and `details_area_for` places the selected item's signature and documentation beside the list, or on the far side of it from the caret (#1527))
+            ├── signature_help_popup.rs  LSP parameter hints (#1531) use the editor's cell-aware wrap, keeping the active argument in view and showing parameter and signature documentation through `popup_docs`. The counter is drawn after the frame. Arrow keys cycle overloads and `RequestSignatureHelp` returns the chosen signature to the answering server on retrigger. `normalise_signature_help` converts UTF-16 parameter offsets before layout.
+            ├── connect_dialog.rs    remote SSH connect modal (host + auth prompt phases)
+            ├── confirm_frame.rs     the frame the confirm dialogs share: centred, 50 to 96 columns wide, bordered and titled in the dialog's accent, the warning card laid over it; each dialog gives its title, accent, height and inset and draws its own body
+            ├── dependencies.rs       collapsible, language-aware DEPENDENCIES section: shows the workspace's package ecosystems and their packages, resolved off-thread; display-only, gated on detection; the reading is `src/dependencies.rs`
+            ├── diff.rs               side-by-side file diffs and Git patches with independent old and new line numbers and whitespace-aware row alignment; also derives hunk ranges and the unified patches behind the diff pane's stage / unstage / revert keys
+            ├── editor.rs             the `Editor` type and its constructor, the data types its parts share (undo snapshots, diff inks, tab state and others) and the small helpers every part uses; each feature lives in a file in `editor/` below
+            ├── editor/               the editor's feature files, beside editor.rs; each file's `//!` doc says what it holds
+            │   ├── align.rs         Cursor Align: padding every caret's selection into one column with spaces at both ends, at the front only (right-aligning the text), or with tabs snapped to the buffer's own tab stops, and padding whole lines so their selection ends line up
+            │   ├── brackets.rs      brackets: matching pairs, jumping and selecting to the matching bracket, and highlighting the pair at the caret
+            │   ├── comments.rs      comment toggling: line and block comments for each language, JSX comments, and the comment tokens each language uses
+            │   ├── diff_view.rs     the diff and merge views: side-by-side and inline diffs, aligned selections and unnumbered patch headers, the three-way merge panes and their accept chips, merge conflicts, and a file as it was at a commit
+            │   ├── disk.rs          opening, reloading and saving a file: reading and decoding it, line endings and encodings, outside changes and conflicts, write protection, live EditorConfig rules, and the cleanups on save
+            │   ├── folding.rs       folding and indent guides: fold ranges from indentation, language servers and #region markers, hidden lines, and the guides drawn at each indent
+            │   ├── gutter.rs        the gutter and its marks: breakpoints, bookmarks, git change marks and blame, the overview ruler, line numbers, and keeping marks on their lines as text moves
+            │   ├── highlighting.rs  syntax colouring: background passes with a zero wait from 200 KB, carrying colours across an edit, bracket-pair colours and colour swatches
+            │   ├── language.rs      language and indentation settings: picking a buffer’s language, resolving indentation from language defaults, settings, detection, EditorConfig and tab overrides, whitespace display and rulers
+            │   ├── line_commands.rs whole-line commands: move, duplicate, delete, join and sort lines, indent and dedent selected row blocks, trim whitespace, replace in place, and converting indentation
+            │   ├── lsp_overlays.rs  what language servers report, laid over the text: semantic tokens, inlay hints, links, colours, occurrences, diagnostics, inline values, code lenses and ghost text
+            │   ├── mouse.rs         the mouse in the editor: clicks, double and triple clicks, drags, and what lies under the pointer (a word, a diagnostic, a hover region)
+            │   ├── multi_cursor.rs  several carets at once: adding carets, selecting occurrences, box and column selection, and distributing clipboard lines and applying word deletion, Tab or a mirrored edit to each caret
+            │   ├── navigation.rs    moving the caret and the view: arrows, words, Home and End, pages, Go to Line, scrolling, the minimap and the scrollbar
+            │   ├── on_enter.rs      what Enter does: auto-indent, continuing comments and lists, the per-language Enter rules (Markdown, YAML and others), and re-indenting a paste
+            │   ├── render.rs        drawing the editor: each row's text, colours and overlays, the caret, selections and search matches, diagnostics, and how wide each character is drawn
+            │   ├── selection.rs     selections: making and clearing them, the selected text, linked editing, and expanding or shrinking a selection by syntax
+            │   ├── snippets.rs      snippets, mirrored tab stops and their ranges after edits, and Emmet: expanding abbreviations, wrapping, and editing the tag at the caret
+            │   ├── span_edits.rs    edits that arrive from elsewhere: language servers, formatters and peers, applied (through `text_edit.rs`) as text spans that keep the caret, the view and the undo history in step
+            │   ├── symbol_tabs.rs   symbol tabs and sibling tabs of one file: keeping a symbol tab on its symbol, and sharing split text, history and save state while keeping independent views
+            │   ├── tabs.rs          the editor's tabs: opening, closing, pinning and moving them, previews and diff tabs, the tab strip and its labels, and the breadcrumbs
+            │   ├── tests.rs         the editor's own tests
+            │   ├── transforms.rs    text transforms: changing case, bumping the number at the caret, and transposing characters
+            │   ├── typing.rs        typing and deleting: inserting and pasting text, overwrite mode, auto-closed pairs, quotes and tags, and what completion needs to know about the caret
+            │   ├── undo.rs          undo and redo for text and spreadsheets: grid history, snapshots with shared text, undo groups and coalescing, the stack limits, and the history a closed tab keeps for when its file is opened again
+            │   ├── viewers.rs       files the editor shows rather than edits as text: pictures and SVG, PDF pages, spreadsheet and SQLite grids (including edits, history across saves and the xlsx write-protection check), archives, hex, logs and gzip, SARIF, and the Markdown and notebook previews
+            │   ├── wrap.rs          soft wrap and comment boxes: global and per-language defaults, the Alt+Z tab override, the rows each line takes on screen, and drawing and clicking the comment boxes shown between lines
+            ├── editor_find.rs        VS Code-style inline Find bar (`Cmd+F`) with match highlight, Enter/Shift+Enter walk, independent case/whole-word/regex controls, regex error messages and a Replace row (`Cmd+Opt+F`); Replace All runs through the same `split_for_highlight` as count and paint; the matching itself is `src/find.rs`
+            ├── extensions.rs         Extensions sidebar widget: projects bundled and user manifests into a theme-aware list grouped under BUILT-IN/INSTALLED/AVAILABLE, with pill toggles, +Add, trash, a local filter box and clear/refresh; reports clicks back to App, which owns the state
+            ├── file_finder.rs   VS Code-style Quick Open (Cmd+P) fuzzy file picker with tiered match ranking (exact filename > prefix > substring > path > subsequence); the index it searches is `src/file_index.rs`
+            ├── file_tree.rs          `ignore::WalkBuilder` backed file tree: lazy children, fs-watcher refresh, multi-select, drag-drop, bulk trash, reveal-path, multi-root section rows, sticky scroll and compact folders: what its parts share (`FileTree`, its constructor, and `Node`, the row its fields hold); each part is in a file in `file_tree/` below
+            ├── file_tree/        the Explorer's file tree's feature files, beside file_tree.rs; each file's `//!` doc says what it holds
+            │   ├── freedesktop_trash.rs  croft's own way into the freedesktop trash: on Android, where the `trash` crate has none, and by a rename alone for the source of a cross-device move, which that crate could copy
+            │   ├── decorations.rs     a row's git decoration, name and icon colours, the active indent guide, and ignored or agent-changed paths
+            │   ├── deletion.rs        which rows may be deleted, moving entries to Trash, and retaining their specific restore locations
+            │   ├── drawing.rs         drawing the rows, icons, guides, sticky band and scrollbar
+            │   ├── filter.rs          the tree filter's fuzzy match, and the matched letters bold in a row's name
+            │   ├── listing.rs         reading a folder, Explorer order, compact folders, and refreshing children on file system events
+            │   ├── move_and_copy.rs   pasting and dropping: a free destination name, no folder into itself, moving and copying
+            │   ├── navigation.rs      the arrow, page, Home and End keys, scrolling, expanding and collapsing, revealing a path, and type-to-find
+            │   ├── new_and_rename.rs  New File, New Folder and Rename: resolving relative paths within the owning root, checking existing parents and creating missing directories
+            │   ├── roots.rs           the workspace roots: replacing the primary, adding and removing the others, and which owns a path
+            │   ├── selection.rs       the cursor, the multi-selection and its anchor, and the paths an action takes
+            │   ├── sticky.rs          the folders pinned at the top while their contents scroll
+            │   ├── tests.rs           the file tree's own tests
+            ├── header_pill.rs   shared section-header pill button (chip-backed codicon affordance + theme colours) used by both the Remote Explorer (+ / refresh) and Source Control (refresh) headers
+            ├── captures.rs           the panel group's CAPTURES tab (iTerm2's Capture Output): lines collected by `capture` triggers, with Enter jumping to the originating pane row; pure widget capped at 500 entries, and it also shapes the "Ask Navigator about this line" turn
+            ├── history_popup.rs      `Ctrl+Shift+H` command-history popup over command_history.rs: query line, newest-first deduped results with exit/duration/cwd meta, `Ctrl+R` scope filter
+            ├── hover.rs         shared hover-feedback helpers (pointer hit-test + theme-aware row-hover background) used by the side panels, header pills and Markdown preview links
+            ├── popup_docs.rs        inert Markdown rows for symbol hovers and completion details, including language-tagged code and inline formatting (#1027)
+            ├── hover_popup.rs        anchored 300 ms-dwell popup: LSP hover, tab-path tooltips and compact button hints off one `ui_tooltip_at` dispatch; also renders Peek Definition (Alt+F12) as a caret-anchored excerpt that Enter converts to the real jump
+            ├── open_editors.rs  collapsible OPEN EDITORS section: the open editor tabs projected from EditorTabs each frame (dirty dot, active highlight), click-to-activate; one of the Explorer sub-views toggled by the ⋯ "Views and More Actions" menu on the EXPLORER title line
+            ├── outline.rs            collapsible OUTLINE section under the file tree: the active editor's symbol tree, painted instantly from tree-sitter and refined by the LSP documentSymbol reply, with `apply_outline_symbols` the sole judge filtering on active path and exact edit-seq
+            ├── osk.rs                on-screen keyboard for Termux: a bottom-docked tappable band synthesizing KeyEvents through `handle_key`, with shift, symbol pages, caps lock and a split foldable layout
+            ├── output.rs             the panel group's OUTPUT tab: a read-only viewer over the `output.rs` bus with a channel dropdown, minimum-level filter, RPC trace toggle and clear action, auto-following the tail; the dropdown windows and scrolls long channel lists
+            ├── problems.rs           the panel group's PROBLEMS tab: aggregated workspace diagnostics with severity, text and group-by-file filters, plus build problem matchers scanning finished command output
+            ├── ports.rs              the panel group's PORTS tab: the registry of detected loopback ports with a `⇄ host` marker for forwarded remote ports; pure widget, App runs open/forward/copy/stop, and `reconcile_live` compares against every loopback listener, never the pane-subtree scan
+            ├── process_picker.rs centered selectable list of attachable Python 3.14+ processes for "Debug: Attach to Python Process"; selecting one has the App spawn `pdb -p <pid>` in a PTY
+            ├── remote.rs        Remote (SSH) sidebar widget with empty-state hero illustration
+            ├── run_debug.rs          Run and Debug sidebar widget: the Run button empty state, and when a session is live the call stack, expandable variables, watches and console results, a debug console and a `❯` REPL prompt; the App builds the rows and maps clicks back to frames and variables
+            ├── run_debug/repl.rs     in-memory workspace history, multiline paste and the Debug Console completion list
+            ├── testing.rs            Testing sidebar widget: one header per suite, assertion messages and pass/fail/skip glyphs, the Activity summary line, and the failing-test count feeding the beaker activity badge
+            ├── scrollbar.rs     shared vertical- and horizontal-scrollbar geometry
+            ├── search.rs        the Search view (query/replace/include/exclude inputs, results and Replace All): the `SearchPanel` type, its constructor and the types its parts share (`SearchField`, `SearchToggle`, `SearchProgress`); the engine it drives is `src/search.rs`; each feature lives in a file in `search/` below
+            ├── search/          the search panel's feature files, beside search.rs; each file's `//!` doc says what it holds
+            │   ├── fields.rs        the input fields: caret, selection, typing, focus, the Replace and details rows
+            │   ├── hit_test.rs      what a click or the pointer lands on: toggles, buttons, fields, result rows
+            │   ├── render.rs        drawing the panel and each input field
+            │   ├── replace.rs       Replace All checkpoints each resolved target before writing and verifies both versions before Undo, skipping dirty files and paths outside the workspace roots
+            │   ├── results.rs       the results list: hits in order, counts, selection, scrolling, the mode toggles
+            │   ├── tests.rs         the Search view's own tests
+            ├── shortcuts.rs     F1 shortcuts modal: every binding grouped by pane, scrollable
+            ├── branch_picker.rs Branch picker with purpose-specific titles, hints and eligible refs for checkout, merge, rebase, delete and create-from. Only checkout offers to create a new branch. Merge, rebase and create-from keep fetched refs alongside local ones and put the upstream first. The app checks the repository and tip again before a confirmed force deletion.
+            ├── input_prompt.rs  single-line text modal for SCM ops that need a typed value (clone URL, branch rename, remote name/URL, tag name), tagged by `InputPurpose`; `InputPrompt::confirm` is the same box with no field, a Y/N question (trash, uninstall, remove, consent) that nothing typed can answer
+            ├── list_picker.rs   generic single-choice picker for SCM ops that act on one of a git-owned list (apply/pop/drop a stash, delete a tag, remove/push-to a remote), tagged by `ListPurpose`
+            ├── picker_colours.rs the colours the pickers draw with on a boxed theme, each named for what it paints (border, body, text, prompt, dim, detail, selection); every use still passes through `Theme::ui`
+            ├── picker_query.rs  the query field the pickers share: inserting and removing a character at the caret, and moving the caret, counted in characters; each picker keeps its own text and caret and decides what an edit does to its results
+            ├── picker_rows.rs   what the eight pickers share under the mouse: the wheel moves the selection three rows, a press outside closes the picker, a left press on a row takes it; each picker says only how it closes and what taking a row does
+            ├── scm_menu.rs      the Source Control "⋯" title menu: a static tree of leaves + one-level fly-out submenus (Commit/Changes/Pull-Push/Branch/Remote/Stash/Tags); every leaf is an `ScmAction` dispatched in `App::dispatch_scm_action`
+            ├── surface.rs            pane and overlay chrome for a `surfaces` theme (Croft Loch), painted with the theme's `Tones`: padding frames on the bordered inset, hairline seams, section hairlines, the focused pane's rule and the overlay card with its shadow
+            ├── source_control.rs     Source Control sidebar widget: multi-root REPOSITORIES overview, branch summary, commit input, change list, inline stage/unstage/discard actions, commit split-button and menu: what every part shares (the `SourceControlPanel` type, its constructor and the row action areas); each feature lives in a file in `source_control/` below
+            ├── source_control/       the Source Control panel's feature files, beside source_control.rs; each file's `//!` doc says what it holds
+            │   ├── buttons.rs        the primary button every view draws, the Commit split button, their colours and hover
+            │   ├── change_list.rs    the change list: git's status, selecting and moving through rows, scrolling, and its layout
+            │   ├── clicks.rs         what a click lands on: the header pills, the branch, a row's action icons and the buttons
+            │   ├── commit_menu.rs    the Commit button's dropdown: its items, labels and icons, and the clicks that open and pick from it
+            │   ├── empty_state.rs    the "No repository detected" card and its Git fork drawing
+            │   ├── message.rs        the commit message box: typing, the caret across subject and body, git's prepared message, and clearing it
+            │   ├── palette.rs        the panel's colours and glyphs, and the width of a row's action icons
+            │   ├── render.rs         drawing the panel: header, branch, message box, Commit button, change list and feedback, with space reserved for the first change and its staging controls
+            │   ├── repositories.rs   the multi-root REPOSITORIES overview: its rows, drawing them, and the click that picks one
+            │   ├── tests.rs          the Source Control panel's own tests
+            ├── symbol_picker.rs VS Code "Go to Symbol in Editor" (Cmd/Ctrl+Shift+O): a fuzzy picker over the active file's outline symbols (kind-iconed, depth-indented); a `:` prefix switches to Go to Line; the App jumps via go_to_definition
+            ├── workspace_symbols.rs  Go to Symbol in Workspace picker: query fans out to every running server as `workspace/symbol`, rows show kind icon, name and workspace-relative path; Enter opens the definition
+            ├── terminal.rs           the embedded terminal pane (`portable-pty` + `alacritty_terminal` drawn through ratatui): the `PtyTerminal` type, the scrollback size, and the structs its parts share (selection anchors, marks, images, notes, captured rows, the scroll clock); each feature lives in a file in `terminal/` below
+            ├── terminal/             the terminal pane's feature files, beside terminal.rs; each file's `//!` doc says what it holds
+            │   ├── annotations.rs   notes pinned to output, and the text under a masked secret for click-to-reveal
+            │   ├── backend.rs       the process behind a pane: the local pty or the session host, waiting on its output, resizing it, noticing it exit, and shutting it down
+            │   ├── captures.rs      what a clear wipes away: spotting a program clearing the screen, keeping the rows it cleared, finding a captured line again, and the rewind buffer
+            │   ├── clock.rs         the scroll clock and row times: how far output has scrolled, which keeps selections and notes on their text, and the time each row was printed
+            │   ├── commands.rs      shell integration: the prompt and command marks the shell reports, finished commands and their decorations, a command's input and output text, jumping between prompts, and the prompt line as typed
+            │   ├── images.rs        pictures a program prints into the pane: keeping them and placing them on the grid
+            │   ├── input.rs         writing to the pane: typed input, pastes and bracketed paste, and the clipboard sequences
+            │   ├── mouse.rs         mouse reporting: whether the program in the pane asked for mouse events, a click, drag or wheel encoded as the report it expects, and which grid cell a screen point falls on
+            │   ├── overlays.rs      what is painted over the text: find matches, quick-select hints, trigger highlights, problem-matcher watches, links and the colour palette
+            │   ├── processes.rs     the pane's processes: the shell and the foreground process, their names, command lines and working directories (asked of `proc/info.rs`), and changing directory
+            │   ├── render.rs        drawing the pane: each cell's text and colours, selections, overlays, decorations and notes
+            │   ├── scroll.rs        scrolling and resizing: the scrollback offset, scrolling to a line, clearing the screen and scrollback, and reflowing the grid on resize
+            │   ├── selection.rs     selecting text: making, extending and clearing a selection, words and blocks, keeping it on its text as output scrolls, alt-screen selections, the copy cursor, and the text a selection holds
+            │   ├── shell_env.rs     the environment a pane's shell starts in: shell integration for each shell, the terminal and locale variables, and croft's helpers on PATH
+            │   ├── spawn.rs         starting a pane: spawning the shell or a program, attaching to a hosted pane, the reader thread that parses its output, and replaying a saved transcript
+            │   ├── status.rs        the pane's state the app reads each frame: its label and name, the agent in it, its reported status and progress, bells, notifications and ports, and whether it is quiet or untouched
+            │   ├── tests.rs         the terminal pane's own tests
+            │   ├── text.rs          reading the grid as text: visible and wrapped lines, logical rows across soft wraps, find lines, and the screen as ANSI with its colours
+            ├── update_popup.rs   the update popup as a card in the manner of Ghostty's: glyph and title, a label / value grid of the release, rounded pill buttons with the one primary action flush right, and a link row under a divider; framed per theme (gradient box, `surfaces` card, accent line) and pure, handing back where each control landed
+            ├── timeline.rs      collapsible TIMELINE section: the active file's git history (`git log --follow`) fetched off-thread, two rows per commit (summary + author/age), click-to-open the commit's diff; a ⋯-menu Explorer sub-view
+            ├── view_cx.rs        `ViewCx`, what a side-bar or panel view draws with this frame (the theme, whether it has the keyboard, the cell under the pointer), built by the app when it draws and passed to the view's `draw`, so no view keeps a copy that can go stale; the Explorer's sections (OPEN EDITORS, OUTLINE, TIMELINE, DEPENDENCIES, the agent lane) the panel's PROBLEMS, OUTPUT, PORTS and CAPTURES, and the side bar's Remote, Extensions, Testing and COMMITS take it so far, and the secondary side bar draws its Outline with one that says unfocused
+            └── zoxide_jump.rs   Cmd+Z zoxide jump popup: fuzzy directory jumper that re-roots + cd's the terminal, showing the pinned release, destination, shell-hook offer and last failure
 tests/cli.rs             integration tests for the CLI surface
 ```
 
@@ -666,7 +713,7 @@ A tree-sitter highlighted editor with a full write path, mouse-drag selection, n
 
 **Minimap.** The minimap rasterizer is `minimap_rgba`. Where the terminal cannot draw images, `App::render_text_minimap` folds the same raster into braille cells (`braille_minimap`, 2x4 dots a cell, four source columns a dot) instead (#1231).
 
-**Highlighting off the keystroke path (#850).** tree-sitter-highlight parses the whole buffer from scratch on every call, tens to hundreds of milliseconds on a large file, and that pass used to run inside every edit. `recompute_highlights` now carries the current spans and bracket colours through the edit at once, then hands the text to a worker thread (`run_highlight_pass`, which also runs the bracket scan against the grammar's string and comment ranges). `carry_highlights` diffs the buffer against the text the spans describe: lines the edit left alone keep theirs, and in the edited stretch the text before and after the change keeps its colours, a span the change falls inside stretches over it, and new text stays uncoloured until the pass lands. Every carried offset stays inside its line and on a char boundary. An edit waits for its pass only when the last pass fit `HIGHLIGHT_INLINE_BUDGET` (8 ms), so a small file still colours each keystroke in the same frame and a large one never makes it wait. A pass that does not fit lands on a later tick through `App::poll_highlights`, which polls every tab in every group, and bumps `highlight_generation`, which the minimap's bake is keyed on. One pass runs per buffer at a time. Edits made while it runs are carried, and when it lands a single follow-up pass picks them all up, so a burst of typing costs a pass or two rather than one per key. A pass is dropped when the buffer changed language or the theme changed after it started. `Editor::historical` waits for the whole pass, since it is built off the UI thread and no tick polls a scrubber view. Reusing the parse tree between passes is the rest of #850.
+**Highlighting off the keystroke path (#850).** tree-sitter-highlight parses the whole buffer from scratch on every call, tens to hundreds of milliseconds on a large file, and that pass used to run inside every edit. `recompute_highlights` now carries the current spans and bracket colours through the edit at once, then hands the text to a worker thread (`run_highlight_pass`, which also runs the bracket scan against the grammar's string and comment ranges). `carry_highlights` diffs the buffer against the text the spans describe: lines the edit left alone keep theirs, and in the edited stretch the text before and after the change keeps its colours, a span the change falls inside stretches over it, and new text stays uncoloured until the pass lands. Every carried offset stays inside its line and on a char boundary. An interactive edit waits for its pass only below 200,000 bytes (including line breaks) and when the last pass fit `HIGHLIGHT_INLINE_BUDGET` (8 ms), so a small file still colours each keystroke in the same frame and a large one never makes it wait. A pass that does not fit lands on a later tick through `App::poll_highlights`, which polls every tab in every group, and bumps `highlight_generation`, which the minimap's bake is keyed on. One pass runs per buffer at a time. Edits made while it runs are carried, and when it lands a single follow-up pass picks them all up, so a burst of typing costs a pass or two rather than one per key. A pass is dropped when the buffer changed language or the theme changed after it started. `Editor::historical` waits for the whole pass, since it is built off the UI thread and no tick polls a scrubber view. The worker reuses the previous parse tree for grammars that support incremental parsing. Markdown, HTML, Vue and Svelte use the full pass for their embedded languages.
 
 **Code folding.** Folding is indentation-based. `fold_range` drives a gutter chevron. `is_line_hidden` binary-searches `hidden_ranges`, the merged spans rebuilt on every write to `folded` — it runs per rendered row per frame, so deriving it from the fold set there made Fold All on a large file cost millions of iterations a frame. The render's row builder skips hidden lines, and cursor movement steps OVER a collapsed block. `reveal_cursor_fold` guarantees the caret is never left on a hidden line: it runs from `pin_on_edit` so no edit lands on one, and again at the top of the render, where every direct `cursor_row` setter converges (Go to Definition, search, Ctrl+G, a restored session) and where a caret with no painted row would otherwise leave nothing drawn at all. `open` drops fold state — line numbers into the old file — only when the incoming path DIFFERS, since `open` is also the same-path reload behind every FS-sync sweep, and dropping it there popped the user's blocks open whenever anything rewrote the file.
 
@@ -688,7 +735,7 @@ A tree-sitter highlighted editor with a full write path, mouse-drag selection, n
 
 **LSP occurrence highlights.** `apply_occurrences` converts documentHighlight's UTF-16 spans to char columns. The row loop tints reads with `occurrence_bg` and writes with the stronger `occurrence_write_bg`, cleared on every edit or caret move. This is VS Code's word highlight.
 
-**Multi-cursor editing.** `carets` holds them: `select_next_occurrence` for Cmd+D, `add_caret_at_screen` for Alt+click, and `begin_box_select` / `box_select_to` for Shift+Alt column selection. ALT owns these because SGR mouse reports carry only shift, meta and ctrl and no super, so Cmd+click cannot be told from Option+click — and Go to Definition rides CTRL instead, the modifier the terminal pane already uses for its file and URL clicks. The line commands (comment, duplicate, move, join, sort, transform case) apply to every caret: `selected_row_blocks` merges the rows all carets touch into blocks, edits them from the bottom up, and `remap_carets` / `pin_from_end` carry each caret to where its text went.
+**Multi-cursor editing.** `carets` holds them: `select_next_occurrence` for Cmd+D, `add_caret_at_screen` for Alt+click, and `begin_box_select` / `box_select_to` for Shift+Alt column selection. Mouse and keyboard boxes keep their sides in display cells. `RowCells::nearest_col` finds the closest whole grapheme boundary on each line using that row's tab stops and widths. Mouse drags also account for the scrolled prefix and inlay hints. ALT owns these because SGR mouse reports carry only shift, meta and ctrl and no super, so Cmd+click cannot be told from Option+click — and Go to Definition rides CTRL instead, the modifier the terminal pane already uses for its file and URL clicks. The line commands (comment, duplicate, move, join, sort, transform case) apply to every caret: `selected_row_blocks` merges the rows all carets touch into blocks, edits them from the bottom up, and `remap_carets` / `pin_from_end` carry each caret to where its text went.
 
 **LSP inlay hints.** `apply_inlay_hints` decodes the seq-gated batches into per-line `inlay_spans`. The render splices each label into the row as dim italic virtual cells at its anchor. Every overlay painter, the caret (`cursor_screen_pos`), horizontal scroll (`ensure_cursor_col_visible`, `content_cols`) and mouse mapping (`buffer_pos_at`, where hint cells snap to the anchor) translate buffer columns past them via `inlay_cells_before` — except carets (primary, secondary blocks, ghost carets), which use the strictly-before rule so a caret AT a hint's anchor sits left of the hint like VS Code. Wrap mode suppresses hints. On by default; palette "Editor: Toggle Inlay Hints", persisted as `disable_inlay_hints`.
 
@@ -818,6 +865,8 @@ The multiplayer session mux (docs/MULTIPLAYER.md): a hidden `croft session-host`
 
 **Framing.** Both ways: `[type u8][len u32 be][payload]`. Type 0 is raw PTY bytes; type 1 is one compact-JSON Control message. Code: `session_host/protocol.rs`.
 
+**Read-only participants.** The host sends a private `SelfRole` frame when a participant joins or changes role. A terminal or browser draws its own banner, so a holder sees the unmodified session. The host drops read-only input and rate-limits feedback, ignoring passive terminal reports. Observers request control or detach through separate control messages. Requests wait behind open dialogs, and only a deliberate grant or the existing vacant-seat rule enables typing.
+
 **The privileged channel.** A token-authenticated channel (CROFT_SESSION_TOKEN, `InnerChannel`) lets the inner croft grant, revoke and kick, and receive Typing attribution frames, sent on writer change and ordered before that client's bytes reach the PTY. Those drive per-participant parked carets and the editor's colored ghost carets. The env read is inert under `cfg(test)` so test-built Apps never authenticate to a live host. The remote launcher prefers the mux behind a `--probe` guard and falls back to dtach. Code: the inner croft's side in `session_host/inner_channel.rs` (the `InnerChannel` struct itself stays in `session_host.rs`); the host's side, the token check and the Typing frames, in `session_host/connection.rs`.
 
 **Version mismatch no longer strands an attach.** A stale server that survived binary upgrades used to. Now Hello carries the client version, the server answers with ServerHello before any PTY bytes, and a mismatch — or a pre-0.1.698 server, detected by a 2s reply timeout — shows a plain-text banner offering continue, restart (SIGTERM via the socket-unique argv, then respawn), or detach, never a silent blank screen. Code: the client's side, the 2s wait and the banner, in `session_host/attach.rs`; the ServerHello in `session_host/connection.rs`; the restart's kill in `session_host/launch.rs` (`kill_stale_server`).
@@ -830,7 +879,7 @@ The multiplayer session mux (docs/MULTIPLAYER.md): a hidden `croft session-host`
 
 Running one command across N ssh hosts and comparing what came back, behind "Terminal: Fleet Run".
 
-**Output shape.** Results are TEXT LINES in a `Fleet` OUTPUT channel: one per host marked `same`/`DIFFERS`/`FAILED`, then the summary. Under a `DIFFERS` row, `- line` is a reference line the host's output lacks and `+ line` is one the host printed instead, so a missing line is named too, not just an extra one. `localhost` and `docker:<name>` targets come from the request and the groups. croft never runs `docker ps`, which would wait on the Docker daemon before the run started; a container that does not exist fails in its own row. The same results also open as tiles in the **Fleet** tab (`widgets/fleet.rs`). Each tile has an exit-status dot and the host's time, and in diff mode it shows only its `- `/`+ ` lines against the reference. `r` makes the selected tile the reference, `s` saves the run to `fleet-<time>.txt`, and Enter opens a shell pane on that host. Broadcast typing covers "type once"; this is the other half, and the comparison is the whole value, because reading ten near-identical `uname -r` outputs by eye is the task a person is worst at.
+**Output shape.** Results are TEXT LINES in a `Fleet` OUTPUT channel: one per host marked `same`/`DIFFERS`/`FAILED`/`TIMEOUT`/`CANCELLED`, then the summary. Under a `DIFFERS` row, `- line` is a reference line the host's output lacks and `+ line` is one the host printed instead, so a missing line is named too, not just an extra one. `localhost` and `docker:<name>` targets come from the request and the groups. croft never runs `docker ps`, which would wait on the Docker daemon before the run started; a container that does not exist fails in its own row. The same results also open as tiles in the **Fleet** tab (`widgets/fleet.rs`). Each tile has an exit-status dot and the host's time, and in diff mode it shows only its `- `/`+ ` lines against the reference. `r` makes the selected tile the reference, `s` saves the run to `fleet-<time>.txt`, and Enter opens a shell pane on that host. Broadcast typing covers "type once"; this is the other half, and the comparison is the whole value, because reading ten near-identical `uname -r` outputs by eye is the task a person is worst at.
 
 **The fleet must be named.** The request is `hosts: command`, with `*` as the explicit broadcast. Defaulting to every entry in `~/.ssh/config` would mean running arbitrary text on every remote the user ever configured — a live production box beside a `github.com` entry that is not a shell host — and a confirmation reading "run on 5 hosts?" asks them to approve a list they cannot inspect. Choosing the fleet is the feature, not a nicety on top of it.
 
@@ -839,6 +888,8 @@ Running one command across N ssh hosts and comparing what came back, behind "Ter
 **Parallel, and off the event loop.** Hosts run in parallel, one thread each, and a host that never reports still gets a tile: a fleet view that silently drops a host is worse than one showing it red, since the user counts tiles to know the run finished. Results arrive through a channel drained on the tick, like the port poll and the label lookup. `run_on_hosts` returns a `Vec` so calling it inline reads naturally — and that would freeze the editor for up to the timeout while the network answers, leaving the user unable to scroll, type or cancel.
 
 **The ssh invocation.** It carries `-n`, or the remote commands read the terminal croft is using and race for the user's keystrokes, and `BatchMode=yes`, so a host wanting a password fails rather than hanging on a prompt nobody can see.
+
+**Fleet deadlines.** The default per-host limit is 30 seconds. A bracketed duration in the request overrides `fleet_timeout_secs`. Zero removes the deadline. Starting a run clears old tiles. Pressing `c` signals the workers and leaves the result channel open for partial stdout and stderr. Each worker stops its local process group and drains bytes already in its pipes. SSH requests a remote terminal so disconnecting sends a hangup to foreground work, with stdin redirected to `/dev/null`. A remote program can ignore that signal or detach, so timed-out and cancelled tiles warn that the command may still be running.
 
 ### review_threads.rs
 
@@ -1010,7 +1061,7 @@ On-screen keyboard for Termux, needed because mouse tracking blocks the native s
 
 ### app/screencast.rs
 
-Developer: Toggle Screencast Mode, VS Code's keystroke overlay, on `Shift+F8`. A terminal recording shows what happened but not what was pressed: the palette closes before anyone reads it, and there is no mouse pointer in it. While the mode is on, `handle_key` hands each press to `Screencast::press` before dispatching it, and the keys show as key caps in a box at the bottom of the workspace for `LINGER` after the last one.
+Developer: Toggle Screencast Mode, VS Code's keystroke overlay, on `Ctrl+Shift+F8`. A terminal recording shows what happened but not what was pressed: the palette closes before anyone reads it, and there is no mouse pointer in it. While the mode is on, `handle_key` hands each press to `Screencast::press` before dispatching it, and the keys show as key caps in a box at the bottom of the workspace for `LINGER` after the last one.
 
 **Chips.** A run of typed characters is one chip, a held key is one chip with a count (`↓ ×12`), and a `Cmd+K` chord's second key joins the leader's chip (`Ctrl+K Z`). A key that answers an armed `cmd_k_leader` is recorded after dispatch instead, as a chord step (`note_chord_step`), whether `handle_cmd_k_chord` ran a chord for it or it completed none, which, as in VS Code, only ends the wait. A character that completed none where typing is left out (a masked prompt, the shell) stays out all the same: it reached neither, but it may be the first character of a secret typed after a stray `Cmd+K`. `run_command` names its command on the chip of the key being dispatched, so a palette Enter or a `keybindings.json` chord reads `Enter  View: Toggle Zen Mode`. The hard-wired chords call their methods directly, and the overlay does not guess a title for them from the keybinding hints: `Ctrl+C` is Copy in the editor and SIGINT in the terminal, and a guessed name would be wrong there.
 
@@ -1071,7 +1122,7 @@ Fetches a theme from a marketplace. It resolves a `publisher.name` id, a marketp
 
 Test Runner. A background worker runs the project's test tool off the render loop and streams parsed cases into the Testing panel, mirroring the drain-per-tick pattern of app/git_worker and dap. It is a `jobs::Worker` on a thread named `test-runner`. `worker.rs` keeps what the app and the worker's parts share: `Runner`, `TestRequest` and the numbered `Sent` that carries it, `TestResponse` with the `CoverageError` it carries, `TestWorker`, and the `RunControl` and `EpochTx` structs whose fields several parts read. Each part of the worker lives in a file of its own in `worker/`.
 
-**Runner selection.** `cargo test` for Rust, `pytest` for Python, `vitest` or `jest` for JS/TS, `go test` for Go, picked per workspace by `registry::runner_for` from `[[test_runners]]` manifest data. When no enabled runner claims the root, the four run entry points refuse with a status, and the worker refuses a queued request with a dedicated `Refused` response *before* any `Started`. The panel rolls the Running marks back and keeps its tree. Neither layer ever falls through to cargo, so a disabled runner extension really does stop runs. Opening the Testing view never looks for the runner on the UI thread (#1841): finding it reads every runner manifest and can walk the tree for CodeQL test packs, so the view queues a *quiet* discover and the worker decides. The worker answers a quiet discover with a `QuietDiscovery` marker before anything else, and only that marker clears the view's queued flag, so another request's answers cannot let a reopen queue a second discover. A root no runner claims ends at the marker, which says nothing; `r` in the view asks loudly and gets the refusal.
+**Runner selection.** `cargo test` for Rust, `pytest` for Python, `vitest`, `jest`, `node --test` or Mocha for JS/TS, `npm test` for custom test scripts, `go test` for Go, picked per workspace by `registry::runner_for` from `[[test_runners]]` manifest data. When no enabled runner claims the root, the four run entry points refuse with a status, and the worker refuses a queued request with a dedicated `Refused` response *before* any `Started`. The panel rolls the Running marks back and keeps its tree. Neither layer ever falls through to cargo, so a disabled runner extension really does stop runs. Opening the Testing view never looks for the runner on the UI thread (#1841): finding it reads every runner manifest and can walk the tree for CodeQL test packs, so the view queues a *quiet* discover and the worker decides. The worker answers a quiet discover with a `QuietDiscovery` marker before anything else, and only that marker clears the view's queued flag, so another request's answers cannot let a reopen queue a second discover. A root no runner claims ends at the marker, which says nothing; `r` in the view asks loudly and gets the refusal.
 
 **Re-rooting.** An Explorer re-root rebinds the worker, resets the panel, and re-discovers. So does focusing a file in a different workspace folder under multi-root (`active_test_root`, the same focus-follow as the SCM surfaces; tasks, run-active-file, and the DAP launch cwd/venv ceiling resolve per owning folder too). Every request carries the epoch it was sent under, and its answers come back tagged with it, so a run still streaming for the old root is dropped by the drain — the commit graph's root-tag idea.
 
@@ -1099,11 +1150,15 @@ Rendered Markdown preview (`Cmd/Ctrl+Shift+V`): a pulldown-cmark event stream tu
 
 **Pure module, stateful editor.** The module is pure; the editor holds the `MarkdownPreview` state and paints it through a wrapping Paragraph, so text reflows with the pane. It is rebuilt lazily when `built_seq` falls behind the buffer's edit seq, and rebuilt eagerly by `rehighlight_for_theme` on a theme switch, since the lines bake the theme's colors in.
 
+**Link navigation (#931).** Tab and Shift+Tab move through the rendered destinations in `MdLinks`. The preview reveals the focused link using its span and wrapped row, even within a long paragraph. Enter follows it through the same path and scheme checks as a click. Focus belongs to the rendered link list so rebuilding a preview drops stale targets.
+
 **A preview to the side follows its source (#1605).** Split panes hold separate buffers, so a preview in one pane whose file is the active tab of another pane is built from that tab's text, not its own buffer, by `App::sync_markdown_side_previews` each tick (Markdown: Open Preview to the Side, `Cmd+K V`, sets the pair up). `follows` records the source edit it shows, so a still source costs nothing, and the preview's own buffer stays clean. A same-path reload (the FS-sync sweep after that source is saved, an external rewrite, a revert) keeps the preview and rebuilds it from the new text instead of dropping the tab back to source.
 
 **What it renders.** Headings (H1/H2 accent bold), emphasis and strikethrough, inline code, links (underlined accent), nested, ordered and task lists, blockquote bars, GitHub alerts (`> [!NOTE]`, a title row with an icon and the bar in the alert's colour, #1386), aligned tables with a header rule, horizontal rules, and fenced code blocks highlighted by the same tree-sitter registry the editor uses (`lang_for_fence` maps info strings).
 
-**Local images render inline.** The build resolves non-URL paths against the file's directory and reserves aspect-derived blank rows per picture, using trim-safe anchors. The render publishes each anchor's wrapped visual row plus the paragraph area as frame truth. The app's overlay bakes the topmost visible picture once per `(path, mtime, fitted cells)` into a dedicated image-overlay slot and re-emits it per frame. On Kitty that slot is its own image id at the below-text z; iTerm2 and sixel paint cells directly. It hides under menus and popups like every image overlay.
+**Footnotes and README HTML (#970).** References receive numbers on first use. The parser defers definition events until the end of the document so links and runnable fences get their final rows during rendering. Definition rows stay out of the monotonic scroll map. `html5gum` tokenizes raw blocks and inline tags for text, formatting and links. HTML images always show their labels and the preview never loads remote content.
+
+**Local images render inline.** When the terminal supports an image protocol, the build resolves non-URL paths against the file's directory and reserves aspect-derived blank rows per picture, using trim-safe anchors. The render publishes each anchor's wrapped visual row plus the paragraph area as frame truth. The app's overlay bakes the topmost visible picture once per `(path, mtime, fitted cells)` into a dedicated image-overlay slot and re-emits it per frame. On Kitty that slot is its own image id at the below-text z; iTerm2 and sixel paint cells directly. It hides under menus and popups like every image overlay. Without a protocol, the preview keeps the alt text and path on a single line. A capability change rebuilds the preview from its source, including side previews and document cards.
 
 **Remote URLs and missing files keep the labelled placeholder** — the preview never fetches.
 
@@ -1185,9 +1240,17 @@ The pipe is non-blocking now and drained by the same loop that waits for the exi
 
 The panel group's PROBLEMS tab: aggregated workspace diagnostics projected from the App's per-file store.
 
+**Keyboard navigation.** F8 and Shift+F8 walk matching diagnostics in panel order. Alt restricts the walk to the current file. The walk respects text and severity filters and expands a folded group when it reaches that file. The panel uses its live layout for selection, related locations and Enter. A refresh preserves the selected diagnostic by path and content. Mouse hits still use the frame the user saw.
+
 **Toolbar.** A severity filter cycling All / Errors / Errors & Warnings; a free-text filter typed while the tab is focused that substring-matches message or path and composes with the severity cycle; and a group-by-file toggle between collapsible per-file headers and a flat file-annotated list. Click a diagnostic to jump, a header to collapse. Under a diagnostic, each related location its server sent (`relatedInformation`: "immutable borrow occurs here") is an indented row of its own that jumps there. croft's `Diagnostic` stores no copy of them; `Diagnostic::related` builds them on demand from the server's own diagnostic, which it already keeps. The editor's hover lists them too. The filter drops files with no matching diagnostic, but the tab badge counts stay unfiltered.
 
+**Whole-project checks.** The explicit command builds a plan on a worker from the primary folder's TypeScript, ESLint, Python, Cargo and Go markers. A TypeScript solution checks each referenced project. The worker runs the tools in sequence and checks for cancellation between them. Each invocation uses the existing timeout and output limits. The app scans both output streams, reports per-tool failures, and replaces the project producer's batch. Automatic TypeScript checks preserve the other tools' rows. An explicit request during a background check reuses its compiler output and runs the remaining tools.
+
+**Workspace reports.** The empty state distinguishes an unanswered workspace request from an empty report. A successful workspace pull, including an empty one, reaches the UI separately from file updates. An explicit project check can also establish the result. In Whole Project scope the default for `ty.diagnosticMode` is `workspace`. The setting is applied when the server first requests configuration. Changing the effective mode restarts the server groups that run ty and sends open documents again. On retirement the worker also withdraws the old server’s findings for unopened files, even if it never supplied result ids.
+
 **Build problem matchers.** Every finished command's output — captured escape-free at the `133;D` mark into `FinishedCommand::output`, with a clock-rebased span from the C mark's row and a tail cap of 5000 lines. Once a wipe erases that row, the span starts at the top of the screen the wipe left; the reader stops the parser at each wipe, as at each mark, so the scroll clock still counts the rows that scroll after it — runs through `build_matchers::scan`. That covers rustc two-line pairs, tsc (both shapes), gcc/clang generic, python tracebacks (deepest frame), and eslint stylish. The hits land beside the LSP entries under their tool's source badge, with paths resolved lexically against the command's cwd.
+
+**Column units.** Each `BuildDiag` keeps its matcher's units across path resolution and project checks. Rust counts characters, TypeScript and ESLint use UTF-16, Go and Clang count UTF-8 bytes, and modern GCC uses display cells. For a generic compiler row we use `-fdiagnostics-column-unit` first, then `build_column_unit` or detection from the command. A hidden compiler defaults to display cells. A pattern in `matchers.json` can set `"columnUnit"` to `"char"` (default), `"utf16"`, `"byte"` or `"display"`. At installation we convert a file's rows together, grouped by line and unit, within the existing 8 MiB per file and 32 MiB per batch limits. Unresolved UTF-16 columns take the same path as LSP positions when opened.
 
 **Replacement, not accumulation.** A pane's next scanned command replaces its previous contribution, so a clean rebuild clears its errors. "Problems: Clear Build Diagnostics" wipes them all.
 
@@ -1229,6 +1292,8 @@ LSP lifecycle: pre-warm, spawn, `did_open`, `did_change`, `did_save`, completion
 
 **`documentHighlight`** (`manager/text_ranges.rs`). The occurrences of the symbol under a resting caret, fired by the app's 250ms idle tick. It is request-id and edit-seq gated, so a reply for a moved caret or edited text never paints.
 
+**Split documents.** A new text split starts from the current buffer, including unsaved text, undo and redo, line endings, encoding, BOM and the disk stamp that protects against overwriting an external change. Each pane owns its cursor, selection, folds and scroll. `App::sync_symbol_views` also checks plain text splits around edits and saves, with a cheap revision check when nothing changed. The changed view sends its text and save point to the others. Undo snapshots share their packed text across groups. Independently changed views with different unsaved contents stay separate so a move or quit can warn before discarding either copy. A live collaboration session manages its own replicas.
+
 **Symbol tabs.** `Cmd+K Shift+V` (palette "Editor: Open Symbol as Its Own Tab", OUTLINE right-click, `Alt+Enter` in the workspace symbol picker) opens a normal `Editor` tab that holds the whole file plus a `symbol_view: Option<SymbolView>` (`src/symbol_range.rs`). Render, caret, scroll, secondary carets, occurrence selection, edge deletes, line moves, join, counted line deletes, find and Replace All are clipped to the view's `first..=last` lines, so every editor feature works unchanged. Vim operators clamp their lines and selection to those lines too, and the minimap draws and maps only them. A file and its symbol tabs share one group with separate `edit_seq`s, so every per-path pass over `iter_tabs()` must let one tab speak for the path: `sync_lsp` takes the active tab when it holds the file, else the first, and walks every split group, the active one first, so a file held only in another group stays open on the servers with its unsaved text and a rename computed for it fits that buffer (#915); `sync_markdown_lint` takes the first. The minimap's re-emit key carries the document and its drawn lines, so switching between two tabs that agree on everything else still repaints it. A symbol tab is found again by its tree-sitter identity (name, kind, depth and item line), not by the picker's title or first line. `App::sync_symbol_views` runs each tick, right after every editor key and before the watcher drain. It first mirrors the text between all tabs of one path, except for a file live in a collab session, whose tabs each receive the session's edits: the tab whose `edit_seq` moved past its `mirror_seq` is the source, and `Editor::mirror_lines_from` splices its lines into the others, keeping carets and clear selections and folding each of the source's undo steps (`undo_step_id`) into one step of its own. Because siblings are synced before any watcher event, a save from one tab never reads as a conflict in another. Then `SymbolView::follow` shifts each range through the edit. An edit on the range's edge is placed by the caret that made it: a line opened just above a symbol stays out, one opened at its end from its own tab grows it, and a collaborator's edit is never the tab's own. The name is re-derived from the Tree-sitter outline only when the edit touches the symbol's heading line, whose offset moves with lines added or removed above it; a lost range re-anchors to a same-named symbol of the same kind and depth overlapping the old lines carried through the edit, and a symbol that is gone closes its tab, unless the tab holds unsaved text no whole-file tab of the path holds: then it becomes that file's ordinary tab, so the edits survive. `find_tab_with_path` skips symbol tabs so opening a file never lands in one; session capture keeps only orphaned symbol tabs, one per file, as plain file tabs.
 
 **Inline completion (LSP 3.18, #607, `manager/completion.rs`).** `textDocument/inlineCompletion` is still "proposed" in `lsp-types` 0.95, so croft builds it with the `proposed` feature, which also adds clangd's unofficial `offsetEncoding` fields (left unset). croft declares the capability, records per server instance (language and project root, as completion triggers are) whether a running server advertises `inlineCompletionProvider`, and the app reads that synchronously for the file's root: such a server (Copilot's) answers for its files instead of the model. Only the first item with text is used; a snippet becomes its plain text, and an item whose range spans lines is skipped, as the protocol forbids it. An unroutable request is never answered, like linked editing, because the app asks once per caret and edit anyway.
@@ -1260,9 +1325,21 @@ VS Code colour theme import: converts a theme `.json` (JSONC, plus `include` cha
 
 **Derived slots are reported.** Every croft slot the source theme never named is derived and reported, so an imported theme's invented colours are visible rather than silent.
 
+### app/explorer.rs
+
+Explorer checks for zoxide when the jump popup opens. If the host lacks
+the binary, the popup restores the last failure for this release and
+target from `~/.croft/zoxide-<version>-<target>.failure`. Termux uses
+a separate record for its package manager. Only `y` starts another
+attempt. The worker publishes the result before the UI refreshes the
+directory list, and writes the offered shell hook only after a successful
+install.
+
 ### file_tree.rs
 
 An `ignore::WalkBuilder`-backed tree with lazy children, fs-watcher refresh, multi-select, drag-drop, bulk trash, and reveal-path on `Cmd+P` open. `file_tree.rs` keeps the tree itself: `FileTree`, whose private fields every part reads, its constructor, and `Node`, the row it lists. Each feature lives in a file of its own in `file_tree/`.
+
+**Symbolic links (#985).** Listings record whether a row is a link and whether its target exists. Linked directories expand under the alias and compact chains stop at the link. The file index and workspace search keep aliases in results while filtering resolved destinations at link boundaries. Replace All resolves the paths again at confirmation and refreshes clean tabs open through any alias.
 
 **Multi-root ready.** `add_root` appends further workspace roots as depth-0 section rows (`root_paths` enumerates them; `self.root` stays the primary). Every root-special behavior keys on the row's *depth*, not index 0: Collapse All spares all root rows, the delete guard refuses them, and `reveal_path` plus the ignored-set ancestor walk resolve through the owning root (longest prefix, so nested roots pick the deeper one). Sticky ancestors were depth-based already.
 
@@ -1389,6 +1466,8 @@ Durable cross-session shell command history, the atuin model embedded in the edi
 
 ### command_registry.rs
 
+The shortcut hints for Replace in File, Go to Symbol in Workspace and Transpose Characters follow the editor's platform-specific key routing. The keymap also checks alternate editor shortcuts for conflicts. The clipboard commands share their selection and paste handlers with the editor menu.
+
 Every built-in command croft can run from the palette, a menu or a keybinding, declared once in the `commands!` table: one row per command, in the palette's order before anything is typed, with its variant, `keybindings.json` id, title and shortcut hint, and the reason beside any hint that is empty or unusual. The macro makes the `Command` enum, `ALL_COMMANDS`, the id, title and hint lookups, `from_id` (one `match` from a `keybindings.json` id to its command) and each command's `Group` from the rows, and a row missing a field does not compile. A group (the terminal's commands, whose chords run while the terminal has focus; CodeQL's, which leave the palette until CodeQL is enabled) is declared on its row, so renaming a title cannot change what a command does. Beside the table are `LAYOUT_COMMANDS` (the Customize Layout popup's order) and each command's extra search words. The hints are written with the macOS names; `hint_for_platform` and `glyph_hint_for_platform` spell a hint or a menu's glyph chord for another platform, `Ctrl` for `Cmd` except the chords with no `Ctrl` form, which read `Super` or the chord Linux uses. `src/app/tests/golden/commands.txt` saves every command as the palette knows it (#2062), and `every_command_matches_the_saved_registry` fails when any of it moves.
 
 ### extensions.rs
@@ -1403,6 +1482,8 @@ The Extensions sidebar widget. It projects the bundled and user extension manife
 
 An anchored popup with a 300 ms dwell. It serves the LSP hover (wide), the tab-path tooltip, and `new_compact` button hints (shrink-to-fit) for chrome controls, all driven off one `ui_tooltip_at` dispatch in `app/mod.rs`. Show or Focus Hover (`Cmd+K Cmd+I`, #1518) opens the same LSP hover from the keyboard: `hover_at` resolves it for the caret's buffer point instead of the pointer's cell and anchors the popup at the caret. `ui_tooltip_text_at` wraps that dispatch for the hints whose text is the data under the pointer rather than a control's name: a Search result row's full path (#2008), since the row itself names only the file. Rows move under a resting pointer as hits stream in or the list scrolls, so `reread_ui_tooltip` reads the hint again at the pointer whenever the list's scroll, hit count or visibility changes.
 
+Language server hovers request Markdown first and retain the reply's format. The shared `popup_docs` renderer sizes both hover themes and the completion pane from the visible text, reuses syntax highlighting for fenced code and keeps link labels inert. Plain text, diagnostics and chrome hints keep their punctuation. A selected completion caches its rows until the selection or theme changes.
+
 **Peek Definition.** It also renders Peek Definition (Alt+F12 or the palette). The same LSP definition request, tagged with `peek_definition_request_id`, opens a caret-anchored excerpt popup: a `status_path(path):line` header, a `peek_excerpt` window (4 above, 12 total, clamped), and the definition row marked `▶`. Text comes from the buffer when the target file is the open one, so unsaved edits are visible, and from disk otherwise. Enter converts to the real jump, Esc closes, and any other key closes and keeps its meaning.
 
 **F12 no longer tolerates a stray ALT bit.** Bare F12 now rejects it, so that fold-noise lands on the strictly-less-disruptive peek instead.
@@ -1412,6 +1493,8 @@ An anchored popup with a 300 ms dwell. It serves the LSP hover (wide), the tab-p
 Support for `.http` and `.rest` request files. The REST-Client format is parsed — `###` blocks, headers, bodies, and `{{variables}}` from the file's own `@name = value` lines, a `.http.env.json` beside the file, or `{{$env.NAME}}` — and sent on a worker thread through `ureq`.
 
 **Env files and environments.** Beside the request file, `.http.env.json` and JetBrains' `http-client.env.json` / `http-client.private.env.json` are read in that order, a later file winning a name. A top-level scalar is a variable (croft's flat format); a top-level object is a named environment in REST Client's and JetBrains' shape. Values layer flat, then `$shared`, then the environment picked with HTTP: Switch Environment (held in the App, `None` meaning `$shared` only), and the file's own `@name` lines win over all of them. While environments exist and none is picked, a hole with no value refuses naming them and the command that picks one, rather than skipping them silently.
+
+**Timeout and cancellation.** A `# @timeout` comment before a request overrides the user's `http_request_timeout_secs` (default 30 seconds, zero disables the deadline). An in-flight request owns a receiver and a weak handle to its current TCP socket. Dropping it interrupts socket I/O through `net/cancel.rs` and prevents late responses from opening tabs.
 
 **What counts as an error.** A non-2xx status is a response, not an error. Bodies are capped at 8 MiB.
 
@@ -1489,9 +1572,15 @@ The Jupyter rendered view. An `.ipynb` file parses into the same `(lines, images
 
 **Cell rendering.** Markdown cells go through the markdown builder, with anchors offset into the merged document. Code cells render as fenced blocks in the kernelspec language under an `In [n]` frame. Stream and error outputs paint dim or red with ANSI stripped, and a rich output shows the richest type croft can draw, in Jupyter's order (#1188): `image/png` and `image/jpeg` decode into hash-named scratch files that reserve overlay rows the way Markdown pictures do, `image/svg+xml` is rasterised through `svg::rasterize` and placed the same way, `text/markdown` renders as a Markdown cell does, and `text/html` is turned into Markdown first (`html_to_markdown`: headings, paragraphs, emphasis, lists, code and tables such as a DataFrame's survive, `<style>` and `<script>` contents are dropped). Only then does `text/plain` show.
 
+**Cell editing (#1048, `notebook_edit.rs`).** The preview maps visual rows to cells and keeps a single inline source editor. Typing replaces the highlighted lines of that cell and shifts later image and run anchors. Saving, leaving the cell or running it commits the source over the latest kernel output as a single JSON edit. Session recovery includes pending source. Structure changes wait for an empty execution queue because older notebooks identify cells by position. New cells carry unique IDs in nbformat 4.5 and later.
+
 **Dispatch.** The preview carries a `notebook` flag so the stale-rebuild and theme-switch paths route to this builder rather than the plain Markdown one.
 
-**Kernels (#355, `notebook_kernel.rs`).** Each code cell is an `MdRunnable` with `kernel_cell` set, so the run glyph, its hit-testing and its row mapping are the runnable-docs machinery. `run_markdown_block` sends a kernel cell to the notebook's `NotebookRun`, not to a pane. The kernel runs behind `assets/jupyter/bridge.py`, a `jupyter_client` script croft talks to in JSON lines, so croft carries no ZMQ client. The bridge sends outputs in nbformat v4 shape. `NotebookRun::fold` writes them into the buffer by cell id (or by index when the file has no ids) as one edit per tick, re-serialised in nbformat's layout (one-space indent, sorted keys). A run clears its cells' old outputs only once the kernel is up, and a kernel that fails to start drops its `NotebookRun`, so the notebook stays as it was and the next run starts a new kernel (#878).
+**Kernels (#355, `notebook_kernel.rs`).** Each code cell is an `MdRunnable` with `kernel_cell` set, so the run glyph, its hit-testing and its row mapping are the runnable-docs machinery. `run_markdown_block` sends a kernel cell to the notebook's `NotebookRun`, not to a pane. The kernel runs behind `assets/jupyter/bridge.py`, a `jupyter_client` script croft talks to in JSON lines, so croft carries no ZMQ client. The bridge sends outputs in nbformat v4 shape. `NotebookRun::fold_into` applies a bounded batch in memory and writes changes back to the buffer by cell id (or by index when the file has no ids) as one edit per tick, re-serialised in nbformat's layout (one-space indent, sorted keys). A run clears its cells' old outputs only once the kernel is up, and a kernel that fails to start drops its `NotebookRun`, so the notebook stays as it was and the next run starts a new kernel (#878).
+
+**Streaming output (#971).** A tick takes at most 2,048 bridge events. Successive stream-only bursts can wait up to 100 ms to share a single buffer edit. A full batch or a queued control event bypasses the delay. Adjacent chunks on the same stream share one line array, and the bridge counts that array as a single output when tracking display IDs. The parsed document is reusable while the tab and edit sequence match. The editor text stays current for saving and undo. The preview reuses unchanged PNG and JPEG outputs from private scratch after checking the directory and file again.
+
+**Kernel input and progress (#972).** The same bridge thread polls stdin and iopub. An input request stays with its active run until the matching answer, cancellation or completion. It waits behind other dialogs. Password fields use the masked prompt and stay out of screencasts and recorded macros. In stream outputs only the open line can change on `\r` or backspace. A final carriage return waits for the next chunk so a split CRLF still becomes a newline.
 
 ### outline.rs
 
@@ -1583,7 +1672,13 @@ Hand-curated "IN THIS RELEASE" highlights (feature or fix, glyph plus summary) s
 
 ### run_debug.rs
 
-The Run and Debug sidebar widget: an empty-state Run [filename] button, and when a session is live the paused-state tree (call stack, expandable variables, WATCH), a debug console of program output (soft-wrapped to the panel width by display columns, #867, and coloured by the program's own SGR sequences, which `ansi_text` turns into spans; other escapes are dropped, #1501; a line per newline the program printed, however the adapter cut its output into events, #932), and a `❯` REPL prompt. Every console line is also mirrored, as plain text, to the OUTPUT bus's "Debug Console" channel. The App builds the rows and maps clicks back to frames and variables.
+The Run and Debug sidebar widget: an empty-state Run [filename] button, and when a session is live the paused-state tree (call stack, variables, watches and console results), a debug console of program output (soft-wrapped to the panel width by display columns, #867, and coloured by the program's own SGR sequences, which `ansi_text` turns into spans; other escapes are dropped, #1501; a line per newline the program printed, however the adapter cut its output into events, #932), and a `❯` REPL prompt. Every console line is also mirrored, as plain text, to the OUTPUT bus's "Debug Console" channel. The App builds the rows and maps clicks back to frames and variables.
+
+**Debug Console input (#1422).** The prompt keeps the last 100 distinct expressions per workspace in memory. Each history walk sets aside the draft and its caret. Line breaks and tabs remain in the pasted expression and display as single characters. The adapter receives one-based UTF-16 positions within the selected frame. Moving the caret, changing the input or leaving the frame invalidates the outstanding completion request.
+
+**The debug tree scrolls independently of the prompt (#962).** The last drawn page excludes the toolbar, wrapped console output and input field. It bounds wheel, page and scrollbar movement. A manual scroll keeps the row cursor in view so a refresh cannot snap the page back. Clicks in the same event batch still resolve against the last drawn rows and offset.
+
+**Object handles last for one frame (#1405).** Variables, watches and structured console results use the same child rows. Each open watch follows its expression to the next stop and requests children using the new handle. Console results keep up to 32 distinct expressions for the current pause, newest first. Expanding a result requests its children without evaluating the command again. Hover hints follow the last painted row through a refresh or scroll.
 
 **WATCH is frame-relative.** Session-scoped expressions are re-evaluated on every stop via DAP `evaluate` with context `watch`, against the SELECTED frame. The stop selects the top frame, and clicking a call-stack frame re-evaluates every watch against that frame.
 
@@ -1724,7 +1819,7 @@ A read-only preview for docx and odt. Both are zip+XML, so the walker emits mark
 
 ### history.rs
 
-Local history: per-save snapshots under `~/.config/croft/history`, FNV-keyed with legacy-key migration, stored as raw bytes so any encoding round-trips, deduped and capped. It merges into the Explorer TIMELINE beside git commits (out-of-root files list snapshots only) and backs snapshot diff and restore. Recording runs off the render thread.
+Local history: per-save snapshots and labelled Replace All checkpoints under `~/.config/croft/history`, FNV-keyed with legacy-key migration, stored as raw bytes so any encoding round-trips, deduped and capped. It merges into the Explorer TIMELINE beside git commits (out-of-root files list snapshots only) and backs snapshot diff and restore. Recording runs off the render thread.
 
 **Saves inside a 10s merge window replace the newest entry**, the way VS Code's mergeWindow does.
 
@@ -1752,7 +1847,7 @@ Background work that runs off the UI thread and hands back one result, which the
 
 ### keymap.rs
 
-User key bindings from `~/.config/croft/keybindings.json`. It parses chord strings (ctrl/alt/shift/cmd/mod + key) into normalized Chords mapped to palette Command ids.
+User key bindings from `~/.config/croft/keybindings.json`. It maps a normalized `Shortcut` (one chord, or two starting with `mod+k`) to a palette command id. The shortcut recorder checks user bindings and built-in hints before offering to reassign a key. It rechecks the file on Enter and preserves comments and pane-specific overrides when updating the JSONC array.
 
 **User chords are consulted at the top of `handle_key`, ahead of the built-in chords** — only off the terminal, and only for modifier/function-key chords.
 
@@ -1762,11 +1857,13 @@ User key bindings from `~/.config/croft/keybindings.json`. It parses chord strin
 
 Per-language LSP config for basedpyright, ruff, ty, vtsls, rust-analyzer and gopls. The `ServerConfig` factories are the executable spec that the bundled manifests reproduce.
 
-**Language is an open newtype — an interned `lsp_id`, not a closed enum** — so an extension can contribute a new language with no Rust change. Per-language data (extensions, root markers, family) lives in the language table.
+**Language is an open newtype — an interned `lsp_id`, not a closed enum** — so an extension can contribute a new language with no Rust change. Per-language data (filenames, extensions, first-line patterns, root markers and family) lives in the language table.
+
+**Detecting a language.** An explicit file association takes priority. After filenames and known extensions, the first 512 bytes of the opening line can match a `first_line` regex on a `[[languages]]` manifest entry. For example, `first_line = '^#!/usr/bin/env python3$'` identifies an extensionless script. The built-in manifests also cover shell startup files and common `env` wrappers. The status bar and Command Palette open the same filterable **Change Language Mode** picker. A manual choice follows the tab until **Auto Detect** or reopen. The sync snapshot records the effective language alongside the edit sequence, and a change closes the previous LSP document before reopening on the selected server family. **Plain Text** suppresses the server. Manual modes bypass the path-and-content semantic cache.
 
 ### lsp/install.rs
 
-Croft-managed server provisioning: lazy background installs into `~/.croft/servers` through four backends. npm covers vtsls, JSON/HTML/CSS, yaml and bash; uv covers ty, ruff and rumdl, including the uv bootstrap, and is rerouted to Termux's `pkg` on Android, or, for a tool Termux does not package (`termux_pkg = false`, rumdl), left to a copy on PATH; Binary covers clangd, taplo, rust-analyzer and marksman, downloading a host-agnostic per-platform release asset and unzipping, gunzipping, untarring or (for marksman's bare executables) writing it as-is, PATH-first including `~/.cargo/bin`. A manifest that pins SHA-256 digests has each download checked before anything is written or marked executable. Go covers gopls: a copy on PATH or in `~/go/bin` wins, else croft runs the user's own `go install <module>@<pin>` with `GOBIN` at `~/.croft/servers/<name>/<pin>`, so the server is built by the toolchain it analyses and a bumped pin installs afresh. With no `go` on PATH no install is tried (`missing_installer`), and the manager reports the language as having no server.
+Croft-managed server provisioning: lazy background installs into `~/.croft/servers` through four backends. npm covers vtsls, the ESLint language server, JSON/HTML/CSS, yaml and bash; uv covers ty, ruff and rumdl, including the uv bootstrap, and is rerouted to Termux's `pkg` on Android, or, for a tool Termux does not package (`termux_pkg = false`, rumdl), left to a copy on PATH; Binary covers clangd, taplo, rust-analyzer and marksman, downloading a host-agnostic per-platform release asset and unzipping, gunzipping, untarring or (for marksman's bare executables) writing it as-is, PATH-first including `~/.cargo/bin`. A manifest that pins SHA-256 digests has each download checked before anything is written or marked executable. Go covers gopls: a copy on PATH or in `~/go/bin` wins, else croft runs the user's own `go install <module>@<pin>` with `GOBIN` at `~/.croft/servers/<name>/<pin>`, so the server is built by the toolchain it analyses and a bumped pin installs afresh. With no `go` on PATH no install is tried (`missing_installer`), and the manager reports the language as having no server.
 
 **A Binary can carry a `termux_pkg`.** On Android the glibc release can't run on bionic, so such a backend reroutes to `pkg`, as rust-analyzer does.
 
@@ -1786,11 +1883,11 @@ Data-driven MCP registration. `contributed_commands_in_dir()` does eager palette
 
 ### media.rs
 
-An audio/video info view for `.mp3`, `.wav`, `.flac`, `.m4a`, `.mp4`, `.m4v` and `.mov`.
+The audio/video view recognizes MP3, WAV, FLAC, MP4/MOV, Matroska, WebM, Ogg (Vorbis or Opus), AVI, AAC, AIFF, M4B, 3GP and MPEG transport streams. The editor checks signatures on its existing read for misnamed files and distinguishes MPEG `.ts` from TypeScript (#1590).
 
-**Pure-Rust header parsers over a bounded head read; streams are never decoded.** The parsers are the WAV fmt chunk, FLAC STREAMINFO, MP3 ID3v2 text tags plus the first MPEG frame with a size-based duration estimate, and an MP4/MOV mvhd + tkhd box walk.
+**Bounded header reads.** The Rust parsers read WAV fmt, FLAC STREAMINFO, MP3 ID3v2 tags and MPEG frames, and MP4/MOV `mvhd` and `tkhd` boxes. The movie reader follows validated 32-bit, 64-bit and to-end box lengths. It skips `mdat` and reads only fixed-size header fields, with a limit of 256 extra seeks. During startup, a miss in the first 512 KiB schedules the remaining probe after the first frame (#1111, #1112).
 
-**The card renders as markdown through the preview machinery**, with `doc_path` and media flags driving theme rebuilds. Video gets a hash-named ffmpeg poster frame when the tool exists on PATH, following the pdftoppm optional-tool pattern.
+**Stream details and video posters (#1590).** The first card uses header data, including MP4 sample types from `stsd`. A cancellable worker runs after the first frame. Optional `ffprobe` adds duration, bitrate and per-stream codecs, rates, sizes and languages. Optional `ffmpeg` extracts a cached poster. Both tools have time and output limits and accept local files in known formats. Closing or replacing the card cancels this work. The card uses the Markdown preview with `doc_path` and media flags for theme changes.
 
 **Junk wearing a media extension falls through to the binary path.**
 
@@ -1816,7 +1913,7 @@ The in-process OUTPUT bus behind the panel group's OUTPUT tab. It holds named ch
 
 `croft plot` reads numbers, CSV/TSV or JSON lines on stdin — delimiter and header auto-detected, with `--x`/`--y` picking columns — and draws them as a line, bar, spark or histogram chart.
 
-**Image output, with a text fallback.** An SVG in the theme's colours is rasterised through `svg.rs` and emitted with the previews' inline-image escape. iTerm2/Kitty are detected from the environment; the sixel probe needs a raw tty on stdin, which here is the data pipe. With no image protocol, or with `--text`, the same data renders as braille (line/spark) or block (bar/hist) characters.
+**Image output, with a text fallback.** An SVG in the theme's colours is rasterised through `svg.rs` and emitted with the previews' inline-image escape. iTerm2/Kitty are detected from the environment; the sixel probe needs a raw tty on stdin, which here is the data pipe. With no image protocol, or with `--text`, the same data renders as braille (line/spark) or block (bar/hist) characters. Multi-series lines include a legend with ranges. A terminal gets matching colours unless `NO_COLOR` is set. Piped output remains plain.
 
 **Inside a croft pane.** A pane is croft's emulator, not the host's, so it sets `TERM_PROGRAM=croft` and `TERM_PROGRAM_VERSION`, and drops host-only variables such as `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR` and `LC_TERMINAL` (#1453). The pane captures OSC 1337 and draws it through the outer terminal, so `TERM_PROGRAM=croft` means iTerm2 images, but only when the pane's `CROFT_INLINE_IMAGES` is `1`, which croft sets when the outer terminal draws images at all. Otherwise the chart is text, never blank rows.
 
@@ -1830,7 +1927,9 @@ Durable user preferences — color theme, Customize Layout chrome, format-on-sav
 
 ### settings_table.rs
 
-What serde cannot say about a setting, one row per key of `Prefs`: its `Scope` (whether a repo-controlled layer may set it), when a change `Applies`, and its `Values` (a fixed list, the shipped themes, the catalog languages, or an optional text or number). The keys a workspace may set, the settings read only at start, the optional settings' kinds and the choice lists used to be four lists beside `Prefs`, each kept by hand, and #2908 was a setting missing from one of them. They are read from this table now.
+The Settings hub and editor share searchable titles, descriptions and JSON keys. Only rows with `Help` appear. Layout and consent records still merge and round-trip through their own controls. A `disable_*` setting presents the positive feature name and inverts the displayed value, leaving the stored flag unchanged (#1555).
+
+What serde cannot say about a setting, one row per key of `Prefs`: its `Scope` (whether a repo-controlled layer may set it), when a change `Applies`, the title and description shown in Settings, and its `Values` (a fixed list, the shipped themes, the catalog languages, or an optional text or number). The keys a workspace may set, the settings read only at start, the optional settings' kinds and the choice lists used to be four lists beside `Prefs`, each kept by hand, and #2908 was a setting missing from one of them. They are read from this table now.
 
 **A setting cannot be added without a row.** A test compares the rows with `Prefs`'s serialized keys, so a new field fails until it says who may set it, when it applies and what it takes. Making a setting `Workspace` is a deliberate review decision, made on its row.
 
@@ -1894,7 +1993,7 @@ A collapsible, language-aware DEPENDENCIES section, offered as a ⋯-menu Explor
 
 ### widgets/editor_find.rs
 
-A VS Code-style inline Find bar (Cmd+F) with an active-match orange highlight, Enter / Shift+Enter to walk matches, and case-sensitive / whole-word / regex toggles. The Replace row (toggled by the Replace in File command, no default chord) adds Tab to switch field, Enter to replace-and-advance, and Cmd+Opt+Enter to replace all in one undo step.
+A VS Code-style inline Find bar (Cmd+F) with an active-match orange highlight, Enter / Shift+Enter to walk matches, and case-sensitive / whole-word / regex toggles. The Replace row (toggled by the Replace in File command: `Ctrl`+`H` off macOS, or the palette / find bar toggle) adds Tab to switch field, Enter to replace-and-advance, and Cmd+Opt+Enter to replace all in one undo step. Editor Find, terminal Find and the Search sidebar each remember their own modes. The two find bars share chip layout for painting, clicks and tooltips. The Replace row also offers Preserve Case.
 
 **Replace All uses the same enumeration as the display.** It walks matches via the same `split_for_highlight` that the count, paint and navigation use, so it never touches what the bar cannot show, and it recounts afterwards. Code: `replace_all_in_lines_in` in `src/find.rs`, over `split_for_highlight` in the search engine.
 
@@ -1929,6 +2028,8 @@ How croft decodes a file on open, re-encodes it on save, and what it does when t
 **Sticky encoding choice.** `reopen_with_encoding` records the encoding `decode` actually used, which a BOM overrides, and that choice sticks across a same-path reload. `open` is also the FS-sync sweep and every revert, so re-detecting there would decode the file as UTF-8 and hand the next save the mojibake to write back.
 
 **Reopening a dirty buffer.** "Reopen with Encoding" refuses on a dirty buffer and points at undo, never at saving. The buffer may hold mojibake from a wrong decode, and saving would write those replacement chars over the real bytes.
+
+**Save with Encoding.** The status bar and Command Palette offer both actions. Conversion writes the current text without whitespace cleanup, adds a BOM for UTF-16, and remembers the new encoding only after a successful write. A conflict, write error or unrepresentable character restores the original encoding and BOM. In the lossy-save prompt, `U` converts to UTF-8 when the problem is an unrepresentable character. The option stays hidden for invalid input bytes because converting cannot recover those bytes.
 
 **Refusing a lossy save.** A save whose encoding cannot represent the buffer is refused (`SaveOutcome::EncodingLoss`). `encoding_rs` substitutes HTML numeric character references (`&#26085;`), not `?`, so the write would be silent irreversible loss.
 

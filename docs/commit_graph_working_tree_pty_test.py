@@ -158,8 +158,10 @@ def run() -> None:
                 f"COMMITS 第一行应为 working tree：{rows[first_row]!r}\n" + "\n".join(rows)
             )
             assert "second commit" not in rows[first_row], rows[first_row]
-            assert "second commit" in rows[first_row + 1], (
-                f"working tree 下一行应是最新 commit：{rows[first_row + 1]!r}\n"
+            # 字符回退下每项占两行（节点行 + 连线行）：working tree 之后先是
+            # 连线行，再下一行才是最新 commit 节点行。
+            assert "second commit" in rows[first_row + 2], (
+                f"working tree 下一项应是最新 commit：{rows[first_row + 2]!r}\n"
                 + "\n".join(rows)
             )
 
@@ -222,8 +224,9 @@ def run() -> None:
             assert first_row is not None and "working tree" in rows[first_row], (
                 "提交后 working tree 仍应是 COMMITS 第一行：\n" + "\n".join(rows)
             )
-            assert s3 in rows[first_row + 1] and "working tree" not in rows[first_row + 1], (
-                "提交后最新 commit 应紧接在 working tree 下方（摘要可被右侧短 hash 列截断）：\n"
+            assert s3 in rows[first_row + 2] and "working tree" not in rows[first_row + 2], (
+                "提交后最新 commit 应紧接在 working tree 下方（双行几何的节点行，"
+                "摘要可被右侧短 hash 列截断）：\n"
                 + "\n".join(rows)
             )
 

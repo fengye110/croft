@@ -166,6 +166,7 @@ impl App {
             return true;
         }
         if self.input_prompt.is_none()
+            && self.list_picker.is_none()
             && let Some(ed) = self.settings_editor.as_mut()
         {
             ed.type_query_text(&text);
@@ -284,7 +285,7 @@ impl App {
         // New File, Rename and the other single-line prompts take it at the
         // caret, as the find bar does.
         if let Some(prompt) = self.prompt.as_mut() {
-            prompt.edit(|t, at| crate::widgets::line_edit::insert_at(t, at, &text));
+            prompt.insert(&text);
             return true;
         }
         // The confirms answered after it, then a right-click menu, which
@@ -419,6 +420,7 @@ impl App {
     }
 
     pub(super) fn handle_editor_key(&mut self, key: KeyEvent) {
+        let key = editor_erase_key(key, self.kitty_keyboard_supported);
         // Alt+J / Alt+K 在所有编辑器标签页（包括 COMMITS 视图和文本查找栏
         // 打开时）统一切换标签，放在最前面只判断一次：不能被查找栏当查询
         // 字符，也不能由 COMMITS 分支各自重复处理。菜单/弹层打开时顶层路由
@@ -591,6 +593,10 @@ impl App {
             self.search_word_under_cursor();
             return;
         }
+        if is_editor_replace_key(key) {
+            self.open_editor_replace();
+            return;
+        }
         // `.http`/`.rest` (#370): Cmd/Ctrl+Enter sends the request under
         // the caret, REST Client's own chord. Checked BEFORE the runnable
         // fence (#353), which claims the same chord: this arm is scoped to
@@ -625,6 +631,14 @@ impl App {
         // navigation scrolls the preview and every other key is swallowed
         // (no invisible edits). Cmd+Shift+V above flips back to the source.
         if self.editor.markdown_preview.is_some() {
+            let notebook_editing = self
+                .editor
+                .markdown_preview
+                .as_ref()
+                .is_some_and(|m| m.notebook && m.notebook_editing.is_some());
+            if !notebook_editing && self.preview_link_key(key) {
+                return;
+            }
             // Copy Path / Copy Relative Path first: their chords are
             // Cmd+Opt+C and Cmd+Opt+Shift+C, which the looser copy-key
             // predicate below also matches. They are meaningful while a
@@ -651,6 +665,16 @@ impl App {
                 self.request_close_tab(self.editor.active_index());
                 return;
             }
+            // In-place notebook cell edit mode owns Cmd+C / Esc / typing (#1048).
+            if self
+                .editor
+                .markdown_preview
+                .as_ref()
+                .is_some_and(|m| m.notebook && m.notebook_editing.is_some())
+                && self.handle_notebook_key(key)
+            {
+                return;
+            }
             // Copy the rendered selection (#215): the preview swallows every
             // other key, so without this branch Cmd+C here never copies.
             if is_editor_copy_key(key) {
@@ -663,6 +687,9 @@ impl App {
             {
                 md.selection = None;
                 md.dragging = false;
+                return;
+            }
+            if self.handle_notebook_key(key) {
                 return;
             }
             let page = self.editor.text_rows() as i32;
@@ -691,6 +718,17 @@ impl App {
             }
             return;
         }
+        // When both popups are visible, bare arrows belong to completion.
+        // Alt+arrows still change the overload without moving a line.
+        if matches!(key.code, KeyCode::Up | KeyCode::Down)
+            && (key.modifiers == KeyModifiers::ALT
+                || (key.modifiers.is_empty() && self.completion.popup.is_none()))
+            && let Some(popup) = self.signature_help_popup.as_mut()
+            && self.editor.path.as_ref() == Some(&popup.path)
+            && popup.cycle(key.code == KeyCode::Up)
+        {
+            return;
+        }
         // Completion popup intercepts navigation / accept / dismiss keys
         // before normal editor handling. Any other key dismisses the popup
         // and falls through so the character lands in the buffer.
@@ -700,10 +738,12 @@ impl App {
         if had_completion_popup && self.completion.popup.is_none() {
             self.record_vim_insert_key(key);
         }
-        // A snippet tab-stop session survives only plain typing, Backspace, and
-        // Tab (which advances it). Any other key ends the session so Tab returns
-        // to its normal indent role.
-        if self.editor.snippet_active() && !snippet_key_continues(key) {
+        // A snippet tab-stop session survives only plain typing, Backspace,
+        // Delete, paste, and Tab (which advances it). Any other key ends the
+        // session (and collapses mirrored stop carets) so Tab returns to its
+        // normal indent role.
+        if self.editor.snippet_active() && !snippet_key_continues(key) && !is_editor_paste_key(key)
+        {
             self.editor.cancel_snippet();
         }
         // Esc closes the parameter-hints popup first (VS Code parity); a second
@@ -873,7 +913,10 @@ impl App {
             self.nav_back();
             return;
         }
-        // VS Code "Transpose Characters around the Cursor" (Ctrl+T).
+        if !cfg!(target_os = "macos") && editor_ctrl(key, 't') {
+            self.open_workspace_symbols("");
+            return;
+        }
         if is_transpose_key(key) {
             if self.editor_is_text() {
                 self.editor.transpose_chars();
@@ -978,6 +1021,18 @@ impl App {
         if is_format_document_key(key) {
             if self.editor_is_text() {
                 self.start_format_document();
+            }
+            return;
+        }
+        if key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT
+            && let KeyCode::Char(c @ ('o' | 'O' | 's' | 'S')) = key.code
+        {
+            if self.editor_is_text() {
+                self.start_source_action(if c.eq_ignore_ascii_case(&'o') {
+                    ActionMenu::OrganizeImports
+                } else {
+                    ActionMenu::Source
+                });
             }
             return;
         }
@@ -1121,6 +1176,11 @@ impl App {
             && self.vim.mode() == crate::vim::VimMode::Insert
             && key.code == KeyCode::Esc;
         if self.editor.has_multi_cursor() && !vim_modal && !vim_insert_esc {
+            // Handle vertical line commands before any fall-through can
+            // discard carets. Movement and Enter also keep them by default.
+            if self.handle_vertical_line_key(key) {
+                return;
+            }
             // Vim Normal and Visual modes own their keys (Enter included), so
             // the preference never reaches into them.
             if self.multi_cursor_persist
@@ -1135,10 +1195,31 @@ impl App {
                     return;
                 }
             }
+            if is_editor_paste_key(key) {
+                let text = self.clipboard_text();
+                self.paste_clipboard_into_editor(text.as_deref());
+                return;
+            }
             match key.code {
+                KeyCode::Tab if key.modifiers.is_empty() && self.editor.snippet_active() => {
+                    self.editor.snippet_next();
+                    return;
+                }
                 KeyCode::Esc => {
                     self.editor.collapse_carets();
                     self.status = String::from("Cursors collapsed");
+                    return;
+                }
+                KeyCode::Tab if key.modifiers.is_empty() => {
+                    self.editor.multi_tab();
+                    return;
+                }
+                KeyCode::BackTab | KeyCode::Tab if KeyModifiers::SHIFT.contains(key.modifiers) => {
+                    self.editor.dedent_lines();
+                    return;
+                }
+                KeyCode::Backspace | KeyCode::Delete if is_word_modifier(key.modifiers) => {
+                    self.editor.multi_delete_word(key.code == KeyCode::Delete);
                     return;
                 }
                 KeyCode::Backspace => {
@@ -1239,14 +1320,21 @@ impl App {
         } else if self.handle_editor_vim_chord(key) {
             return;
         }
-        if is_editor_line_home_key(key) {
+        // macOS keeps the readline keys alongside Cmd+A and Cmd+P.
+        // Elsewhere Ctrl+A reaches Select All below. Only the editor
+        // takes Ctrl+E as an alias for Quick Open.
+        if cfg!(target_os = "macos") && editor_ctrl(key, 'a') {
             self.editor.clear_selection();
             self.editor.home_line();
             return;
         }
-        if is_editor_line_end_key(key) {
-            self.editor.clear_selection();
-            self.editor.end_line();
+        if editor_ctrl(key, 'e') {
+            if cfg!(target_os = "macos") {
+                self.editor.clear_selection();
+                self.editor.end_line();
+            } else {
+                self.open_file_finder();
+            }
             return;
         }
         if is_editor_kill_to_eol_key(key) {
@@ -1299,19 +1387,11 @@ impl App {
             return;
         }
         if is_editor_undo_key(key) {
-            if self.editor.undo() {
-                self.status = String::from("Undo");
-            } else {
-                self.status = String::from("Nothing to undo");
-            }
+            self.undo_active_editor();
             return;
         }
         if is_editor_redo_key(key) {
-            if self.editor.redo() {
-                self.status = String::from("Redo");
-            } else {
-                self.status = String::from("Nothing to redo");
-            }
+            self.redo_active_editor();
             return;
         }
         if let Some(idx) = jump_to_tab_index(key) {
@@ -1320,6 +1400,10 @@ impl App {
         }
         if matches!(key.code, KeyCode::Esc) && self.editor.selection.is_some() {
             self.editor.clear_selection();
+            return;
+        }
+        if matches!(key.code, KeyCode::Esc) && key.modifiers.is_empty() && self.http_run.is_some() {
+            self.cancel_http_request();
             return;
         }
 
@@ -1340,36 +1424,8 @@ impl App {
         // The command modifier: Cmd (SUPER) on macOS, Ctrl on Linux / Termux.
         let cmd = key.modifiers.contains(KeyModifiers::SUPER)
             || key.modifiers.contains(KeyModifiers::CONTROL);
-        // The word modifier for ←/→, Backspace and Delete: Option (Alt) on
-        // macOS, Ctrl on Linux as in VS Code there (#909). Ctrl with Cmd
-        // held is not it: Cmd with these keys is no word chord on macOS.
-        let word = alt
-            || key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::SUPER);
-        // VS Code "Add Cursor Above/Below" (Cmd+Opt+Up / Cmd+Opt+Down). Must
-        // come before the plain-Alt move-line check so the cmd+alt combo is
-        // routed here, not there.
-        if cmd && alt && !shift && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            match key.code {
-                KeyCode::Up => self.editor.add_cursor_above(),
-                KeyCode::Down => self.editor.add_cursor_below(),
-                _ => unreachable!(),
-            }
-            return;
-        }
-        // Copy Line Up/Down: Shift+Alt+Up/Down (VS Code's), or
-        // Cmd/Ctrl+Shift+Up/Down when `column_select_mode` is `shift_alt`,
-        // which gives Shift+Alt+arrows to Column Select.
-        let copy_line = match self.column_select_mode {
-            crate::prefs::ColumnSelectMode::VsCode => shift && alt,
-            crate::prefs::ColumnSelectMode::ShiftAlt => shift && cmd && !alt,
-        };
-        if copy_line && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            match key.code {
-                KeyCode::Up => self.editor.duplicate_lines_up(),
-                KeyCode::Down => self.editor.duplicate_lines_down(),
-                _ => unreachable!(),
-            }
+        let word = is_word_modifier(key.modifiers);
+        if self.handle_vertical_line_key(key) {
             return;
         }
         // Expand / Shrink Selection (#254): Shift+Alt+Right/Left, VS Code's
@@ -1386,15 +1442,6 @@ impl App {
                 self.expand_selection();
             } else {
                 self.shrink_selection();
-            }
-            return;
-        }
-        // VS Code "Move Line Up/Down" (Alt+Up / Alt+Down, no Shift, no Cmd).
-        if alt && !shift && !cmd && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            match key.code {
-                KeyCode::Up => self.editor.move_lines_up(),
-                KeyCode::Down => self.editor.move_lines_down(),
-                _ => unreachable!(),
             }
             return;
         }
@@ -2085,8 +2132,8 @@ impl App {
                 self.request_close_tab(self.editor.active_index());
             }
             VimAction::AlternateFile => self.vim_alternate_file(),
-            VimAction::NextDiagnostic => self.go_to_problem(true),
-            VimAction::PrevDiagnostic => self.go_to_problem(false),
+            VimAction::NextDiagnostic => self.go_to_problem(true, false),
+            VimAction::PrevDiagnostic => self.go_to_problem(false, false),
             VimAction::NextChange => self.jump_editor_change(true),
             VimAction::PrevChange => self.jump_editor_change(false),
             VimAction::Fold(action) => self.vim_fold(action),
@@ -6389,6 +6436,7 @@ impl App {
         self.leave_editor_tab(true);
         let current = std::mem::take(&mut self.editor);
         self.editor = self.editor_layout.refocus_to_dfs(current, target);
+        self.sync_symbol_views();
         self.focus_pane(Pane::Editor);
         if self.vim.enabled && !self.editor.commit_graph_view {
             self.vim_normalize_for_current_view();
@@ -7540,7 +7588,11 @@ impl App {
         // The rendered preview hides the source buffer, so its selection
         // is the only one the user can see (#215).
         if let Some(md) = self.editor.markdown_preview.as_ref() {
-            let text = md.selection_text();
+            let text = md
+                .notebook_editing
+                .as_ref()
+                .and_then(|ed| ed.selection_text())
+                .unwrap_or_else(|| md.selection_text());
             if !text.is_empty() {
                 self.deliver_copied_text(&text);
             }
@@ -7581,7 +7633,11 @@ impl App {
     /// or log's own selection, a diff's, else the buffer's in a text view.
     pub(super) fn editor_view_has_selection(&self) -> bool {
         if let Some(md) = self.editor.markdown_preview.as_ref() {
-            return !md.selection_text().is_empty();
+            return md
+                .notebook_editing
+                .as_ref()
+                .is_some_and(|ed| ed.normalized_selection().is_some())
+                || !md.selection_text().is_empty();
         }
         if let Some(log) = self.editor.log.as_ref() {
             return log.has_selection();
@@ -7593,6 +7649,22 @@ impl App {
     }
 
     pub(super) fn cut_editor_selection(&mut self) {
+        if self.editor_blocked_by_history() || self.editor_blocked_by_collab() {
+            return;
+        }
+        if let Some(md) = self.editor.markdown_preview.as_mut()
+            && md.notebook
+        {
+            if let Some(text) = md
+                .notebook_editing
+                .as_mut()
+                .and_then(|ed| ed.cut_selection())
+            {
+                self.deliver_copied_text(&text);
+                self.editor.refresh_notebook_edit();
+            }
+            return;
+        }
         let Some(sel) = self.editor.selection else {
             return;
         };
@@ -7640,7 +7712,33 @@ impl App {
         }
     }
 
+    fn paste_notebook_source(&mut self, s: &str) -> bool {
+        if let Some(ed) = self
+            .editor
+            .markdown_preview
+            .as_mut()
+            .and_then(|md| md.notebook_editing.as_mut())
+        {
+            ed.insert_str(s);
+            self.editor.refresh_notebook_edit();
+            self.status = format!("Pasted {} chars", s.chars().count());
+            true
+        } else {
+            self.status = String::from("Press Enter to edit a notebook cell before pasting");
+            false
+        }
+    }
+
     pub(super) fn paste_clipboard_into_editor(&mut self, text: Option<&str>) {
+        if self.editor_blocked_by_history() || self.editor_blocked_by_collab() {
+            return;
+        }
+        if self.is_notebook_view()
+            && let Some(s) = text
+        {
+            self.paste_notebook_source(s);
+            return;
+        }
         let Some(s) = text else {
             self.status = String::from("Cmd+V: clipboard read failed");
             return;
@@ -7677,6 +7775,10 @@ impl App {
     #[cold]
     #[inline(never)]
     pub(super) fn handle_paste(&mut self, s: &str) {
+        if self.shortcut_capture.take().is_some() {
+            self.status = String::from("Shortcut unchanged");
+            return;
+        }
         let _turn = crate::proc::UiTurn::enter();
         if self.screencast.is_on() {
             self.screencast.pasted(std::time::Instant::now());
@@ -7719,6 +7821,15 @@ impl App {
         // "open + paste a filename" path that the VS Code Quick Open is meant
         // to support unusable.
         if self.paste_into_popup(s) {
+            return false;
+        }
+        // A Debug Console paste is input for the adapter, even when it
+        // happens to look like a path. Enter is still required to run it.
+        if self.focus == Pane::Tree
+            && self.sidebar_view == SidebarView::RunDebug
+            && self.run_debug.debug_active
+        {
+            self.run_debug.insert_repl(s);
             return false;
         }
         // A focused comment-box reply field owns the paste while the editor
@@ -7842,7 +7953,12 @@ impl App {
             return false;
         }
         match self.focus {
+            Pane::Editor if self.is_notebook_view() => return self.paste_notebook_source(s),
             Pane::Editor => {
+                if self.editor.diff.is_some() {
+                    self.paste_diff_text(s);
+                    return false;
+                }
                 self.editor.paste_str(s, self.paste_reindent);
                 self.status = format!("Pasted {} chars", s.chars().count());
                 return true;
@@ -8117,6 +8233,30 @@ impl App {
         }
     }
 
+    /// Add a cursor or copy/move every selected line block. Column
+    /// selection gets first refusal on configurable Shift chords.
+    fn handle_vertical_line_key(&mut self, key: KeyEvent) -> bool {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let cmd = key
+            .modifiers
+            .intersects(KeyModifiers::SUPER | KeyModifiers::CONTROL);
+        let copy = match self.column_select_mode {
+            crate::prefs::ColumnSelectMode::VsCode => shift && alt,
+            crate::prefs::ColumnSelectMode::ShiftAlt => shift && cmd && !alt,
+        };
+        match key.code {
+            KeyCode::Up if cmd && alt && !shift => self.editor.add_cursor_above(),
+            KeyCode::Down if cmd && alt && !shift => self.editor.add_cursor_below(),
+            KeyCode::Up if copy => self.editor.duplicate_lines_up(),
+            KeyCode::Down if copy => self.editor.duplicate_lines_down(),
+            KeyCode::Up if alt && !shift && !cmd => self.editor.move_lines_up(),
+            KeyCode::Down if alt && !shift && !cmd => self.editor.move_lines_down(),
+            _ => return false,
+        }
+        true
+    }
+
     /// The `(rows, cols)` a column-select key moves the box head (#1560): an
     /// arrow moves one row or column and PageUp/PageDown one screen, on
     /// Cmd/Ctrl+Shift+Alt (`column_select_mode` `vscode`, the default) or on
@@ -8339,6 +8479,9 @@ pub(super) fn read_system_clipboard() -> Option<String> {
 /// or the absolute `path` when it lives outside the root (never a `../` walk).
 /// Pure so the relativization is unit-tested without touching the clipboard.
 pub(super) fn relative_clipboard_text(path: &Path, root: &Path) -> String {
+    if path == root {
+        return ".".to_owned();
+    }
     path.strip_prefix(root)
         .unwrap_or(path)
         .display()
@@ -8420,7 +8563,7 @@ pub(super) fn is_vim_chord_g(key: KeyEvent) -> bool {
 }
 
 pub(super) fn is_vim_chord_y(key: KeyEvent) -> bool {
-    is_vim_chord_letter(key, 'y')
+    is_vim_chord_letter(key, 'y') && !is_editor_redo_key(key)
 }
 
 /// `Cmd+Shift+G` / `Ctrl+Shift+G`: the bottom of the file, or the line a
@@ -8910,6 +9053,13 @@ pub(super) fn is_plain_letter(key: KeyEvent, letter: char) -> bool {
     !(key.modifiers.contains(KeyModifiers::CONTROL)
         || key.modifiers.contains(KeyModifiers::SUPER)
         || key.modifiers.contains(KeyModifiers::ALT))
+}
+
+/// Option on macOS or Ctrl without Cmd on Linux (#909). Single and
+/// multi-caret word deletion use the same modifier.
+fn is_word_modifier(modifiers: KeyModifiers) -> bool {
+    modifiers.contains(KeyModifiers::ALT)
+        || modifiers.contains(KeyModifiers::CONTROL) && !modifiers.contains(KeyModifiers::SUPER)
 }
 
 /// The multi-caret motion `key` asks for when `multi_cursor_persist` is on,

@@ -9,8 +9,9 @@ bytes to prove:
   * a two-file diff (two multi-line hunks), with Vim off and on:
     `Alt+Down` / `Alt+Up` are the diff view's hunk jump chords in every Vim
     mode (Normal, Command, Search, pending find/count, Visual; a jump drops
-    the transient Vim state and Visual does not survive), wrapping at the
-    ends; xterm, kitty CSI-u, Meta-prefixed, Press/Repeat/split-arrival
+    the transient Vim state and Visual does not survive), never wrapping
+    inside one file (Alt+Up at the first hunk and Alt+Down at the last stay
+    put); xterm, kitty CSI-u, Meta-prefixed, Press/Repeat/split-arrival
     encodings all work while Release and incomplete prefixes do not; the
     retired `F7` / `Shift+F7` / `CSI 31~` / `Ctrl+Alt+arrows` / Ctrl-only
     arrows no longer jump a diff; the footer `: n/m` tracks every jump;
@@ -294,7 +295,8 @@ def run_two_file_diff(croft_bin: str) -> None:
             wait_counter(tui, "1/2", "park on hunk 1 before the encoding matrix")
 
             # Vim off: xterm, kitty CSI-u, Meta-prefixed, Press and Repeat
-            # encodings jump hunks; Release is ignored.
+            # encodings jump hunks; Release is ignored. Repeat is sent from
+            # hunk 1 so it must actually move to hunk 2 (not pass by staying).
             for label, seq, want in [
                 ("xterm Alt+Down", ALT_DOWN_XTERM, "2/2"),
                 ("xterm Alt+Up", ALT_UP_XTERM, "1/2"),
@@ -303,12 +305,21 @@ def run_two_file_diff(croft_bin: str) -> None:
                 ("Meta Alt+Down", ALT_DOWN_META, "2/2"),
                 ("Meta Alt+Up", ALT_UP_META, "1/2"),
                 ("xterm Alt+Down press", ALT_DOWN_XTERM_PRESS, "2/2"),
-                ("xterm Alt+Down repeat", ALT_DOWN_XTERM_REPEAT, "1/2"),
+                ("xterm Alt+Up", ALT_UP_XTERM, "1/2"),
+                ("xterm Alt+Down repeat", ALT_DOWN_XTERM_REPEAT, "2/2"),
+                ("kitty Alt+Up", ALT_UP_KITTY, "1/2"),
                 ("kitty Alt+Down press", ALT_DOWN_KITTY_PRESS, "2/2"),
-                ("kitty Alt+Down repeat", ALT_DOWN_KITTY_REPEAT, "1/2"),
+                ("kitty Alt+Up", ALT_UP_KITTY, "1/2"),
+                ("kitty Alt+Down repeat", ALT_DOWN_KITTY_REPEAT, "2/2"),
             ]:
                 tui.send(seq, settle=0.40)
                 wait_counter(tui, want, f"Vim off {label}")
+            # 不改回绕语义：已停在最后一个 hunk 时 Alt+Down 保持 2/2，回绕
+            # 到第一个 hunk 属于旧行为。
+            tui.send(ALT_DOWN_XTERM, settle=0.40)
+            wait_counter(tui, "2/2", "xterm Alt+Down at the last hunk stays put")
+            tui.send(ALT_UP_XTERM, settle=0.40)
+            wait_counter(tui, "1/2", "Vim off back to hunk 1 before Release checks")
             for label, seq in [
                 ("xterm Alt+Down release", ALT_DOWN_XTERM_RELEASE),
                 ("kitty Alt+Down release", ALT_DOWN_KITTY_RELEASE),
@@ -328,13 +339,13 @@ def run_two_file_diff(croft_bin: str) -> None:
             wait_counter(tui, "2/2", "split Alt+Down completes the jump")
             tui.send(ALT_UP_XTERM, settle=0.40)
             wait_counter(tui, "1/2", "Vim off back to hunk 1")
+            tui.send(ALT_DOWN_XTERM, settle=0.40)
+            wait_counter(tui, "2/2", "Vim off back to hunk 2 before split Alt+Up")
             tui.send(b"\x1b[57419;3", settle=0.15)
             tui.pump(0.15)
-            assert diff_counter(tui) == "1/2", "incomplete kitty Alt+Up must not jump"
+            assert diff_counter(tui) == "2/2", "incomplete kitty Alt+Up must not jump"
             tui.send(b"u", settle=0.45)
-            wait_counter(tui, "2/2", "split kitty Alt+Up wraps to hunk 2")
-            tui.send(ALT_DOWN_XTERM, settle=0.40)
-            wait_counter(tui, "1/2", "Vim off back to hunk 1 again")
+            wait_counter(tui, "1/2", "split kitty Alt+Up jumps back to hunk 1")
 
             # With Vim off the retired diff chords are inert too.
             for label, seq in [
@@ -365,48 +376,81 @@ def run_two_file_diff(croft_bin: str) -> None:
             tui.send(b"\r", settle=0.60)
             wait_for(tui, lambda s: "NORMAL" in s and diff_counter(tui) == "1/2", "Vim on in diff")
 
-            # --- From inside hunk 0 the Alt chords wrap to hunk 1 ------------
+            # --- Vim on: Alt+Down from inside hunk 0 jumps to hunk 1;
+            # Alt+Up from inside hunk 1 jumps back to hunk 0. Within one file
+            # both chords stop at the ends instead of wrapping. ---------------
+            def reset_inside_hunk1(tui: vt.RealCroftPty) -> None:
+                reset_inside_hunk0(tui)
+                tui.send(ALT_DOWN_XTERM, settle=0.45)
+                wait_counter(tui, "2/2", "advance to hunk 1")
+                tui.send(b"j", settle=0.25)
+
             for label, seq in [
                 ("Alt+Down xterm", ALT_DOWN_XTERM),
-                ("Alt+Up xterm", ALT_UP_XTERM),
                 ("Alt+Down xterm press", ALT_DOWN_XTERM_PRESS),
-                ("Alt+Up xterm press", ALT_UP_XTERM_PRESS),
                 ("Alt+Down xterm repeat", ALT_DOWN_XTERM_REPEAT),
-                ("Alt+Up xterm repeat", ALT_UP_XTERM_REPEAT),
                 ("Alt+Down kitty", ALT_DOWN_KITTY),
-                ("Alt+Up kitty", ALT_UP_KITTY),
                 ("Alt+Down kitty press", ALT_DOWN_KITTY_PRESS),
-                ("Alt+Up kitty press", ALT_UP_KITTY_PRESS),
                 ("Alt+Down kitty repeat", ALT_DOWN_KITTY_REPEAT),
-                ("Alt+Up kitty repeat", ALT_UP_KITTY_REPEAT),
                 ("Alt+Down meta", ALT_DOWN_META),
-                ("Alt+Up meta", ALT_UP_META),
             ]:
                 reset_inside_hunk0(tui)
                 assert_counter_after(tui, seq, "2/2", f"{label} from inside hunk 0")
                 assert "NORMAL" in tui.screen_text()
 
-            # Release events are ignored on both Alt+Down and Alt+Up.
             for label, seq in [
-                ("Alt+Down xterm release", ALT_DOWN_XTERM_RELEASE),
-                ("Alt+Up xterm release", ALT_UP_XTERM_RELEASE),
-                ("Alt+Down kitty release", ALT_DOWN_KITTY_RELEASE),
-                ("Alt+Up kitty release", ALT_UP_KITTY_RELEASE),
+                ("Alt+Up xterm", ALT_UP_XTERM),
+                ("Alt+Up xterm press", ALT_UP_XTERM_PRESS),
+                ("Alt+Up xterm repeat", ALT_UP_XTERM_REPEAT),
+                ("Alt+Up kitty", ALT_UP_KITTY),
+                ("Alt+Up kitty press", ALT_UP_KITTY_PRESS),
+                ("Alt+Up kitty repeat", ALT_UP_KITTY_REPEAT),
+                ("Alt+Up meta", ALT_UP_META),
             ]:
-                reset_inside_hunk0(tui)
+                reset_inside_hunk1(tui)
+                assert_counter_after(tui, seq, "1/2", f"{label} from inside hunk 1")
+                assert "NORMAL" in tui.screen_text()
+
+            # 首尾不回绕：hunk 0 上 Alt+Up 保持 1/2，hunk 1 上 Alt+Down 保持 2/2。
+            reset_inside_hunk0(tui)
+            for label, seq in [
+                ("Alt+Up xterm", ALT_UP_XTERM),
+                ("Alt+Up kitty", ALT_UP_KITTY),
+                ("Alt+Up meta", ALT_UP_META),
+            ]:
+                tui.send(seq, settle=0.40)
+                wait_counter(tui, "1/2", f"{label} at hunk 0 stays put (no wrap)")
+                assert "NORMAL" in tui.screen_text()
+            reset_inside_hunk1(tui)
+            for label, seq in [
+                ("Alt+Down xterm", ALT_DOWN_XTERM),
+                ("Alt+Down kitty", ALT_DOWN_KITTY),
+                ("Alt+Down meta", ALT_DOWN_META),
+            ]:
+                tui.send(seq, settle=0.40)
+                wait_counter(tui, "2/2", f"{label} at hunk 1 stays put (no wrap)")
+                assert "NORMAL" in tui.screen_text()
+
+            # Release events are ignored on both Alt+Down and Alt+Up; probe
+            # Alt+Up from hunk 1 so a wrongly treated Release would be visible.
+            for label, seq, setup, want in [
+                ("Alt+Down xterm release", ALT_DOWN_XTERM_RELEASE, reset_inside_hunk0, "1/2"),
+                ("Alt+Up xterm release", ALT_UP_XTERM_RELEASE, reset_inside_hunk1, "2/2"),
+                ("Alt+Down kitty release", ALT_DOWN_KITTY_RELEASE, reset_inside_hunk0, "1/2"),
+                ("Alt+Up kitty release", ALT_UP_KITTY_RELEASE, reset_inside_hunk1, "2/2"),
+            ]:
+                setup(tui)
                 tui.send(seq, settle=0.40)
                 tui.pump(0.15)
-                assert diff_counter(tui) == "1/2", (
-                    f"{label} must not jump from inside hunk 0; saw {diff_counter(tui)}"
+                assert diff_counter(tui) == want, (
+                    f"{label}: Release must not jump; saw {diff_counter(tui)}"
                 )
 
             # Split / incomplete sequences: an unfinished prefix must not
             # jump; completing it with the final byte performs the jump once.
-            for label, prefix, tail, want in [
-                ("xterm Alt+Down", b"\x1b[1;3", b"B", "2/2"),
-                ("xterm Alt+Up", b"\x1b[1;3", b"A", "2/2"),
-                ("kitty Alt+Down", b"\x1b[57420;3", b"u", "2/2"),
-                ("kitty Alt+Up", b"\x1b[57419;3", b"u", "2/2"),
+            for label, prefix, tail in [
+                ("xterm Alt+Down", b"\x1b[1;3", b"B"),
+                ("kitty Alt+Down", b"\x1b[57420;3", b"u"),
             ]:
                 reset_inside_hunk0(tui)
                 tui.send(prefix, settle=0.15)
@@ -415,34 +459,29 @@ def run_two_file_diff(croft_bin: str) -> None:
                     f"{label}: incomplete prefix must not jump; saw {diff_counter(tui)}"
                 )
                 tui.send(tail, settle=0.45)
-                wait_counter(tui, want, f"{label}: split arrival jumps")
-
-            # --- From inside hunk 1 the Alt chords wrap back to hunk 0 --------
-            def reset_inside_hunk1() -> None:
-                reset_inside_hunk0(tui)
-                tui.send(ALT_DOWN_XTERM, settle=0.45)
-                wait_counter(tui, "2/2", "advance to hunk 1")
-                tui.send(b"j", settle=0.25)
-
-            for label, seq in [
-                ("Alt+Down xterm", ALT_DOWN_XTERM),
-                ("Alt+Up xterm", ALT_UP_XTERM),
-                ("Alt+Down kitty", ALT_DOWN_KITTY),
-                ("Alt+Up kitty", ALT_UP_KITTY),
-                ("Alt+Down meta", ALT_DOWN_META),
-                ("Alt+Up meta", ALT_UP_META),
+                wait_counter(tui, "2/2", f"{label}: split arrival jumps")
+            for label, prefix, tail in [
+                ("xterm Alt+Up", b"\x1b[1;3", b"A"),
+                ("kitty Alt+Up", b"\x1b[57419;3", b"u"),
             ]:
-                reset_inside_hunk1()
-                assert_counter_after(tui, seq, "1/2", f"{label} from inside hunk 1")
+                reset_inside_hunk1(tui)
+                tui.send(prefix, settle=0.15)
+                tui.pump(0.15)
+                assert diff_counter(tui) == "2/2", (
+                    f"{label}: incomplete prefix must not jump; saw {diff_counter(tui)}"
+                )
+                tui.send(tail, settle=0.45)
+                wait_counter(tui, "1/2", f"{label}: split arrival jumps back")
 
             # --- Every Vim mode: the Alt chord jumps and clears that state -----
             for label, enter, seq, want in [
                 ("command line", b":", ALT_DOWN_XTERM, "2/2"),
                 ("command line kitty", b":", ALT_DOWN_KITTY, "2/2"),
                 ("search line", b"/", ALT_DOWN_XTERM, "2/2"),
-                ("search line up", b"/", ALT_UP_KITTY, "2/2"),
+                ("search line kitty", b"/", ALT_DOWN_KITTY, "2/2"),
                 ("pending find", b"f", ALT_DOWN_XTERM, "2/2"),
-                ("pending operator", b"d", ALT_UP_META, "2/2"),
+                ("pending operator", b"d", ALT_DOWN_META, "2/2"),
+                ("pending count", b"2", ALT_DOWN_XTERM, "2/2"),
                 ("Visual char", b"v", ALT_DOWN_XTERM, "2/2"),
                 ("Visual line", b"V", ALT_DOWN_XTERM, "2/2"),
             ]:
@@ -460,12 +499,8 @@ def run_two_file_diff(croft_bin: str) -> None:
                 )
                 assert not scr.endswith(":"), f"{label}: command line must close"
 
-            # A count is dropped before the jump: `2` + Alt+Down jumps one hunk
-            # (from hunk 0 a count of 2 would wrap back to hunk 0 if kept).
-            reset_inside_hunk0(tui)
-            tui.send(b"2", settle=0.20)
-            tui.send(ALT_DOWN_XTERM, settle=0.45)
-            wait_counter(tui, "2/2", "pending count is dropped: one hunk jump only")
+            # 不回绕后 `2` + Alt+Down 无论是否丢弃 count 都会停在 2/2，无法从
+            # counter 区分；pending count 状态由上面的模式矩阵覆盖。
 
             # The retired diff chords do not jump with Vim on either.
             for label, seq in [

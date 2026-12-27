@@ -652,6 +652,10 @@ impl App {
         };
         let mode = diff.ws_mode.next();
         diff.set_whitespace_mode(mode);
+        let active_idx = diff.active_find_index();
+        if self.editor_find.is_some() {
+            self.diff_find_apply(active_idx.unwrap_or(0));
+        }
         self.status = format!("Diff: ignore whitespace {}", mode.label());
     }
 
@@ -1241,6 +1245,12 @@ impl App {
                 let Some(old) = ed.diff.as_ref() else {
                     continue;
                 };
+                // While editing, a watcher event must not silently replace
+                // unsaved text with disk contents. The text tab tracks
+                // conflicts. Its next save/discard releases this gate.
+                if old.right_buffer.is_some() && old.right_is_unsaved {
+                    continue;
+                }
                 let Some(mut fresh) = rebuild_diff_view(old, git_too, heads_moved, &touched) else {
                     continue;
                 };
@@ -2431,7 +2441,12 @@ impl App {
         let Some(j) = target else {
             return;
         };
-        match self.editor.open_pinned(&j.path) {
+        let opened = if self.focus_diff_file(&j.path) {
+            Ok(())
+        } else {
+            self.editor.open_pinned(&j.path)
+        };
+        match opened {
             Ok(()) => {
                 self.editor.goto_line(j.line);
                 self.focus_pane(Pane::Editor);
@@ -2456,6 +2471,9 @@ impl App {
             self.copy_editor_selection();
             return;
         }
+        if self.handle_diff_edit_key(key) {
+            return;
+        }
         // Enter opens the file under the caret at the matching line. The
         // caret is the selection head a click leaves behind; with no
         // selection yet we fall back to the top visible row.
@@ -2463,16 +2481,21 @@ impl App {
             self.jump_to_diff_file_under_caret();
             return;
         }
-        // Hunk actions on the change under the caret (VS Code's Stage /
-        // Unstage / Discard Selected Ranges, one keystroke each since the
-        // diff pane owns no text input). R is destructive and routes
-        // through the confirm popup.
+        // Bare letters remain shortcuts in review mode. After a right
+        // column click they type text, and Alt still reaches the hunk actions.
         if let KeyCode::Char(c) = key.code
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && matches!(
+                key.modifiers,
+                KeyModifiers::NONE | KeyModifiers::SHIFT | KeyModifiers::ALT
+            )
         {
             match c.to_ascii_lowercase() {
                 's' => {
                     self.stage_hunk_at_caret();
+                    return;
+                }
+                'u' => {
+                    self.unstage_hunk_at_caret();
                     return;
                 }
                 'r' => {
@@ -2503,6 +2526,7 @@ impl App {
             KeyCode::End => diff.scroll_end(),
             KeyCode::Left => diff.scroll_left_by(4),
             KeyCode::Right => diff.scroll_right_by(4),
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete => self.diff_read_only_hint(),
             _ => {}
         }
     }

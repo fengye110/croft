@@ -560,7 +560,10 @@ impl App {
     /// promotion), so a sixel host is correctly treated as supported. No-op
     /// when the user has already silenced the nudge in their prefs.
     pub(super) fn arm_terminal_warning(&mut self) {
-        if crate::prefs::Prefs::load_or_default().suppress_terminal_warning {
+        if crate::prefs::Prefs::load_or_default().suppress_terminal_warning
+            || std::env::var_os(crate::devcontainer::config::DISMISS_ENV).as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
             return;
         }
         self.pending_terminal_warning = crate::iterm2_inline::terminal_warrants_switch_warning(
@@ -654,6 +657,7 @@ impl App {
                 // diagnostics are kept: they are still the best answer until
                 // the restarted servers publish fresh ones.
                 self.lsp.last_seen.clear();
+                self.lsp.last_seen_tab.clear();
                 self.lsp.progress.clear();
                 let msg = "Language servers stopped while croft builds its update on this host";
                 crate::output::push("Language Servers", crate::output::OutputLevel::Info, msg);
@@ -665,6 +669,7 @@ impl App {
                 self.lsp.manager =
                     match crate::lsp::LspManager::new(self.workspace_root().to_path_buf()) {
                         Ok(m) => {
+                            m.configure(&self.scoped_lsp_settings());
                             m.set_extra_roots(
                                 self.roots.iter().skip(1).map(Path::to_path_buf).collect(),
                             );
@@ -687,6 +692,7 @@ impl App {
                         }
                     };
                 self.lsp.last_seen.clear();
+                self.lsp.last_seen_tab.clear();
                 self.lsp.progress.clear();
                 // The new manager numbers semantic replies from 0 again; the
                 // old high-water marks would reject every reply for a file
@@ -718,7 +724,7 @@ impl App {
         }
         self.drift_probe = Some(crate::update_watch::DriftProbe::start(
             String::from(env!("CARGO_MANIFEST_DIR")),
-            String::from(env!("CROFT_GIT_HASH_FULL")),
+            String::from(crate::cli::git_hash_full()),
         ));
     }
 
@@ -1134,7 +1140,7 @@ impl App {
         };
         self.status = format!(
             "This croft was built at {}, but its repo is now at {current} - press {UPDATE_CROFT_CHORD} to rebuild & reinstall in the background",
-            env!("CROFT_GIT_HASH"),
+            crate::cli::git_hash(),
         );
         self.local_drift = Some(current);
         true
@@ -1154,6 +1160,7 @@ impl App {
         #[cfg(not(test))]
         match crate::update_watch::SelfInstall::start(
             String::from(env!("CARGO_MANIFEST_DIR")),
+            env!("CARGO_PKG_NAME"),
             self_install_log_path(),
         ) {
             Ok(install) => self.self_install = Some(install),
@@ -1683,10 +1690,8 @@ impl App {
                 self.sync_open_file_poll_mtime();
                 self.status = if crate::rebase_todo::is_todo(path) {
                     String::from(crate::rebase_todo::HINT)
-                } else if let Some(why) = self.editor.hex_routed_because() {
-                    // Its own viewer declined the file: say why, as the
-                    // Explorer does (#2711).
-                    format!("Opened {} in the hex viewer: {why}", path.display())
+                } else if let Some(status) = self.editor.fallback_open_status(path.display()) {
+                    status
                 } else {
                     format!("Opened {}", path.display())
                 };
@@ -1740,6 +1745,7 @@ impl App {
             }
             UpdateToastAction::Skip => {
                 self.update_toast = None;
+                self.status.clear();
                 self.dismiss_update_offer(&version);
             }
             UpdateToastAction::Later => {
@@ -1991,6 +1997,48 @@ impl App {
         self.run_command(crate::widgets::command_palette::Command::CloseEditor);
         self.status = String::from("Rebase aborted");
     }
+}
+
+/// Pinentry reads GPG_TTY directly. Stop both mouse reports and event
+/// polling before allowing the signer to start, then repaint on the alternate
+/// screen even when the signing program failed or the user cancelled.
+pub(super) fn yield_to_pinentry(
+    app: &mut App,
+    terminal: &mut CroftTerminal,
+    request: crate::git::signing::Request,
+) -> Result<()> {
+    use std::io::Write;
+    if app.kitty_keys {
+        execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+    }
+    execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        crossterm::cursor::SetCursorStyle::DefaultUserShape,
+        LeaveAlternateScreen,
+    )?;
+    terminal.show_cursor()?;
+    let interrupts = crate::git::signing::Interrupts::catch();
+    disable_raw_mode()?;
+    request.grant_and_wait(&interrupts);
+    enable_raw_mode()?;
+    drop(interrupts);
+    let out = terminal.backend_mut();
+    out.write_all(&takeover_mode_seq())?;
+    if app.kitty_keys {
+        execute!(
+            out,
+            PushKeyboardEnhancementFlags(keyboard_enhancement_flags())
+        )?;
+    }
+    out.flush()?;
+    app.caret_style_sent = (0, false);
+    terminal.clear()?;
+    app.overlays.activity.mark_dirty();
+    app.overlays.welcome.mark_dirty();
+    Ok(())
 }
 
 /// Kitty keyboard-protocol flags croft requests on startup.

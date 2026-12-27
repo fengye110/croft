@@ -453,7 +453,7 @@ pub(super) fn read_pre_agent_baseline(
             && read.before_hash.is_none_or(|want| hash == want)
     };
     let capture = |bytes: &[u8]| {
-        App::record_review_baseline(store, &read.path, bytes)
+        App::record_agent_copy(store, &read.path, bytes)
             .map_or(PreAgentBaseline::Unavailable, |millis| {
                 PreAgentBaseline::Captured { millis }
             })
@@ -471,7 +471,12 @@ pub(super) fn read_pre_agent_baseline(
         .cutoff
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    for snap in crate::history::entries_in(history_root, &read.path) {
+    let candidates = crate::history::candidates_in(history_root, &read.path);
+    let known = |file: &Path| {
+        read.before_hash
+            .is_some_and(|want| std::fs::read(file).is_ok_and(|bytes| content_hash(&bytes) == want))
+    };
+    for (i, snap) in candidates.iter().enumerate() {
         let timely = u128::from(snap.millis) < cutoff.as_millis();
         if !timely && read.before_hash.is_none() {
             continue;
@@ -480,6 +485,16 @@ pub(super) fn read_pre_agent_baseline(
             continue;
         };
         let hash = content_hash(&bytes);
+        // Of two from one time (a link's own store and its target's), the one
+        // known to be what the agent wrote over.
+        if read.before_hash.is_some_and(|want| want != hash)
+            && candidates[i + 1..]
+                .iter()
+                .take_while(|s| s.millis == snap.millis)
+                .any(|s| known(&s.file))
+        {
+            continue;
+        }
         // A second edit can share a millisecond with the review of the
         // first. An exact hash match independently verifies it.
         let saved_after_prior = read.prior_millis.is_none_or(|t| t > 0 && snap.millis > t);
@@ -489,7 +504,7 @@ pub(super) fn read_pre_agent_baseline(
         {
             // A normal save can replace this timeline entry. Archive the
             // exact bytes just checked before handing the row its anchor.
-            return App::record_review_baseline(store, &read.path, &bytes).map_or(
+            return App::record_agent_copy(store, &read.path, &bytes).map_or(
                 PreAgentBaseline::Unavailable,
                 |copy_millis| PreAgentBaseline::HistoryCopy {
                     millis: snap.millis,
@@ -568,12 +583,25 @@ impl App {
         let Some(lsp) = self.lsp.manager.as_ref() else {
             return;
         };
-        if crate::lsp::Language::from_path(&path).is_none() {
+        // An open file is checked under the mode picked for it, and not at
+        // all under one with no server, Plain Text (#1066).
+        let picked = self
+            .editor_layout
+            .all_groups(&self.editor)
+            .flat_map(|group| group.editors.iter())
+            .find(|tab| {
+                tab.path.as_deref() == Some(path.as_path())
+                    && tab.language_picked_by_hand()
+                    && !tab.has_non_text_view()
+            })
+            .map(tab_lsp_language);
+        let language = picked.unwrap_or_else(|| crate::lsp::Language::from_path(&path));
+        if language.is_none() {
             return;
         }
         let opened = !self.lsp.last_seen.contains_key(&path);
         if opened {
-            lsp.open_doc(path.clone(), after);
+            lsp.open_doc_with_language(path.clone(), after, picked.flatten(), None);
         } else {
             lsp.change_doc(path.clone(), after);
         }
@@ -597,12 +625,14 @@ impl App {
             // tick, over the proposal's. (A tab opened during a check of a
             // file the check had opened needs the same: the server has it
             // open already, with the proposal.)
+            self.lsp.last_seen_tab.remove(&check.path);
             self.lsp.last_seen.insert(check.path, u64::MAX);
         } else if check.opened {
             if let Some(lsp) = self.lsp.manager.as_ref() {
                 lsp.close_doc(check.path.clone());
             }
             self.lsp.last_seen.remove(&check.path);
+            self.lsp.last_seen_tab.remove(&check.path);
         }
     }
 
@@ -1101,12 +1131,14 @@ impl App {
         let ok = match verb {
             ParticipantVerb::Grant => channel.set_control(id, true),
             ParticipantVerb::Revoke => channel.set_control(id, false),
+            ParticipantVerb::Deny => channel.deny_control(id),
             ParticipantVerb::Kick => channel.kick(id),
         };
         self.status = if ok {
             match verb {
                 ParticipantVerb::Grant => format!("Granted write control to {name}"),
                 ParticipantVerb::Revoke => format!("Revoked write control from {name}"),
+                ParticipantVerb::Deny => format!("Denied write control request from {name}"),
                 ParticipantVerb::Kick => format!("Disconnected {name}"),
             }
         } else {
@@ -1303,9 +1335,7 @@ impl App {
                 String::from("Reattached to the session")
             };
         } else if after > before && before > 0 {
-            self.status = format!(
-                "A participant attached read-only ({after} attached). Manage via Session: Participants (Cmd+K A)"
-            );
+            self.status = format!("A participant attached read-only ({after} attached)");
         } else if after < before && after > 0 {
             self.status = format!("A participant detached ({after} attached)");
         }
@@ -1314,23 +1344,49 @@ impl App {
         }
     }
 
-    /// Drain typing attribution from the session host: when the typing
-    /// participant changes, hand the shared cursor over (stash the previous
-    /// typist's caret, restore the new one's).
+    /// Drain typing attribution and write-control requests from the session
+    /// host: when the typing participant changes, hand the shared cursor over
+    /// (stash the previous typist's caret, restore the new one's); when a
+    /// read-only participant requests control, notify the holder and offer a
+    /// Grant / Deny picker (#1044).
     pub(super) fn poll_session_typing(&mut self) -> bool {
         let Some(channel) = self.session_channel.as_mut() else {
             return false;
         };
         let typists = channel.drain_typing();
-        if typists.is_empty() {
-            return false;
-        }
         let mut changed = false;
         for id in typists {
             if self.session_typist != Some(id) {
                 self.apply_typist_change(id);
                 changed = true;
             }
+        }
+        if !self.popup_open()
+            && let Some((id, name)) = self
+                .session_channel
+                .as_mut()
+                .and_then(|c| c.next_control_request())
+        {
+            use crate::widgets::list_picker::{ListPicker, ListPurpose, ListRow};
+            let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
+            // Enter may already be on its way to the editor when an unsolicited
+            // request arrives. Sharing write access needs a deliberate choice.
+            let picker = ListPicker::new(
+                ListPurpose::SessionParticipantAction,
+                format!("{name} wants write control"),
+                vec![
+                    ListRow {
+                        id: format!("deny:{id}"),
+                        label: String::from("Deny"),
+                    },
+                    ListRow {
+                        id: format!("grant:{id}"),
+                        label: String::from("Grant write control"),
+                    },
+                ],
+            );
+            self.open_list_picker(picker, "No actions");
+            changed = true;
         }
         changed
     }
@@ -2032,14 +2088,29 @@ impl App {
             self.status = format!("{} is mid-turn; wait for it to finish", host.name());
             return;
         }
-        let Some(file) = self
+        let key = self
             .editor
             .path
             .as_ref()
-            .and_then(|p| collab_file_key(&self.tree.root, p))
-        else {
-            self.status = String::from("Ask Navigator: no active workspace file");
-            return;
+            .and_then(|p| collab_file_key(&self.tree.root, p));
+        let file = match key {
+            Some(f) => f,
+            // Outside the workspace (a system header, a dependency): only a
+            // selection can be asked about; it goes out read-only under its
+            // absolute path, which no workspace key can be.
+            None if !selection.is_empty() => match self.editor.path.as_ref() {
+                Some(p) => p.to_string_lossy().into_owned(),
+                None => {
+                    self.status = String::from("Ask Navigator: no active file");
+                    return;
+                }
+            },
+            None => {
+                self.status = String::from(
+                    "Ask Navigator: this file is outside the workspace; select a fragment to ask about it",
+                );
+                return;
+            }
         };
         let scope = if range.0 == range.1 {
             format!("line {}", range.0 + 1)
@@ -3033,7 +3104,7 @@ impl App {
                 return;
             }
             if ed.lines != lines {
-                ed.replace_all_lines(lines.clone());
+                ed.replace_notebook_backing_lines(lines.clone());
             }
             ed.collab_synced_seq = ed.edit_seq;
             ed.collab_doc_gen = doc_gen;
@@ -3956,30 +4027,41 @@ impl App {
     ) -> Result<(Vec<u8>, bool, Option<u64>), String> {
         use crate::agent_lane::PreAgentBaseline;
         let path = &row.path;
-        if row.reviewed_hash.is_some() {
+        if let Some(expected_hash) = row.reviewed_hash {
             let Some(millis) = row.reviewed_millis else {
                 return Err(format!(
                     "{} was reviewed before a snapshot existed - nothing to diff against",
                     path.display()
                 ));
             };
-            let Some(snap_file) = crate::history::snapshot_file_in(history_root, path, millis)
-            else {
+            let holds = |file: &Path| {
+                let content = std::fs::read(file).ok()?;
+                (crate::agent_lane::content_hash(&content) == expected_hash).then_some(content)
+            };
+            // By its place in Local History, and when the path has come to
+            // name another file since, by the copy kept under the path itself.
+            let content = crate::history::snapshot_file_in(history_root, path, millis)
+                .and_then(|file| holds(&file))
+                .or_else(|| {
+                    let store = agent_baseline_store(history_root);
+                    crate::history::entries_in_resolved(&store, path, path)
+                        .iter()
+                        .find_map(|snap| holds(&snap.file))
+                });
+            let Some(content) = content else {
                 return Err(format!(
                     "The snapshot {} was reviewed against is no longer available",
                     path.display()
                 ));
             };
-            let Ok(content) = std::fs::read(&snap_file) else {
-                return Err(format!(
-                    "Could not read the reviewed snapshot of {}",
-                    path.display()
-                ));
-            };
             return Ok((content, true, Some(millis)));
         }
+        // croft's own copies go by the path as the row has it, wherever a link
+        // in it leads by now.
         let read = |root: &Path, millis: u64| {
-            crate::history::snapshot_file_in(root, path, millis)
+            let own = (root != history_root)
+                .then(|| crate::history::snapshot_file_in_resolved(root, path, path, millis));
+            own.unwrap_or_else(|| crate::history::snapshot_file_in(root, path, millis))
                 .and_then(|file| std::fs::read(file).ok())
                 .ok_or_else(|| {
                     format!(
@@ -4213,6 +4295,20 @@ impl App {
             .map(|s| s.millis)
     }
 
+    /// Keep `bytes` in croft's own `store` under `path` exactly as spelled, so
+    /// the copy is found again whatever a link in it leads to (#983).
+    pub(super) fn record_agent_copy(store: &Path, path: &Path, bytes: &[u8]) -> Option<u64> {
+        crate::history::record_kept_resolved_in(store, path, bytes, now_millis()).ok()
+    }
+
+    /// Record what `path` held when it was reviewed: in Local History, and a
+    /// copy of croft's own that a redirected link doesn't hide.
+    fn record_reviewed(history_root: &Path, path: &Path, bytes: &[u8]) -> Option<u64> {
+        let store = agent_baseline_store(history_root);
+        let _ = Self::record_agent_copy(&store, path, bytes);
+        Self::record_review_baseline(history_root, path, bytes)
+    }
+
     /// Agents: Review a Changed File (#345): every lane's files in a picker,
     /// labelled as the AGENT LANE section labels them; Enter opens the
     /// chosen file's diff since review, as a click on its row does.
@@ -4304,6 +4400,7 @@ impl App {
         // leaves the PREVIOUS diff on screen, and arming restore to that is
         // exactly the stale pairing this guards.
         self.history_restore = None;
+        self.history_restore_target = None;
         let Some(row) = self
             .agent_ledger
             .lane(agent)
@@ -4360,6 +4457,18 @@ impl App {
         self.history_restore = texts
             .restore
             .map(|(millis, content)| (path.to_path_buf(), millis, content));
+        self.history_restore_target = self
+            .history_restore
+            .as_ref()
+            .map(|(p, _, _)| crate::history::resolved_path(p));
+        self.history_restore_seats = self
+            .history_restore
+            .as_ref()
+            .zip(self.history_restore_target.as_deref())
+            .and_then(|((p, millis, content), target)| {
+                crate::history::seats_of_content(&self.history_root, p, target, *millis, content)
+            })
+            .unwrap_or_default();
         self.focus_pane(Pane::Editor);
         self.status = if texts.reviewed {
             format!("{rel}: changes since you last reviewed it")
@@ -4403,7 +4512,7 @@ impl App {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let hash = crate::agent_lane::content_hash(&bytes);
-                let snap = Self::record_review_baseline(&self.history_root, path, &bytes);
+                let snap = Self::record_reviewed(&self.history_root, path, &bytes);
                 self.agent_ledger.mark_reviewed(agent, path, hash, snap)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -4433,7 +4542,7 @@ impl App {
             match std::fs::read(path) {
                 Ok(bytes) => (
                     crate::agent_lane::Baseline::Hash(crate::agent_lane::content_hash(&bytes)),
-                    Self::record_review_baseline(&root, path, &bytes),
+                    Self::record_reviewed(&root, path, &bytes),
                 ),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     (crate::agent_lane::Baseline::Gone, None)
@@ -4887,6 +4996,7 @@ pub(super) fn agent_ledger_key(root: &Path) -> String {
 pub(super) enum ParticipantVerb {
     Grant,
     Revoke,
+    Deny,
     Kick,
 }
 
@@ -4975,6 +5085,7 @@ pub(super) fn parse_participant_action(id: &str) -> Option<(ParticipantVerb, u64
     let verb = match verb {
         "grant" => ParticipantVerb::Grant,
         "revoke" => ParticipantVerb::Revoke,
+        "deny" => ParticipantVerb::Deny,
         "kick" => ParticipantVerb::Kick,
         _ => return None,
     };

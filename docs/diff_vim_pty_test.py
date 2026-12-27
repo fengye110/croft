@@ -1124,7 +1124,7 @@ def run_header_shortcuts_and_seam_revert(croft_bin: str) -> None:
                 ("pending operator", b"d", ALT_DOWN),
                 ("pending count", b"2", ALT_DOWN),
                 ("Visual char", b"v", ALT_DOWN),
-                ("Visual line", b"V", ALT_UP),
+                ("Visual line", b"V", ALT_DOWN),
             ]:
                 goto_first_hunk()
                 tui.send(enter, settle=0.25)

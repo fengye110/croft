@@ -9,13 +9,33 @@ const FORMAT_WAITS_FOR_SAVE: &str =
     "Formatting waits: another tab's format on save is still running";
 const FORMAT_WAITS_FOR_CHECK: &str = "Formatting waits: an approval check is reading this file";
 
+/// Why a file two splits hold under different languages is not formatted.
+const FORMAT_OTHER_LANGUAGE: &str =
+    "Formatting skipped: another split has this file open in a different language";
+
 /// Compare two paths for identity, falling back to canonical paths when one
 /// side went through a symlink (such as macOS `/var` vs `/private/var`).
-fn paths_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(super) fn paths_match(a: &std::path::Path, b: &std::path::Path) -> bool {
     a == b
         || a.canonicalize()
             .ok()
             .is_some_and(|ca| b.canonicalize().ok().as_deref() == Some(ca.as_path()))
+}
+
+/// The Prettier that formats `tab` (#1255), or `None` when its project has
+/// none, or when the Language Mode picked for the tab is not the one the
+/// file's name gives (#1066): Prettier goes by the name alone, so it would
+/// format a Plain Text tab as what the user said it isn't.
+pub(in crate::app) fn prettier_for_tab(tab: &crate::widgets::editor::Editor) -> Option<PathBuf> {
+    let path = tab.path.as_deref()?;
+    let by_name = || {
+        let first_line = tab.lines.first().map(String::as_str);
+        crate::highlight::lang_for_path_and_first_line(path, first_line)
+    };
+    if tab.language_picked_by_hand() && tab.language() != by_name() {
+        return None;
+    }
+    crate::prettier::for_file(path)
 }
 
 impl App {
@@ -141,7 +161,13 @@ impl App {
         self.format_request_buffer = None;
         self.format_request_held_path = None;
         self.format_request_selection = false;
-        self.format_request_id.take().is_some()
+        let pending = self.format_request_id.take().is_some();
+        if self.source_save.take().is_some() {
+            self.code_action_request_id = None;
+            self.code_action_pending_resolve = false;
+            return true;
+        }
+        pending
     }
 
     /// Whether a format-on-save is waiting on the LSP reply for another tab
@@ -149,9 +175,10 @@ impl App {
     /// Selection sent now would replace that request, and the save would
     /// lose its formatting, so it waits instead.
     fn format_on_save_in_flight_elsewhere(&self, path: &Path, buffer_id: Option<u64>) -> bool {
-        self.format_request_id.is_some()
-            && self.save_after_format.is_some()
-            && !self.pending_format_save_matches(path, buffer_id)
+        self.source_save.is_some()
+            || self.format_request_id.is_some()
+                && self.save_after_format.is_some()
+                && !self.pending_format_save_matches(path, buffer_id)
     }
 
     /// Put the target tab's own text on the server right before a format
@@ -162,7 +189,7 @@ impl App {
     /// from `sync_lsp` until the reply lands, and the primary's text goes
     /// back then. A request still in flight is replaced by the new one, so
     /// its hold ends here.
-    fn send_format_target_text(
+    pub(super) fn send_format_target_text(
         &mut self,
         path: &Path,
         buffer_id: Option<u64>,
@@ -173,20 +200,49 @@ impl App {
         self.sync_lsp();
         let primary = self
             .lsp_doc_tabs()
-            .find(|t| t.path.as_deref() == Some(path))
-            .map(|t| t.tab_id);
+            .find(|(t, _)| t.path.as_deref() == Some(path))
+            .map(|(t, _)| t.tab_id);
         let held = buffer_id.is_some() && primary != buffer_id;
         let Some(lsp) = self.lsp.manager.as_mut() else {
             return;
         };
-        if self.lsp.last_seen.contains_key(path) {
-            lsp.change_doc(path.to_path_buf(), text);
-        } else {
-            lsp.open_doc(path.to_path_buf(), text);
-        }
         let seen = if held { u64::MAX } else { seq };
+        if self.lsp.last_seen.contains_key(path) {
+            lsp.change_doc_seq(path.to_path_buf(), text, seen);
+        } else {
+            lsp.open_doc_seq(path.to_path_buf(), text, seen);
+        }
         self.lsp.last_seen.insert(path.to_path_buf(), seen);
+        if held {
+            self.lsp.last_seen_tab.remove(path);
+        } else if let Some(tab_id) = buffer_id.or(primary) {
+            self.lsp.last_seen_tab.insert(path.to_path_buf(), tab_id);
+        } else {
+            self.lsp.last_seen_tab.remove(path);
+        }
         self.format_request_held_path = held.then(|| path.to_path_buf());
+    }
+
+    /// Why the tab `(path, buffer_id)` may not be sent to a language server
+    /// for formatting (#1066), or `None` when it may: its Language Mode has no
+    /// server (Plain Text), or the file is open there under another tab's.
+    /// Sending it anyway would open it on the server its name suggests.
+    pub(super) fn format_target_refusal(
+        &self,
+        path: &Path,
+        buffer_id: Option<u64>,
+    ) -> Option<&'static str> {
+        let tab = self.find_open_tab_for_format(path, buffer_id)?;
+        let Some(lang) = tab_lsp_language(tab) else {
+            return Some("No formatter available for this file");
+        };
+        let primary = self
+            .lsp_doc_tabs()
+            .find(|(t, _)| t.path.as_deref() == Some(path))
+            .map(|(_, lang)| lang);
+        primary
+            .is_some_and(|primary| primary != lang)
+            .then_some(FORMAT_OTHER_LANGUAGE)
     }
 
     /// Request formatting (Prettier or LSP) for an open buffer tab at `path`
@@ -198,13 +254,14 @@ impl App {
         path: PathBuf,
         buffer_id: Option<u64>,
     ) -> bool {
-        let Some((has_non_text, sent, indent, seq)) =
+        let Some((has_non_text, sent, indent, seq, prettier)) =
             self.find_open_tab_for_format(&path, buffer_id).map(|tab| {
                 (
                     tab.has_non_text_view(),
                     tab.document_text(),
                     tab.indent_preference(),
                     tab.edit_seq,
+                    prettier_for_tab(tab),
                 )
             })
         else {
@@ -216,7 +273,7 @@ impl App {
         // A Prettier project formats with its own Prettier and config, as
         // VS Code's Prettier extension does; tsserver's formatter knows
         // neither (#1255).
-        if let Some(bin) = crate::prettier::for_file(&path) {
+        if let Some(bin) = prettier {
             self.prettier_job = Some(crate::prettier::Job::spawn(bin, path, sent));
             self.prettier_job_buffer = buffer_id;
             self.status = String::from("Formatting document with Prettier");
@@ -236,6 +293,15 @@ impl App {
                 return true;
             }
             self.status = String::from(FORMAT_WAITS_FOR_CHECK);
+            return false;
+        }
+        if let Some(why) = self.format_target_refusal(&path, buffer_id) {
+            if self.pending_format_save_matches(&path, buffer_id) {
+                self.abandon_format_request();
+                self.complete_pending_save();
+                return true;
+            }
+            self.status = String::from(why);
             return false;
         }
         // Mirror the editor's indentation preference; servers that carry their
@@ -300,12 +366,18 @@ impl App {
         }
         // A range reply cannot complete a whole-document save, even
         // when both requests target the same tab.
-        if self.format_request_id.is_some() && self.save_after_format.is_some() {
+        if (self.source_save.is_some() || self.format_request_id.is_some())
+            && self.save_after_format.is_some()
+        {
             self.status = String::from(FORMAT_WAITS_FOR_SAVE);
             return;
         }
         if self.approval_check.as_ref().is_some_and(|c| c.path == path) {
             self.status = String::from(FORMAT_WAITS_FOR_CHECK);
+            return;
+        }
+        if let Some(why) = self.format_target_refusal(&path, Some(buffer_id)) {
+            self.status = String::from(why);
             return;
         }
         let text = self.editor.document_text();
@@ -352,11 +424,19 @@ impl App {
                 return true;
             }
         };
-        let buffer = self
-            .find_open_tab_for_format(&job.path, job_buf)
-            .map(|e| (e.document_text(), e.lines.clone(), e.has_final_newline()));
+        let buffer = self.find_open_tab_for_format(&job.path, job_buf).map(|e| {
+            (
+                e.document_text(),
+                e.lines.clone(),
+                e.has_final_newline(),
+                prettier_for_tab(e).is_some(),
+            )
+        });
         self.status = match buffer {
-            Some((text, lines, final_newline)) if text == job.sent => {
+            Some((.., false)) => {
+                String::from("Prettier result dropped: the Language Mode changed while it ran")
+            }
+            Some((text, lines, final_newline, _)) if text == job.sent => {
                 if formatted == job.sent {
                     String::from("Document already formatted")
                 } else {
@@ -405,7 +485,12 @@ impl App {
                     .is_some_and(|deadline| now >= deadline);
             if overdue {
                 let secs = FORMAT_ON_SAVE_TIMEOUT.as_secs();
-                self.save_without_formatting(&format!("the formatter did not answer in {secs} s"));
+                let who = if self.source_save.is_some() {
+                    "a source action"
+                } else {
+                    "the formatter"
+                };
+                self.save_without_formatting(&format!("{who} did not answer in {secs} s"));
             }
             return overdue;
         };
@@ -485,7 +570,14 @@ impl App {
         // answers every request with no edits (#1511), which is not "already
         // formatted". Another formatter's empty reply is its own answer.
         let shfmt_missing = server == Some(BASH_SERVER)
-            && path.as_deref().is_some_and(is_shell_script)
+            && path.as_deref().is_some_and(|path| {
+                self.lsp_doc_tabs()
+                    .find(|(tab, _)| tab.path.as_deref() == Some(path))
+                    .map_or_else(
+                        || is_shell_script(path),
+                        |(_, lang)| lang == crate::lsp::Language::BASH,
+                    )
+            })
             && !tool_on_path("shfmt", self.tool_search_path.as_deref());
         if unsupported {
             self.status = if selection {

@@ -1,5 +1,7 @@
 # Explorer 键盘导航与搜索（j/k/h/l、o、Ctrl+O、/ 搜索、活动文件高亮与自动展开居中）
 
+> 路径说明：合并 main 的 crate 拆分后，下文历史记录中的 `src/widgets/...` 现位于 `crates/croft-software-widgets/src/widgets/...`，`src/color_depth.rs` 位于 `crates/croft-software-core/src/color_depth.rs`；应用层仍在 `src/app/...`。
+
 本文记录 Explorer 文件树的 `j`/`k`/`h`/`l` 导航、`o` 折叠文件所在文件夹、`Ctrl+O` 激活、`/` 名称搜索（含折叠目录内匹配、首个匹配居中、`n`/`p` 步进与 `Esc` 取消），以及打开文件自动展开所在目录并居中、活动文件与所在目录高亮（含鼠标点击文件）的行为、实现与回归验证。
 
 > 修订说明：上一版实现了 `j`/`k`、普通 `o` 折叠文件所在目录、`Ctrl+O` 激活与旧的首字母 typeahead。本次按新需求改为：
@@ -24,7 +26,7 @@
 
 1. Explorer 聚焦时，`j` / `k` 上下移动选中行；`h` 折叠当前选中的文件夹（选中文件时折叠文件所在的直接父文件夹并选中该文件夹行）；`l` 展开当前选中的文件夹。
 2. 普通无修饰 `o`：选中的是文件时不打开文件，折叠该文件所在直接父文件夹并选中该文件夹行；选中的是文件夹时无动作。
-3. `Ctrl+O` 承担 Enter 式激活（打开文件并聚焦编辑器；文件夹展开/折叠）；`Enter` / `Ctrl+Enter` 行为不变。
+3. `Ctrl+O` 打开选中文件为预览标签并聚焦编辑器（文件夹展开/折叠）；`Enter` 以固定标签打开文件并聚焦编辑器，`Ctrl+Enter` 行为不变。单击文件/`→` 预览文件并保持 Explorer 焦点（上下移动继续跟随预览），双击以固定标签打开并聚焦编辑器（与 main 的预览跟随行为一致）。
 4. `/` 进入搜索模式：
    - 输入 `<xx>` 搜索显示名称中包含 `xx` 的文件/目录条目（不区分大小写，包含折叠目录内的隐藏条目）；
    - 在 `EXPLORER` 标题栏显示搜索词；
@@ -32,7 +34,7 @@
    - 回车确认后，`n` 跳到下一个匹配、`p` 跳到上一个匹配（到两端回绕）；
    - `Esc` 取消搜索模式并清除标题栏搜索词。
 5. 打开文件（点击/Enter Explorer、Go to File、切换标签、搜索结果、终端链接、启动 `--open-file` 等）时，如果它位于折叠目录中，自动展开其所有父目录（含折叠的根行与 compact 链），并将该文件行在 Explorer 视口中居中显示。
-6. 当前打开的文件行及其所在目录行使用强调色带高亮，树失去键盘焦点（编辑器聚焦）时仍保持可见；通过鼠标点击 Explorer 文件打开后同样高亮新文件及其目录。
+6. 当前打开的文件行及其所在目录行使用强调色带高亮，树失去键盘焦点（编辑器聚焦）时仍保持可见；通过鼠标单击/双击 Explorer 文件打开后同样高亮新文件及其目录，其中单击只预览并保留树焦点，双击才把焦点交给编辑器。
 
 ## 2. 行为定义
 
@@ -58,13 +60,15 @@
 - 不打开文件、不切换焦点到编辑器、不修改编辑器状态。
 - `Ctrl+O`、`Alt+O`、`Super+O` 不进入此分支。
 
-### 2.3 `Ctrl+O` 与 Enter
+### 2.3 鼠标点击、`→`、`Enter` 与 `Ctrl+O`
 
-- `KeyCode::Char('o')` 且 `key.modifiers == KeyModifiers::CONTROL` 时调用 `activate_tree_selection(false)`，与 `Enter` 共用激活流程：
-  - 文件夹：`FileTree::activate()` 展开或折叠，焦点留在 Explorer；
-  - 文件：`open_preview` 打开预览标签，成功后同步打开文件 mtime、同步状态栏，并把焦点交给编辑器（`focus_pane(Pane::Editor)`）；打开失败显示 `Error: ...`。
+- **鼠标单击文件**：调用 `open_explorer_file(path, false)` 以 `open_preview` 打开预览标签，成功打开后保留 Explorer 的键盘焦点（`focus_pane(Pane::Tree)`）并置 `explorer_preview_on_move = true`；随后用 `↑`/`↓`（以及 `j`/`k`）改变选区时会自动预览新选中的文件，直到双击/`Enter` 以固定标签打开（或关闭预览）。
+- **鼠标双击文件**：调用 `open_explorer_file(path, true)` 以 `open_pinned` 打开固定标签，并把焦点交给编辑器（`focus_pane(Pane::Editor)`），同时关闭预览跟随。
+- **`→`（Right）**：在文件上调用 `open_explorer_file(path, false)`，行为与单击相同（预览且焦点留在 Explorer）；在文件夹上展开该文件夹。
+- **`Enter`**：调用 `open_explorer_file(path, true)`，以固定标签打开并聚焦编辑器；文件夹展开/折叠。
+- **`Ctrl+O`**：`KeyCode::Char('o')` 且 `key.modifiers == KeyModifiers::CONTROL` 时调用 `activate_tree_selection(false)`：文件夹展开/折叠并保留 Explorer 焦点；文件用 `open_preview` 打开预览标签并聚焦编辑器（`focus_pane(Pane::Editor)`）；打开失败显示 `Error: ...`。
 - `Ctrl+Shift+O`（修饰键不完全等于 `CONTROL`）、`Alt+O`、`Super+O` 不触发树激活。
-- `Enter` 行为不变；`Ctrl+Enter` 仍以固定标签（`open_pinned`）打开文件。
+- `Ctrl+Enter` 仍以固定标签（`open_pinned`）打开文件并聚焦编辑器。
 
 ### 2.4 `/` 名称搜索
 
@@ -144,7 +148,7 @@
    - `src/widgets/file_tree/navigation.rs`：新增 `reveal_path_centered`；`center_selected` 在 `last_inner.height == 0` 时置 `center_pending`；`collapse_all`/`roots.rs::set_root` 清除待居中状态；
    - `src/widgets/file_tree/drawing.rs`：`ACTIVE_FILE_TINT = 0.34`、`ACTIVE_FOLDER_TINT = 0.16`、`FOCUSED_SELECTION_TINT = 0.46`、`active_file_fill`/`active_folder_fill`/`focused_selection_fill`、`legible_row_ink`、`ansi16_row_bg`/`emphasized_row_bg`（`Ansi16` 下 `ansi16_row_bg` 委托 `surface::ansi16_surface_band(t, t.chrome())`：深色主题返回 `Color::Blue`，浅色主题在 `t.lift == (0,0,0)` 时返回与拟合 chrome 不同的浅色槽 White/Gray）、`paint_row_band`；当前文件名与树聚焦选中的文件名使用 `Modifier::BOLD`；非 16 色下高亮行的名称与 git 状态字走 `legible_row_ink`，16 色下 `row_ink` 走 `ColorDepth::readable_fg_against` 且 `band_ink` 把同一可读前景应用到高亮行的图标/chevron/标记；未聚焦选中行在 16 色下也绘制可见色带（无 bar）；绘制时按上述优先级选择高亮带；`draw` 在 `center_pending` 时按首次绘制的视口居中；
    - `src/color_depth.rs`：新增 `shown_rgb`（拟合后实际 RGB）与 `readable_fg_against`（按指定底色在当前色深调色板里选满足 `MIN_TEXT_CONTRAST = 4.5` 的最近前景，近中性原色优先灰阶候选），供 16 色高亮带前景使用；
-   - `src/app/explorer.rs`：`render_explorer_sections` 开头把 `self.tree.color_depth = self.color_depth` 同步给树；`sync_explorer_active_file`、`sync_explorer_panels` 与 `render_explorer_sections` 调用、`h` 键先尝试 `collapse_selected_file_folder()` 再回落到 `collapse_selected()`；
+   - `src/app/explorer.rs`：`render_explorer_sections` 开头把 `self.tree.color_depth = self.color_depth` 同步给树；`sync_explorer_active_file`、`sync_explorer_panels` 与 `render_explorer_sections` 调用、`h` 键先尝试 `collapse_selected_file_folder()` 再回落到 `collapse_selected()`；`open_explorer_file(path, pin)` 统一处理单击/双击/`→`/`Enter`（`pin=false` 预览并留树焦点，`pin=true` 固定标签并聚焦编辑器），`preview_selection_on_move(previous)` 供 `↑`/`↓`/`j`/`k` 在预览跟随态刷新预览，`activate_tree_selection(false)` 处理 `Ctrl+O`；
    - 显式打开/定位文件的调用点（`search.rs` 的 Go to File 选择、`terminal_tools.rs` 的终端链接`open_at`、`breadcrumbs.rs` 的 `open_crumb_file`、`editor_tabs.rs` 的 `reopen_closed_tab`/`reveal_in_explorer`）统一改为 `reveal_path_centered`，确保即使打开的正是已激活文件也会展开并居中；
    - `docs/vim_pty_test.py`：`RealCroftPty` 新增逐格 SGR 前景/背景记录（`style_grid`、`_apply_sgr`、`cell_style`），供真实 PTY 颜色断言；
    - `docs/explorer_keyboard_pty_test.py`：新增 `run_active_file_reveal_and_highlight`，用真实 Ctrl+P、`h`/`l`、SGR 鼠标点击与颜色断言验证启动定位、Go to File 打开折叠目录文件后自动展开并居中、`h` 在文件上折叠父目录、点击文件后高亮移动到新文件及其目录。
@@ -155,7 +159,7 @@
 - **活动文件同步只在路径变化时展开/居中**：`sync_explorer_active_file` 以 `Editor::path` 是否变化为触发条件；用户手动折叠活动文件所在目录或滚动视图后，不会因为后续 tick/重绘而被强制展开或拉回居中。切换到另一文件再切回时才会重新展开并居中。
 - **活动目录高亮范围**：仅直接父目录行高亮，不把全部祖先目录都染色；compact 行通过 `Node::shows` 匹配父目录。
 - **居中夹紧与首帧**：目标行靠近树顶/底部时居中会被 `0..=max_scroll` 夹紧；树尚未绘制时（`last_inner.height == 0`）把居中推迟到首次 `draw`。
-- **鼠标点击文件**：点击文件后焦点转到编辑器，树的选中行与活动文件行重合；活动文件样式优先于未聚焦的灰色选中，因此编辑器中当前文件在 Explorer 中仍然明显高亮。
+- **鼠标点击文件**：单击文件只预览并保持 Explorer 焦点，树仍聚焦且选中行与活动文件行重合，使用树聚焦选区样式（accent 色带 + `▎`），上下移动继续跟随预览；双击/`Enter` 以固定标签打开并把焦点交给编辑器，此时活动文件样式优先于未聚焦的灰色选中，编辑器中当前文件在 Explorer 中仍然明显高亮。
 - **修饰键识别**：`Ctrl+O` 要求 `modifiers == CONTROL`；`Ctrl+Shift+O`、`Alt+O`、`Super+O` 不触发。`j`/`k`/`h`/`l`/`o`/`/` 要求无修饰键。
 - **搜索输入优先**：`/` 进入输入态后，`h`/`l`/`j`/`k`/`n`/`p` 等字符作为查询内容输入，不触发树动作；`Backspace` 编辑查询而不是移到回收站；`Esc` 优先取消搜索而不是清除多选。
 - **逐字符搜索的增量效果**：每输入一个字符立即重算并展开首个匹配的祖先。若中途某前缀匹配了隐藏项而后继续输入变成无匹配，之前展开的目录不会自动折叠（搜索不会撤销用户的展开状态）；这是实时搜索的正常行为。无任何前缀匹配时不会展开目录。
@@ -173,7 +177,7 @@
   - `python3 docs/explorer_keyboard_pty_test.py` → `EXPLORER KEYBOARD REAL-ENVIRONMENT PTY TEST PASSED!`，退出码 0。
   - 既有流程覆盖：初始只显示 `delta` 的 compact 链通过 `/deep` 命中被折叠的 `deep` 目录，展开并显示隐藏的 `target.txt`，`h` 折叠后 `/target` 仍能命中隐藏目标（`omega/echo.txt` 保持折叠）；`/delta` 确认后 `l` 展开（路径变为 `delta/deep`），按 `n` 前进到根文件 `delta-file.txt` 并由 `Ctrl+O` 打开验证编辑器内容 `delta-file-opened`（不卡在原行）；`/needleX` 输入态发送 `Ctrl+W` 后输入 `y`，标题变为 `EXPLORER /needleXy`，两次 Backspace 回到 `/needle`（Vim 窗口前缀不抢输入），首个匹配 `needle-match.txt` 居中显示；Enter 确认后 Esc 取消、`/alpha` 定位、`l` 展开 `alpha`/`j`/普通 `o` 折叠且不打开/`l` 再展开、`j` 后 `Ctrl+O` 打开并验证编辑器获得键盘、`k`/`h` 折叠/`l` 展开、`/target` 后 Enter、`n` 切到 `zebra-target.txt` 并由 `Ctrl+O` 打开、`p` 切回 `delta/deep/target.txt` 并由 `Ctrl+O` 打开、`Esc` 清除 `/target`；所有文件内容未被修改，退出码 0。
   - 新增 `run_ansi16_active_file_highlight`：真实环境设为 `TERM=xterm` 且移除 `COLORTERM`（`RealCroftPty` 新增 `env_overrides`），走 `ColorDepth::detect` 的 16 色路径；验证 `--open-file` 打开 `beta/bravo.txt` 时活动文件行与 `beta` 目录行底色为 ANSI Blue（`ansi4`）、普通行保持 `ansi0`；真实 SGR 点击展开 `gamma` 并点击 `clicked.txt` 后活动高亮移动到 `clicked.txt` 与 `gamma` 且仍为 `ansi4`；随后 `F6` 两次聚焦树并 `k` 选到 `bravo.txt`，验证聚焦选中行仍为 `ansi4` 且带 `▎`；再点击编辑器使树失焦，验证选中行仍为 `ansi4` 但保留 `▏` 边框而不是 bar，活动文件仍高亮；退出码 0。
-  - 新增 `run_active_file_reveal_and_highlight` 覆盖：启动时编辑器聚焦，其顶部焦点规则从正文到 minimap 列直到窗口右缘整条为 accent `#3994bc`；`--open-file` 启动打开 `beta/bravo.txt` 后自动展开 `beta`、`bravo.txt` 行活动高亮（`#244352` + 左侧 `▎`）且 `beta` 行目录高亮（`#1e2e35`）、普通行保持 `#191a1b`；`Ctrl+P` 打开未展开 compact 链中的 `delta/deep/target.txt` 后目录自动展开、`target.txt` 行位于树视口正中、父目录行同步高亮；按 `F6` 聚焦底部终端面板时其顶部焦点规则整条保持 accent `#3994bc`（覆盖 120 列宽度的右端，不再渐隐到 hairline），再按 `F6` 聚焦树时标题右侧焦点规则同样整条为 accent；聚焦树后选中文件按 `h` 折叠所在目录并选中目录行、`l` 展开，`j` 选回文件再按 `h` 再次折叠；真实 SGR 鼠标点击展开 `gamma` 后点击 `clicked.txt`，编辑器打开、目录自动展开居中、活动高亮移动到 `clicked.txt` 与 `gamma`；所有文件内容未被修改，退出码 0。
+  - 新增 `run_active_file_reveal_and_highlight` 覆盖：启动时编辑器聚焦，其顶部焦点规则从正文到 minimap 列直到窗口右缘整条为 accent `#3994bc`；`--open-file` 启动打开 `beta/bravo.txt` 后自动展开 `beta`、`bravo.txt` 行活动高亮（`#244352` + 左侧 `▎`）且 `beta` 行目录高亮（`#1e2e35`）、普通行保持 `#191a1b`；`Ctrl+P` 打开未展开 compact 链中的 `delta/deep/target.txt` 后目录自动展开、`target.txt` 行位于树视口正中、父目录行同步高亮；按 `F6` 聚焦底部终端面板时其顶部焦点规则整条保持 accent `#3994bc`（覆盖 120 列宽度的右端，不再渐隐到 hairline），再按 `F6` 聚焦树时标题右侧焦点规则同样整条为 accent；聚焦树后选中文件按 `h` 折叠所在目录并选中目录行、`l` 展开，`j` 选回文件再按 `h` 再次折叠；真实 SGR 鼠标点击展开 `gamma` 后单击 `clicked.txt`：编辑器打开预览、目录自动展开居中、活动高亮移动到 `clicked.txt` 与 `gamma`，但因单击保留树焦点而使用树聚焦选区带；再按 `Enter` 以固定标签打开并聚焦编辑器，高亮仍保留在 `clicked.txt` 与 `gamma`；所有文件内容未被修改，退出码 0。
 - **定向单元测试**：
   - `cargo test --bin croft -- --test-threads=4 widgets::file_tree color_depth`：**55 passed, 0 failed**（含 `active_file_and_its_folder_are_highlighted_on_surfaces_and_boxed_themes`、`active_and_selected_bands_keep_dim_name_inks_legible`、`ansi16_highlight_bands_use_visible_ansi_fill`（验证 16 色下活动文件/目录、聚焦与失焦选中行、ignored 与 6 种 git 装饰行的名称/图标/badge/chevron 全部 ≥4.5:1、truecolor 保持主题 tint）、`ansi16_light_surfaces_bands_use_light_fill_and_dark_ink`（用 `theme::test_light_surfaces_theme()` 的 `paper` 浅色 surfaces 主题验证色带为与拟合 chrome 不同的 White/Gray 且深色前景 ≥4.5:1）、`reveal_path_centered_centers_now_and_defers_until_painted`；`redrawing_the_file_tree_makes_no_heap_allocations` 在设置活动文件后仍为 0 分配）。
   - `cargo test --bin croft -- --test-threads=4 app::tests::golden widgets::file_tree widgets::surface widgets::search::tests app::tests::explorer app::tests::editor_view widgets::command_palette widgets::path_picker color_depth`：最终重跑 **230 passed, 0 failed**。

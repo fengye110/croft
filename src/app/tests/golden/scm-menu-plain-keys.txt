@@ -32,19 +32,19 @@ caret: hidden
 23|    │                              ││  21      let count = 42;                                                   │      |
 24|    │                              │└────────────────────────────────────────────────────────────────────────────┘      |
 25|    │                              │  PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                             ▾  ▴  |
-26|    │                              │ No problems have been detected in the workspace.                                   |
+26|    │                              │ No workspace report yet. Run Check Whole Project                                   |
 27|    │                              │                                                                                    |
 28|    │                              │                                                                                    |
 29|    │                              │                                                                                    |
 30|    │                              │                                                                                    |
 31|    │                              │                                                                                    |
-32|    │                              │                                                                                    |
-33|    │                              │                                                                                    |
-34|    ╰──────────────────────────────╯                                                                                    |
-35|    ────────────────────────────────                                                                                    |
-36|  *  ▾ COMMITS ¥ $ All Branc… ↗ ? *                                                                                     |
-37|     ● working tree                                                                                                     |
-38|     ● Y main Add the greet 797046d                                                                                     |
+32|    ╰──────────────────────────────╯                                                                                    |
+33|    ────────────────────────────────                                                                                    |
+34|     ▾ COMMITS ¥ $ All Branc… ↗ ? *                                                                                     |
+35|     ● working tree                                                                                                     |
+36|  *  │                                                                                                                  |
+37|     ● Y main Add the gree… 797046d                                                                                     |
+38|                                                                                                                        |
 39| <> golden ▌ ▐ VIM ▌   Y main •   ✕ 0 ! 0   Ready                         Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
 --- styles
@@ -119,7 +119,7 @@ r02 c114-119 fg=reset bg=#000000
 r03 c000-001 fg=reset bg=#000000
 r03 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r03 c003-003 fg=reset bg=#000000
-r03 c004-004 fg=#59cec1 bg=#000000
+r03 c004-004 fg=#58cec1 bg=#000000
 r03 c005-006 fg=#606878 bg=#000000
 r03 c007-012 fg=#e8eef8 bg=#000000 mod=BOLD
 r03 c013-028 fg=reset bg=#000000
@@ -135,7 +135,7 @@ r03 c113-113 fg=darkgray bg=#000000
 r03 c114-116 fg=#65737e bg=#1d1e20
 r03 c117-119 fg=reset bg=#1d1e20
 r04 c000-003 fg=reset bg=#000000
-r04 c004-004 fg=#57ccbf bg=#000000
+r04 c004-004 fg=#57cbbe bg=#000000
 r04 c005-028 fg=#4fb1a6 bg=#000000
 r04 c029-029 fg=reset bg=#252b37
 r04 c030-030 fg=#6cb6ff bg=#252b37
@@ -168,7 +168,7 @@ r05 c116-117 fg=#ebcb8b bg=#1d1e20
 r05 c118-118 fg=#b48ead bg=#1d1e20
 r05 c119-119 fg=#c0c5ce bg=#1d1e20
 r06 c000-003 fg=reset bg=#000000
-r06 c004-004 fg=#55c7ba bg=#000000
+r06 c004-004 fg=#55c6b9 bg=#000000
 r06 c005-005 fg=#4fb1a6 bg=#000000
 r06 c006-028 fg=reset bg=#000000
 r06 c029-029 fg=reset bg=#252b37
@@ -189,7 +189,7 @@ r07 c000-000 fg=#4e9aff bg=#000000
 r07 c001-001 fg=reset bg=#000000
 r07 c002-002 fg=#ffffff bg=#000000 mod=BOLD
 r07 c003-003 fg=reset bg=#000000
-r07 c004-004 fg=#54c4b8 bg=#000000
+r07 c004-004 fg=#53c3b7 bg=#000000
 r07 c005-005 fg=#4fb1a6 bg=#000000
 r07 c006-028 fg=reset bg=#000000
 r07 c029-029 fg=reset bg=#252b37
@@ -206,7 +206,7 @@ r07 c118-118 fg=#8fa1b3 bg=#1d1e20
 r07 c119-119 fg=#a3be8c bg=#1d1e20
 r08 c000-002 fg=reset bg=#000000
 r08 c003-003 fg=white bg=#4fb1a6 mod=BOLD
-r08 c004-004 fg=#53c2b5 bg=#000000
+r08 c004-004 fg=#52c1b4 bg=#000000
 r08 c005-028 fg=#4fb1a6 bg=#000000
 r08 c029-029 fg=reset bg=#252b37
 r08 c030-030 fg=#a3be8c bg=#252b37
@@ -231,7 +231,7 @@ r08 c117-119 fg=reset bg=#1d1e20
 r09 c000-001 fg=reset bg=#000000
 r09 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r09 c003-003 fg=reset bg=#000000
-r09 c004-004 fg=#52bfb3 bg=#000000
+r09 c004-004 fg=#51beb2 bg=#000000
 r09 c005-005 fg=#0e7e76 bg=#0e7e76
 r09 c006-028 fg=reset bg=#0e7e76
 r09 c029-029 fg=reset bg=#252b37
@@ -252,7 +252,7 @@ r09 c112-112 fg=reset bg=#303030
 r09 c113-113 fg=darkgray bg=#000000
 r09 c114-119 fg=reset bg=#000000
 r10 c000-003 fg=reset bg=#000000
-r10 c004-004 fg=#51bdb0 bg=#000000
+r10 c004-004 fg=#50bbaf bg=#000000
 r10 c005-013 fg=reset bg=#0e7e76
 r10 c014-021 fg=#ffffff bg=#0e7e76 mod=BOLD
 r10 c022-028 fg=reset bg=#0e7e76
@@ -274,7 +274,7 @@ r10 c114-119 fg=reset bg=#000000
 r11 c000-001 fg=reset bg=#000000
 r11 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r11 c003-003 fg=reset bg=#000000
-r11 c004-004 fg=#4fbaae bg=#000000
+r11 c004-004 fg=#4fb8ad bg=#000000
 r11 c005-005 fg=#0e7e76 bg=#0e7e76
 r11 c006-028 fg=reset bg=#0e7e76
 r11 c029-029 fg=reset bg=#252b37
@@ -289,7 +289,7 @@ r11 c112-112 fg=reset bg=#303030
 r11 c113-113 fg=darkgray bg=#000000
 r11 c114-119 fg=reset bg=#000000
 r12 c000-003 fg=reset bg=#000000
-r12 c004-004 fg=#4eb8ac bg=#000000
+r12 c004-004 fg=#4db6aa bg=#000000
 r12 c005-028 fg=#404858 bg=#000000
 r12 c029-029 fg=reset bg=#252b37
 r12 c030-030 fg=#88c0d0 bg=#252b37
@@ -305,7 +305,7 @@ r12 c114-119 fg=reset bg=#000000
 r13 c000-001 fg=reset bg=#000000
 r13 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r13 c003-003 fg=reset bg=#000000
-r13 c004-004 fg=#4db5a9 bg=#000000
+r13 c004-004 fg=#4cb3a8 bg=#000000
 r13 c005-006 fg=#b0b8c8 bg=#000000
 r13 c007-020 fg=#cccccc bg=#000000 mod=BOLD
 r13 c021-022 fg=reset bg=#000000
@@ -335,7 +335,7 @@ r13 c112-112 fg=reset bg=#303030
 r13 c113-113 fg=darkgray bg=#000000
 r13 c114-119 fg=reset bg=#000000
 r14 c000-003 fg=reset bg=#000000
-r14 c004-004 fg=#4cb3a7 bg=#000000
+r14 c004-004 fg=#4bb0a5 bg=#000000
 r14 c005-005 fg=reset bg=#000000
 r14 c006-006 fg=#dea584 bg=#000000
 r14 c007-007 fg=reset bg=#000000
@@ -376,7 +376,7 @@ r14 c114-119 fg=reset bg=#000000
 r15 c000-001 fg=reset bg=#000000
 r15 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r15 c003-003 fg=reset bg=#000000
-r15 c004-004 fg=#4bb0a5 bg=#000000
+r15 c004-004 fg=#4aaea3 bg=#000000
 r15 c005-006 fg=#b0b8c8 bg=#000000
 r15 c007-013 fg=#cccccc bg=#000000 mod=BOLD
 r15 c014-015 fg=reset bg=#000000
@@ -415,7 +415,7 @@ r15 c112-112 fg=reset bg=#303030
 r15 c113-113 fg=darkgray bg=#000000
 r15 c114-119 fg=reset bg=#000000
 r16 c000-003 fg=reset bg=#000000
-r16 c004-004 fg=#4aaea2 bg=#000000
+r16 c004-004 fg=#49aba0 bg=#000000
 r16 c005-005 fg=reset bg=#000000
 r16 c006-006 fg=#519aba bg=#000000
 r16 c007-007 fg=reset bg=#000000
@@ -440,9 +440,9 @@ r16 c112-112 fg=reset bg=#303030
 r16 c113-113 fg=darkgray bg=#000000
 r16 c114-119 fg=reset bg=#000000
 r17 c000-003 fg=reset bg=#000000
-r17 c004-004 fg=#49aba0 bg=#000000
+r17 c004-004 fg=#47a89e bg=#000000
 r17 c005-034 fg=reset bg=#000000
-r17 c035-035 fg=#9e9f80 bg=#000000
+r17 c035-035 fg=#99a082 bg=#000000
 r17 c036-041 fg=darkgray bg=#000000
 r17 c042-042 fg=reset bg=#000000
 r17 c043-046 fg=#c0c5ce bg=#000000
@@ -452,9 +452,9 @@ r17 c112-112 fg=reset bg=#303030
 r17 c113-113 fg=darkgray bg=#000000
 r17 c114-119 fg=reset bg=#000000
 r18 c000-003 fg=reset bg=#000000
-r18 c004-004 fg=#47a89e bg=#000000
+r18 c004-004 fg=#46a69b bg=#000000
 r18 c005-034 fg=reset bg=#000000
-r18 c035-035 fg=#99a082 bg=#000000
+r18 c035-035 fg=#94a185 bg=#000000
 r18 c036-041 fg=darkgray bg=#000000
 r18 c042-042 fg=reset bg=#000000
 r18 c043-043 fg=#ffd700 bg=#000000
@@ -463,18 +463,18 @@ r18 c112-112 fg=reset bg=#303030
 r18 c113-113 fg=darkgray bg=#000000
 r18 c114-119 fg=reset bg=#000000
 r19 c000-003 fg=reset bg=#000000
-r19 c004-004 fg=#46a69b bg=#000000
+r19 c004-004 fg=#45a399 bg=#000000
 r19 c005-034 fg=reset bg=#000000
-r19 c035-035 fg=#94a184 bg=#000000
+r19 c035-035 fg=#8fa287 bg=#000000
 r19 c036-041 fg=darkgray bg=#000000
 r19 c042-111 fg=reset bg=#000000
 r19 c112-112 fg=reset bg=#303030
 r19 c113-113 fg=darkgray bg=#000000
 r19 c114-119 fg=reset bg=#000000
 r20 c000-003 fg=reset bg=#000000
-r20 c004-004 fg=#45a399 bg=#000000
+r20 c004-004 fg=#44a096 bg=#000000
 r20 c005-034 fg=reset bg=#000000
-r20 c035-035 fg=#90a287 bg=#000000
+r20 c035-035 fg=#8aa38a bg=#000000
 r20 c036-041 fg=darkgray bg=#000000
 r20 c042-042 fg=reset bg=#000000
 r20 c043-044 fg=#b48ead bg=#000000 mod=BOLD
@@ -488,9 +488,9 @@ r20 c112-112 fg=reset bg=#303030
 r20 c113-113 fg=darkgray bg=#000000
 r20 c114-119 fg=reset bg=#000000
 r21 c000-003 fg=reset bg=#000000
-r21 c004-004 fg=#44a197 bg=#000000
+r21 c004-004 fg=#429e94 bg=#000000
 r21 c005-034 fg=reset bg=#000000
-r21 c035-035 fg=#8ba389 bg=#000000
+r21 c035-035 fg=#85a48c bg=#000000
 r21 c036-041 fg=darkgray bg=#000000
 r21 c042-042 fg=reset bg=#000000
 r21 c043-046 fg=#c0c5ce bg=#000000
@@ -515,9 +515,9 @@ r21 c112-112 fg=reset bg=#303030
 r21 c113-113 fg=darkgray bg=#000000
 r21 c114-119 fg=reset bg=#000000
 r22 c000-003 fg=reset bg=#000000
-r22 c004-004 fg=#439e94 bg=#000000
+r22 c004-004 fg=#419b91 bg=#000000
 r22 c005-034 fg=reset bg=#000000
-r22 c035-035 fg=#86a48b bg=#000000
+r22 c035-035 fg=#80a58e bg=#000000
 r22 c036-041 fg=darkgray bg=#000000
 r22 c042-042 fg=reset bg=#000000
 r22 c043-046 fg=#c0c5ce bg=#000000
@@ -531,9 +531,9 @@ r22 c112-112 fg=reset bg=#303030
 r22 c113-113 fg=darkgray bg=#000000
 r22 c114-119 fg=reset bg=#000000
 r23 c000-003 fg=reset bg=#000000
-r23 c004-004 fg=#429c92 bg=#000000
+r23 c004-004 fg=#40988f bg=#000000
 r23 c005-034 fg=reset bg=#000000
-r23 c035-035 fg=#82a58d bg=#000000
+r23 c035-035 fg=#7ba791 bg=#000000
 r23 c036-041 fg=darkgray bg=#000000
 r23 c042-042 fg=reset bg=#000000
 r23 c043-046 fg=#c0c5ce bg=#000000
@@ -546,15 +546,15 @@ r23 c112-112 fg=reset bg=#303030
 r23 c113-113 fg=darkgray bg=#000000
 r23 c114-119 fg=reset bg=#000000
 r24 c000-003 fg=reset bg=#000000
-r24 c004-004 fg=#409990 bg=#000000
+r24 c004-004 fg=#3f968c bg=#000000
 r24 c005-034 fg=reset bg=#000000
-r24 c035-035 fg=#7da690 bg=#000000
+r24 c035-035 fg=#76a893 bg=#000000
 r24 c036-113 fg=darkgray bg=#000000
 r24 c114-119 fg=reset bg=#000000
 r25 c000-003 fg=reset bg=#000000
-r25 c004-004 fg=#3f978d bg=#000000
+r25 c004-004 fg=#3e938a bg=#000000
 r25 c005-034 fg=reset bg=#000000
-r25 c035-035 fg=#79a792 bg=#000000
+r25 c035-035 fg=#71a995 bg=#000000
 r25 c036-036 fg=reset bg=#000000
 r25 c037-037 fg=#e7e7e7 bg=#000000 mod=BOLD
 r25 c038-045 fg=#e7e7e7 bg=#000000 mod=BOLD+UNDERLINED
@@ -571,112 +571,106 @@ r25 c086-112 fg=reset bg=#000000
 r25 c113-118 fg=#4fb1a6 bg=#000000
 r25 c119-119 fg=reset bg=#000000
 r26 c000-003 fg=reset bg=#000000
-r26 c004-004 fg=#3e948b bg=#000000
+r26 c004-004 fg=#3c9087 bg=#000000
 r26 c005-034 fg=reset bg=#000000
-r26 c035-035 fg=#74a894 bg=#000000
+r26 c035-035 fg=#6caa98 bg=#000000
 r26 c036-036 fg=reset bg=#000000
 r26 c037-084 fg=#606878 bg=#000000
 r26 c085-119 fg=reset bg=#000000
 r27 c000-003 fg=reset bg=#000000
-r27 c004-004 fg=#3d9288 bg=#000000
+r27 c004-004 fg=#3b8d85 bg=#000000
 r27 c005-034 fg=reset bg=#000000
-r27 c035-035 fg=#6fa996 bg=#000000
+r27 c035-035 fg=#68ab9a bg=#000000
 r27 c036-119 fg=reset bg=#000000
 r28 c000-003 fg=reset bg=#000000
-r28 c004-004 fg=#3c8f86 bg=#000000
+r28 c004-004 fg=#3a8b82 bg=#000000
 r28 c005-034 fg=reset bg=#000000
-r28 c035-035 fg=#6baa99 bg=#000000
+r28 c035-035 fg=#63ac9d bg=#000000
 r28 c036-119 fg=reset bg=#000000
 r29 c000-003 fg=reset bg=#000000
-r29 c004-004 fg=#3b8d84 bg=#000000
+r29 c004-004 fg=#398880 bg=#000000
 r29 c005-034 fg=reset bg=#000000
-r29 c035-035 fg=#66ac9b bg=#000000
+r29 c035-035 fg=#5eae9f bg=#000000
 r29 c036-119 fg=reset bg=#000000
 r30 c000-003 fg=reset bg=#000000
-r30 c004-004 fg=#3a8a81 bg=#000000
+r30 c004-004 fg=#37857d bg=#000000
 r30 c005-034 fg=reset bg=#000000
-r30 c035-035 fg=#61ad9d bg=#000000
+r30 c035-035 fg=#59afa1 bg=#000000
 r30 c036-119 fg=reset bg=#000000
 r31 c000-003 fg=reset bg=#000000
-r31 c004-004 fg=#38887f bg=#000000
+r31 c004-004 fg=#36837b bg=#000000
 r31 c005-034 fg=reset bg=#000000
-r31 c035-035 fg=#5dae9f bg=#000000
+r31 c035-035 fg=#54b0a4 bg=#000000
 r31 c036-119 fg=reset bg=#000000
 r32 c000-003 fg=reset bg=#000000
-r32 c004-004 fg=#37857d bg=#000000
-r32 c005-034 fg=reset bg=#000000
-r32 c035-035 fg=#58afa2 bg=#000000
+r32 c004-004 fg=#358078 bg=#000000
+r32 c005-005 fg=#368279 bg=#000000
+r32 c006-006 fg=#37837b bg=#000000
+r32 c007-007 fg=#38857c bg=#000000
+r32 c008-008 fg=#38867e bg=#000000
+r32 c009-009 fg=#39887f bg=#000000
+r32 c010-010 fg=#3a8981 bg=#000000
+r32 c011-011 fg=#3b8b82 bg=#000000
+r32 c012-012 fg=#3c8d84 bg=#000000
+r32 c013-013 fg=#3d8e85 bg=#000000
+r32 c014-014 fg=#3d9087 bg=#000000
+r32 c015-015 fg=#3e9188 bg=#000000
+r32 c016-016 fg=#3f938a bg=#000000
+r32 c017-017 fg=#40958b bg=#000000
+r32 c018-018 fg=#41968d bg=#000000
+r32 c019-019 fg=#42988e bg=#000000
+r32 c020-020 fg=#429990 bg=#000000
+r32 c021-021 fg=#439b91 bg=#000000
+r32 c022-022 fg=#449c93 bg=#000000
+r32 c023-023 fg=#459e94 bg=#000000
+r32 c024-024 fg=#46a096 bg=#000000
+r32 c025-025 fg=#47a197 bg=#000000
+r32 c026-026 fg=#47a399 bg=#000000
+r32 c027-027 fg=#48a49a bg=#000000
+r32 c028-028 fg=#49a69c bg=#000000
+r32 c029-029 fg=#4aa89d bg=#000000
+r32 c030-030 fg=#4ba99f bg=#000000
+r32 c031-031 fg=#4caba0 bg=#000000
+r32 c032-032 fg=#4caca2 bg=#000000
+r32 c033-033 fg=#4daea3 bg=#000000
+r32 c034-034 fg=#4eafa5 bg=#000000
+r32 c035-035 fg=#4fb1a6 bg=#000000
 r32 c036-119 fg=reset bg=#000000
 r33 c000-003 fg=reset bg=#000000
-r33 c004-004 fg=#36837a bg=#000000
-r33 c005-034 fg=reset bg=#000000
-r33 c035-035 fg=#54b0a4 bg=#000000
+r33 c004-035 fg=#606878 bg=#000000
 r33 c036-119 fg=reset bg=#000000
-r34 c000-003 fg=reset bg=#000000
-r34 c004-004 fg=#358078 bg=#000000
-r34 c005-005 fg=#368279 bg=#000000
-r34 c006-006 fg=#37837b bg=#000000
-r34 c007-007 fg=#38857c bg=#000000
-r34 c008-008 fg=#38867e bg=#000000
-r34 c009-009 fg=#39887f bg=#000000
-r34 c010-010 fg=#3a8981 bg=#000000
-r34 c011-011 fg=#3b8b82 bg=#000000
-r34 c012-012 fg=#3c8d84 bg=#000000
-r34 c013-013 fg=#3d8e85 bg=#000000
-r34 c014-014 fg=#3d9087 bg=#000000
-r34 c015-015 fg=#3e9188 bg=#000000
-r34 c016-016 fg=#3f938a bg=#000000
-r34 c017-017 fg=#40958b bg=#000000
-r34 c018-018 fg=#41968d bg=#000000
-r34 c019-019 fg=#42988e bg=#000000
-r34 c020-020 fg=#429990 bg=#000000
-r34 c021-021 fg=#439b91 bg=#000000
-r34 c022-022 fg=#449c93 bg=#000000
-r34 c023-023 fg=#459e94 bg=#000000
-r34 c024-024 fg=#46a096 bg=#000000
-r34 c025-025 fg=#47a197 bg=#000000
-r34 c026-026 fg=#47a399 bg=#000000
-r34 c027-027 fg=#48a49a bg=#000000
-r34 c028-028 fg=#49a69c bg=#000000
-r34 c029-029 fg=#4aa89d bg=#000000
-r34 c030-030 fg=#4ba99f bg=#000000
-r34 c031-031 fg=#4caba0 bg=#000000
-r34 c032-032 fg=#4caca2 bg=#000000
-r34 c033-033 fg=#4daea3 bg=#000000
-r34 c034-034 fg=#4eafa5 bg=#000000
-r34 c035-035 fg=#4fb1a6 bg=#000000
-r34 c036-119 fg=reset bg=#000000
-r35 c000-003 fg=reset bg=#000000
-r35 c004-035 fg=#606878 bg=#000000
-r35 c036-119 fg=reset bg=#000000
+r34 c000-004 fg=reset bg=#000000
+r34 c005-006 fg=#606878 bg=#000000
+r34 c007-013 fg=#e8eef8 bg=#000000 mod=BOLD
+r34 c014-014 fg=reset bg=#000000
+r34 c015-015 fg=#e7e7e7 bg=#000000 mod=BOLD
+r34 c016-016 fg=reset bg=#000000
+r34 c017-028 fg=#cccccc bg=#000000
+r34 c029-029 fg=reset bg=#000000
+r34 c030-030 fg=#e7e7e7 bg=#000000 mod=BOLD
+r34 c031-031 fg=reset bg=#000000
+r34 c032-032 fg=#e7e7e7 bg=#000000 mod=BOLD
+r34 c033-033 fg=reset bg=#000000
+r34 c034-034 fg=#e7e7e7 bg=#000000 mod=BOLD
+r34 c035-119 fg=reset bg=#000000
+r35 c000-004 fg=reset bg=#000000
+r35 c005-006 fg=#606878 bg=#000000
+r35 c007-018 fg=#cccccc bg=#000000
+r35 c019-119 fg=reset bg=#000000
 r36 c000-001 fg=reset bg=#000000
 r36 c002-002 fg=#9da5b4 bg=#000000 mod=BOLD
 r36 c003-004 fg=reset bg=#000000
-r36 c005-006 fg=#606878 bg=#000000
-r36 c007-013 fg=#e8eef8 bg=#000000 mod=BOLD
-r36 c014-014 fg=reset bg=#000000
-r36 c015-015 fg=#e7e7e7 bg=#000000 mod=BOLD
-r36 c016-016 fg=reset bg=#000000
-r36 c017-028 fg=#cccccc bg=#000000
-r36 c029-029 fg=reset bg=#000000
-r36 c030-030 fg=#e7e7e7 bg=#000000 mod=BOLD
-r36 c031-031 fg=reset bg=#000000
-r36 c032-032 fg=#e7e7e7 bg=#000000 mod=BOLD
-r36 c033-033 fg=reset bg=#000000
-r36 c034-034 fg=#e7e7e7 bg=#000000 mod=BOLD
-r36 c035-119 fg=reset bg=#000000
+r36 c005-005 fg=#4e9aff bg=#000000
+r36 c006-119 fg=reset bg=#000000
 r37 c000-004 fg=reset bg=#000000
-r37 c005-006 fg=#606878 bg=#000000
-r37 c007-018 fg=#cccccc bg=#000000
-r37 c019-119 fg=reset bg=#000000
-r38 c000-004 fg=reset bg=#000000
-r38 c005-005 fg=#4e9aff bg=#000000
-r38 c006-006 fg=reset bg=#000000
-r38 c007-013 fg=#4fb1a6 bg=#000000 mod=BOLD
-r38 c014-026 fg=#cccccc bg=#000000
-r38 c027-027 fg=reset bg=#000000
-r38 c028-034 fg=#8a93a5 bg=#000000
-r38 c035-119 fg=reset bg=#000000
+r37 c005-005 fg=#4e9aff bg=#000000
+r37 c006-006 fg=reset bg=#000000
+r37 c007-013 fg=#4fb1a6 bg=#000000 mod=BOLD
+r37 c014-026 fg=#cccccc bg=#000000
+r37 c027-027 fg=reset bg=#000000
+r37 c028-034 fg=#8a93a5 bg=#000000
+r37 c035-119 fg=reset bg=#000000
+r38 c000-119 fg=reset bg=#000000
 r39 c000-000 fg=reset bg=#264f4a
 r39 c001-002 fg=#e97c41 bg=#264f4a mod=BOLD
 r39 c003-010 fg=#c0c5ce bg=#264f4a mod=BOLD

@@ -22,6 +22,11 @@ mod rename;
 mod rust_analyzer;
 mod selection;
 mod semantic;
+mod server_edits;
+pub(super) use server_edits::{EditOrigin, LspAnswer};
+mod source_save;
+pub(super) use code_actions::ActionMenu;
+pub(super) use source_save::SourceSave;
 mod sync;
 mod typing;
 mod workspace_edits;
@@ -30,6 +35,8 @@ mod workspace_symbols;
 pub(super) use breadcrumbs::breadcrumb_symbol_chain;
 #[cfg(test)]
 pub(super) use breadcrumbs::sibling_symbols;
+pub(super) use breadcrumbs::{BreadcrumbCacheKey, StickyCacheKey};
+pub(super) use format::prettier_for_tab;
 pub(super) use hover_text::compose_hover;
 pub(super) use hover_text::format_diagnostics;
 pub(super) use outline::syntax_kind_of;
@@ -37,12 +44,15 @@ pub(super) use outline::syntax_kind_of;
 pub(super) use peek::peek_excerpt;
 #[cfg(test)]
 pub(super) use semantic::semantic_reply_is_current;
+pub(super) use sync::just_installed_covers_lang;
 pub(super) use sync::just_installed_covers_path;
 pub(super) use sync::store_diagnostics_update;
+pub(super) use sync::tab_lsp_language;
 pub(super) use sync::tool_on_path;
 use sync::*;
 pub(super) use typing::is_signature_help_trigger;
 pub(super) use typing::snippet_completion_item;
+pub(super) use workspace_edits::WorkspaceEditBatch;
 
 /// The language servers' own state on croft's side: the manager that runs
 /// them, what each open buffer last sent them, the diagnostics and
@@ -53,10 +63,22 @@ pub(super) struct LspState {
     /// startup (e.g. the background tokio runtime couldn't spawn); the
     /// rest of the editor stays fully functional without it.
     pub(super) manager: Option<crate::lsp::LspManager>,
+    /// Retained while a build pauses the manager and across server restarts.
+    pub(super) settings: crate::lsp::settings::Settings,
     /// Per-path snapshot of the last edit_seq we forwarded to the LSP
     /// manager. sync_lsp diffs every tick against the current tabs to
     /// emit did_open / did_change / did_close.
     pub(super) last_seen: std::collections::HashMap<PathBuf, u64>,
+    /// Per-path `tab_id` that produced the entry in `last_seen`, ensuring
+    /// single-line O(edit) patches only apply when the same editor buffer is
+    /// still speaking for the file.
+    pub(super) last_seen_tab: std::collections::HashMap<PathBuf, u64>,
+    /// The language each file in `last_seen` was opened under (#1066). A tab
+    /// that now asks for another one is closed there and opened afresh.
+    pub(super) routes: std::collections::HashMap<PathBuf, crate::lsp::Language>,
+    /// The languages an open file's text no longer goes out as (#1066), so a
+    /// report their servers had already sent about it can be told apart.
+    pub(super) retired_routes: std::collections::HashMap<PathBuf, Vec<crate::lsp::Language>>,
     /// What the last full `sync_lsp` worked from and left behind (#2062):
     /// while none of it has moved, a pass has nothing to send, close or
     /// rebuild, and finds that out without copying anything.
@@ -117,10 +139,10 @@ pub(super) struct LspState {
 /// matches, running it again would do nothing.
 pub(super) struct LspSynced {
     /// Each tab whose text the servers are sent, in order: its file, its
-    /// edit seq, and whether it spoke for the file (the first tab holding
-    /// it, and not held back for a proposal check), so that the file's
-    /// `last_seen` entry is that seq.
-    pub(super) docs: Vec<(PathBuf, u64, bool)>,
+    /// edit seq, its effective LSP language (#1066), and whether it spoke for
+    /// the file (the first tab holding it, and not held back for a proposal
+    /// check), so that the file's `last_seen` entry is that seq.
+    pub(super) docs: Vec<(PathBuf, u64, crate::lsp::Language, bool)>,
     /// The file a proposal check held back (#347), and its `last_seen`
     /// entry then.
     pub(super) held: Option<(PathBuf, Option<u64>)>,
@@ -140,7 +162,11 @@ impl LspState {
     pub(super) fn new(manager: Option<crate::lsp::LspManager>) -> Self {
         Self {
             manager,
+            settings: Default::default(),
             last_seen: std::collections::HashMap::new(),
+            last_seen_tab: std::collections::HashMap::new(),
+            routes: std::collections::HashMap::new(),
+            retired_routes: std::collections::HashMap::new(),
             synced: None,
             semantic_generation_seen: std::collections::HashMap::new(),
             diagnostics: std::collections::HashMap::new(),

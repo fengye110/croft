@@ -500,6 +500,7 @@ impl App {
             label: String::from("Rename Terminal"),
             buffer: current,
             caret: usize::MAX,
+            anchor: None,
             kind: PromptKind::RenameTerminal(idx),
             target_dir: PathBuf::new(),
             error: None,
@@ -537,6 +538,7 @@ impl App {
             label: String::from("Annotate Selection"),
             buffer,
             caret: usize::MAX,
+            anchor: None,
             kind: PromptKind::AnnotateTerminal {
                 pane,
                 line: sr,

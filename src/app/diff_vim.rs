@@ -312,6 +312,30 @@ impl App {
     /// Route a key in a diff view: Vim owns it when enabled, else the
     /// view's original scroll/copy/hunk handler keeps working unchanged.
     pub(super) fn route_diff_key(&mut self, key: KeyEvent) {
+        // 右侧编辑中（#1604）：编辑键优先。普通字符（含 u / s / r）由
+        // handle_diff_edit_key 插入正文，撤销/重做走编辑器自己的 undo/redo；
+        // F7 / Shift+F7 与 main 一致地跳到下一个/上一个变更并结束编辑。
+        if !self.vim_diff_active()
+            && self
+                .editor
+                .diff
+                .as_ref()
+                .is_some_and(|d| d.is_editing_right())
+        {
+            if matches!(key.code, KeyCode::F(7)) {
+                self.reset_vim_for_diff_chord();
+                if let Some(diff) = self.editor.diff.as_mut() {
+                    if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        diff.jump_prev_change();
+                    } else {
+                        diff.jump_next_change();
+                    }
+                }
+                return;
+            }
+            self.handle_diff_key(key);
+            return;
+        }
         // F7 / Shift+F7 were retired from diff views: swallow them so they
         // never fall through to the hidden text buffer or the editor's
         // gutter-change jump. Conflict buffers and the merge editor keep

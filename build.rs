@@ -26,15 +26,11 @@
 // so the package files that shape the binary (and flip `-dirty`) are
 // re-declared alongside. Outside a git tree nothing is emitted and cargo's
 // default behavior stands.
-#[path = "src/lsp/build_manifests.rs"]
-mod build_manifests;
 #[path = "src/build_meta/format.rs"]
 #[allow(dead_code)]
 mod build_meta_format;
 #[path = "src/release_notes/select.rs"]
 mod select;
-#[path = "build_ts_pack.rs"]
-mod ts_build;
 
 /// Bake this build's release highlights into the binary.
 ///
@@ -63,7 +59,9 @@ fn bake_release_notes() {
     let baked = select::baked(&dir, &version).unwrap_or_else(|e| panic!("{e}"));
     let out =
         std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("release_notes.md");
-    std::fs::write(&out, baked.text).expect("write release notes");
+    if std::fs::read_to_string(&out).ok().as_deref() != Some(baked.text.as_str()) {
+        std::fs::write(&out, baked.text).expect("write release notes");
+    }
     println!(
         "cargo:rustc-env=CROFT_NOTES_UNRELEASED={}",
         u8::from(baked.unreleased)
@@ -73,22 +71,12 @@ fn bake_release_notes() {
 fn main() {
     bake_release_notes();
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
-    build_manifests::generate_bundled_manifests(
-        std::path::Path::new(&root),
-        std::path::Path::new(&out_dir),
-    );
-    ts_build::build_compressed_grammars(
-        std::path::Path::new(&root),
-        std::path::Path::new(&out_dir),
-    );
-    ts_build::build_zstd_and_cold_pager(std::path::Path::new(&root));
     // git discovery walks UP from `-C`, so a crate unpacked inside some
     // unrelated repo (`cargo publish --dry-run` verifying under
     // `target/package/`, a registry snapshot under a $HOME that is itself a
     // git repo) would happily bake that ANCESTOR's commit as provenance.
     // Only a directory that is its own repo toplevel speaks for the source.
-    if !dir_is_repo_toplevel(&root) {
+    let Some(info) = query_git_provenance(&root) else {
         println!("cargo:rustc-env=CROFT_GIT_HASH=unknown");
         println!("cargo:rustc-env=CROFT_GIT_HASH_FULL=unknown");
         emit_build_metadata("unknown", "unknown");
@@ -99,8 +87,9 @@ fn main() {
         // source edit.
         println!("cargo:rerun-if-changed={root}/.git");
         return;
-    }
-    let suffix = if git_output(&root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+    };
+    let dirty = git_dirty_state(&root);
+    let suffix = if dirty.as_ref().is_some_and(|d| d.is_dirty) {
         "-dirty"
     } else {
         ""
@@ -110,27 +99,22 @@ fn main() {
     // abbreviation length follows `core.abbrev`/repo size, so short labels
     // for one commit can differ between builds and would read as false
     // drift (see `probe_drift` in `src/update_watch.rs`).
-    let hash = git_output(&root, &["rev-parse", "--short", "HEAD"])
-        .map(|h| format!("{h}{suffix}"))
-        .unwrap_or_else(|| String::from("unknown"));
+    let hash = format!("{}{suffix}", info.short);
+    let full = format!("{}{suffix}", info.full);
     println!("cargo:rustc-env=CROFT_GIT_HASH={hash}");
-    let full = git_output(&root, &["rev-parse", "HEAD"])
-        .map(|h| format!("{h}{suffix}"))
-        .unwrap_or_else(|| String::from("unknown"));
     println!("cargo:rustc-env=CROFT_GIT_HASH_FULL={full}");
     emit_build_metadata(&hash, &full);
-    watch_provenance_inputs(&root);
+    watch_provenance_inputs(
+        &root,
+        &info.git_paths,
+        dirty.as_ref().map(|d| d.witness_paths.as_slice()),
+    );
 }
 
-/// True only when `dir` is the working-tree root of its own repository —
-/// the one case where git's answers describe THIS source rather than some
-/// repository that merely contains the directory.
-fn dir_is_repo_toplevel(dir: &str) -> bool {
-    let Some(toplevel) = git_output(dir, &["rev-parse", "--show-toplevel"]) else {
-        return false;
-    };
-    let canon = |p: &str| std::fs::canonicalize(p).ok();
-    canon(dir).is_some() && canon(dir) == canon(&toplevel)
+struct GitProvenance {
+    short: String,
+    full: String,
+    git_paths: Vec<String>,
 }
 
 /// Emit the build time and git hashes both as env vars for display/tests and
@@ -183,17 +167,21 @@ fn emit_build_metadata(short_hash: &str, full_hash: &str) {
     std::fs::write(&path, source).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
-/// Declares every input that can move `CROFT_GIT_HASH`: the git metadata the
-/// hash reads, and the package files whose edits flip `-dirty`. A path is
-/// only declared when it exists — a declared-but-missing path makes cargo
-/// rerun on every build (`packed-refs` is the usual absentee); if it appears
-/// later, the operation that creates it also rewrites `refs`, which is
-/// watched.
-fn watch_provenance_inputs(root: &str) {
-    let Some(git_paths) = git_output(
-        root,
+struct GitDirty {
+    is_dirty: bool,
+    witness_paths: Vec<String>,
+}
+
+/// Query toplevel, HEAD (short and full), and watched git metadata paths in a
+/// single `git rev-parse` subprocess. Returns `None` unless `dir` is the
+/// working-tree root of its own repository — the one case where git's answers
+/// describe THIS source rather than some repository that merely contains it.
+fn query_git_provenance(dir: &str) -> Option<GitProvenance> {
+    let meta = git_output(
+        dir,
         &[
             "rev-parse",
+            "--show-toplevel",
             "--git-path",
             "HEAD",
             "--git-path",
@@ -203,23 +191,125 @@ fn watch_provenance_inputs(root: &str) {
             "--git-path",
             "packed-refs",
         ],
-    ) else {
-        return;
+    )?;
+    let mut lines = meta.lines();
+    let toplevel = lines.next()?;
+    let canon = |p: &str| std::fs::canonicalize(p).ok();
+    if canon(dir).is_none() || canon(dir) != canon(toplevel) {
+        return None;
+    }
+    let git_paths: Vec<String> = lines.map(str::to_string).collect();
+    let full = git_output(dir, &["rev-parse", "HEAD"]).unwrap_or_else(|| String::from("unknown"));
+    let short = if full == "unknown" {
+        String::from("unknown")
+    } else {
+        git_output(dir, &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_else(|| full.chars().take(7).collect())
     };
-    let package_files = [
+    Some(GitProvenance {
+        short,
+        full,
+        git_paths,
+    })
+}
+
+/// Return whether the worktree is dirty and any UTF-8 witness paths reported
+/// by `git status --porcelain -z`. Non-UTF-8 paths still mark `is_dirty = true`
+/// even when they cannot be emitted as UTF-8 rerun-if-changed witnesses.
+fn git_dirty_state(root: &str) -> Option<GitDirty> {
+    let out = std::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .args(["status", "--porcelain", "-z"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let is_dirty = !out.stdout.is_empty();
+    let mut witness_paths = Vec::new();
+    let mut iter = out.stdout.split(|&b| b == 0);
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let x = entry[0];
+        let y = entry[1];
+        if let Ok(path) = std::str::from_utf8(&entry[3..])
+            && !path.is_empty()
+        {
+            witness_paths.push(path.to_string());
+        }
+        // Renames/copies emit an extra NUL-terminated original path right after.
+        if (matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C'))
+            && let Some(orig) = iter.next()
+            && let Ok(path) = std::str::from_utf8(orig)
+            && !path.is_empty()
+        {
+            witness_paths.push(path.to_string());
+        }
+    }
+    Some(GitDirty {
+        is_dirty,
+        witness_paths,
+    })
+}
+
+/// Declares every input that can move `CROFT_GIT_HASH`: the git metadata the
+/// hash reads, and the package files whose edits flip `-dirty`.
+///
+/// When the tree is already dirty (`D` non-empty), the tree cannot return to
+/// clean without either changing git metadata (`HEAD`, `index`, `refs`,
+/// `packed-refs`) or modifying/reverting every path in `D` — and therefore in
+/// particular any single chosen witness path `w ∈ D`. Watching that single
+/// witness path alongside git metadata and config files keeps `CROFT_GIT_HASH`
+/// 100% exact across every clean↔dirty transition while letting active edit
+/// cycles on all other files skip re-running `build.rs` altogether.
+fn watch_provenance_inputs(root: &str, git_paths: &[String], dirty_paths: Option<&[String]>) {
+    let base_files = [
         "Cargo.toml",
         "Cargo.lock",
         "build.rs",
-        "build_ts_pack.rs",
         "rust-toolchain.toml",
-        "src",
-        "assets",
-        "tests",
     ];
-    for path in git_paths.lines().chain(package_files) {
+    for path in git_paths.iter().map(String::as_str).chain(base_files) {
         let path = std::path::Path::new(root).join(path);
         if path.exists() {
             println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+
+    // When clean, watch the whole source trees so the very first edit flips
+    // clean -> `-dirty`. When already dirty, watching one witness dirty path
+    // (preferring a non-`src/` path so source edits rarely touch it) suffices:
+    // reverting that witness reruns build.rs, which either picks the next
+    // remaining dirty witness or flips `-dirty` back to clean.
+    if let Some(dirty) = dirty_paths.filter(|p| !p.is_empty()) {
+        let witness = dirty
+            .iter()
+            .find(|p| !p.starts_with("src/") && !p.starts_with("crates/"))
+            .unwrap_or(&dirty[0]);
+        let full = std::path::Path::new(root).join(witness);
+        let watch = if full.exists() {
+            full
+        } else {
+            full.parent()
+                .filter(|p| p.exists())
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from(root))
+        };
+        println!("cargo:rerun-if-changed={}", watch.display());
+    } else {
+        for dir in ["src", "crates", "tests"] {
+            let path = std::path::Path::new(root).join(dir);
+            if path.exists() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
         }
     }
 }
@@ -231,6 +321,7 @@ fn git_output(root: &str, args: &[&str]) -> Option<String> {
     // construction — while HEAD answers from the foreign repo. Only filesystem
     // discovery may speak for this source, so git's env overrides are dropped.
     let out = std::process::Command::new("git")
+        .arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
         .env_remove("GIT_DIR")

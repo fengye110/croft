@@ -1092,6 +1092,33 @@ fn per_language_vscode_settings_apply_to_matching_tabs_and_shared_grammars() {
     }
 }
 
+/// Existing Markdown behaviour, explicit language choices and Alt+Z
+/// survive a focus sync. A changed workspace default reaches a new tab.
+#[test]
+fn word_wrap_defaults_follow_language_and_leave_tab_overrides_local() {
+    let (tmp, mut app) = app_with_vscode_settings(
+        r#"{"editor.wordWrap":"on", "[markdown]":{"editor.wordWrap":"off"}}"#,
+    );
+    app.editor.open(&tmp.path().join("m.c")).unwrap();
+    app.sync_blame();
+    assert!(app.editor.wrap_enabled());
+    app.editor.toggle_wrap();
+    app.apply_view_prefs();
+    app.sync_blame();
+    assert!(!app.editor.wrap_enabled());
+    app.editor.open(&tmp.path().join("README.md")).unwrap();
+    app.sync_blame();
+    assert!(!app.editor.wrap_enabled());
+    app.editor.open(&tmp.path().join("m.py")).unwrap();
+    app.sync_blame();
+    assert!(app.editor.wrap_enabled());
+    app.apply_merged_settings(&crate::prefs::Prefs::default());
+    assert!(!app.editor.wrap_enabled());
+    app.editor.open(&tmp.path().join("README.md")).unwrap();
+    app.sync_blame();
+    assert!(app.editor.wrap_enabled());
+}
+
 /// #1576: a project's `.vscode/settings.json` `editor.lineNumbers` sets
 /// the gutter; a value croft has no mode for is ignored.
 #[test]
@@ -1181,7 +1208,7 @@ fn file_association_updates_relanguage_tabs_respect_hand_picks_and_reroute_lsp()
 
     std::fs::write(tmp.path().join("c.tpl"), "<u>z</u>\n").unwrap();
     app.editor.open_pinned(&tmp.path().join("c.tpl")).unwrap();
-    app.dispatch_menu_action(MenuAction::SetLanguage(None), tmp.path().to_path_buf());
+    app.set_editor_language("plaintext");
 
     let rs = tmp.path().join("d.rs");
     std::fs::write(&rs, "fn main() {}\n").unwrap();
@@ -1289,6 +1316,33 @@ fn settings_hub_lists_toggles_provenance_and_layer_rows() {
     }
     assert!(app.vim.enabled, "{}", app.status);
     assert!(app.multi_cursor_persist, "{}", app.status);
+}
+
+/// #946: the two view settings are searchable. Changing wrap from the
+/// hub writes the local override without modifying the workspace default.
+#[test]
+fn settings_hub_word_wrap_and_minimap() {
+    let (tmp, mut app) = app_with_vscode_settings(r#"{"editor.wordWrap":"on"}"#);
+    app.editor.open(&tmp.path().join("m.c")).unwrap();
+    app.sync_blame();
+    assert!(app.editor.wrap_enabled());
+    let minimap = app.minimap.visible;
+    for query in ["word wrap", "minimap"] {
+        app.open_settings_view();
+        for ch in query.chars() {
+            app.handle_list_picker_key(key(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.handle_list_picker_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    }
+    assert!(!app.editor.wrap_enabled(), "{}", app.status);
+    assert_ne!(app.minimap.visible, minimap);
+    let again = App::new(tmp.path().to_path_buf()).unwrap();
+    assert_eq!(again.word_wrap, crate::prefs::WordWrap::Off);
+    assert!(
+        std::fs::read_to_string(tmp.path().join(".vscode/settings.json"))
+            .unwrap()
+            .contains("on")
+    );
 }
 
 /// #1054: toggling a row in the Settings hub keeps the filter query, caret,
@@ -1604,6 +1658,97 @@ fn settings_hub_toggle_refuses_workspace_local_symlink_and_fifo() {
 }
 
 // --- Live settings reload, remerge & startup invariant (#466, #2062, #2907)
+
+#[test]
+fn python_interpreter_setting_is_user_only_and_yields_to_local_envs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    let layer = crate::config_layers::workspace_config_path(&root);
+    std::fs::create_dir_all(layer.parent().unwrap()).unwrap();
+    let py = make_venv(tmp.path(), "tools");
+    std::fs::write(
+        &layer,
+        serde_json::json!({"python_interpreter": py}).to_string(),
+    )
+    .unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    assert!(app.python_interpreter_setting.is_none());
+    assert!(crate::python_env::active_project_python(&root).is_none());
+    let prefs = crate::prefs::Prefs {
+        python_interpreter: Some(py.display().to_string()),
+        ..Default::default()
+    };
+    // A kernel from before the setting runs on another Python: Restart Kernel
+    // moves it, and what the old kernel still had to say is not lost.
+    use crate::notebook_kernel::{CellRef, Event, KernelSession, Request};
+    let nb = root.join("n.ipynb");
+    let cells = r#"{"cells":[{"cell_type":"code","source":"1","metadata":{},"outputs":[]}],
+        "nbformat":4,"nbformat_minor":4,"metadata":{}}"#;
+    std::fs::write(&nb, cells).unwrap();
+    app.editor.open(&nb).unwrap();
+    let started = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = started.clone();
+    app.kernel_start_override = Some(Box::new(move |_| {
+        let (session, events, requests) = KernelSession::for_test();
+        record.borrow_mut().push((events, requests));
+        session
+    }));
+    let cell = CellRef {
+        cell_id: None,
+        index: 0,
+        source: "1".into(),
+    };
+    app.run_notebook_cells(vec![cell]);
+    app.notebook_kernel_request(Request::Restart);
+    assert_eq!(
+        started.borrow().len(),
+        1,
+        "the same Python: restarted in place"
+    );
+    app.apply_python_interpreter_setting(&prefs);
+    assert_eq!(crate::python_env::active_project_python(&root), Some(py));
+    let old = started.borrow()[0].0.clone();
+    old.send(Event::Ready {
+        kernel: "python3".into(),
+        display: "old".into(),
+    })
+    .unwrap();
+    for n in 0..5000 {
+        let output = serde_json::json!({"output_type": "stream", "name": "stdout",
+            "text": format!("line {n}\n")});
+        old.send(Event::Output {
+            id: "0-1".into(),
+            output,
+        })
+        .unwrap();
+    }
+    app.notebook_kernel_request(Request::Restart);
+    assert_eq!(started.borrow().len(), 2);
+    old.send(Event::Done {
+        id: "0-1".into(),
+        execution_count: Some(7),
+        status: "ok".into(),
+    })
+    .unwrap();
+    let new = started.borrow()[1].0.clone();
+    new.send(Event::Ready {
+        kernel: "python3".into(),
+        display: "new".into(),
+    })
+    .unwrap();
+    for _ in 0..10 {
+        app.poll_notebook_kernels();
+    }
+    let text = app.editor.lines.join("\n");
+    assert!(text.contains("line 0\\n") && text.contains("line 4999\\n"));
+    assert!(text.contains("\"execution_count\": 7"));
+    assert!(app.editor.notebook_running.is_empty());
+    assert_eq!(app.status, "Kernel ready: new");
+    let local = make_venv(&root, ".venv");
+    assert_eq!(crate::python_env::active_project_python(&root), Some(local));
+    app.apply_python_interpreter_setting(&crate::prefs::Prefs::default());
+    assert_eq!(crate::python_env::user_default_interpreter(), None);
+}
 
 /// #2062: a workspace `.croft/config.json` applies at startup through the same
 /// merge/apply step (recording provenance and `applied_settings`), reloads live
@@ -2499,11 +2644,11 @@ fn settings_editor_del_resets_layers_and_marks_changed_rows() {
     assert!(line_of("Esc close").contains("Del reset"));
     let changed = lines
         .iter()
-        .find(|l| l.contains("auto save ") && !l.contains("focus") && !l.contains("> auto"))
+        .find(|l| l.contains("Auto save ") && !l.contains("focus"))
         .cloned()
         .unwrap_or_default();
-    assert!(changed.contains("\u{2022} auto save "), "{changed}");
-    assert!(!line_of("auto save on focus change").contains('\u{2022}'));
+    assert!(changed.contains("\u{2022} Auto save "), "{changed}");
+    assert!(!line_of("Auto save on focus change").contains('\u{2022}'));
 
     // 3. Del drops bool and number keys while keeping sibling settings.
     let cfg = tempfile::tempdir().unwrap();
@@ -2733,8 +2878,8 @@ fn settings_editor_value_prompts_validation_and_overlay_render() {
     );
 }
 
-/// #1555: choice settings cycle in place (`locale`, `code_scanning`,
-/// `column_select_mode` even when absent from `config.json`), and invalid
+/// #1555: choice settings open a picker or step with Shift+Enter, even
+/// when absent from `config.json`. Cancel leaves the file alone and invalid
 /// choice values are refused without writing.
 #[test]
 fn settings_editor_choice_fields_and_invalid_values() {
@@ -2745,8 +2890,23 @@ fn settings_editor_choice_fields_and_invalid_values() {
     app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(app.settings_editor.is_some(), "still in editor");
+    let picker = app.list_picker.as_ref().expect("language choices");
+    assert_eq!(picker.selected_row().unwrap().label, "System language");
+    assert!(!app.popup_takes_the_mouse());
+    assert!(!cfg.path().join("config.json").exists());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.list_picker.is_none());
+    assert_eq!(selected_setting(&app).key, "locale");
+    assert!(!cfg.path().join("config.json").exists());
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    type_keys(&mut app, "de");
+    assert_eq!(app.settings_editor.as_ref().unwrap().query, "locale");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
     let lang = user_config(cfg.path())["locale"].clone();
-    assert!(lang.is_string(), "{lang}");
+    assert_eq!(lang, "de");
     assert_eq!(selected_setting(&app).value, lang);
 
     let cfg = tempfile::tempdir().unwrap();
@@ -2759,6 +2919,11 @@ fn settings_editor_choice_fields_and_invalid_values() {
     app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(app.input_prompt.is_none());
+    assert!(app.list_picker.is_some());
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
     assert_eq!(
         user_config(cfg.path())["code_scanning"],
         serde_json::json!("on")
@@ -2771,7 +2936,7 @@ fn settings_editor_choice_fields_and_invalid_values() {
         .as_mut()
         .unwrap()
         .set_query(String::from("column_select_mode"));
-    app.handle_settings_editor_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    app.handle_settings_editor_key(key(KeyCode::Enter, KeyModifiers::SHIFT));
     assert_eq!(
         app.column_select_mode,
         crate::prefs::ColumnSelectMode::ShiftAlt,
@@ -2783,6 +2948,51 @@ fn settings_editor_choice_fields_and_invalid_values() {
         text.contains("\"column_select_mode\": \"shift_alt\""),
         "{text}"
     );
+}
+
+/// #1555: Ctrl+, finds the settings that have no quick toggle. All routes
+/// use the editor's typed controls, even when the stored flag is negative.
+#[test]
+fn settings_hub_search_opens_typed_settings_and_positive_toggles() {
+    for (query, expected) in [
+        ("language", "locale"),
+        ("files.exclude", "files_exclude"),
+        ("search.exclude", "search_exclude"),
+        ("scrollback", "terminal_scrollback"),
+        ("save before", "disable_save_before_debug"),
+    ] {
+        let cfg = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.config_dir = cfg.path().to_path_buf();
+        app.run_command(crate::widgets::command_palette::Command::OpenSettings);
+        type_keys(&mut app, query);
+        let row = app.list_picker.as_ref().unwrap().selected_row().unwrap();
+        assert_eq!(row.id, format!("setting:{expected}"), "{query}");
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        match expected {
+            "locale" => assert_eq!(app.list_picker.as_ref().unwrap().title, "Language"),
+            "terminal_scrollback" => assert!(app.input_prompt.is_some()),
+            "disable_save_before_debug" => {
+                assert!(!app.save_before_debug);
+                assert_eq!(user_config(cfg.path())[expected], true);
+                let row = selected_setting(&app);
+                assert_eq!(row.label(&row.value), "Off");
+                app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+                    .unwrap();
+                assert!(app.save_before_debug);
+                assert_eq!(user_config(cfg.path())[expected], false);
+            }
+            _ => {
+                assert!(app.settings_editor.is_none());
+                assert_eq!(
+                    app.editor.path.as_deref(),
+                    Some(cfg.path().join("config.json").as_path())
+                );
+            }
+        }
+    }
 }
 
 /// #1555: pressing Enter on a list setting opens the chosen layer's config file
@@ -2830,4 +3040,29 @@ fn settings_editor_list_settings_open_chosen_layer_at_key() {
         opened.starts_with(cfg.path()) || opened.starts_with(cfg.path().canonicalize().unwrap())
     );
     assert_eq!(app.editor.cursor_row, 3);
+}
+
+/// Non-NotFound read errors (such as invalid UTF-8) must abort `write_setting`
+/// without overwriting or truncating the existing configuration file.
+#[test]
+fn write_setting_preserves_file_on_read_error() {
+    let cfg = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = cfg.path().join("config.json");
+    let invalid_utf8 = b"{\n  \"theme\": \"dark\",\n  \"note\": \"\xff\"\n}\n";
+    std::fs::write(&cfg_path, invalid_utf8).unwrap();
+
+    let mut app = settings_editor_app(cfg.path(), tmp.path());
+    app.write_setting("save_before_debug", serde_json::json!("all"));
+
+    assert_eq!(
+        std::fs::read(&cfg_path).unwrap(),
+        invalid_utf8,
+        "existing config bytes must be preserved on read error"
+    );
+    assert!(
+        app.status.contains("config.json"),
+        "status must report the failed config read: {}",
+        app.status
+    );
 }

@@ -385,12 +385,15 @@ def main() -> None:
         feature_short = short(ws, "feature/demo")
         base_short = short(ws, "feature/demo~1")
 
+        # 字符回退模式下每个提交占两行（节点行 + 连线行）；40 行视口放不下
+        # merge side/side work，用 60 行让初始图能看到它们，同时内容仍高于
+        # 视口以保留滚动条/滚轮验证。
         tui = vt.RealCroftPty(
             croft_bin,
             ws,
             open_file=notes,
             config={"vim_mode": True, "suppress_terminal_warning": True},
-            rows=40,
+            rows=60,
             cols=120,
             zen=False,
         )
@@ -777,22 +780,37 @@ def main() -> None:
             )
             wheel(tui, editor_left + 10, 12, up=True, n=24)
             wait_for(tui, lambda s: "merge feature" in editor_text(s), "拖动前回到图顶")
-            # 找到滚动条列（背景沿行变化的列）与 thumb 顶部。
+            # 找到滚动条列（背景沿行变化的列）与 thumb 顶部。面板高度随
+            # 终端行数变化：把采样与拖动范围定到 PROBLEMS 面板上方的编辑区。
+            lines = tui.screen_text().splitlines()
+            panel_top = next(
+                (
+                    y
+                    for y in range(len(lines) - 1, 4, -1)
+                    if "PROBLEMS" in lines[y]
+                ),
+                tui.rows - 1,
+            )
+            bar_bottom = panel_top - 4
             varying = []
             for x in range(tui.cols - 15, tui.cols - 1):
-                bgs = [tui.cell_style(x, r)[1] for r in range(5, 24)]
+                bgs = [
+                    tui.cell_style(x, r)[1] for r in range(5, bar_bottom)
+                ]
                 if len(set(bgs)) > 1:
                     varying.append((x, bgs))
             assert varying, "找不到 COMMITS 滚动条"
-            bar_x, bgs = varying[0]
+            # 最右侧有背景变化的列才是滚动条；选中行整行高亮会让左边的
+            # 多个列也出现背景变化，不能取 varying[0]。
+            bar_x, bgs = varying[-1]
             track_bg = bgs[-1]
             thumb_rows = [r + 5 for r, bg in enumerate(bgs) if bg != track_bg]
             assert thumb_rows, "滚动条没有可见 thumb"
             press_row = thumb_rows[0]
             tui.send(f"\x1b[<0;{bar_x + 1};{press_row + 1}M", settle=0.15)
-            for r in range(press_row + 1, 24):
+            for r in range(press_row + 1, bar_bottom):
                 tui.send(f"\x1b[<32;{bar_x + 1};{r + 1}M", settle=0.04)
-            tui.send(f"\x1b[<0;{bar_x + 1};24m", settle=0.5)
+            tui.send(f"\x1b[<0;{bar_x + 1};{bar_bottom + 1}m", settle=0.5)
             wait_for(
                 tui,
                 lambda s: " init " in editor_text(s)

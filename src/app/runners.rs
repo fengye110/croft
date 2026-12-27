@@ -3,13 +3,10 @@
 
 use super::*;
 
-/// How long one host gets in a fleet run (#363).
-///
-/// A ceiling on the CONNECT and a wall-clock bound on the whole thing: the
-/// issue's criterion is that a host which times out shows red without
-/// delaying the others, and only the second bound delivers that for a host
-/// that connects and then hangs.
-pub(super) const FLEET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Default per-host timeout for a fleet run (#363, #1040). Can be overridden
+/// via `fleet_timeout_secs` in config.json (`0` = no limit) or per-run via
+/// `hosts [60s]: command`.
+pub(super) const FLEET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What "open shell here" types for a fleet target (#363): nothing for
 /// localhost (the pane is already a shell there), `docker exec -it` for a
@@ -249,7 +246,10 @@ impl App {
     pub(super) fn say_why_test_runs_ended(&mut self) -> bool {
         let mut changed = false;
         if self.testing.take_refusal() {
-            self.status = String::from(crate::testing::NO_RUNNER_STATUS);
+            self.status = crate::testing::registry::no_runner_status_for(
+                &self.extensions_dir(),
+                &self.active_test_root,
+            );
             changed = true;
         }
         if self.testing.take_cancelled() {
@@ -300,7 +300,10 @@ impl App {
         {
             return true;
         }
-        self.status = String::from(crate::testing::NO_RUNNER_STATUS);
+        self.status = crate::testing::registry::no_runner_status_for(
+            &self.extensions_dir(),
+            &self.active_test_root,
+        );
         false
     }
 
@@ -328,6 +331,7 @@ impl App {
     /// Discovering the new root is the caller's.
     pub(super) fn reset_testing_to(&mut self, root: PathBuf) {
         self.active_test_root = root.clone();
+        self.coverage_install = None;
         self.test_worker.set_root(root);
         self.testing.reset();
         // The old root's run will never report its end (#856).
@@ -339,6 +343,67 @@ impl App {
         self.pending_test_debug = None;
         // Its names belong to the old project (#1535).
         self.last_test_run = None;
+        self.sync_test_failure_diagnostics();
+    }
+
+    /// Replace this runner's diagnostics, retaining any reports from
+    /// language servers and any cases outside a scoped rerun.
+    fn sync_test_failure_diagnostics(&mut self) -> bool {
+        use crate::lsp::manager::{Diagnostic, DiagnosticSeverity};
+        let mut by_file = std::collections::BTreeMap::<PathBuf, Vec<Diagnostic>>::new();
+        for name in self.testing.failed_names() {
+            let Some(failure) = self.testing.failure(&name) else {
+                continue;
+            };
+            let Some((file, line)) = &failure.site else {
+                continue;
+            };
+            let row = line.saturating_sub(1);
+            by_file.entry(file.clone()).or_default().push(Diagnostic {
+                start_line: row,
+                start_char: 0,
+                end_line: row,
+                end_char: u16::MAX as u32,
+                severity: DiagnosticSeverity::Error,
+                message: format!("{}: {}", crate::testing::leaf_name(&name), failure.reason),
+                tags: Default::default(),
+                code: None,
+                origin: None,
+            });
+        }
+        let mut affected = Vec::new();
+        for (path, sources) in &mut self.lsp.diagnostics {
+            if let Some(old) = sources.get(TEST_RUNNER_DIAG_SOURCE) {
+                if by_file.get(path) == Some(old) {
+                    by_file.remove(path);
+                } else {
+                    sources.remove(TEST_RUNNER_DIAG_SOURCE);
+                    if !by_file.contains_key(path) {
+                        affected.push(path.clone());
+                    }
+                }
+            }
+        }
+        self.lsp
+            .diagnostics
+            .retain(|_, sources| !sources.is_empty());
+        for (file, diags) in by_file {
+            affected.push(file.clone());
+            self.lsp
+                .diagnostics
+                .entry(file)
+                .or_default()
+                .insert(TEST_RUNNER_DIAG_SOURCE.into(), diags);
+        }
+        if affected.is_empty() {
+            return false;
+        }
+        for path in &affected {
+            self.show_merged_diagnostics(path);
+        }
+        self.rebuild_problems();
+        self.refresh_problems_badge();
+        true
     }
 
     /// Run everything with the runner's coverage tool (#263). Results
@@ -366,7 +431,7 @@ impl App {
                 self.status = format!(
                     "Coverage needs {tool}: run \"Testing: Install Coverage Tool\" ({install})"
                 );
-                self.coverage_install = Some(install);
+                self.coverage_install = Some((tool, install));
                 changed = true;
             }
             Some(CoverageError::NoReport) => {
@@ -381,9 +446,10 @@ impl App {
         }
         let fresh = self.testing.take_coverage_fresh();
         if fresh {
+            self.coverage_install = None;
             self.coverage_at = Some(std::time::SystemTime::now());
             if let Some(pct) = self.testing.coverage.as_ref().and_then(|c| c.percent()) {
-                self.status = format!("Coverage: {pct:.0}% of lines");
+                self.status = format!("Coverage: {pct:.0}% covered");
             }
         }
         if fresh || self.editor.path != self.coverage_lens_path {
@@ -443,21 +509,54 @@ impl App {
         }
     }
 
+    /// Recompute the pending coverage install command against the active test
+    /// root so a retry picks up a `.venv` created by an earlier attempt (#973).
+    pub(super) fn resolve_coverage_install(&mut self) -> Option<(&'static str, String)> {
+        let (tool, stored) = self.coverage_install.clone()?;
+        let refreshed =
+            crate::testing::worker::refresh_coverage_install(tool, &self.active_test_root);
+        // The interpreter pytest runs on since the offer may have no
+        // environment to install into. The stored command names another one.
+        if refreshed.is_none() && tool == "pytest-cov" {
+            self.coverage_install = None;
+            return None;
+        }
+        let command = refreshed.unwrap_or(stored);
+        self.coverage_install = Some((tool, command.clone()));
+        Some((tool, command))
+    }
+
     /// Install the runner's coverage tool in a terminal pane, where its
     /// output and any prompt are visible.
     pub(super) fn install_coverage_tool(&mut self) {
-        let Some(command) = self.coverage_install.clone() else {
+        use crate::testing::worker::{PytestCovTarget, pytest_cov_target};
+        let offered = self.coverage_install.clone();
+        let Some((tool, command)) = self.resolve_coverage_install() else {
             self.status = String::from("No coverage tool is missing");
             return;
         };
+        // Agreeing to one target is not agreeing to another (#1373): only a
+        // retry in the project's own venv may change its command unasked.
+        if tool == "pytest-cov"
+            && let Some((_, offer)) = offered.filter(|(_, offer)| *offer != command)
+            && let target = pytest_cov_target(&command)
+            && (target == PytestCovTarget::External || target != pytest_cov_target(&offer))
+        {
+            self.status = format!("The install target changed. Install again to run: {command}");
+            return;
+        }
         match crate::widgets::terminal::PtyTerminal::new(&self.active_test_root) {
             Ok(mut term) => {
+                let uid = term.uid();
                 term.set_manual_name(Some(String::from("coverage install")));
                 term.write_input(format!("{command}\r").as_bytes());
                 self.insert_terminal(term);
                 self.show_terminal = true;
                 self.focus_pane(Pane::Terminal);
                 self.status = format!("Installing: {command}");
+                // Track the install pane's completion so "Installing: ..."
+                // settles to finished/failed once the command exits (#973).
+                self.await_pane_outcome(uid, format!("{tool} install"));
             }
             Err(e) => self.status = format!("Could not open a terminal: {e}"),
         }
@@ -489,6 +588,9 @@ impl App {
         // "Running …" status (#856).
         let finished = self.testing.take_finished();
         let mut changed = self.announce_test_run_end(finished);
+        if finished.is_some() {
+            changed |= self.sync_test_failure_diagnostics();
+        }
         self.speak_test_run_end(finished, changed);
         if let Some(ok) = finished
             && self.testing.watch.finished(ok) == WatchNotice::NewlyRed
@@ -502,19 +604,35 @@ impl App {
             changed = true;
         }
         if self.testing.watch.scope().is_none() {
+            self.test_watch_runner_retry_at = None;
             return changed;
         }
         // Only a due rerun needs the runner looked up: that lookup reads the
         // runner manifests, and this runs on every pass of the main loop
         // while a watch is on (#1841).
         let now = std::time::Instant::now();
-        if self.testing.watch.due_at().is_none_or(|due| now < due) {
+        let Some(due) = self.testing.watch.due_at() else {
+            self.test_watch_runner_retry_at = None;
+            return changed;
+        };
+        if now < due {
             return changed;
         }
-        let busy = self.testing.is_busy()
-            || crate::testing::worker::runner_for(&self.extensions_dir(), &self.active_test_root)
-                .is_none();
-        let Some(scope) = self.testing.watch.take_due(now, busy) else {
+        if self.testing.is_busy()
+            || self
+                .test_watch_runner_retry_at
+                .is_some_and(|retry| now < retry)
+        {
+            return changed;
+        }
+        if crate::testing::worker::runner_for(&self.extensions_dir(), &self.active_test_root)
+            .is_none()
+        {
+            self.test_watch_runner_retry_at = Some(now + Duration::from_secs(1));
+            return changed;
+        }
+        self.test_watch_runner_retry_at = None;
+        let Some(scope) = self.testing.watch.take_due(now, false) else {
             return changed;
         };
         match scope {
@@ -572,11 +690,31 @@ impl App {
     /// a whole-workspace walk, so it runs on a background thread and the jump
     /// lands via the drain in [`Self::sync_explorer_panels`].
     pub(super) fn jump_to_test_source(&mut self, name: String) {
+        if let Some(failure) = self.testing.failure(&name)
+            && let Some((file, line)) = &failure.site
+        {
+            let status = format!(
+                "Failed {}: {}",
+                crate::testing::leaf_name(&name),
+                failure.reason
+            );
+            self.go_to_definition(file.clone(), line.saturating_sub(1), 0);
+            self.status = status;
+            return;
+        }
         let root = self.active_test_root.clone();
+        let cargo_source = self.testing.cargo_source(&name).map(Path::to_owned);
         let tx = self.test_jump_tx.clone();
         self.status = format!("Locating test {name}");
         std::thread::spawn(move || {
-            let hit = crate::testing::locate::find_test_source(&root, &name);
+            use crate::testing::locate::{find_cargo_test_source, find_test_source};
+            let hit = if let Some(path) = cargo_source
+                && let Some((_, test)) = name.split_once("::")
+            {
+                find_cargo_test_source(&path, test).or_else(|| find_test_source(&root, test))
+            } else {
+                find_test_source(&root, &name)
+            };
             let _ = tx.send((root, name, hit));
         });
     }
@@ -708,7 +846,10 @@ impl App {
         let (run, exact) = if let Some(py) = self.pytest_node_for_active_editor(&name, def_row) {
             py
         } else {
-            match self.testing.sole_case_with_leaf(&name) {
+            match self
+                .testing
+                .case_at_file(&name, self.editor.path.as_deref())
+            {
                 Some(full) => (full, true),
                 None => (name, false),
             }
@@ -752,8 +893,19 @@ impl App {
             return;
         };
         let root = self.active_test_root.clone();
-        let suite = crate::testing::worker::runner_for(&self.extensions_dir(), &root)
-            .and_then(|runner| file_test_suite(runner, &root, &path));
+        let suite =
+            crate::testing::worker::runner_for(&self.extensions_dir(), &root).and_then(|runner| {
+                let suite = file_test_suite(runner, &root, &path);
+                if runner == crate::testing::worker::Runner::Cargo
+                    && let Some(target) = self.testing.cargo_target_for(&path)
+                {
+                    if self.testing.cargo_source(&format!("{target}::")) == Some(&path) {
+                        return Some(target.to_owned());
+                    }
+                    return suite.map(|s| format!("{target}::{s}"));
+                }
+                suite
+            });
         let Some(suite) = suite else {
             self.status = String::from(
                 "Run Tests in Current File: the runner cannot pick out this file's tests; use Run All Tests",
@@ -909,7 +1061,10 @@ impl App {
     }
 
     pub(super) fn run_test_at_cursor_with_coverage_now(&mut self, name: String) {
-        let (run, exact) = match self.testing.sole_case_with_leaf(&name) {
+        let (run, exact) = match self
+            .testing
+            .case_at_file(&name, self.editor.path.as_deref())
+        {
             Some(full) => (full, true),
             None => (name, false),
         };
@@ -1097,8 +1252,8 @@ impl App {
                     compound.answers = run.answers;
                     self.launch_compound(&compound);
                 }
-                InputThen::Task(task) => {
-                    self.run_project_task(with_answers(*task, &run.answers));
+                InputThen::Task(task, folder) => {
+                    self.run_project_task_from(with_answers(*task, &run.answers), folder);
                 }
             }
             return;
@@ -1129,7 +1284,7 @@ impl App {
                 self.open_list_picker(picker, "");
             }
             InputKind::Command { command } => {
-                let task = matches!(run.then, InputThen::Task(_));
+                let task = matches!(run.then, InputThen::Task(..));
                 self.input_run = None;
                 let msg = format!(
                     "${{input:{}}} runs the command \"{command}\", which croft cannot run",
@@ -1208,6 +1363,13 @@ impl App {
     /// correlate the task's FinishedCommand (the preLaunchTask gate, #250);
     /// `None` when no pane could be started (already reported in `status`).
     pub fn run_project_task(&mut self, task: crate::tasks::Task) -> Option<u64> {
+        let root = self.active_workspace_root();
+        self.run_project_task_from(task, root)
+    }
+
+    /// [`Self::run_project_task`] in the workspace folder `folder`, whichever
+    /// is active by the time its inputs are answered.
+    fn run_project_task_from(&mut self, task: crate::tasks::Task, folder: PathBuf) -> Option<u64> {
         // Its `${input:…}` values first (#1424); the task runs once they
         // are answered.
         let refs = task.input_refs();
@@ -1222,7 +1384,7 @@ impl App {
                 &refs,
                 &defs,
                 &answers,
-                InputThen::Task(Box::new(task.clone())),
+                InputThen::Task(Box::new(task.clone()), folder.clone()),
             ) {
                 Ok(true) => {}
                 Ok(false) => return None,
@@ -1232,8 +1394,7 @@ impl App {
                 }
             }
         }
-        let root = self.active_workspace_root();
-        self.run_project_task_in(task, root)
+        self.run_project_task_in(task, folder)
     }
 
     /// [`Self::run_project_task`] in the workspace folder `folder`: the pane
@@ -1277,6 +1438,7 @@ impl App {
         };
         let command = format!("{}{line}\r", crate::widgets::terminal::CLEAR_TYPED_LINE);
         self.last_task = Some(task.clone());
+        self.last_task_root = folder.clone();
         // Reuse only a pane whose shell is standing exactly where this
         // task will run: after a re-root the old pane's label still
         // matches, and running the new project's build there builds the
@@ -1369,13 +1531,31 @@ impl App {
     /// Tasks: Rerun Last Task.
     pub fn rerun_last_task(&mut self) {
         match self.last_task.clone() {
-            Some(mut task) => {
+            Some(task) => {
+                let label = task.label.clone();
+                // Where it ran, not where the focus has gone since: the
+                // command is that folder's.
+                let folder = self.last_task_root.clone();
+                if !self.roots.iter().any(|root| root == folder) {
+                    self.status = format!(
+                        "Task \u{201c}{label}\u{201d} not run: its folder is no longer in the workspace"
+                    );
+                    return;
+                }
+                let Some(mut task) = crate::tasks::refreshed(task, &folder) else {
+                    self.status = format!(
+                        "Task \u{201c}{label}\u{201d} not run: pyproject.toml no longer gives it. Pick one with Run Task"
+                    );
+                    return;
+                };
                 // The last run's `${input:…}` answers are asked again rather
                 // than reused, as VS Code does (#1424).
                 if let Some(v) = task.vscode.as_mut() {
                     v.answers.clear();
                 }
-                self.start_project_task(task)
+                self.run_with_unsaved_saved("the task", |app| {
+                    app.run_project_task_from(task, folder);
+                });
             }
             None => self.status = "No task has run yet".to_string(),
         }
@@ -1402,6 +1582,435 @@ impl App {
         })
     }
 
+    // ---- Python interpreter discovery & selection (#1373) ----
+
+    pub(super) fn python_interpreters_disk_enabled(&self) -> bool {
+        !(cfg!(test) && self.config_dir == crate::paths::config_dir())
+    }
+
+    pub(super) fn python_interpreters_store_path(&self) -> PathBuf {
+        self.config_dir.join("python_interpreters.json")
+    }
+
+    /// Restore any per-workspace saved interpreter for `root` from
+    /// `<config_dir>/python_interpreters.json` into the active registry.
+    pub(super) fn load_saved_python_interpreter_for_root(&mut self, root: &Path) {
+        if !self.python_interpreters_disk_enabled() {
+            return;
+        }
+        let store = self.python_interpreters_store_path();
+        if let Some(saved) = crate::python_env::saved_interpreter_for(&store, root)
+            && crate::proc::find::runnable(&saved)
+        {
+            crate::python_env::set_workspace_explicit(root, Some(saved));
+            self.cache_python_status_for(root);
+        }
+    }
+
+    /// [`Self::load_saved_python_interpreter_for_root`] and the folder's status
+    /// label, once a launch has drawn its first frame.
+    pub(super) fn restore_python_interpreter_for(&mut self, root: &Path) {
+        if crate::startup_gate::first_frame_pending() {
+            if !self.python_roots_deferred.iter().any(|r| r == root) {
+                self.python_roots_deferred.push(root.to_path_buf());
+            }
+            return;
+        }
+        crate::python_env::add_workspace_folder(root);
+        self.load_saved_python_interpreter_for_root(root);
+        self.cache_python_status_for(root);
+    }
+
+    /// Do what [`Self::restore_python_interpreter_for`] put off.
+    fn restore_deferred_python_interpreters(&mut self) -> bool {
+        if self.python_roots_deferred.is_empty() || crate::startup_gate::first_frame_pending() {
+            return false;
+        }
+        let mut moved = false;
+        for root in std::mem::take(&mut self.python_roots_deferred) {
+            let before = crate::python_env::explicit_interpreter(&root);
+            self.restore_python_interpreter_for(&root);
+            moved |= crate::python_env::explicit_interpreter(&root) != before;
+        }
+        if moved {
+            self.restart_python_language_servers();
+        }
+        true
+    }
+
+    /// Apply the user-level `python_interpreter` setting (#1373), restarting
+    /// running Python language servers if it changed.
+    pub(super) fn apply_python_interpreter_setting(&mut self, p: &crate::prefs::Prefs) {
+        if p.python_interpreter == self.python_interpreter_setting {
+            return;
+        }
+        self.python_interpreter_setting = p.python_interpreter.clone();
+        let resolved = p.python_interpreter.as_deref().and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let expanded = if let Some(rest) = trimmed.strip_prefix("~/")
+                && let Some(home) = std::env::var_os("HOME")
+            {
+                PathBuf::from(home).join(rest)
+            } else {
+                PathBuf::from(trimmed)
+            };
+            Some(expanded)
+        });
+        crate::python_env::set_user_default(resolved);
+        let roots: Vec<PathBuf> = self.roots.iter().map(Path::to_path_buf).collect();
+        for root in &roots {
+            self.restore_python_interpreter_for(root);
+        }
+        if !cfg!(test) {
+            for root in &roots {
+                self.kick_python_interpreter_discovery_for(root);
+            }
+        }
+        self.restart_python_language_servers();
+    }
+
+    /// Discover Poetry / Pipenv / Hatch / pyenv / conda / venv interpreters
+    /// for `root` off the UI thread (#1373), beside any still under way for
+    /// the other workspace folders.
+    pub(super) fn kick_python_interpreter_discovery_for(&mut self, root: &Path) {
+        let key = root.to_path_buf();
+        let root = key.clone();
+        let user_setting = self
+            .python_interpreter_setting
+            .as_deref()
+            .map(PathBuf::from);
+        let env = crate::python_env::DiscoveryEnv::current();
+        if let Ok(job) = crate::jobs::Job::spawn(
+            "python-env",
+            crate::jobs::Start::AfterFirstFrame,
+            move || {
+                let saved = crate::python_env::explicit_interpreter(&root);
+                crate::python_env::discover_interpreters(
+                    &root,
+                    saved.as_deref(),
+                    user_setting.as_deref(),
+                    &env,
+                )
+            },
+        ) {
+            self.python_interpreter_jobs.insert(key, job);
+        }
+    }
+
+    /// Drain finished background Python interpreter discovery (#1373).
+    pub(super) fn poll_python_interpreters(&mut self) -> bool {
+        let restored = self.restore_deferred_python_interpreters();
+        let mut landed = Vec::new();
+        self.python_interpreter_jobs
+            .retain(|root, job| match job.poll() {
+                crate::jobs::Poll::Done(list) => {
+                    landed.push((root.clone(), list));
+                    false
+                }
+                crate::jobs::Poll::Pending => true,
+                crate::jobs::Poll::Died => false,
+            });
+        let mut changed = restored;
+        for (root, list) in landed {
+            changed |= self.land_python_discovery(root, list);
+        }
+        changed
+    }
+
+    fn land_python_discovery(
+        &mut self,
+        root: PathBuf,
+        mut list: Vec<crate::python_env::PythonInterpreter>,
+    ) -> bool {
+        if !self.roots.iter().any(|r| r == root) {
+            return false;
+        }
+        // A nested project with no venv of its own falls back to what was
+        // discovered even where the folder's own venv hides it.
+        let before = (
+            crate::python_env::lsp_env_for_root(&root),
+            crate::python_env::discovered_interpreter(&root),
+        );
+        // Found through files of the repository, an environment inside it is
+        // only offered in the picker. Its `.venv` is looked up by name.
+        let discovered_external = list.iter().find_map(|interp| {
+            use crate::python_env::InterpreterSource as Src;
+            if interp.path.starts_with(&root) {
+                return None;
+            }
+            matches!(
+                interp.source,
+                Src::Poetry | Src::Pipenv | Src::Hatch | Src::Pyenv | Src::Conda | Src::VirtualEnv
+            )
+            .then(|| interp.path.clone())
+        });
+        crate::python_env::set_workspace_discovered(&root, discovered_external);
+        // The user may have entered a path while we were still discovering.
+        if let Some(active) = crate::python_env::explicit_interpreter(&root)
+            && list.first().is_none_or(|row| row.path != active)
+        {
+            list.retain(|i| i.path != active);
+            list.insert(
+                0,
+                crate::python_env::describe_interpreter(
+                    active,
+                    crate::python_env::InterpreterSource::SavedWorkspace,
+                ),
+            );
+        }
+        self.python_interpreters_by_root.insert(root.clone(), list);
+        self.cache_python_status_for(&root);
+        if self.python_picker_root.as_ref() == Some(&root)
+            && self.list_picker.as_ref().is_some_and(|p| {
+                p.purpose == crate::widgets::list_picker::ListPurpose::PythonInterpreter
+            })
+        {
+            // A slow probe can finish while the user is already searching.
+            // Keep the selected path even if discovery inserted a row above it.
+            let selected = self
+                .list_picker
+                .as_ref()
+                .and_then(|p| p.selected_row())
+                .and_then(|row| row.id.parse::<usize>().ok())
+                .and_then(|i| self.pending_python_interpreters.get(i).cloned());
+            let rows = self.python_interpreter_rows_for(&root);
+            if let Some(picker) = self.list_picker.as_mut() {
+                let preferred = selected
+                    .as_ref()
+                    .and_then(|path| {
+                        self.pending_python_interpreters
+                            .iter()
+                            .position(|p| p == path)
+                    })
+                    .map(|i| i.to_string())
+                    .unwrap_or_default();
+                picker.rows = rows;
+                picker.restore_view(
+                    picker.query.clone(),
+                    picker.cursor,
+                    &preferred,
+                    picker.selected,
+                    picker.scroll,
+                );
+            }
+        }
+        let after = (
+            crate::python_env::lsp_env_for_root(&root),
+            crate::python_env::discovered_interpreter(&root),
+        );
+        if after != before {
+            self.restart_python_language_servers();
+        }
+        true
+    }
+
+    /// Restart Python language servers (`ty`, `ruff`, `basedpyright`,
+    /// `pyright`) so they pick up a newly selected or discovered interpreter's
+    /// environment and exact Python path (#1373).
+    pub(super) fn restart_python_language_servers(&mut self) {
+        let Some(lsp) = self.lsp.manager.as_ref() else {
+            return;
+        };
+        let Some(python) = crate::lsp::languages::resolve("python") else {
+            return;
+        };
+        lsp.restart_servers_for_language(python);
+        // Drop cached edit versions and diagnostics for Python files so
+        // `sync_lsp` immediately re-opens them against the restarted servers.
+        self.lsp
+            .last_seen
+            .retain(|p, _| crate::lsp::Language::from_path(p) != Some(python));
+        self.lsp
+            .diagnostics
+            .retain(|p, _| crate::lsp::Language::from_path(p) != Some(python));
+        self.rebuild_problems();
+    }
+
+    /// **Python: Select Interpreter** (#1373): list discovered interpreters
+    /// plus `"Enter interpreter path…"` (and auto-detect reset when overridden).
+    pub(super) fn open_python_interpreter_picker(&mut self) {
+        use crate::widgets::list_picker::{ListPicker, ListPurpose};
+        self.poll_python_interpreters();
+        let root = self.active_workspace_root();
+        self.python_picker_root = Some(root.clone());
+        // Keep the path entry usable even if an environment tool hangs.
+        if !cfg!(test) && !self.python_interpreter_jobs.contains_key(&root) {
+            self.kick_python_interpreter_discovery_for(&root);
+        }
+        let rows = self.python_interpreter_rows_for(&root);
+        let picker = ListPicker::new(
+            ListPurpose::PythonInterpreter,
+            "Python: Select Interpreter",
+            rows,
+        );
+        self.open_list_picker(picker, "No Python interpreters found");
+    }
+
+    fn python_interpreter_rows_for(
+        &mut self,
+        root: &Path,
+    ) -> Vec<crate::widgets::list_picker::ListRow> {
+        use crate::widgets::list_picker::ListRow;
+        let active =
+            crate::python_env::resolve_workspace_python(root, std::env::var_os("PATH").as_deref());
+        let mut rows = vec![ListRow {
+            id: String::from("enter_path"),
+            label: String::from("Enter interpreter path\u{2026}"),
+        }];
+        if crate::python_env::explicit_interpreter(root).is_some() {
+            rows.push(ListRow {
+                id: String::from("auto"),
+                label: String::from("Use auto-detected interpreter (clear workspace override)"),
+            });
+        }
+        let mut targets = Vec::new();
+        if let Some(interpreters) = self.python_interpreters_by_root.get(root) {
+            for interp in interpreters {
+                let is_active = active.as_ref() == Some(&interp.path);
+                let id = targets.len().to_string();
+                targets.push(interp.path.clone());
+                rows.push(ListRow {
+                    id,
+                    label: interp.picker_label(is_active),
+                });
+            }
+        }
+        self.pending_python_interpreters = targets;
+        rows
+    }
+
+    /// Persist (or clear with `None`) the Python interpreter choice of the
+    /// folder the picker opened for (else the active one), update its cached status-bar label, and restart
+    /// Python language servers (#1373).
+    pub(super) fn select_python_interpreter(&mut self, chosen: Option<PathBuf>) {
+        let root = self
+            .python_picker_root
+            .take()
+            .unwrap_or_else(|| self.active_workspace_root());
+        match chosen {
+            Some(path) => {
+                if !crate::proc::find::runnable(&path) {
+                    self.status =
+                        format!("Not an executable Python interpreter: {}", path.display());
+                    return;
+                }
+                if self.python_interpreters_disk_enabled() {
+                    let store = self.python_interpreters_store_path();
+                    if let Err(e) =
+                        crate::python_env::save_workspace_interpreter(&store, &root, Some(&path))
+                    {
+                        self.status = format!("Could not save Python interpreter: {e}");
+                        return;
+                    }
+                }
+                crate::python_env::set_workspace_explicit(&root, Some(path.clone()));
+                let desc = crate::python_env::describe_interpreter(
+                    path.clone(),
+                    crate::python_env::InterpreterSource::SavedWorkspace,
+                );
+                let label = desc.status_label();
+                let list = self
+                    .python_interpreters_by_root
+                    .entry(root.clone())
+                    .or_default();
+                list.retain(|i| i.path != path);
+                list.insert(0, desc);
+                self.cache_python_status_for(&root);
+                self.restart_python_language_servers();
+                self.status = format!("Python interpreter: {label}");
+            }
+            None => {
+                if self.python_interpreters_disk_enabled() {
+                    let store = self.python_interpreters_store_path();
+                    if let Err(e) =
+                        crate::python_env::save_workspace_interpreter(&store, &root, None)
+                    {
+                        self.status = format!("Could not clear Python interpreter: {e}");
+                        return;
+                    }
+                }
+                crate::python_env::set_workspace_explicit(&root, None);
+                self.python_interpreters_by_root.remove(&root);
+                self.cache_python_status_for(&root);
+                self.restart_python_language_servers();
+                if !cfg!(test) {
+                    self.kick_python_interpreter_discovery_for(&root);
+                }
+                self.status = String::from("Python interpreter: auto-detect");
+            }
+        }
+    }
+
+    /// Resolve a user-typed interpreter path (accepting `~/...`, relative
+    /// paths, and environment directories like `/tmp/oenv` -> `/tmp/oenv/bin/python`).
+    pub(super) fn resolve_entered_python_path(&self, raw: &str) -> PathBuf {
+        let trimmed = raw.trim();
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            PathBuf::from(home).join(rest)
+        } else {
+            let p = PathBuf::from(trimmed);
+            if p.is_absolute() {
+                p
+            } else {
+                self.python_picker_root
+                    .as_deref()
+                    .unwrap_or_else(|| self.active_workspace_root_path())
+                    .join(p)
+            }
+        };
+        if expanded.is_dir() {
+            for name in ["python", "python3"] {
+                let candidate = expanded.join("bin").join(name);
+                if crate::proc::find::runnable(&candidate) {
+                    return candidate;
+                }
+            }
+        }
+        expanded
+    }
+
+    /// Cached status-bar chip for the active workspace folder (#1373).
+    #[cfg(test)]
+    pub(super) fn python_status_for_active_root(&self) -> &str {
+        let root = self.active_workspace_root_path();
+        self.python_interpreter_statuses
+            .get(root)
+            .map(String::as_str)
+            .unwrap_or(&self.python_interpreter_status)
+    }
+
+    /// Only update this label when discovery or selection changes.
+    pub(super) fn cache_python_status_for(&mut self, root: &Path) {
+        let active =
+            crate::python_env::resolve_workspace_python(root, std::env::var_os("PATH").as_deref());
+        let label = active
+            .map(|path| {
+                self.python_interpreters_by_root
+                    .get(root)
+                    .and_then(|list| list.iter().find(|i| i.path == path))
+                    .map(|i| i.status_label())
+                    .unwrap_or_else(|| {
+                        crate::python_env::describe_interpreter(
+                            path,
+                            crate::python_env::InterpreterSource::SystemPath,
+                        )
+                        .status_label()
+                    })
+            })
+            .unwrap_or_else(|| String::from("python3"));
+        let formatted = format!(" {label} ");
+        if root == self.workspace_root() {
+            self.python_interpreter_status = formatted.clone();
+        }
+        self.python_interpreter_statuses
+            .insert(root.to_path_buf(), formatted);
+    }
+
     /// Run `command` on every configured ssh host and report what differs
     /// (#363).
     ///
@@ -1425,8 +2034,13 @@ impl App {
         known.extend(crate::fleet::local_targets_in(command, &self.fleet_groups));
         if no_ssh_hosts
             && !crate::fleet::split_request(command).is_some_and(|(spec, _)| {
-                spec.split(',')
-                    .any(|n| crate::fleet::is_local_target(n.trim()))
+                crate::fleet::strip_timeout_suffix(spec)
+                    .0
+                    .split(',')
+                    .any(|n| {
+                        crate::fleet::is_local_target(n.trim())
+                            || self.fleet_groups.contains_key(n.trim())
+                    })
             })
         {
             self.status = String::from(
@@ -1439,17 +2053,21 @@ impl App {
         // a confirmation saying "run on 5 hosts?" asks them to approve a list
         // they cannot see, which is not consent. `*` is how to say "all of
         // them" deliberately.
-        let (picked, command) =
-            match crate::fleet::parse_request_with_groups(command, &known, &self.fleet_groups) {
+        let (picked, command, timeout_override) =
+            match crate::fleet::parse_request_with_timeout(command, &known, &self.fleet_groups) {
                 Ok(parsed) => parsed,
                 Err(refusal) => {
                     self.status = refusal.message(&known);
                     return;
                 }
             };
+        let limit = timeout_override
+            .or_else(|| self.fleet_timeout_secs.map(std::time::Duration::from_secs))
+            .unwrap_or(FLEET_TIMEOUT);
+        let timeout = (!limit.is_zero()).then_some(limit);
         let hosts: Vec<String> = picked.into_iter().cloned().collect();
         if self.fleet_run.is_some() {
-            self.status = String::from("A fleet run is already in flight");
+            self.reopen_running_fleet();
             return;
         }
         crate::output::push(
@@ -1457,24 +2075,57 @@ impl App {
             crate::output::OutputLevel::Info,
             &format!("$ {command}   on {}", hosts.join(", ")),
         );
-        // Off the event loop: the run waits on the network for up to
-        // FLEET_TIMEOUT, and blocking the loop for that would freeze the
+        // Off the event loop: the run waits on the network for up to the
+        // chosen timeout, and blocking the loop for that would freeze the
         // editor — the user could not scroll, type, or cancel while their
         // fleet answered. It runs as the `fleet-run` job, collected on a
         // later tick.
         let host_count = hosts.len();
-        let command = command.to_string();
+        let hosts_for_view = hosts.clone();
         self.fleet_command = command.clone();
-        let job = crate::jobs::Job::spawn("fleet-run", crate::jobs::Start::Now, move || {
-            crate::fleet::run_on_hosts(&hosts, &command, FLEET_TIMEOUT)
-        });
+        let job = crate::jobs::Job::spawn_cancellable(
+            "fleet-run",
+            crate::jobs::Start::Now,
+            move |cancel| {
+                crate::fleet::run_on_hosts_stoppable(&hosts, &command, timeout, Some(cancel))
+            },
+        );
         match job {
             Ok(job) => {
                 self.fleet_run = Some(job);
-                self.status = format!("Fleet: running on {host_count} hosts…");
+                self.fleet_hosts = hosts_for_view.clone();
+                self.fleet_timeout = timeout;
+                self.editor
+                    .open_fleet(crate::widgets::fleet::FleetView::running(
+                        self.fleet_command.clone(),
+                        &hosts_for_view,
+                        timeout,
+                    ));
+                self.focus_pane(Pane::Editor);
+                let noun = if host_count == 1 { "host" } else { "hosts" };
+                self.status =
+                    format!("Fleet: running on {host_count} {noun}\u{2026} (c to cancel)");
             }
             Err(e) => self.status = format!("Could not start the fleet run: {e}"),
         }
+    }
+
+    /// Reopen and focus the live Fleet tab when a run is already in flight so
+    /// closing the tab never strands an active run without its `c` cancel path
+    /// (#1040).
+    pub(super) fn reopen_running_fleet(&mut self) -> bool {
+        if self.fleet_run.is_none() {
+            return false;
+        }
+        self.editor
+            .open_fleet(crate::widgets::fleet::FleetView::running(
+                self.fleet_command.clone(),
+                &self.fleet_hosts,
+                self.fleet_timeout,
+            ));
+        self.focus_pane(Pane::Editor);
+        self.status = String::from("A fleet run is already in flight (c to cancel)");
+        true
     }
 
     /// Report a finished fleet run, if one arrived (#363).
@@ -1490,6 +2141,17 @@ impl App {
             // says why this one has no results.
             Some(crate::jobs::Poll::Died) => {
                 self.fleet_run = None;
+                self.fleet_hosts.clear();
+                self.fleet_timeout = None;
+                if let Some(view) = self.editor.fleet.as_mut()
+                    && view.running
+                {
+                    view.running = false;
+                    for r in &mut view.results {
+                        r.status = crate::fleet::HostStatus::Failed;
+                        r.output = String::from("the fleet run stopped without results");
+                    }
+                }
                 crate::output::push(
                     crate::output::CHANNEL_FLEET,
                     crate::output::OutputLevel::Error,
@@ -1499,12 +2161,16 @@ impl App {
             }
             Some(crate::jobs::Poll::Done(results)) => {
                 self.fleet_run = None;
+                self.fleet_hosts.clear();
+                self.fleet_timeout = None;
                 results
             }
         };
         let reference = crate::fleet::reference_output(&results).map(String::from);
         for r in &results {
             let mark = match (r.ok(), Some(r.output.as_str()) == reference.as_deref()) {
+                (false, _) if r.status == crate::fleet::HostStatus::TimedOut => "TIMEOUT",
+                (false, _) if r.status == crate::fleet::HostStatus::Cancelled => "CANCELLED",
                 (false, _) => "FAILED",
                 (true, true) => "same",
                 (true, false) => "DIFFERS",
@@ -1545,6 +2211,16 @@ impl App {
             &summary.line(),
         );
         self.status = format!("Fleet: {}", summary.line());
+        if results.iter().any(|r| {
+            r.host != "localhost"
+                && matches!(
+                    r.status,
+                    crate::fleet::HostStatus::TimedOut | crate::fleet::HostStatus::Cancelled
+                )
+        }) {
+            self.status
+                .push_str(" · Check the host before retrying. The command may still be running.");
+        }
         // The tiles (#363); OUTPUT keeps the text record above.
         self.editor
             .open_fleet(crate::widgets::fleet::FleetView::new(
@@ -1566,6 +2242,13 @@ impl App {
             KeyCode::Right | KeyCode::Char('l') => view.move_selection(1),
             KeyCode::Up | KeyCode::Char('k') => view.move_selection(-cols),
             KeyCode::Down | KeyCode::Char('j') => view.move_selection(cols),
+            KeyCode::Char('c') if view.running && key.modifiers.is_empty() => {
+                if let Some(job) = &self.fleet_run {
+                    job.request_stop();
+                    self.status = String::from("Fleet: cancelling run\u{2026}");
+                }
+            }
+            KeyCode::Char('d' | 'r' | 's') | KeyCode::Enter if view.running => {}
             KeyCode::Char('d') => view.diff_mode = !view.diff_mode,
             KeyCode::Char('r') => {
                 view.toggle_reference();
@@ -1577,8 +2260,15 @@ impl App {
             KeyCode::Char('s') => self.save_fleet_capture(),
             KeyCode::Enter => self.open_fleet_shell(),
             KeyCode::Esc | KeyCode::Char('q') => {
+                let still_running = self.fleet_run.is_some();
                 self.editor.close_active();
-                self.status = String::from("Closed the fleet results");
+                self.status = if still_running {
+                    String::from(
+                        "Closed the fleet tab (run still in flight — run Terminal: Fleet Run to reopen or cancel)",
+                    )
+                } else {
+                    String::from("Closed the fleet results")
+                };
             }
             _ => {}
         }
@@ -1636,6 +2326,7 @@ impl App {
     /// runs on a worker thread and [`Self::drain_http_responses`] opens the
     /// response tab when it lands.
     pub(crate) fn send_http_request_under_caret(&mut self) {
+        use crate::idle_wait::SendToUi;
         let Some((req, resolved, path)) = self.http_request_under_caret() else {
             return;
         };
@@ -1646,14 +2337,18 @@ impl App {
         // History records the RAW line: what the user wrote, secrets still
         // folded inside their {{names}}.
         let raw_line = format!("{} {}", req.method, req.url);
+        let timeout =
+            crate::http_file::effective_timeout(req.timeout_secs, self.http_request_timeout_secs);
+        let cancel = crate::net::RequestCancel::default();
+        let worker_cancel = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let file = path.clone();
         let line = raw_line.clone();
         let spawned = std::thread::Builder::new()
             .name(String::from("croft-http"))
             .spawn(move || {
-                let result = crate::http_file::send(&resolved, crate::http_file::REQUEST_TIMEOUT);
-                let _ = tx.send(HttpRunOutcome {
+                let result = crate::http_file::send(&resolved, timeout, worker_cancel);
+                let _ = tx.send_to_ui(HttpRunOutcome {
                     file,
                     raw_line: line,
                     result,
@@ -1663,8 +2358,24 @@ impl App {
             self.status = String::from("HTTP: could not start the request worker");
             return;
         }
-        self.http_run = Some(rx);
-        self.status = format!("Sending {raw_line}");
+        self.http_run = Some(HttpRun {
+            rx,
+            raw_line: raw_line.clone(),
+            started: std::time::Instant::now(),
+            cancel,
+        });
+        self.status = format!("Sending {raw_line} (Esc to cancel)");
+    }
+
+    /// HTTP: Cancel Request (#1086): abort an in-flight `.http`/`.rest`
+    /// request immediately, dropping the waiting handle so the response tab
+    /// never opens and another request can start right away.
+    pub(crate) fn cancel_http_request(&mut self) {
+        let Some(run) = self.http_run.take() else {
+            self.status = String::from("No HTTP request is in flight");
+            return;
+        };
+        self.status = format!("HTTP: {} cancelled", run.raw_line);
     }
 
     /// `.http` (#370): put the request under the caret on the clipboard as
@@ -1788,10 +2499,10 @@ impl App {
     /// a text document with status/headers as comments, or the image
     /// itself. Returns whether a repaint is due.
     pub fn drain_http_responses(&mut self) -> bool {
-        let Some(rx) = self.http_run.as_ref() else {
+        let Some(run) = self.http_run.as_ref() else {
             return false;
         };
-        let outcome = match rx.try_recv() {
+        let outcome = match run.rx.try_recv() {
             Ok(o) => o,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1946,7 +2657,21 @@ impl App {
         // A notebook cell runs in its kernel straight away, as in Jupyter:
         // no pane, no confirm.
         if let Some(cell) = block.kernel_cell {
+            let count_before = self
+                .editor
+                .markdown_preview
+                .as_ref()
+                .map_or(0, |m| m.notebook_cells.len());
+            self.editor.commit_notebook_edit();
             let text = self.editor.lines.join("\n");
+            let count_after = crate::notebook::parse(&text)
+                .map_or(0, |doc| doc["cells"].as_array().map_or(0, Vec::len));
+            if count_after != count_before {
+                self.status = String::from(
+                    "The notebook changed while the cell was selected; run the cell again",
+                );
+                return;
+            }
             if let Some(cell) = crate::notebook_kernel::code_cell(&text, cell) {
                 self.run_notebook_cells(vec![cell]);
             }
@@ -1958,10 +2683,10 @@ impl App {
     /// Send `cells` to the active notebook's kernel, starting it on the
     /// first run. Each cell's old outputs are cleared in one edit, so what
     /// the file shows is always this run's: now when the kernel is up,
-    /// else once it is (`NotebookRun::fold`), so a kernel that fails to
+    /// else once it is (`NotebookRun::fold_into`), so a kernel that fails to
     /// start leaves the notebook as it was (#878).
     pub(super) fn run_notebook_cells(&mut self, cells: Vec<crate::notebook_kernel::CellRef>) {
-        use crate::notebook_kernel::{CellEdit, NotebookRun, apply, kernel_name};
+        use crate::notebook_kernel::{NotebookRun, kernel_name};
         let Some(path) = self.editor.path.clone() else {
             return;
         };
@@ -1969,29 +2694,36 @@ impl App {
             self.status = String::from("No code cells to run");
             return;
         }
-        let mut text = self.editor.lines.join("\n");
         let starting = !self.notebook_kernels.contains_key(&path);
         if starting {
-            let session = self.start_kernel_session(&path, &kernel_name(&text));
+            let text = self.editor.lines.join("\n");
+            let session = self.start_kernel_session(&path, &kernel_name(&text), None);
             self.notebook_kernels
                 .insert(path.clone(), NotebookRun::new(session));
+            let python = self.notebook_python(&path);
+            self.kernel_pythons.insert(path.clone(), python);
         }
         let Some(run) = self.notebook_kernels.get_mut(&path) else {
             return;
         };
-        let up = run.kernel.is_some();
+        let cleared = if run.kernel.is_some() {
+            let mut doc = run.document((self.editor.tab_id, self.editor.edit_seq), || {
+                self.editor.lines.join("\n")
+            });
+            NotebookRun::begin_cells(&mut doc, &cells).then_some(doc)
+        } else {
+            None
+        };
         for cell in cells {
-            if up && let Some(next) = apply(&text, &cell, CellEdit::Begin) {
-                text = next;
-            }
             run.execute(cell);
         }
-        let running = run.running_indices();
-        if up {
+        if let Some(doc) = cleared {
             self.editor
-                .replace_all_lines(text.split('\n').map(str::to_string).collect());
+                .apply_notebook_outputs(&doc, run.running_indices());
+            run.remember((self.editor.tab_id, self.editor.edit_seq), doc);
+        } else {
+            self.editor.set_notebook_running(run.running_indices());
         }
-        self.editor.set_notebook_running(running);
         if starting {
             self.status = String::from("Starting kernel…");
         }
@@ -2004,16 +2736,20 @@ impl App {
         let mut choice = None;
         let mut failed = None;
         for (path, run) in self.notebook_kernels.iter_mut() {
-            if !run.collect() || self.editor.path.as_ref() != Some(path) {
+            if self.editor.path.as_ref() != Some(path) || !run.collect() {
                 continue;
             }
-            let text = self.editor.lines.join("\n");
-            let (next, notes) = run.fold(&text);
-            if let Some(next) = next {
+            let mut doc = run.document((self.editor.tab_id, self.editor.edit_seq), || {
+                self.editor.lines.join("\n")
+            });
+            let (edited, notes) = run.fold_into(&mut doc);
+            if edited {
                 self.editor
-                    .replace_all_lines(next.split('\n').map(str::to_string).collect());
+                    .apply_notebook_outputs(&doc, run.running_indices());
+            } else {
+                self.editor.set_notebook_running(run.running_indices());
             }
-            self.editor.set_notebook_running(run.running_indices());
+            run.remember((self.editor.tab_id, self.editor.edit_seq), doc);
             if let Some(note) = notes.last() {
                 self.status = note.clone();
             }
@@ -2033,7 +2769,66 @@ impl App {
         if let Some((path, c)) = choice {
             self.open_kernel_picker(path, c.specs, Some(c.requested));
         }
-        changed
+        self.poll_notebook_input() || changed
+    }
+
+    /// A notebook must never replace a prompt or picker the user is
+    /// already using. Check again even on ticks without new kernel events.
+    fn poll_notebook_input(&mut self) -> bool {
+        use crate::widgets::input_prompt::{InputPrompt, InputPurpose};
+        if let Some(InputPurpose::NotebookInput { path, cell_id }) =
+            self.input_prompt.as_ref().map(|p| &p.purpose)
+        {
+            if self
+                .notebook_kernels
+                .get(path)
+                .and_then(|run| run.input_request.as_ref())
+                .is_some_and(|req| &req.cell_id == cell_id)
+            {
+                return false;
+            }
+            self.close_input_prompt();
+            return true;
+        }
+        let Some(path) = self.editor.path.as_ref() else {
+            return false;
+        };
+        let Some(req) = self
+            .notebook_kernels
+            .get(path)
+            .and_then(|run| run.input_request.as_ref())
+        else {
+            return false;
+        };
+        if self.popup_open() {
+            return false;
+        }
+        let question: String = req
+            .prompt
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect();
+        let title = if question.is_empty() {
+            String::from("Notebook input")
+        } else {
+            format!("Notebook input · {question}")
+        };
+        let mut prompt = InputPrompt::new(
+            InputPurpose::NotebookInput {
+                path: path.clone(),
+                cell_id: req.cell_id.clone(),
+            },
+            title,
+            "Enter to send, Esc to interrupt",
+        )
+        .allowing_blank();
+        if req.password {
+            prompt = prompt.masked();
+        }
+        self.open_input_prompt(prompt);
+        true
     }
 
     /// Notebook: Select Kernel (#1377): ask the bridge which kernels are
@@ -2048,24 +2843,47 @@ impl App {
             self.status = String::from("Select Kernel works on a notebook's rendered view");
             return;
         };
-        let listing = self.start_kernel_session(&path, crate::notebook_kernel::LIST_KERNELS);
+        let listing = self.start_kernel_session(&path, crate::notebook_kernel::LIST_KERNELS, None);
         self.kernel_listing = Some((path, listing));
         self.status = String::from("Looking for installed kernels…");
     }
 
-    /// A kernel bridge for the notebook at `path`, run in its folder.
+    /// The Python the workspace has for the notebook at `path` now.
+    fn notebook_python(&self, path: &Path) -> Option<PathBuf> {
+        crate::python_env::active_project_python(self.notebook_root(path))
+    }
+
+    /// The workspace folder whose Python runs the notebook at `path` (#1373).
+    pub(super) fn notebook_root(&self, path: &Path) -> &Path {
+        self.roots
+            .owning_root(path)
+            .unwrap_or_else(|| self.workspace_root())
+    }
+
+    /// A kernel bridge for the notebook at `path`, run in its folder on the
+    /// Python of the workspace folder it is in, or on the one a picked kernel
+    /// was found with, once `replaced` has stopped.
     pub(super) fn start_kernel_session(
         &self,
         path: &Path,
         kernel: &str,
+        replaced: Option<crate::notebook_kernel::Stopping>,
     ) -> crate::notebook_kernel::KernelSession {
         #[cfg(test)]
         if let Some(start) = &self.kernel_start_override {
             return start(kernel);
         }
-        let root = self.workspace_root();
+        let root = self.notebook_root(path);
         let dir = path.parent().unwrap_or(root);
-        crate::notebook_kernel::KernelSession::start(root, dir, kernel)
+        let host = self.picked_kernel_host(path, kernel);
+        crate::notebook_kernel::KernelSession::start(root, dir, kernel, host, replaced)
+    }
+
+    /// The Python the user picked `kernel` with for the notebook at `path`: a
+    /// path, or a name found on `PATH`.
+    pub(super) fn picked_kernel_host(&self, path: &Path, kernel: &str) -> Option<&Path> {
+        let (name, host) = self.picked_kernels.get(path)?;
+        (name == kernel).then_some(host.as_path())
     }
 
     /// The installed kernels arriving for Select Kernel.
@@ -2148,18 +2966,24 @@ impl App {
         let text = self.editor.lines.join("\n");
         if let Some(next) = crate::notebook_kernel::set_kernelspec(&text, &spec) {
             self.editor
-                .replace_all_lines(next.split('\n').map(str::to_string).collect());
+                .replace_notebook_backing_lines(next.lines().map(str::to_string).collect());
         }
-        if !self.notebook_kernels.contains_key(&path) {
+        if let Some(python) = spec.python {
+            self.picked_kernels
+                .insert(path.clone(), (spec.name.clone(), python));
+        }
+        let Some(mut run) = self.notebook_kernels.remove(&path) else {
             self.status = format!("Kernel: {} (starts on the next run)", spec.display);
             return;
-        }
-        let session = self.start_kernel_session(&path, &spec.name);
-        if let Some(run) = self.notebook_kernels.get_mut(&path) {
-            run.restart_with(session);
-            self.editor.set_notebook_running(run.running_indices());
-            self.status = format!("Starting kernel {}…", spec.display);
-        }
+        };
+        // After the one it replaces, which may itself be waiting for another
+        // to stop: that one then never starts.
+        run.restart_with(|old| self.start_kernel_session(&path, &spec.name, Some(old)));
+        let python = self.notebook_python(&path);
+        self.kernel_pythons.insert(path.clone(), python);
+        self.editor.set_notebook_running(run.running_indices());
+        self.notebook_kernels.insert(path, run);
+        self.status = format!("Starting kernel {}…", spec.display);
     }
 
     /// The kernel picker closed without a choice. Cells waiting on a
@@ -2181,7 +3005,7 @@ impl App {
     /// bridge is gone takes neither (#878): its cells stop waiting, and a
     /// restart starts a new kernel.
     pub(super) fn notebook_kernel_request(&mut self, request: crate::notebook_kernel::Request) {
-        use crate::notebook_kernel::{NotebookRun, Request, kernel_name};
+        use crate::notebook_kernel::{Request, kernel_name};
         let Some(path) = self
             .editor
             .path
@@ -2192,24 +3016,688 @@ impl App {
             return;
         };
         let restart = matches!(request, Request::Restart);
-        if self
-            .notebook_kernels
-            .get(&path)
-            .is_some_and(|run| run.send(request))
+        // The bridge would restart the kernel on the interpreter it began
+        // with, so one picked since needs a session of its own.
+        let python = self.notebook_python(&path);
+        let stale = restart
+            && self
+                .kernel_pythons
+                .get(&path)
+                .is_some_and(|began| *began != python);
+        if !stale
+            && self
+                .notebook_kernels
+                .get(&path)
+                .is_some_and(|run| run.send(request))
         {
             return;
         }
-        self.notebook_kernels.remove(&path);
-        self.editor.set_notebook_running(Vec::new());
+        let Some(mut run) = self.notebook_kernels.remove(&path) else {
+            return;
+        };
         if restart {
             let text = self.editor.lines.join("\n");
-            let session = self.start_kernel_session(&path, &kernel_name(&text));
-            self.notebook_kernels
-                .insert(path, NotebookRun::new(session));
-            self.status = String::from("Starting kernel…");
+            run.replace_with(|old| {
+                self.start_kernel_session(&path, &kernel_name(&text), Some(old))
+            });
+            self.kernel_pythons.insert(path.clone(), python);
+            // Those the old kernel is still settling.
+            self.editor.set_notebook_running(run.running_indices());
+            self.notebook_kernels.insert(path, run);
+            self.status = String::from(if stale {
+                "Stopping the old kernel, then starting the new one…"
+            } else {
+                "Starting kernel…"
+            });
         } else {
+            self.editor.set_notebook_running(Vec::new());
             self.status = String::from("The kernel had stopped: the next run starts it again");
         }
+    }
+
+    /// True when the active tab is showing a rendered Jupyter notebook (#1048).
+    pub(super) fn is_notebook_view(&self) -> bool {
+        self.editor
+            .markdown_preview
+            .as_ref()
+            .is_some_and(|m| m.notebook)
+    }
+
+    /// Keep other splits showing the same notebook path in step with a
+    /// structural edit so the shared kernel run's positional finished targets
+    /// match every rendered split (#1048). Returns `false` when a sibling split
+    /// holds divergent unsaved edits that cannot be overwritten.
+    fn sync_notebook_splits(&mut self, before_lines: &[String]) -> bool {
+        let Some(path) = self.editor.path.clone() else {
+            return true;
+        };
+        let active_id = self.editor.tab_id;
+        let lines = self.editor.lines.clone();
+        let dirty = self.editor.dirty;
+        let mut all_synced = true;
+        for ed in self
+            .editor_layout
+            .all_groups_mut(&mut self.editor)
+            .flat_map(|g| g.editors.iter_mut())
+        {
+            if ed.tab_id == active_id || ed.path.as_ref() != Some(&path) || ed.has_non_text_view() {
+                continue;
+            }
+            let has_dirty_inline = ed
+                .markdown_preview
+                .as_ref()
+                .is_some_and(|m| m.notebook_editing.as_ref().is_some_and(|nb| nb.dirty));
+            if has_dirty_inline
+                || (ed.dirty && (ed.markdown_preview.is_none() || ed.lines != before_lines))
+            {
+                all_synced = false;
+                continue;
+            }
+            if ed.lines != lines {
+                ed.seed_unsaved(lines.clone(), dirty);
+                if let Some(nb) = ed
+                    .markdown_preview
+                    .as_mut()
+                    .and_then(|m| m.notebook_editing.as_mut())
+                {
+                    nb.backing_dirty = dirty;
+                }
+                if ed.markdown_preview.as_ref().is_some_and(|m| m.notebook) {
+                    ed.rebuild_notebook_preview();
+                }
+            }
+        }
+        all_synced
+    }
+
+    /// Remap positional finished display targets in the active notebook's
+    /// kernel run after a structural cell change (#1048). Synchronizes sibling
+    /// notebook splits first, or retires positional targets if any split
+    /// retains a divergent unsaved document.
+    fn remap_notebook_finished(
+        &mut self,
+        before_lines: &[String],
+        map: impl FnMut(usize) -> Option<usize>,
+    ) {
+        let all_synced = self.sync_notebook_splits(before_lines);
+        if let Some(path) = self.editor.path.as_ref()
+            && let Some(run) = self.notebook_kernels.get_mut(path)
+        {
+            if all_synced {
+                run.remap_finished_indices(map);
+            } else {
+                run.forget_positional_finished();
+            }
+        }
+    }
+
+    /// A cell has local undo until committed. The outer JSON history then
+    /// takes it back as one edit, independently of the kernel's output.
+    pub(super) fn notebook_history(&mut self, redo: bool) {
+        if let Some(ed) = self
+            .editor
+            .markdown_preview
+            .as_mut()
+            .and_then(|m| m.notebook_editing.as_mut())
+        {
+            if if redo { ed.redo() } else { ed.undo() } {
+                self.editor.refresh_notebook_edit();
+            }
+        } else {
+            if !self.notebook_can_reorder() {
+                return;
+            }
+            let before_lines = self.editor.lines.clone();
+            if if redo {
+                self.editor.redo()
+            } else {
+                self.editor.undo()
+            } {
+                self.sync_notebook_splits(&before_lines);
+                if let Some(path) = self.editor.path.as_ref()
+                    && let Some(run) = self.notebook_kernels.get_mut(path)
+                {
+                    run.forget_positional_finished();
+                }
+                self.editor.rebuild_notebook_preview();
+            }
+        }
+    }
+
+    /// Open the inline cell editor on `cell_idx` (or the currently selected
+    /// cell when `None`) (#1048).
+    pub(super) fn notebook_start_edit(&mut self, cell_idx: Option<usize>) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Edit Cell works on a notebook's rendered view");
+            return;
+        }
+        self.focus_pane(Pane::Editor);
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let Some(doc) = crate::notebook::parse(&text) else {
+            return;
+        };
+        let count = doc["cells"].as_array().map_or(0, Vec::len);
+        if count == 0 {
+            self.status = String::from("Notebook has no cells — press a or b to insert one");
+            return;
+        }
+        let idx = cell_idx
+            .unwrap_or_else(|| {
+                self.editor
+                    .markdown_preview
+                    .as_ref()
+                    .map_or(0, |m| m.notebook_selected)
+            })
+            .min(count - 1);
+        let Some((kind, source)) = crate::notebook_edit::cell_info(&doc, idx) else {
+            return;
+        };
+        let lang = match kind {
+            crate::notebook_edit::CellKind::Code => crate::notebook_edit::notebook_lang(&doc),
+            crate::notebook_edit::CellKind::Markdown => Some(crate::highlight::LangKind::Markdown),
+            crate::notebook_edit::CellKind::Raw => None,
+        };
+        let mut ed =
+            crate::notebook_edit::NotebookCellEditor::from_source(idx, kind, lang, &source);
+        ed.cell_id = crate::notebook_edit::cell_id(&doc, idx);
+        ed.original_cell_count = count;
+        ed.original_match_count = crate::notebook_edit::matching_cell_count(&doc, kind, &source);
+        ed.backing_dirty = self.editor.dirty;
+        if let Some(md) = self.editor.markdown_preview.as_mut() {
+            md.notebook_selected = idx;
+            md.notebook_pending_d = false;
+            md.notebook_editing = Some(ed);
+        }
+        self.editor.rebuild_notebook_preview();
+        if let Some(md) = self.editor.markdown_preview.as_mut() {
+            md.scroll_notebook_cell_into_view(idx);
+        }
+        self.status = format!(
+            "Editing {} cell {} — Esc to commit, Shift+Enter to run",
+            kind.label(),
+            idx + 1
+        );
+    }
+
+    /// Select notebook cell `idx`, rebuilding the highlight and scrolling it
+    /// into view (#1048).
+    pub(super) fn notebook_select_cell(&mut self, idx: usize) {
+        let Some(md) = self.editor.markdown_preview.as_mut().filter(|m| m.notebook) else {
+            return;
+        };
+        let count = md.notebook_cells.len();
+        if count == 0 {
+            return;
+        }
+        let clamped = idx.min(count - 1);
+        md.notebook_pending_d = false;
+        if md.notebook_selected != clamped {
+            md.notebook_selected = clamped;
+            self.editor.rebuild_notebook_preview();
+        }
+        if let Some(md) = self.editor.markdown_preview.as_mut() {
+            md.scroll_notebook_cell_into_view(clamped);
+        }
+    }
+
+    /// Pre-4.5 notebooks have no stable cell IDs. Keep positions fixed
+    /// until the queue drains, so a late result cannot land in a neighbor.
+    fn notebook_can_reorder(&mut self) -> bool {
+        let busy = !self.editor.notebook_running.is_empty()
+            || self
+                .editor
+                .path
+                .as_ref()
+                .and_then(|p| self.notebook_kernels.get(p))
+                .is_some_and(|run| !run.running_indices().is_empty());
+        if !busy {
+            return true;
+        }
+        self.status =
+            String::from("Wait for the queued cells to finish before changing notebook structure");
+        false
+    }
+
+    /// Insert a new code or Markdown cell above or below the selected cell as
+    /// one undoable edit (#1048).
+    pub(super) fn notebook_insert_cell(
+        &mut self,
+        above: bool,
+        kind: crate::notebook_edit::CellKind,
+    ) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Insert Cell works on a notebook's rendered view");
+            return;
+        }
+        if !self.notebook_can_reorder() {
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let count = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_cells.len());
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        let at = if count == 0 {
+            0
+        } else if above {
+            sel.min(count)
+        } else {
+            (sel + 1).min(count)
+        };
+        if let Some((next, inserted_idx)) = crate::notebook_edit::insert_cell(&text, at, kind) {
+            let before_lines = self.editor.lines.clone();
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            self.remap_notebook_finished(&before_lines, |i| {
+                Some(if i >= inserted_idx { i + 1 } else { i })
+            });
+            if let Some(md) = self.editor.markdown_preview.as_mut() {
+                md.notebook_selected = inserted_idx;
+            }
+            self.editor.rebuild_notebook_preview();
+            if let Some(md) = self.editor.markdown_preview.as_mut() {
+                md.scroll_notebook_cell_into_view(inserted_idx);
+            }
+            self.status = format!("Inserted {} cell {}", kind.label(), inserted_idx + 1);
+        }
+    }
+
+    /// Delete the selected notebook cell as one undoable edit (#1048).
+    pub(super) fn notebook_delete_cell(&mut self) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Delete Cell works on a notebook's rendered view");
+            return;
+        }
+        if !self.notebook_can_reorder() {
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        if let Some((next, next_sel)) = crate::notebook_edit::delete_cell(&text, sel) {
+            let before_lines = self.editor.lines.clone();
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            self.remap_notebook_finished(&before_lines, |i| match i.cmp(&sel) {
+                std::cmp::Ordering::Less => Some(i),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(i - 1),
+            });
+            if let Some(md) = self.editor.markdown_preview.as_mut() {
+                md.notebook_selected = next_sel;
+                md.notebook_pending_d = false;
+            }
+            self.editor.rebuild_notebook_preview();
+            self.status = format!("Deleted cell {}", sel + 1);
+        }
+    }
+
+    /// Move the selected notebook cell up (`delta = -1`) or down (`delta = 1`)
+    /// as one undoable edit (#1048).
+    pub(super) fn notebook_move_cell(&mut self, delta: isize) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Move Cell works on a notebook's rendered view");
+            return;
+        }
+        if !self.notebook_can_reorder() {
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        if let Some((next, new_idx)) = crate::notebook_edit::move_cell(&text, sel, delta) {
+            let before_lines = self.editor.lines.clone();
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            self.remap_notebook_finished(&before_lines, |i| {
+                Some(if i == sel {
+                    new_idx
+                } else if i == new_idx {
+                    sel
+                } else {
+                    i
+                })
+            });
+            if let Some(md) = self.editor.markdown_preview.as_mut() {
+                md.notebook_selected = new_idx;
+            }
+            self.editor.rebuild_notebook_preview();
+            if let Some(md) = self.editor.markdown_preview.as_mut() {
+                md.scroll_notebook_cell_into_view(new_idx);
+            }
+            self.status = format!("Moved cell to position {}", new_idx + 1);
+        }
+    }
+
+    /// Change the selected cell between Code and Markdown as one undoable edit (#1048).
+    pub(super) fn notebook_change_cell_type(&mut self, kind: crate::notebook_edit::CellKind) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Change Cell Type works on a notebook's rendered view");
+            return;
+        }
+        if !self.notebook_can_reorder() {
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        if let Some(next) = crate::notebook_edit::change_cell_type(&text, sel, kind) {
+            let before_lines = self.editor.lines.clone();
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            if kind != crate::notebook_edit::CellKind::Code {
+                self.remap_notebook_finished(&before_lines, |i| (i != sel).then_some(i));
+            } else {
+                let _ = self.sync_notebook_splits(&before_lines);
+            }
+            self.editor.rebuild_notebook_preview();
+            self.status = format!("Changed cell {} to {}", sel + 1, kind.label());
+        } else if kind == crate::notebook_edit::CellKind::Code
+            && crate::notebook::parse(&text)
+                .is_some_and(|doc| doc["cells"][sel].get("attachments").is_some())
+        {
+            self.status = String::from("Move the cell's attachments before converting it to code");
+        }
+    }
+
+    /// Clear outputs and execution count of the selected code cell (#1048).
+    pub(super) fn notebook_clear_cell_outputs(&mut self) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Clear Cell Outputs works on a notebook's rendered view");
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        if let Some(next) = crate::notebook_edit::clear_cell_outputs(&text, sel) {
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            self.editor.rebuild_notebook_preview();
+            self.status = format!("Cleared outputs of cell {}", sel + 1);
+        } else {
+            self.status = String::from("Cell has no outputs to clear");
+        }
+    }
+
+    /// Clear outputs and execution counts of every code cell in the notebook (#1048).
+    pub(super) fn notebook_clear_all_outputs(&mut self) {
+        if !self.is_notebook_view() {
+            self.status = String::from("Clear All Outputs works on a notebook's rendered view");
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let text = self.editor.lines.join("\n");
+        if let Some(next) = crate::notebook_edit::clear_all_outputs(&text) {
+            self.editor
+                .replace_all_lines(next.lines().map(str::to_string).collect());
+            self.editor.rebuild_notebook_preview();
+            self.status = String::from("Cleared all notebook outputs");
+        } else {
+            self.status = String::from("Notebook has no outputs to clear");
+        }
+    }
+
+    /// Commit any active cell edit, run the selected code cell in the kernel,
+    /// and optionally advance selection to the next cell (Jupyter `Shift+Enter`, #1048).
+    pub(super) fn notebook_run_selected_cell(&mut self, advance: bool) {
+        if !self.is_notebook_view() {
+            return;
+        }
+        self.editor.commit_notebook_edit();
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        let text = self.editor.lines.join("\n");
+        let count = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_cells.len());
+        if let Some(cell) = crate::notebook_kernel::code_cell(&text, sel) {
+            self.run_notebook_cells(vec![cell]);
+        }
+        if advance && sel + 1 < count {
+            self.notebook_select_cell(sel + 1);
+        }
+    }
+
+    /// Handle a key event while a rendered Jupyter notebook is active (#1048).
+    /// Returns `true` when consumed; `false` when the active preview is not a
+    /// notebook (so plain Markdown/doc/media previews keep their existing path).
+    pub(super) fn handle_notebook_key(&mut self, key: KeyEvent) -> bool {
+        use crate::notebook_edit::{CellCaretMove, CellKind};
+        let is_editing = match self.editor.markdown_preview.as_ref() {
+            Some(md) if md.notebook => md.notebook_editing.is_some(),
+            _ => return false,
+        };
+
+        // --- Edit mode (typing inside a cell in place) ---
+        if is_editing {
+            if matches!(key.code, KeyCode::Esc) {
+                self.editor.commit_notebook_edit();
+                self.status = String::from("Committed cell edit");
+                return true;
+            }
+            if matches!(key.code, KeyCode::Enter)
+                && (key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::CONTROL)
+                    || key.modifiers.contains(KeyModifiers::SUPER))
+            {
+                let advance = key.modifiers.contains(KeyModifiers::SHIFT);
+                self.notebook_run_selected_cell(advance);
+                return true;
+            }
+            if is_editor_undo_key(key) || is_editor_redo_key(key) {
+                self.notebook_history(is_editor_redo_key(key));
+                return true;
+            }
+            if is_editor_paste_key(key) {
+                let contents = self.clipboard_text();
+                self.paste_clipboard_into_editor(contents.as_deref());
+                return true;
+            }
+            if is_editor_copy_key(key) {
+                self.copy_editor_selection();
+                return true;
+            }
+            if is_editor_cut_key(key) {
+                self.cut_editor_selection();
+                return true;
+            }
+            let Some(ed) = self
+                .editor
+                .markdown_preview
+                .as_mut()
+                .and_then(|md| md.notebook_editing.as_mut())
+            else {
+                return false;
+            };
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+            if is_editor_select_all_key(key) {
+                ed.select_all();
+            } else {
+                let plain = !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Left => ed.move_cursor(CellCaretMove::Left, shift),
+                    KeyCode::Right => ed.move_cursor(CellCaretMove::Right, shift),
+                    KeyCode::Up => ed.move_cursor(CellCaretMove::Up, shift),
+                    KeyCode::Down => ed.move_cursor(CellCaretMove::Down, shift),
+                    KeyCode::Home => ed.move_cursor(CellCaretMove::Home, shift),
+                    KeyCode::End => ed.move_cursor(CellCaretMove::End, shift),
+                    KeyCode::Enter => ed.insert_newline(),
+                    KeyCode::Tab if plain => ed.insert_str("    "),
+                    KeyCode::Backspace => {
+                        ed.backspace();
+                    }
+                    KeyCode::Delete => {
+                        ed.delete_forward();
+                    }
+                    KeyCode::Char(c) if plain => ed.insert_str(c.encode_utf8(&mut [0; 4])),
+                    _ => return true,
+                }
+            }
+            self.editor.refresh_notebook_edit();
+            return true;
+        }
+
+        if is_editor_undo_key(key) || is_editor_redo_key(key) {
+            self.notebook_history(is_editor_redo_key(key));
+            return true;
+        }
+        let pending_d = self
+            .editor
+            .markdown_preview
+            .as_mut()
+            .is_some_and(|m| std::mem::replace(&mut m.notebook_pending_d, false));
+        if pending_d {
+            if matches!(key.code, KeyCode::Char('d'))
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && !key.modifiers.contains(KeyModifiers::SUPER)
+            {
+                self.notebook_delete_cell();
+                return true;
+            }
+            self.status.clear();
+        }
+        if matches!(key.code, KeyCode::Enter) {
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::CONTROL)
+                || key.modifiers.contains(KeyModifiers::SUPER)
+            {
+                self.notebook_run_selected_cell(key.modifiers.contains(KeyModifiers::SHIFT));
+            } else {
+                self.notebook_start_edit(None);
+            }
+            return true;
+        }
+        if matches!(key.code, KeyCode::Up)
+            && (key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::ALT))
+        {
+            self.notebook_move_cell(-1);
+            return true;
+        }
+        if matches!(key.code, KeyCode::Down)
+            && (key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::ALT))
+        {
+            self.notebook_move_cell(1);
+            return true;
+        }
+        let page = self.editor.text_rows() as i32;
+        let sel = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_selected);
+        let cell_count = self
+            .editor
+            .markdown_preview
+            .as_ref()
+            .map_or(0, |m| m.notebook_cells.len());
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k')
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::SUPER) =>
+            {
+                if sel > 0 {
+                    self.notebook_select_cell(sel - 1);
+                } else {
+                    self.editor.scroll_markdown_preview(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j')
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::SUPER) =>
+            {
+                if sel + 1 < cell_count {
+                    self.notebook_select_cell(sel + 1);
+                } else {
+                    self.editor.scroll_markdown_preview(1);
+                }
+            }
+            KeyCode::PageUp => {
+                self.editor.scroll_markdown_preview(-page);
+            }
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                self.editor.scroll_markdown_preview(page);
+            }
+            KeyCode::Home => {
+                self.notebook_select_cell(0);
+                self.editor.scroll_markdown_preview(i16::MIN as i32);
+            }
+            KeyCode::End => {
+                if cell_count > 0 {
+                    self.notebook_select_cell(cell_count - 1);
+                }
+                self.editor.scroll_markdown_preview(i16::MAX as i32);
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                let shift = key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase();
+                match (c.to_ascii_lowercase(), shift) {
+                    ('a' | 'b', _) => self.notebook_insert_cell(
+                        c.eq_ignore_ascii_case(&'a'),
+                        if shift {
+                            CellKind::Markdown
+                        } else {
+                            CellKind::Code
+                        },
+                    ),
+                    ('d', false) => {
+                        if let Some(md) = self.editor.markdown_preview.as_mut() {
+                            md.notebook_pending_d = true;
+                        }
+                        self.status = String::from("Press d again to delete cell");
+                    }
+                    ('m', false) => self.notebook_change_cell_type(CellKind::Markdown),
+                    ('y', false) => self.notebook_change_cell_type(CellKind::Code),
+                    ('c', false) => self.notebook_clear_cell_outputs(),
+                    ('c', true) => self.notebook_clear_all_outputs(),
+                    _ => {
+                        self.status = String::from(
+                            "Press Enter to edit cell (a/b insert, dd delete, m/y type, Shift+Enter run)",
+                        )
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
     }
 
     /// Cmd+Enter in a Markdown SOURCE buffer (#353): the fence under the
@@ -2669,7 +4157,9 @@ impl App {
         let lines = tab.lines.clone();
         let root = self.roots.primary().to_path_buf();
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let python = project_python_for(&dir, &root);
+        // The folder the file belongs to picks its Python, as it does for F5.
+        let owner = self.roots.owning_root(&path).unwrap_or(&root);
+        let python = project_python_for(&dir, owner);
         // Nothing is sent to a runner that stopped, so nothing reads as
         // sent: turning Live Run on starts it again and sends the file.
         let Some(runner) = self.live_run_runner.as_ref().filter(|r| !r.is_stopped()) else {
@@ -2683,15 +4173,6 @@ impl App {
         self.live_run_sent.insert(path, lines);
         changed
     }
-}
-
-/// What Problems: Check Whole Project runs (#256, #1291).
-pub(super) enum ProjectCheck {
-    /// Each `(program, args)` in turn, with their output merged.
-    Run(Vec<(std::ffi::OsString, Vec<String>)>),
-    /// The root tsconfig names no files and no references: tsc would
-    /// compile nothing and exit clean.
-    Empty,
 }
 
 /// The command typed into a pane for a fenced block (#353): a one-line shell
@@ -2870,7 +4351,9 @@ pub(super) fn file_test_suite(
                 _ => Some(module.replace('/', "::")),
             }
         }
-        Runner::Vitest | Runner::Jest => None,
+        Runner::Vitest | Runner::Jest | Runner::NodeTest | Runner::Mocha | Runner::NpmScript => {
+            None
+        }
     }
 }
 
@@ -2969,6 +4452,10 @@ pub(super) const LIVE_RUN_STOPPED: &str =
 
 /// The status when the test runner crashed with a run in flight (#2592).
 pub(super) const TEST_RUNNER_CRASHED: &str = "Test run stopped: the test runner crashed";
+
+/// Diagnostic source name under which failed-test assertion locations and
+/// reasons are published to PROBLEMS and open editors (#982).
+const TEST_RUNNER_DIAG_SOURCE: &str = "Test Runner";
 
 /// The status when the test runner crashed again soon after a restart and
 /// waits for the next run to start it (#2592).

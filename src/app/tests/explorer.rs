@@ -101,11 +101,11 @@ fn poll_classifies_a_secondary_root_against_the_root_that_owns_it() {
     // after it. Without this the primary's own row is "changed" too and
     // would set `finder_relevant` on its own, hiding the secondary entirely.
     app.fs_watch.force_poll_due();
-    let _ = app.fs_watch.poll(&mut app.tree, &[]);
+    let _ = app.fs_watch.poll(&mut app.tree, &[], &[]);
 
     std::fs::write(secondary.join("a.rs"), b"fn main() {}").unwrap();
     app.fs_watch.force_poll_due();
-    let poll = app.fs_watch.poll(&mut app.tree, &[]);
+    let poll = app.fs_watch.poll(&mut app.tree, &[], &[]);
 
     assert!(
         poll.dirs_changed,
@@ -141,11 +141,11 @@ fn the_poll_splits_a_compact_row_and_the_setting_unfolds_it() {
         "a screen reader hears the row as shown"
     );
     app.fs_watch.force_poll_due();
-    let _ = app.fs_watch.poll(&mut app.tree, &[]);
+    let _ = app.fs_watch.poll(&mut app.tree, &[], &[]);
 
     std::fs::write(src.join("main/Other.java"), "").unwrap();
     app.fs_watch.force_poll_due();
-    assert!(app.fs_watch.poll(&mut app.tree, &[]).dirs_changed);
+    assert!(app.fs_watch.poll(&mut app.tree, &[], &[]).dirs_changed);
     let label = |app: &App, path: &Path| app.tree.nodes[app.tree.row_of(path).unwrap()].label();
     assert_eq!(label(&app, &src), "src/main");
     assert_eq!(label(&app, &src.join("main/java")), "java/com/acme");
@@ -166,6 +166,7 @@ fn dir_node(path: &Path) -> crate::widgets::file_tree::Node {
         expanded: false,
         loaded: false,
         folded: 0,
+        symlink: None,
     }
 }
 
@@ -202,8 +203,12 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
         [
             "New File",
             "New Folder",
+            "Open to the Side",
+            "Open in Integrated Terminal",
             "Cut",
             "Copy",
+            "Copy Path",
+            "Copy Relative Path",
             "Rename",
             "Select for Compare",
             "Delete",
@@ -215,26 +220,26 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
         MenuAction::Create(CreateKind::Folder)
     ));
     assert!(
-        matches!(&items[2].1, MenuAction::Cut(ps) if ps.as_slice() == std::slice::from_ref(&f))
+        matches!(&items[4].1, MenuAction::Cut(ps) if ps.as_slice() == std::slice::from_ref(&f))
     );
     assert!(
-        matches!(&items[3].1, MenuAction::Copy(ps) if ps.as_slice() == std::slice::from_ref(&f))
+        matches!(&items[5].1, MenuAction::Copy(ps) if ps.as_slice() == std::slice::from_ref(&f))
     );
-    assert!(matches!(&items[4].1, MenuAction::Rename(p) if p == &f));
-    assert!(matches!(&items[5].1, MenuAction::SelectForCompare(p) if p == &f));
+    assert!(matches!(&items[8].1, MenuAction::Rename(p) if p == &f));
+    assert!(matches!(&items[9].1, MenuAction::SelectForCompare(p) if p == &f));
     assert!(
-        matches!(&items[6].1, MenuAction::Delete { paths } if paths.as_slice() == std::slice::from_ref(&f))
+        matches!(&items[10].1, MenuAction::Delete { paths } if paths.as_slice() == std::slice::from_ref(&f))
     );
 
     // Remote SSH omits Reveal in Finder; local macOS inserts it right after New Folder.
-    maybe_add_reveal_in_finder(&mut items, Some(f.as_path()), false);
+    maybe_add_reveal_in_file_manager(&mut items, Some(f.as_path()), false, true, false);
     assert!(
         !items
             .iter()
             .any(|(_, a)| matches!(a, MenuAction::RevealInFinder(_))),
         "remote session must omit Reveal in Finder"
     );
-    maybe_add_reveal_in_finder(&mut items, Some(f.as_path()), true);
+    maybe_add_reveal_in_file_manager(&mut items, Some(f.as_path()), true, true, false);
     assert_eq!(items[2].0, "Reveal in Finder");
     assert!(matches!(&items[2].1, MenuAction::RevealInFinder(p) if p == &f));
     assert_eq!(
@@ -257,8 +262,12 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
         [
             "New File",
             "New Folder",
+            "Find in Folder…",
+            "Open in Integrated Terminal",
             "Cut",
             "Copy",
+            "Copy Path",
+            "Copy Relative Path",
             "Rename",
             "Make root",
             "Delete",
@@ -287,9 +296,13 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
         [
             "New File",
             "New Folder",
+            "Find in Folder…",
+            "Open in Integrated Terminal",
             "Cut",
             "Copy",
             "Paste",
+            "Copy Path",
+            "Copy Relative Path",
             "Rename",
             "Make root",
             "Delete",
@@ -327,7 +340,7 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
         empty_items[1].1,
         MenuAction::Create(CreateKind::Folder)
     ));
-    maybe_add_reveal_in_finder(&mut empty_items, None, true);
+    maybe_add_reveal_in_file_manager(&mut empty_items, None, true, true, false);
     assert!(
         !empty_items
             .iter()
@@ -346,7 +359,284 @@ fn tree_context_menu_targets_clipboard_and_reveal() {
     let root_node = dir_node(tmp.path());
     let root_items =
         build_tree_context_menu_items(Some(&root_node), tmp.path(), &[], tmp.path(), None, None);
-    assert_eq!(labels_of(&root_items), ["New File", "New Folder"]);
+    assert_eq!(
+        labels_of(&root_items),
+        [
+            "New File",
+            "New Folder",
+            "Find in Folder…",
+            "Open in Integrated Terminal",
+            "Copy Path",
+            "Copy Relative Path"
+        ]
+    );
+}
+
+/// #1028: Explorer context menu and actions cover Copy Path / Copy Relative
+/// Path (single + multi-selection), Find in Folder…, Open in Integrated
+/// Terminal, Open to the Side, and local Linux Open Containing Folder.
+#[test]
+fn explorer_context_menu_and_actions_cover_copy_find_terminal_side_and_linux_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let src = root.join("src");
+    let other_src = root.join("other/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&other_src).unwrap();
+    let a = src.join("a.rs");
+    let b = src.join("b.rs");
+    std::fs::write(&a, "fn a() {}\n").unwrap();
+    std::fs::write(&b, "fn b() {}\n").unwrap();
+    std::fs::write(other_src.join("c.rs"), "fn c() {}\n").unwrap();
+
+    // 1) Local Linux offers "Open Containing Folder"; remote withholds it.
+    let n = file_node(&a);
+    let mut linux_items =
+        build_tree_context_menu_items(Some(&n), &root, std::slice::from_ref(&a), &src, None, None);
+    maybe_add_reveal_in_file_manager(&mut linux_items, Some(a.as_path()), true, false, true);
+    assert_eq!(linux_items[2].0, "Open Containing Folder");
+    assert!(matches!(&linux_items[2].1, MenuAction::RevealInFinder(p) if p == &a));
+    let mut remote_linux =
+        build_tree_context_menu_items(Some(&n), &root, std::slice::from_ref(&a), &src, None, None);
+    maybe_add_reveal_in_file_manager(&mut remote_linux, Some(a.as_path()), false, false, true);
+    assert!(
+        !remote_linux
+            .iter()
+            .any(|(_, act)| matches!(act, MenuAction::RevealInFinder(_)))
+    );
+
+    let mut app = App::new(root.clone()).unwrap();
+    app.editor.open_pinned(&a).unwrap();
+
+    // 2) Open to the Side creates a split when unsplit and opens the file in
+    //    the side group without replacing the first file.
+    assert!(!app.editor_layout.is_split());
+    app.dispatch_menu_action(MenuAction::OpenToSide(b.clone()), src.clone());
+    assert!(app.editor_layout.is_split(), "Open to the Side must split");
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert!(app.focus == Pane::Editor);
+
+    // Reuse the neighbour and keep focus on the originating editor when
+    // opening a stale menu target fails.
+    app.open_file_to_side(root.join("gone.txt"));
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    app.open_file_to_side(a.clone());
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+
+    // 3) Find in Folder scopes Search's "files to include" to `./src`, which
+    //    matches files under `src/` and rejects `other/src/`.
+    app.dispatch_menu_action(MenuAction::FindInFolder(src.clone()), src.clone());
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert!(app.search.details_open);
+    assert_eq!(app.search.include, "./src");
+    let filter = crate::search::PathFilter::new(&app.search.include, "");
+    assert!(filter.allows(&root, &a));
+    assert!(!filter.allows(&root, &other_src.join("c.rs")));
+
+    // 4) Open in Integrated Terminal spawns a new terminal pane and focuses it.
+    let panes_before = app.terminals.len();
+    app.open_in_integrated_terminal(root.join("gone"));
+    assert_eq!(app.terminals.len(), panes_before);
+    app.bottom_panel_tab = BottomPanelTab::Problems;
+    app.dispatch_menu_action(MenuAction::OpenInTerminal(src.clone()), src.clone());
+    assert_eq!(app.terminals.len(), panes_before + 1);
+    assert!(app.bottom_panel_tab == BottomPanelTab::Terminal);
+    assert!(app.show_terminal);
+    assert!(app.focus == Pane::Terminal);
+    assert!(app.status.contains("Opened terminal in"));
+
+    // 4b) With a deferred Zen terminal session, Open in Integrated Terminal
+    //     restores the saved panel first instead of overwriting it.
+    let session_file = tmp.path().join("terminal-sessions.json");
+    app.terminal_session_path = session_file.clone();
+    app.terminals[0].set_manual_name(Some(String::from("saved-pane")));
+    app.save_terminal_session();
+    let saved_count = app.terminals.len();
+    let mut zen = App::new(root.clone()).unwrap();
+    zen.terminal_session_path = session_file;
+    zen.terminal_restore_respawns = true;
+    zen.terminal_session_unrestored = true;
+    zen.open_in_integrated_terminal(src.clone());
+    assert!(!zen.terminal_session_unrestored);
+    assert_eq!(zen.terminals.len(), saved_count + 1);
+    assert!(
+        zen.terminals.iter().any(|t| t.label() == "saved-pane"),
+        "saved terminal pane must be restored before inserting new pane"
+    );
+
+    // 5) Multi-selection Copy Path & Copy Relative Path join paths with `\n`.
+    app.dispatch_menu_action(
+        MenuAction::CopyExplorerPaths {
+            paths: vec![a.clone(), b.clone()],
+            relative: false,
+        },
+        src.clone(),
+    );
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some(format!("{}\n{}", a.display(), b.display()).as_str())
+    );
+    app.dispatch_menu_action(
+        MenuAction::CopyExplorerPaths {
+            paths: vec![a.clone(), b.clone()],
+            relative: true,
+        },
+        src.clone(),
+    );
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some("src/a.rs\nsrc/b.rs")
+    );
+}
+
+/// #1028 review fix: `open_file_to_side` never opens a stale disk copy beside
+/// an unsaved buffer — it focuses the live dirty tab when it is the only tab,
+/// and moves the live dirty tab into the side split when another tab remains.
+#[test]
+fn open_file_to_side_preserves_unsaved_buffer_without_opening_stale_disk_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let a = root.join("a.rs");
+    let b = root.join("b.rs");
+    std::fs::write(&a, "saved_a\n").unwrap();
+    std::fs::write(&b, "saved_b\n").unwrap();
+
+    let mut app = App::new(root).unwrap();
+    app.auto_save = false;
+    app.auto_save_on_focus_change = false;
+    app.editor.open_pinned(&a).unwrap();
+    app.editor.insert_str("UNSAVED ");
+    assert!(app.editor.dirty);
+    assert_eq!(app.editor.lines[0], "UNSAVED saved_a");
+
+    // Sole tab in unsplit editor: focuses the existing dirty tab without
+    // opening a stale disk copy beside it.
+    app.open_file_to_side(a.clone());
+    assert!(!app.editor_layout.is_split());
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    assert_eq!(app.editor.lines[0], "UNSAVED saved_a");
+    assert!(app.editor.dirty);
+
+    // With another tab open in the group, opening the dirty file to the side
+    // moves the live dirty buffer into the new split while keeping b.rs on the left.
+    app.editor.open_pinned(&b).unwrap();
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    app.open_file_to_side(a.clone());
+    assert!(app.editor_layout.is_split());
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    assert_eq!(app.editor.lines[0], "UNSAVED saved_a");
+    assert!(app.editor.dirty);
+    let left = app.editor_layout.inactive_groups().next().unwrap();
+    assert_eq!(left.path.as_deref(), Some(b.as_path()));
+}
+
+/// #1028: Explorer keyboard chords copy absolute/relative paths (single and
+/// multi-selection) and open Find in Folder.
+#[test]
+fn explorer_shortcuts_copy_paths_and_find_in_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let f1 = root.join("alpha.txt");
+    let f2 = root.join("beta.txt");
+    std::fs::write(&f1, "a\n").unwrap();
+    std::fs::write(&f2, "b\n").unwrap();
+
+    let mut app = App::new(root.clone()).unwrap();
+    app.set_sidebar_view(SidebarView::Explorer);
+    app.focus_pane(Pane::Tree);
+
+    // Select `alpha.txt` and press Ctrl+Alt+C (Copy Path) and Shift+Alt+C.
+    let idx1 = app.tree.nodes.iter().position(|n| n.path == f1).unwrap();
+    app.tree.select_replace(idx1);
+    app.handle_key(key(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ))
+    .unwrap();
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some(f1.display().to_string().as_str())
+    );
+
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.editor.path.as_deref(), Some(f1.as_path()));
+    assert!(app.editor_layout.is_split());
+    assert!(!app.editor.preview);
+    app.focus_pane(Pane::Tree);
+
+    // Multi-select `alpha.txt` + `beta.txt`: Shift+Alt+C copies both paths,
+    // Ctrl+K Ctrl+Shift+C copies both relative paths.
+    app.tree.marked.insert(f1.clone());
+    app.tree.marked.insert(f2.clone());
+    app.handle_key(key(
+        KeyCode::Char('C'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some(format!("{}\n{}", f1.display(), f2.display()).as_str())
+    );
+    let primary = if cfg!(target_os = "macos") {
+        KeyModifiers::SUPER
+    } else {
+        KeyModifiers::CONTROL
+    };
+    app.handle_key(key(KeyCode::Char('k'), primary)).unwrap();
+    app.handle_key(key(KeyCode::Char('C'), primary | KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::last_copy().as_deref(),
+        Some("alpha.txt\nbeta.txt")
+    );
+
+    // Select `src` folder and press Shift+Alt+F -> Find in Folder.
+    let src_idx = app.tree.nodes.iter().position(|n| n.path == src).unwrap();
+    app.tree.select_replace(src_idx);
+    app.handle_key(key(
+        KeyCode::Char('F'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert_eq!(app.sidebar_view, SidebarView::Search);
+    assert_eq!(app.search.include, "./src");
+    assert!(app.search.details_open);
+}
+
+/// Find in Folder must not widen a search (or Replace All) into a sibling
+/// with a glob-looking name or into a different workspace root (#1028).
+#[test]
+fn explorer_folder_scope_handles_literal_names_and_workspace_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let first = base.join("one");
+    let second = base.join("two");
+    let special = first.join("a,b[1] *");
+    for path in [&special, &first.join("src"), &second.join("src")] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut app = App::new(first.clone()).unwrap();
+    app.search.exclude = "*.txt".into();
+    app.find_in_folder(special.clone());
+    let filter = crate::search::PathFilter::new(&app.search.include, &app.search.exclude);
+    assert!(filter.allows(&first, &special.join("example.rs")));
+    assert!(!filter.allows(&first, &special.join("example.txt")));
+    assert!(!filter.allows(&first, &first.join("a/example.rs")));
+    assert!(!filter.allows(&first, &first.join("b1 other/example.rs")));
+
+    assert!(app.roots.add(second.clone()));
+    app.find_in_folder(second.join("src"));
+    let filter = crate::search::PathFilter::new(&app.search.include, "");
+    assert!(!filter.is_empty());
+    assert!(filter.allows(&second, &second.join("src/main.rs")));
+    assert!(!filter.allows(&first, &first.join("src/main.rs")));
+    assert!(!filter.allows(&second, &second.join("src2/main.rs")));
+    app.copy_paths_to_clipboard(vec![first, second.join("src")], true);
+    assert_eq!(crate::clipboard::last_copy().as_deref(), Some(".\nsrc"));
 }
 
 /// Tree context menu compare entries (anchor vs self, two-file selection, folder
@@ -422,6 +712,8 @@ fn tree_context_menu_compare_viewer_and_multi_selection() {
             "New Folder",
             "Cut",
             "Copy",
+            "Copy Path",
+            "Copy Relative Path",
             "Compare Selected",
             "Delete 2 items",
         ],
@@ -800,11 +1092,10 @@ fn tree_slash_search_centers_first_match_and_n_p_escape() {
 
     let selected = |app: &App| app.tree.nodes[app.tree.selected].path.clone();
 
-    // Plain letters no longer start typeahead or move the selection.
-    let before = app.tree.selected;
+    // 普通字母走 main 的 typeahead：选中第一个 m 开头的文件，不进入搜索模式。
     app.handle_tree_key(key(KeyCode::Char('m'), KeyModifiers::NONE));
     assert!(!app.tree.search_active());
-    assert_eq!(app.tree.selected, before);
+    assert_eq!(selected(&app), ws.join("match_one.txt"));
 
     // '/' enters search input mode; typed characters filter by substring,
     // case-insensitively, and the first match is centered.
@@ -997,20 +1288,83 @@ fn tree_j_k_navigation_and_modifiers() {
         assert_eq!(app.tree.selected, before, "{mods:?}+k must not navigate");
     }
 
-    // Shift+J/K no longer type ahead: they are ordinary no-ops too.
-    app.tree.selected = 0;
-    for code in [
-        KeyCode::Char('J'),
-        KeyCode::Char('j'),
-        KeyCode::Char('K'),
-        KeyCode::Char('k'),
+    // Shift+J/K 走 main 的普通字母 typeahead：跳到 j/k 开头的文件，不被当作
+    // j/k 导航。
+    for (code, expect) in [
+        (KeyCode::Char('J'), "jump.txt"),
+        (KeyCode::Char('j'), "jump.txt"),
+        (KeyCode::Char('K'), "kilo.txt"),
+        (KeyCode::Char('k'), "kilo.txt"),
     ] {
+        app.tree.selected = 0;
+        app.tree_typeahead = None;
         app.handle_tree_key(key(code, KeyModifiers::SHIFT));
         assert_eq!(
-            app.tree.selected, 0,
-            "{code:?}+SHIFT must not move or search"
+            app.tree.nodes[app.tree.selected].path,
+            tmp.path().join(expect),
+            "{code:?}+SHIFT runs typeahead"
         );
     }
+}
+
+/// 单击/右方向进入预览跟随后，j/k 与 Up/Down 一样刷新预览并保留树焦点；
+/// Shift+J/K 仍走 main 的 typeahead，不改变预览。
+#[test]
+fn tree_j_k_follow_the_preview_like_up_down() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let a = root.join("a.txt");
+    let b = root.join("b.txt");
+    std::fs::write(&a, "alpha\n").unwrap();
+    std::fs::write(&b, "beta\n").unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    app.fs_watch.disable();
+    app.sidebar_view = SidebarView::Explorer;
+    app.focus_pane(Pane::Tree);
+    let row = |app: &App, name: &str| {
+        app.tree
+            .nodes
+            .iter()
+            .position(|n| n.path == root.join(name))
+            .unwrap_or_else(|| panic!("{name} should be in the tree"))
+    };
+    app.tree.selected = row(&app, "a.txt");
+    app.tree.anchor = app.tree.selected;
+    app.open_explorer_file(&a, false);
+    assert!(app.is_explorer_focused() && app.editor.preview);
+
+    app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(b.as_path()),
+        "j previews the next file"
+    );
+    assert!(
+        app.is_explorer_focused() && app.editor.preview,
+        "j keeps the preview and the tree keys"
+    );
+    app.handle_tree_key(key(KeyCode::Char('k'), KeyModifiers::NONE));
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(a.as_path()),
+        "k previews the previous file"
+    );
+    assert!(app.is_explorer_focused() && app.editor.preview);
+
+    // Shift+J 走 typeahead 跳到 jump.txt，不按预览跟随后退/前进。
+    let jump = root.join("jump.txt");
+    std::fs::write(&jump, "jump\n").unwrap();
+    app.tree.set_root(root.to_path_buf());
+    app.tree.selected = row(&app, "a.txt");
+    app.tree.anchor = app.tree.selected;
+    app.open_explorer_file(&a, false);
+    app.handle_tree_key(key(KeyCode::Char('j'), KeyModifiers::SHIFT));
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(a.as_path()),
+        "Shift+J runs typeahead without following the preview"
+    );
+    assert_eq!(app.tree.selected_path(), Some(jump.as_path()));
 }
 
 /// `h` collapses the selected folder — or, on a file, the folder holding it,
@@ -1282,16 +1636,24 @@ fn tree_o_collapses_file_folder_and_ctrl_o_activates_like_enter() {
     assert!(app.tree.nodes[0].expanded);
     assert!(app.tree.nodes.iter().any(|n| n.path == orange));
 
-    // Shift+O no longer type-aheads; both spellings are ordinary no-ops.
-    app.tree.selected = 0;
-    app.handle_tree_key(key(KeyCode::Char('O'), KeyModifiers::SHIFT));
-    assert_eq!(app.tree.selected, 0, "Shift+O must not search or activate");
-    app.handle_tree_key(key(KeyCode::Char('o'), KeyModifiers::SHIFT));
-    assert_eq!(
-        app.tree.selected, 0,
-        "o with SHIFT must not search or activate"
-    );
-    assert!(!app.tree.search_active());
+    // Shift+O / o+SHIFT 走 main 的字母 typeahead：选中 orange，不打开文件、
+    // 不触发 `o` 折叠也不进入搜索。
+    for code in [KeyCode::Char('O'), KeyCode::Char('o')] {
+        app.tree.selected = 0;
+        app.tree_typeahead = None;
+        app.handle_tree_key(key(code, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.tree.nodes[app.tree.selected].path,
+            orange,
+            "{code:?}+SHIFT typeahead selects orange"
+        );
+        assert_eq!(
+            app.editor.path.as_deref(),
+            Some(inside.as_path()),
+            "typeahead never switches the open file"
+        );
+        assert!(!app.tree.search_active());
+    }
 
     // Enter still expands/collapses folders and opens files.
     app.tree.selected = pos(&app, "alpha");
@@ -3189,7 +3551,7 @@ fn explorer_timeline_lookup_crash_and_stale_drop() {
         crate::jobs::Job::spawn(
             "timeline",
             crate::jobs::Start::Now,
-            || -> (PathBuf, Vec<crate::git::FileHistoryEntry>) {
+            || -> super::explorer::TimelineFetched {
                 panic!("the lookup crashed (on purpose, in a test)")
             },
         )
@@ -3208,8 +3570,10 @@ fn explorer_timeline_lookup_crash_and_stale_drop() {
     assert!(!text.contains("Loading"), "got:\n{text}");
 
     // #2575: starting a newer lookup drops any older answered one.
+    let resolved = crate::history::resolved_path(&file);
     app.timeline_fetch = Some(crate::jobs::Job::finished((
         file,
+        Some(resolved),
         vec![crate::git::FileHistoryEntry {
             short_hash: "0ld0ld0".into(),
             summary: "an older list".into(),
@@ -3881,6 +4245,63 @@ fn workspace_roots_cannot_be_deleted_or_renamed() {
     assert!(app.prompt.is_some(), "F2 on a regular file opens rename");
 }
 
+/// #1000: a file click starts browsing. Rename, delete and arrows act on
+/// tree rows until a double-click or Enter hands the file to the editor.
+#[test]
+fn clicked_file_keeps_row_actions_and_previews_neighbours() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let a = root.join("a.txt");
+    let b = root.join("b.txt");
+    std::fs::write(&a, "first\nunchanged\n").unwrap();
+    std::fs::write(&b, "second\nunchanged\n").unwrap();
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    let press = |app: &mut App, code| app.handle_key(key(code, KeyModifiers::NONE)).unwrap();
+    app.terminal_maximized = true;
+    click_open_in_explorer(&mut app, "a.txt");
+    assert!(!app.terminal_maximized);
+    assert!(app.is_explorer_focused() && !app.editor.focused && app.editor.preview);
+    assert_eq!(app.tree.selected_path(), Some(a.as_path()));
+    press(&mut app, KeyCode::F(2));
+    assert!(matches!(&app.prompt.as_ref().unwrap().kind, PromptKind::Rename(p) if p == &a));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Delete);
+    assert!(
+        app.input_prompt
+            .as_ref()
+            .is_some_and(|p| p.confirm && p.title.contains("a.txt"))
+    );
+    press(&mut app, KeyCode::Char('n'));
+    assert!(a.exists());
+    assert!(!app.editor.dirty);
+    assert_eq!(app.editor.lines[0], "first");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.tree.selected_path(), Some(b.as_path()));
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert_eq!(app.editor.cursor_row, 0);
+    assert!(app.is_explorer_focused() && app.editor.preview);
+    assert_eq!(app.editor.tab_count(), 1);
+    app.handle_key(key(KeyCode::Up, KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(app.tree.action_paths().len(), 2);
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.focus == Pane::Editor && !app.editor.preview);
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.editor.cursor_row, 1);
+    app.focus_pane(Pane::Tree);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.editor.path.as_deref(), Some(a.as_path()));
+    app.tree_click.clear();
+    click_open_in_explorer(&mut app, "b.txt");
+    click_open_in_explorer(&mut app, "b.txt");
+    assert!(app.focus == Pane::Editor && !app.editor.preview);
+    assert_eq!(app.editor.path.as_deref(), Some(b.as_path()));
+    assert_eq!(app.editor.tab_count(), 2);
+}
+
 /// Explorer open/click focus handoff across all supported file types, folder
 /// clicks staying in the tree, Right-arrow preview keeping tree focus, and
 /// arrow navigation in opened text files and Markdown preview.
@@ -3952,14 +4373,18 @@ fn explorer_open_preview_and_click_focus_handoff() {
         );
     }
 
-    // Clicking any file type lands focus in Editor; clicking a folder keeps focus in Tree.
+    // Single-click previews keep Explorer focus, including non-text viewers.
     for name in ["plain.txt", "data.csv", "notes.md", "shot.png", "doc.pdf"] {
         let mut app = App::new(tmp.path().to_path_buf()).unwrap();
         click_open_in_explorer(&mut app, name);
         assert!(
-            matches!(app.focus, Pane::Editor),
-            "{name}: clicking must hand keyboard to the editor"
+            app.is_explorer_focused() && app.editor.preview,
+            "{name}: clicking must keep the keys in the Explorer"
         );
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(app.focus == Pane::Editor && !app.editor.preview);
+        assert_eq!(app.editor.tab_count(), 1);
     }
     let mut folder_app = App::new(tmp.path().to_path_buf()).unwrap();
     click_open_in_explorer(&mut folder_app, "src");
@@ -4124,6 +4549,397 @@ fn the_tree_breakpoint_section_follows_changes_without_duplicating() {
     ));
 }
 
+/// #969: both prompts reveal the result and a nested rename goes through
+/// the normal open-tab and history updates, including a move up one level.
+#[test]
+fn nested_explorer_prompts_reveal_and_retarget_the_open_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (mut app, _hist) = app_with_history(&root);
+    new_file_prompt(&mut app, &root);
+    type_into_prompt(&mut app, "pkg/src/app.txt");
+    app.commit_prompt();
+    let first = root.join("pkg/src/app.txt");
+    assert_eq!(app.editor.path.as_deref(), Some(first.as_path()));
+    assert_eq!(app.tree.nodes[app.tree.selected].path, first);
+    crate::history::record_in(&app.history_root, &first, b"version", 1_000).unwrap();
+
+    app.open_rename_prompt(first.clone());
+    app.prompt.as_mut().unwrap().buffer = "../../../escape.txt".into();
+    app.commit_prompt();
+    assert!(app.prompt.as_ref().unwrap().error.is_some());
+    assert!(first.exists());
+    app.prompt.as_mut().unwrap().buffer = "../lib/main.txt".into();
+    app.commit_prompt();
+    let moved = root.join("pkg/lib/main.txt");
+    assert!(!first.exists());
+    assert!(moved.is_file());
+    assert_eq!(app.editor.path.as_deref(), Some(moved.as_path()));
+    assert_eq!(app.tree.nodes[app.tree.selected].path, moved);
+    assert_eq!(
+        crate::history::entries_in(&app.history_root, &moved).len(),
+        1
+    );
+}
+
+/// #969: creating beside an open file outside the workspace uses that file's
+/// parent directory as the boundary instead of the unrelated workspace root.
+#[test]
+fn create_prompt_allows_siblings_beside_outside_workspace_file() {
+    let ws = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_dir = outside.path().canonicalize().unwrap();
+    let outside_file = outside_dir.join("note.txt");
+    std::fs::write(&outside_file, "hi\n").unwrap();
+
+    let (mut app, _hist) = app_with_history(ws.path());
+    app.editor.open_pinned(&outside_file).unwrap();
+    app.focus_pane(Pane::Editor);
+
+    let target_dir = app.palette_create_target_dir();
+    assert_eq!(target_dir, outside_dir);
+
+    new_file_prompt(&mut app, &target_dir);
+    type_into_prompt(&mut app, "sibling.txt");
+    app.commit_prompt();
+    assert!(app.prompt.is_none());
+    let created = outside_dir.join("sibling.txt");
+    assert!(created.is_file());
+    assert_eq!(app.editor.path.as_deref(), Some(created.as_path()));
+
+    // Escaping above the outside target directory is still refused.
+    new_file_prompt(&mut app, &target_dir);
+    type_into_prompt(&mut app, "../escape.txt");
+    app.commit_prompt();
+    assert!(app.prompt.as_ref().unwrap().error.is_some());
+}
+
+#[test]
+fn explorer_undo_and_redo_rename_via_ctrl_z_and_keeps_dirty_tab() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("renamed.toml");
+    let new_path = tmp.path().join("settings.toml");
+    std::fs::write(&old, "k = 1\n").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.explorer_trash_dir = Some(tmp.path().join(".test-trash"));
+    app.editor.open_pinned(&old).unwrap();
+    app.editor.lines[0] = String::from("k = 2");
+    app.editor.dirty = true;
+    app.focus_pane(Pane::Tree);
+
+    assert!(app.run_file_move(FileMove::Rename {
+        parent: tmp.path().to_path_buf(),
+        old: old.clone(),
+        new_name: String::from("settings.toml"),
+    }));
+    assert!(!old.exists() && new_path.exists());
+    assert_eq!(app.editor.path.as_deref(), Some(new_path.as_path()));
+    assert!(app.editor.dirty);
+
+    // Context menu now offers Undo Rename.
+    let menu = app.tree_context_menu_items(app.tree.nodes.get(app.tree.selected), &[], tmp.path());
+    assert!(
+        menu.iter()
+            .any(|(label, a)| label == "Undo Rename" && *a == MenuAction::ExplorerUndo),
+        "context menu must include Undo Rename: {menu:?}"
+    );
+
+    // Ctrl+Z with Explorer focused undoes the rename instead of opening zoxide.
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.zoxide_jump.is_none());
+    assert!(old.exists() && !new_path.exists());
+    assert_eq!(app.editor.path.as_deref(), Some(old.as_path()));
+    assert!(app.editor.dirty);
+    assert_eq!(app.editor.lines[0], "k = 2");
+
+    // Ctrl+Shift+Z redoes the rename.
+    assert!(is_tree_redo_key(key(
+        KeyCode::Char('Z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    )));
+    assert!(is_tree_redo_key(key(
+        KeyCode::Char('z'),
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    )));
+    assert!(!is_tree_redo_key(key(
+        KeyCode::Char('z'),
+        KeyModifiers::CONTROL,
+    )));
+    app.handle_key(key(
+        KeyCode::Char('Z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(!old.exists() && new_path.exists());
+    assert_eq!(app.editor.path.as_deref(), Some(new_path.as_path()));
+    assert!(app.editor.dirty);
+
+    // Undo again so stack is empty, then Ctrl+Z falls back to zoxide jump.
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(old.exists());
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.zoxide_jump.is_some(),
+        "Ctrl+Z falls back to zoxide jump once the Explorer undo stack is empty"
+    );
+}
+
+#[test]
+fn explorer_undo_refuses_when_disk_changed_since_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("a.txt");
+    let new_path = tmp.path().join("b.txt");
+    std::fs::write(&old, "original\n").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.focus_pane(Pane::Tree);
+    assert!(app.run_file_move(FileMove::Rename {
+        parent: tmp.path().to_path_buf(),
+        old: old.clone(),
+        new_name: String::from("b.txt"),
+    }));
+
+    // Create a conflicting file at the original path.
+    std::fs::write(&old, "replacement\n").unwrap();
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.status.contains("already exists"),
+        "status: {}",
+        app.status
+    );
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "replacement\n");
+    assert_eq!(std::fs::read_to_string(&new_path).unwrap(), "original\n");
+
+    // Removing the renamed file also refuses cleanly.
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(&new_path).unwrap();
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(
+        app.status.contains("no longer exists"),
+        "status: {}",
+        app.status
+    );
+}
+
+#[test]
+fn explorer_undo_redo_move_copy_and_create_and_confirm_multi_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let trash_dir = tmp.path().join(".test-trash");
+    let sub = tmp.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let f1 = tmp.path().join("one.txt");
+    let f2 = tmp.path().join("two.txt");
+    std::fs::write(&f1, "1\n").unwrap();
+    std::fs::write(&f2, "2\n").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.explorer_trash_dir = Some(trash_dir);
+    app.focus_pane(Pane::Tree);
+
+    // 1. Multi-item move asks confirmation before undoing.
+    assert!(app.apply_paste_or_drop(&sub, &[f1.clone(), f2.clone()], ExplorerClipMode::Cut));
+    assert!(sub.join("one.txt").exists() && sub.join("two.txt").exists());
+    assert!(!f1.exists() && !f2.exists());
+
+    app.undo_explorer_op();
+    let confirm = app
+        .input_prompt
+        .as_ref()
+        .expect("multi-item move undo must open confirmation");
+    assert_eq!(confirm.title, "Undo move of 2 items?");
+    // Declining keeps files moved and keeps op on stack.
+    app.handle_key(key(KeyCode::Char('n'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_prompt.is_none());
+    assert!(sub.join("one.txt").exists());
+
+    // Confirming restores both files to root.
+    app.undo_explorer_op();
+    app.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(f1.exists() && f2.exists());
+    assert!(!sub.join("one.txt").exists() && !sub.join("two.txt").exists());
+
+    // Redo moves them back into sub.
+    app.redo_explorer_op();
+    assert!(sub.join("one.txt").exists() && sub.join("two.txt").exists());
+
+    // 2. Single copy undo moves copy to Trash and redo restores it.
+    assert!(app.apply_paste_or_drop(tmp.path(), &[sub.join("one.txt")], ExplorerClipMode::Copy));
+    let copied = tmp.path().join("one.txt");
+    assert!(copied.exists());
+    app.undo_explorer_op();
+    assert!(
+        app.input_prompt.is_none(),
+        "single copy undo runs immediately"
+    );
+    assert!(!copied.exists());
+    app.redo_explorer_op();
+    assert!(copied.exists());
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "1\n");
+
+    // 3. New File prompt creates a file; undo moves it to Trash; redo restores it.
+    new_file_prompt(&mut app, tmp.path());
+    type_into_prompt(&mut app, "brand_new.rs");
+    app.commit_prompt();
+    let created = tmp.path().join("brand_new.rs");
+    assert!(created.exists());
+    // Palette command works even after Create focused the Editor!
+    assert!(app.focus == Pane::Editor);
+    app.run_command(crate::widgets::command_palette::Command::ExplorerUndo);
+    assert!(!created.exists());
+    app.run_command(crate::widgets::command_palette::Command::ExplorerRedo);
+    assert!(created.exists());
+}
+
+#[test]
+fn explorer_undo_delete_confirms_and_restores_from_trash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let trash_dir = tmp.path().join(".test-trash");
+    let f1 = tmp.path().join("alpha.txt");
+    let f2 = tmp.path().join("beta.txt");
+    std::fs::write(&f1, "alpha body\n").unwrap();
+    std::fs::write(&f2, "beta body\n").unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.explorer_trash_dir = Some(trash_dir);
+    app.focus_pane(Pane::Tree);
+
+    app.perform_delete_paths(vec![f1.clone(), f2.clone()]);
+    assert!(!f1.exists() && !f2.exists());
+
+    // Undoing delete ALWAYS asks confirmation.
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    let confirm = app
+        .input_prompt
+        .as_ref()
+        .expect("delete undo must ask confirmation");
+    assert_eq!(confirm.title, "Restore 2 items from Trash?");
+
+    // Cancel keeps them in Trash.
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(!f1.exists() && !f2.exists());
+
+    // Accept restores both files with original contents.
+    app.handle_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&f1).unwrap(), "alpha body\n");
+    assert_eq!(std::fs::read_to_string(&f2).unwrap(), "beta body\n");
+
+    // Redo trashes them again cleanly.
+    app.handle_key(key(
+        KeyCode::Char('Z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ))
+    .unwrap();
+    assert!(!f1.exists() && !f2.exists());
+}
+
+#[test]
+fn explorer_undo_protects_changed_descendants_and_invalidates_redo_on_new_operation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let source = root.join("folder");
+    let dir = root.join("out");
+    std::fs::create_dir_all(source.join(".nested")).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(source.join(".nested/file"), "first").unwrap();
+    let (mut app, _hist) = app_with_history(&root);
+    app.explorer_trash_dir = Some(root.join(".test-trash"));
+    assert!(app.apply_paste_or_drop(&dir, &[source], ExplorerClipMode::Copy));
+    app.undo_explorer_op();
+    assert!(!dir.join("folder").exists());
+    app.redo_explorer_op();
+    let file = dir.join("folder/.nested/file");
+    std::fs::write(&file, "edited after copy").unwrap();
+    app.undo_explorer_op();
+    assert!(app.status.contains("changed since"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "edited after copy");
+
+    for new_name in ["a.txt", "b.txt"] {
+        new_file_prompt(&mut app, &root);
+        type_into_prompt(&mut app, new_name);
+        app.commit_prompt();
+        if new_name == "a.txt" {
+            app.undo_explorer_op();
+            assert!(app.explorer_undo.redo_label().is_some());
+        }
+    }
+    app.redo_explorer_op();
+    assert_eq!(app.status, "Nothing to redo");
+    assert!(!root.join("a.txt").exists() && root.join("b.txt").exists());
+}
+
+#[test]
+fn explorer_undo_rechecks_whole_batch_after_confirmation_and_rejects_stale_prompts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (mut app, _hist) = app_with_history(&root);
+    app.explorer_trash_dir = Some(root.join(".test-trash"));
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::write(&a, "original a").unwrap();
+    std::fs::write(&b, "original b").unwrap();
+    app.perform_delete_paths(vec![a.clone(), b.clone()]);
+    app.undo_explorer_op();
+    std::fs::write(&b, "new b").unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.status.contains("already exists"), "{}", app.status);
+    assert!(!a.exists());
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "new b");
+
+    std::fs::remove_file(&b).unwrap();
+    app.undo_explorer_op();
+    app.explorer_undo.clear();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.status.contains("history changed"), "{}", app.status);
+    assert!(!a.exists() && !b.exists());
+}
+
+#[test]
+fn explorer_undo_keeps_successes_and_failures_separate_after_partial_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (mut app, _hist) = app_with_history(&root);
+    let a = root.join("a");
+    let b = root.join("b");
+    let old = root.join("old");
+    std::fs::write(&a, "from a").unwrap();
+    std::fs::write(&b, "from b").unwrap();
+    // Both destinations are free at preflight, but the first move
+    // occupies the second's destination before it can be applied.
+    app.explorer_undo.record_moves(
+        "Move",
+        vec![
+            crate::app::explorer_undo::PendingMoveStamp::capture(old.clone()).into_moved(a.clone()),
+            crate::app::explorer_undo::PendingMoveStamp::capture(old.clone()).into_moved(b.clone()),
+        ],
+    );
+    app.undo_explorer_op();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.status.contains("failed after 1"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "from a");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "from b");
+    assert_eq!(app.explorer_undo.undo_label().as_deref(), Some("Move"));
+    assert_eq!(app.explorer_undo.redo_label().as_deref(), Some("Move"));
+    app.redo_explorer_op();
+    assert_eq!(std::fs::read_to_string(a).unwrap(), "from a");
+    assert!(!old.exists());
+}
+
 /// Renaming files and moving folders preserves local history entries and
 /// updates every open background/active editor tab path along with them.
 #[test]
@@ -4279,6 +5095,96 @@ fn type_into_prompt(app: &mut App, text: &str) {
     }
 }
 
+/// #1123: Explorer Rename selects a file stem or an entire folder name.
+/// A paste with no printable text leaves the initial selection intact.
+#[test]
+fn explorer_rename_selects_the_stem_and_accepts_a_whole_name_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("api.v2")).unwrap();
+    for file in ["main.test.rs", ".env", ".env.local", "数据.txt", "LICENSE"] {
+        std::fs::write(root.join(file), "original").unwrap();
+    }
+    let mut app = App::new(root.to_path_buf()).unwrap();
+    for (old, expected) in [
+        ("main.test.rs", "new.rs"),
+        (".env", "new"),
+        (".env.local", "new.local"),
+        ("数据.txt", "new.txt"),
+        ("LICENSE", "new"),
+        ("api.v2", "new"),
+    ] {
+        app.open_rename_prompt(root.join(old));
+        app.handle_paste("\r\n");
+        type_into_prompt(&mut app, "new");
+        assert_eq!(app.prompt.as_ref().unwrap().buffer, expected, "{old}");
+    }
+    let path = root.join("main.test.rs");
+    app.open_rename_prompt(path.clone());
+    let prompt = app.prompt.as_ref().unwrap();
+    let line = app.prompt_field_line(prompt, 36, Color::Yellow);
+    let selected: String = line
+        .spans
+        .iter()
+        .filter(|span| {
+            span.style.add_modifier.contains(Modifier::REVERSED)
+                && span.style.fg != Some(Color::Yellow)
+        })
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(selected, "main.test");
+    app.handle_paste("名\n前");
+    assert_eq!(app.prompt.as_ref().unwrap().buffer, "名前.rs");
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.clipboard_reader = || Some("next.md".into());
+    app.handle_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(app.prompt.as_ref().unwrap().buffer, "next.md");
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("next.md")).unwrap(),
+        "original"
+    );
+}
+
+/// Selection uses grapheme boundaries even when its anchor is on the right.
+/// Navigation collapses to the requested edge and deletion removes only the
+/// selected text (#1123).
+#[test]
+fn small_prompt_selection_walks_copies_cuts_and_deletes_whole_clusters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let press = |app: &mut App, code, mods| app.handle_key(key(code, mods)).unwrap();
+    let value = |app: &App| app.prompt.as_ref().unwrap().buffer.clone();
+    let shift = KeyModifiers::SHIFT;
+    let ctrl = KeyModifiers::CONTROL;
+    new_file_prompt(&mut app, tmp.path());
+    app.handle_paste("Café e\u{301}👍🏽");
+    press(&mut app, KeyCode::Left, shift);
+    press(&mut app, KeyCode::Left, shift);
+    press(&mut app, KeyCode::Char('c'), ctrl);
+    assert_eq!(crate::clipboard::last_copy().as_deref(), Some("e\u{301}👍🏽"));
+    press(&mut app, KeyCode::Char('x'), ctrl);
+    assert_eq!(value(&app), "Café ");
+    press(&mut app, KeyCode::Home, shift);
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    type_into_prompt(&mut app, "name");
+    assert_eq!(value(&app), "Café name");
+    press(&mut app, KeyCode::Left, shift | ctrl);
+    press(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+    assert_eq!(value(&app), "Café ");
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::SUPER);
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    type_into_prompt(&mut app, "x");
+    assert_eq!(value(&app), "xCafé ");
+    press(&mut app, KeyCode::End, shift);
+    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(value(&app), "x");
+}
+
 /// Explorer New File prompt: caret movement/deletion, word navigation/deletion,
 /// bracketed paste and Ctrl+V paste at caret, and overlay paste isolation
 /// (Quick Open and shortcuts modal over the prompt).
@@ -4357,4 +5263,617 @@ fn new_file_prompt_caret_editing_and_paste_routing() {
         !app.editor.lines.join("\n").contains("lib.rs"),
         "paste must not fall through to the editor behind"
     );
+}
+
+/// A move of `names` from the workspace root into its `sub` folder, waiting
+/// for the language servers.
+fn pending_move_into_sub(app: &App, root: &Path, names: &[&str]) -> PendingFileMove {
+    PendingFileMove {
+        request_id: 1,
+        op: FileMove::Paste {
+            dest_dir: root.join("sub"),
+            paths: names.iter().map(|n| root.join(n)).collect(),
+        },
+        renames: names
+            .iter()
+            .map(|n| crate::lsp::manager::FileRenameOp {
+                old: root.join(n),
+                new: root.join("sub").join(n),
+                is_dir: false,
+            })
+            .collect(),
+        sources: crate::app::explorer_undo::MoveSources::capture(
+            names.iter().map(|n| root.join(n)),
+        ),
+        deadline: std::time::Instant::now(),
+        baseline: app.edit_seqs_in_every_group(),
+    }
+}
+
+/// The servers' edit prefixing the text at `col` of the first line of `path`.
+fn insert_sub(path: &Path, col: usize) -> (PathBuf, Vec<crate::widgets::editor::TextSpanEdit>) {
+    let edit = crate::widgets::editor::TextSpanEdit {
+        start: (0, col),
+        end: (0, col),
+        new_text: String::from("sub."),
+        utf16: false,
+    };
+    (path.to_path_buf(), vec![edit])
+}
+
+/// #984: references in an open buffer come back through undo and redo in the
+/// buffer's own encoding, byte-order mark and all.
+#[test]
+fn explorer_undo_restores_references_in_any_encoding() {
+    let utf16 = |text: &str| -> Vec<u8> {
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let text = "import util  # café\n";
+    let (utf8_bom, wide) = (format!("\u{feff}{text}").into_bytes(), utf16(text));
+    let latin: Vec<u8> = text.chars().map(|c| c as u8).collect();
+    for (bytes, declared) in [
+        (utf8_bom, None),
+        (wide, None),
+        (latin, Some(encoding_rs::WINDOWS_1252)),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let importer = root.join("main.py");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("util.py"), "").unwrap();
+        std::fs::write(&importer, &bytes).unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_pinned(&importer).unwrap();
+        if let Some(encoding) = declared {
+            app.editor.reopen_with_encoding(encoding).unwrap();
+        }
+        assert_eq!(app.editor.lines[0], "import util  # café");
+
+        let pending = pending_move_into_sub(&app, &root, &["util.py"]);
+        app.finish_file_move(pending, vec![insert_sub(&importer, 7)]);
+        assert_eq!(app.editor.lines[0], "import sub.util  # café");
+        assert!(app.editor.dirty);
+
+        app.undo_explorer_op();
+        assert!(root.join("util.py").exists(), "{}", app.status);
+        assert_eq!(app.editor.lines[0], "import util  # café");
+        assert_eq!(app.editor.bytes_for_disk().unwrap(), bytes);
+        app.redo_explorer_op();
+        assert_eq!(app.editor.lines[0], "import sub.util  # café");
+    }
+}
+
+/// #984: when only part of a grouped move is undone, the references wait for
+/// the rest of it, and follow once a retry gets there.
+#[test]
+fn explorer_undo_keeps_references_across_a_partly_undone_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let importer = root.join("main.py");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("a.py"), "import b\n").unwrap();
+    std::fs::write(root.join("b.py"), "b").unwrap();
+    std::fs::write(&importer, "import a, b\n").unwrap();
+    let moved_a = root.join("sub/a.py");
+    let mut app = App::new(root.clone()).unwrap();
+    let pending = pending_move_into_sub(&app, &root, &["a.py", "b.py"]);
+    app.finish_file_move(
+        pending,
+        vec![insert_sub(&importer, 7), insert_sub(&moved_a, 7)],
+    );
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    assert_eq!(read(&importer), "import sub.a, b\n");
+
+    // Something takes the place of b.py once a.py is back in its own.
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(true);
+    crate::widgets::file_tree::AFTER_CROSS_DEVICE_COPY.set(Some(|source| {
+        let root = source.parent().unwrap().parent().unwrap();
+        std::fs::write(root.join("b.py"), "in the way").unwrap();
+    }));
+    app.undo_explorer_op();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(false);
+    assert!(app.status.contains("failed after 1"), "{}", app.status);
+    assert!(root.join("a.py").exists() && root.join("sub/b.py").exists());
+    assert_eq!(read(&importer), "import sub.a, b\n", "not half changed");
+
+    std::fs::remove_file(root.join("b.py")).unwrap();
+    app.undo_explorer_op();
+    assert!(app.status.contains("complete"), "{}", app.status);
+    assert_eq!(read(&root.join("b.py")), "b");
+    assert_eq!(read(&importer), "import a, b\n");
+    assert_eq!(read(&root.join("a.py")), "import b\n");
+
+    // Both halves redo as one, references included.
+    app.redo_explorer_op();
+    assert!(root.join("sub/a.py").exists() && root.join("sub/b.py").exists());
+    assert_eq!(read(&importer), "import sub.a, b\n");
+    assert_eq!(read(&moved_a), "import sub.b\n");
+    assert_eq!(app.explorer_undo.redo_label(), None);
+
+    // An edit by someone else since is still theirs to keep.
+    std::fs::write(&moved_a, "mine\n").unwrap();
+    app.undo_explorer_op();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.status.contains("changed since"), "{}", app.status);
+    assert_eq!(read(&moved_a), "mine\n");
+    assert!(root.join("sub/b.py").exists());
+}
+
+/// #984: a reference the servers' edit couldn't reach doesn't lose the way
+/// back for those it did, and a move still waiting for the servers when the
+/// workspace changes never lands in the new history.
+#[test]
+fn explorer_undo_reverts_partial_reference_edits_and_drops_stale_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let importer = root.join("main.py");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("util.py"), "").unwrap();
+    std::fs::write(&importer, "import util\n").unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    app.editor.open_pinned(&importer).unwrap();
+    let pending = pending_move_into_sub(&app, &root, &["util.py"]);
+    // The buffer changes first; the closed file has since been deleted.
+    let edits = vec![
+        insert_sub(&importer, 7),
+        insert_sub(&root.join("gone.py"), 0),
+    ];
+    app.finish_file_move(pending, edits);
+    assert!(
+        app.status.contains("could not update references"),
+        "{}",
+        app.status
+    );
+    let edited = app.editor.lines[0].clone();
+    app.undo_explorer_op();
+    assert!(root.join("util.py").exists(), "{}", app.status);
+    assert_eq!(app.editor.lines[0], "import util", "was {edited:?}");
+
+    app.add_workspace_folder(other.path().canonicalize().unwrap());
+    app.pending_file_move = Some(pending_move_into_sub(&app, &root, &["util.py"]));
+    app.remove_workspace_folder(other.path().canonicalize().unwrap());
+    app.tick_file_moves();
+    assert!(root.join("util.py").exists());
+    assert_eq!(app.explorer_undo.undo_label(), None);
+}
+
+/// #984: the item a pending move carries lands beside a file that has taken its
+/// name meanwhile, and the servers' edits, which use that name, are not made.
+#[test]
+fn a_pending_move_finding_its_name_taken_leaves_the_references_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let importer = root.join("main.py");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("util.py"), "import main\n").unwrap();
+    std::fs::write(&importer, "import util\n").unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    let pending = pending_move_into_sub(&app, &root, &["util.py"]);
+    let restored = root.join("sub/util.py");
+    std::fs::write(&restored, "import main  # restored\n").unwrap();
+
+    let edits = vec![
+        insert_sub(&importer, 7),
+        insert_sub(&root.join("util.py"), 7),
+    ];
+    app.finish_file_move(pending, edits);
+    assert!(app.status.contains("name was taken"), "{}", app.status);
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert_eq!(read(&restored), "import main  # restored\n");
+    assert_eq!(read(&importer), "import util\n");
+    assert!(!root.join("util.py").exists());
+    app.undo_explorer_op();
+    assert_eq!(read(&root.join("util.py")), "import main\n");
+}
+
+/// #984: a pending move leaves a file alone that has come to the path of the
+/// one it was for.
+#[test]
+fn a_pending_move_leaves_a_file_that_replaced_its_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let importer = root.join("main.py");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("util.py"), "picked\n").unwrap();
+    std::fs::write(&importer, "import util\n").unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    let pending = pending_move_into_sub(&app, &root, &["util.py"]);
+    std::fs::rename(root.join("util.py"), root.join("picked.py")).unwrap();
+    std::fs::write(root.join("util.py"), "another\n").unwrap();
+    app.finish_file_move(pending, vec![insert_sub(&importer, 7)]);
+    assert!(app.status.contains("was replaced"), "{}", app.status);
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("util.py"), "another\n");
+    assert_eq!(read("main.py"), "import util\n");
+    assert!(!root.join("sub/util.py").exists());
+}
+
+/// #984: an undo that stopped halfway comes back together with its other half,
+/// references and all. Once a new operation has dropped that half, the rest can
+/// still be undone, but no redo then names files that stay where they are.
+#[test]
+fn a_partial_undo_redoes_references_only_as_a_whole() {
+    for branched in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (mut app, _hist) = app_with_history(&root);
+        let importer = root.join("main.py");
+        let [a, b, old, extra] = ["a.py", "b.py", "old.py", "extra"].map(|n| root.join(n));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        std::fs::write(&importer, "before\n").unwrap();
+        let before = app.ref_version(&importer).unwrap();
+        std::fs::write(&importer, "after\n").unwrap();
+        let after = app.ref_version(&importer).unwrap();
+        // Both go back to one name, so that the second can't.
+        let capture = crate::app::explorer_undo::PendingMoveStamp::capture;
+        app.explorer_undo.record_moves(
+            "Move",
+            vec![
+                capture(old.clone()).into_moved(a.clone()),
+                capture(old.clone()).into_moved(b.clone()),
+            ],
+        );
+        app.explorer_undo.attach_move_ref_edits(
+            crate::app::explorer_undo::RefEdit::reverting(importer.clone(), before, after)
+                .into_iter()
+                .collect(),
+        );
+        app.confirm_explorer_undo(app.explorer_undo.revision());
+        assert!(app.status.contains("failed after 1"), "{}", app.status);
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&importer), "after\n");
+
+        if !branched {
+            app.redo_explorer_op();
+            assert!(a.exists() && b.exists() && !old.exists());
+            assert_eq!(
+                app.explorer_undo.undo_label().as_deref(),
+                Some("Move (2 items)")
+            );
+            assert_eq!(app.explorer_undo.redo_label(), None);
+            continue;
+        }
+        std::fs::write(&extra, "").unwrap();
+        app.explorer_undo.record_moves(
+            "Rename",
+            vec![capture(root.join("extra0")).into_moved(extra.clone())],
+        );
+        app.undo_explorer_op();
+        std::fs::remove_file(&old).unwrap();
+        app.undo_explorer_op();
+        assert!(app.status.contains("can't be redone"), "{}", app.status);
+        assert_eq!(read(&old), "b");
+        assert_eq!(read(&importer), "before\n");
+        assert_eq!(app.explorer_undo.redo_label().as_deref(), Some("Rename"));
+    }
+}
+
+/// #984: undoing a move into the shared folder can't have a guest write there,
+/// though the file its references are in is outside it until then.
+#[test]
+fn a_guests_undo_leaves_shared_references_to_the_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = tmp.path().canonicalize().unwrap().join("shared");
+    let own = shared.with_file_name("own");
+    std::fs::create_dir_all(shared.join("sub")).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(shared.join("util.py"), "import main\n").unwrap();
+    let mut app = App::new(shared.clone()).unwrap();
+    let mut pending = pending_move_into_sub(&app, &shared, &["util.py"]);
+    pending.op = FileMove::Paste {
+        dest_dir: own.clone(),
+        paths: vec![shared.join("util.py")],
+    };
+    pending.renames[0].new = own.join("util.py");
+    app.finish_file_move(pending, vec![insert_sub(&shared.join("util.py"), 7)]);
+    let moved = own.join("util.py");
+    assert_eq!(
+        std::fs::read_to_string(&moved).unwrap(),
+        "import sub.main\n"
+    );
+
+    app.collab.config = Some((shared.join("no.sock"), crate::collab::CollabRole::Guest));
+    app.undo_explorer_op();
+    assert!(
+        app.status.contains("only the session owner"),
+        "{}",
+        app.status
+    );
+    assert!(moved.exists() && !shared.join("util.py").exists());
+}
+
+/// #984: a folder selected along with what is in it is one item to trash, and
+/// one to restore.
+#[test]
+fn trashing_a_folder_with_its_own_rows_is_one_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let folder = root.join("folder");
+    let inside = folder.join("inside");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&inside, "x").unwrap();
+    let mut app = App::new(root).unwrap();
+    let trash_dir = tempfile::tempdir().unwrap();
+    app.explorer_trash_dir = Some(trash_dir.path().to_path_buf());
+    app.trash_explorer_entries(vec![folder.clone(), inside.clone()]);
+    assert!(!folder.exists());
+    assert!(app.status.starts_with("Moved "), "{}", app.status);
+    let undo = app.explorer_undo.undo_label();
+    assert_eq!(undo.as_deref(), Some("Delete"));
+}
+
+/// #984: a folder moved to another filesystem and back can still be trashed by
+/// undoing its creation, but not with work added to it in between.
+#[test]
+fn work_added_after_a_cross_device_move_keeps_its_folder_out_of_the_trash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let mut app = App::new(root.clone()).unwrap();
+    let trash_dir = tempfile::tempdir().unwrap();
+    app.explorer_trash_dir = Some(trash_dir.path().to_path_buf());
+    let across = |app: &mut App, undo: bool, folder: &Path| {
+        crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(true);
+        if undo {
+            app.undo_explorer_op();
+        } else {
+            assert!(app.run_file_move(FileMove::Paste {
+                dest_dir: root.join("sub"),
+                paths: vec![folder.to_path_buf()],
+            }));
+        }
+        crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(false);
+    };
+    for added in [false, true] {
+        let folder = root.join(format!("folder-{added}"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("first"), "1").unwrap();
+        app.explorer_undo
+            .record_created("New Folder", std::slice::from_ref(&folder));
+        across(&mut app, false, &folder);
+        if added {
+            let moved = root.join("sub").join(folder.file_name().unwrap());
+            std::fs::write(moved.join("later"), "2").unwrap();
+        }
+        across(&mut app, true, &folder);
+        assert!(folder.join("first").exists(), "{}", app.status);
+        app.undo_explorer_op();
+        assert_eq!(folder.exists(), added, "{}", app.status);
+    }
+    assert!(root.join("folder-true/later").exists());
+}
+
+/// #984: Explorer Undo/Redo reverts and reapplies LSP reference edits from
+/// `finish_file_move`, refreshes the moved file's stamp after self-edits,
+/// refuses undo when an importer changed externally, and reconciles older
+/// history stamps after verified cross-device undo without masking external edits.
+#[test]
+fn explorer_undo_reverts_lsp_reference_edits_refreshes_moved_stamps_and_reconciles_cross_device_moves()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let util = root.join("util.py");
+    let helpers = root.join("helpers.py");
+    let main_py = root.join("main.py");
+    let open_py = root.join("open_caller.py");
+    std::fs::write(&util, "# module util\n").unwrap();
+    std::fs::write(&main_py, "import util\n").unwrap();
+    std::fs::write(&open_py, "from util import x\n").unwrap();
+
+    let mut app = App::new(root.clone()).unwrap();
+    let trash_dir = tempfile::tempdir().unwrap();
+    app.explorer_trash_dir = Some(trash_dir.path().to_path_buf());
+    app.editor.open_pinned(&open_py).unwrap();
+
+    let pending = PendingFileMove {
+        sources: Default::default(),
+        request_id: 1,
+        op: FileMove::Rename {
+            parent: root.clone(),
+            old: util.clone(),
+            new_name: String::from("helpers.py"),
+        },
+        renames: vec![crate::lsp::manager::FileRenameOp {
+            old: util.clone(),
+            new: helpers.clone(),
+            is_dir: false,
+        }],
+        deadline: std::time::Instant::now(),
+        baseline: app.edit_seqs_in_every_group(),
+    };
+    let edits = vec![
+        // Edit inside the moved closed file itself (must not invalidate undo stamp).
+        (
+            util.clone(),
+            vec![crate::widgets::editor::TextSpanEdit {
+                start: (0, 9),
+                end: (0, 13),
+                new_text: String::from("helpers"),
+                utf16: false,
+            }],
+        ),
+        // Closed importer on disk.
+        (
+            main_py.clone(),
+            vec![crate::widgets::editor::TextSpanEdit {
+                start: (0, 7),
+                end: (0, 11),
+                new_text: String::from("helpers"),
+                utf16: false,
+            }],
+        ),
+        // Open importer buffer.
+        (
+            open_py.clone(),
+            vec![crate::widgets::editor::TextSpanEdit {
+                start: (0, 5),
+                end: (0, 9),
+                new_text: String::from("helpers"),
+                utf16: false,
+            }],
+        ),
+    ];
+    app.finish_file_move(pending, edits);
+    assert!(helpers.exists() && !util.exists());
+    assert_eq!(
+        std::fs::read_to_string(&helpers).unwrap(),
+        "# module helpers\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&main_py).unwrap(),
+        "import helpers\n"
+    );
+    assert_eq!(app.editor.lines[0], "from helpers import x");
+
+    // External edit to an importer blocks undo without moving the file back.
+    std::fs::write(&main_py, "import helpers  # user edit\n").unwrap();
+    app.undo_explorer_op();
+    assert!(app.status.starts_with("Undo failed:"), "{}", app.status);
+    assert!(helpers.exists() && !util.exists());
+
+    // Restore importer and verify Undo reverts both path and all reference edits.
+    std::fs::write(&main_py, "import helpers\n").unwrap();
+    app.undo_explorer_op();
+    assert!(util.exists() && !helpers.exists(), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), "# module util\n");
+    assert_eq!(std::fs::read_to_string(&main_py).unwrap(), "import util\n");
+    assert_eq!(app.editor.lines[0], "from util import x");
+
+    // Redo moves back to `helpers.py` and reapplies every reference edit.
+    app.redo_explorer_op();
+    assert!(helpers.exists() && !util.exists(), "{}", app.status);
+    assert_eq!(
+        std::fs::read_to_string(&helpers).unwrap(),
+        "# module helpers\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&main_py).unwrap(),
+        "import helpers\n"
+    );
+    assert_eq!(app.editor.lines[0], "from helpers import x");
+
+    // Cross-device undo reconciles chained older rename + create stamps.
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let created = root.join("fresh.txt");
+    std::fs::write(&created, "hello\n").unwrap();
+    app.explorer_undo
+        .record_created("New File", std::slice::from_ref(&created));
+    assert!(app.run_file_move(FileMove::Rename {
+        parent: root.clone(),
+        old: created.clone(),
+        new_name: String::from("renamed.txt"),
+    }));
+    let renamed = root.join("renamed.txt");
+    assert!(app.run_file_move(FileMove::Paste {
+        dest_dir: sub.clone(),
+        paths: vec![renamed.clone()],
+    }));
+    let moved = sub.join("renamed.txt");
+    assert!(moved.exists());
+
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(true);
+    app.undo_explorer_op();
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(false);
+    assert!(renamed.exists() && !moved.exists(), "{}", app.status);
+
+    // Next Undo (rename) and following Undo (create -> Trash) both succeed.
+    app.undo_explorer_op();
+    assert!(created.exists() && !renamed.exists(), "{}", app.status);
+    app.undo_explorer_op();
+    assert!(!created.exists(), "{}", app.status);
+
+    // A genuine external edit before a cross-device move must STILL block older undo.
+    let guarded = root.join("guarded.txt");
+    std::fs::write(&guarded, "v1\n").unwrap();
+    app.explorer_undo
+        .record_created("New File", std::slice::from_ref(&guarded));
+    std::fs::write(&guarded, "v2 external edit\n").unwrap();
+    assert!(app.run_file_move(FileMove::Paste {
+        dest_dir: sub.clone(),
+        paths: vec![guarded.clone()],
+    }));
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(true);
+    app.undo_explorer_op();
+    crate::widgets::file_tree::FORCE_CROSS_DEVICE_MOVE.set(false);
+    assert!(guarded.exists());
+    app.undo_explorer_op();
+    assert!(
+        app.status.starts_with("Undo failed:"),
+        "external edit before cross-device move must still refuse trashing: {}",
+        app.status
+    );
+    assert!(guarded.exists());
+}
+
+/// Tree typeahead: single keystroke, case-insensitivity, prefix accumulation,
+/// window expiry + cycling, plain key routing, and modifier rejection.
+#[test]
+fn tree_typeahead_matching_cycling_and_key_routing() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("apple")).unwrap();
+    std::fs::create_dir(tmp.path().join("test")).unwrap();
+    std::fs::create_dir(tmp.path().join("toolbox")).unwrap();
+    std::fs::write(tmp.path().join("banana.txt"), "").unwrap();
+    std::fs::write(tmp.path().join("cherry.txt"), "").unwrap();
+    std::fs::write(tmp.path().join("README.md"), "").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.focus_pane(Pane::Tree);
+    app.sidebar_view = SidebarView::Explorer;
+
+    let selected_name = |app: &App| -> String {
+        app.tree.nodes[app.tree.selected]
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    // Modifier-held keys must neither move selection nor seed typeahead.
+    let before = app.tree.selected;
+    app.handle_tree_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    assert_eq!(
+        app.tree.selected, before,
+        "Ctrl+letter must not be consumed as typeahead"
+    );
+    assert!(app.tree_typeahead.is_none());
+
+    // Plain letter through handle_tree_key drives typeahead.
+    app.handle_tree_key(key(KeyCode::Char('b'), KeyModifiers::NONE));
+    assert_eq!(selected_name(&app), "banana.txt");
+
+    // Direct apply_tree_typeahead: single keystroke and case-insensitivity.
+    let t0 = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    app.apply_tree_typeahead('c', t0);
+    assert_eq!(selected_name(&app), "cherry.txt");
+
+    let t1 = t0 + std::time::Duration::from_secs(2);
+    app.apply_tree_typeahead('r', t1);
+    assert_eq!(selected_name(&app), "README.md");
+
+    // Prefix accumulation within window: 't' then 'e' lands on 'test'.
+    let t2 = t1 + std::time::Duration::from_secs(2);
+    app.apply_tree_typeahead('t', t2);
+    app.apply_tree_typeahead('e', t2 + std::time::Duration::from_millis(100));
+    assert_eq!(selected_name(&app), "test");
+
+    // Window expiry resets and cycles to the next 't' match.
+    let t3 = t2 + std::time::Duration::from_secs(2);
+    app.apply_tree_typeahead('t', t3);
+    let first = app.tree.selected;
+    let first_name = selected_name(&app);
+    app.apply_tree_typeahead('t', t3 + std::time::Duration::from_millis(1000));
+    let second = app.tree.selected;
+    let second_name = selected_name(&app);
+    assert_ne!(first, second, "second 't' after window must cycle");
+    assert!(first_name.starts_with('t') && second_name.starts_with('t'));
 }

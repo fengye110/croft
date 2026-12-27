@@ -217,6 +217,33 @@ def hover_cell(tui: vt.RealCroftPty, col0: int, row0: int, settle: float = 0.12)
     tui.send(f"\x1b[<35;{col0 + 1};{row0 + 1}M", settle=settle)
 
 
+def widen_sidebar(tui: vt.RealCroftPty, target_width: int) -> None:
+    """真实 SGR 拖动侧栏右边界，把侧栏加宽到 `target_width` 列。
+
+    字符回退模式 + 默认 32 列侧栏会把分支徽章后的提交摘要截断；加宽侧栏
+    后全部摘要与短 hash 可读，不必改测试要验证的过滤行为。
+    """
+    lines = tui.screen_text().splitlines()
+    left, right = sidebar_geometry(lines)
+    start_col0 = right  # 命中边界的左一格
+    target_col0 = left + target_width
+    row0 = 5
+    if target_col0 <= start_col0:
+        return
+    tui.send(
+        f"\x1b[<0;{start_col0 + 1};{row0 + 1}M"
+        f"\x1b[<32;{target_col0 + 1};{row0 + 1}M"
+        f"\x1b[<0;{target_col0 + 1};{row0 + 1}m",
+        settle=0.35,
+    )
+    lines = tui.screen_text().splitlines()
+    _, new_right = sidebar_geometry(lines)
+    assert new_right - left + 1 == target_width, (
+        f"侧栏宽度应拖到 {target_width} 列，实际 {new_right - left + 1}:\n"
+        + "\n".join(lines[:4])
+    )
+
+
 def click_commit_row(tui: vt.RealCroftPty, summary: str) -> None:
     lines = tui.screen_text().splitlines()
     left, _ = sidebar_geometry(lines)
@@ -388,8 +415,11 @@ def run() -> None:
             ws,
             open_file=ws / "f.txt",
             config={"suppress_terminal_warning": True},
-            rows=50,
-            cols=160,
+            rows=80,
+            # 过滤弹层水平居中于整个终端；cols=200 时弹层左缘（约 x=70）
+            # 位于加宽后的侧栏（约 57）右侧，不会遮住侧栏右框而破坏
+            # sidebar_geometry 解析。
+            cols=200,
             zen=False,
         )
         try:
@@ -398,6 +428,7 @@ def run() -> None:
             tui.send(CTRL_SHIFT_S, settle=0.8)
             tui.wait_contains("SOURCE CONTROL", timeout=5.0)
             tui.wait_contains("COMMITS", timeout=8.0)
+            widen_sidebar(tui, 52)
             # 初始全量图（逻辑全选）包含所有分支/tag/stash/远端提交。
             for marker in (
                 "stash@{0}",

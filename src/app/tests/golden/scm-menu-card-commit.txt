@@ -32,19 +32,19 @@ caret: hidden
 23|    ▏                              ▕   21      let count = 42;                                                          |
 24|    ▏                              ▕▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
 25|    ▏                              ▕ PROBLEMS   OUTPUT   TERMINAL   PORTS   CAPTURES                              ▾  ▴  |
-26|    ▏                              ▕▔No problems have been detected in the workspace.▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
+26|    ▏                              ▕▔No workspace report yet. Run Check Whole Project▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔|
 27|    ▏                              ▕                                                                                    |
 28|    ▏                              ▕                                                                                    |
 29|    ▏                              ▕                                                                                    |
 30|    ▏                              ▕                                                                                    |
 31|    ▏                              ▕                                                                                    |
 32|    ▏                              ▕                                                                                    |
-33|    ▏                              ▕                                                                                    |
-34|    ▏                              ▕                                                                                    |
-35|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
-36|  * ▏▾ COMMITS ¥ $ All Branc… ↗ ? *▕                                                                                    |
-37|    ▏● working tree                ▕                                                                                    |
-38|    ▁● Y main Add the greet 797046d▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
+33|    ▏▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▕                                                                                    |
+34|    ▏▾ COMMITS ¥ $ All Branc… ↗ ? *▕                                                                                    |
+35|    ▏● working tree                ▕                                                                                    |
+36|  * ▏│                             ▕                                                                                    |
+37|    ▏● Y main Add the gree… 797046d▕                                                                                    |
+38|    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁|
 39| <> golden ▌ ▐ VIM ▌   Y main •   ✕ 0 ! 0   Ready                         Ln 1, Col 1   Spaces: 4   UTF-8   LF  ▐· Rust▌|
 --- cells
 --- styles
@@ -599,52 +599,51 @@ r32 c005-034 fg=reset bg=#191a1b
 r32 c035-035 fg=#2a2b2c bg=#191a1b
 r32 c036-119 fg=reset bg=#121314
 r33 c000-003 fg=reset bg=#191a1b
-r33 c004-004 fg=#2a2b2c bg=#191a1b
-r33 c005-034 fg=reset bg=#191a1b
-r33 c035-035 fg=#2a2b2c bg=#191a1b
+r33 c004-035 fg=#2a2b2c bg=#191a1b
 r33 c036-119 fg=reset bg=#121314
 r34 c000-003 fg=reset bg=#191a1b
 r34 c004-004 fg=#2a2b2c bg=#191a1b
-r34 c005-034 fg=reset bg=#191a1b
+r34 c005-006 fg=#8c8c8c bg=#191a1b
+r34 c007-013 fg=#dddddd bg=#191a1b mod=BOLD
+r34 c014-014 fg=reset bg=#191a1b
+r34 c015-015 fg=#8c8c8c bg=#191a1b
+r34 c016-016 fg=reset bg=#191a1b
+r34 c017-028 fg=#c9cdce bg=#191a1b
+r34 c029-029 fg=reset bg=#191a1b
+r34 c030-030 fg=#8c8c8c bg=#191a1b
+r34 c031-031 fg=reset bg=#191a1b
+r34 c032-032 fg=#8c8c8c bg=#191a1b
+r34 c033-033 fg=reset bg=#191a1b
+r34 c034-034 fg=#8c8c8c bg=#191a1b
 r34 c035-035 fg=#2a2b2c bg=#191a1b
 r34 c036-119 fg=reset bg=#121314
 r35 c000-003 fg=reset bg=#191a1b
-r35 c004-035 fg=#2a2b2c bg=#191a1b
+r35 c004-004 fg=#2a2b2c bg=#191a1b
+r35 c005-006 fg=#646869 bg=#191a1b
+r35 c007-018 fg=#c9cdce bg=#191a1b
+r35 c019-034 fg=reset bg=#191a1b
+r35 c035-035 fg=#2a2b2c bg=#191a1b
 r35 c036-119 fg=reset bg=#121314
 r36 c000-001 fg=reset bg=#191a1b
 r36 c002-002 fg=#8c8c8c bg=#191a1b
 r36 c003-003 fg=reset bg=#191a1b
 r36 c004-004 fg=#2a2b2c bg=#191a1b
-r36 c005-006 fg=#8c8c8c bg=#191a1b
-r36 c007-013 fg=#dddddd bg=#191a1b mod=BOLD
-r36 c014-014 fg=reset bg=#191a1b
-r36 c015-015 fg=#8c8c8c bg=#191a1b
-r36 c016-016 fg=reset bg=#191a1b
-r36 c017-028 fg=#c9cdce bg=#191a1b
-r36 c029-029 fg=reset bg=#191a1b
-r36 c030-030 fg=#8c8c8c bg=#191a1b
-r36 c031-031 fg=reset bg=#191a1b
-r36 c032-032 fg=#8c8c8c bg=#191a1b
-r36 c033-033 fg=reset bg=#191a1b
-r36 c034-034 fg=#8c8c8c bg=#191a1b
+r36 c005-005 fg=#4e9aff bg=#191a1b
+r36 c006-034 fg=reset bg=#191a1b
 r36 c035-035 fg=#2a2b2c bg=#191a1b
 r36 c036-119 fg=reset bg=#121314
 r37 c000-003 fg=reset bg=#191a1b
 r37 c004-004 fg=#2a2b2c bg=#191a1b
-r37 c005-006 fg=#646869 bg=#191a1b
-r37 c007-018 fg=#c9cdce bg=#191a1b
-r37 c019-034 fg=reset bg=#191a1b
+r37 c005-005 fg=#4e9aff bg=#191a1b
+r37 c006-006 fg=reset bg=#191a1b
+r37 c007-013 fg=#3994bc bg=#191a1b mod=BOLD
+r37 c014-026 fg=#c9cdce bg=#191a1b
+r37 c027-027 fg=reset bg=#191a1b
+r37 c028-034 fg=#8f9394 bg=#191a1b
 r37 c035-035 fg=#2a2b2c bg=#191a1b
 r37 c036-119 fg=reset bg=#121314
 r38 c000-003 fg=reset bg=#191a1b
-r38 c004-004 fg=#2a2b2c bg=#191a1b
-r38 c005-005 fg=#4e9aff bg=#191a1b
-r38 c006-006 fg=reset bg=#191a1b
-r38 c007-013 fg=#3994bc bg=#191a1b mod=BOLD
-r38 c014-026 fg=#c9cdce bg=#191a1b
-r38 c027-027 fg=reset bg=#191a1b
-r38 c028-034 fg=#8f9394 bg=#191a1b
-r38 c035-035 fg=#2a2b2c bg=#191a1b
+r38 c004-035 fg=#2a2b2c bg=#191a1b
 r38 c036-119 fg=#2a2b2c bg=#121314
 r39 c000-000 fg=reset bg=#276782
 r39 c001-002 fg=#e97c41 bg=#276782 mod=BOLD
