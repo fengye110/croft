@@ -880,10 +880,7 @@ impl App {
             }
             return;
         }
-        let current = std::mem::take(&mut self.editor);
-        self.editor = self.editor_layout.refocus_to_dfs(current, target);
-        self.focus_pane(Pane::Editor);
-        self.sync_run_debug_if_file_changed();
+        self.refocus_editor_group(target);
     }
 
     /// The seam (if any) the cell `(col, row)` lands on, using the same

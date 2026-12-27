@@ -16535,17 +16535,220 @@ fn closing_tabs_revealing_commit_graph_clears_vim_confirm_and_block_insert() {
         "切到 COMMITS 后 Visual Block 插入标记必须清除"
     );
     assert_graph_revealed_and_clean(&mut app, "Visual Block INSERT 中关闭标签");
-    // 切回保留的 notes.txt：Normal，首键归一化折叠旧多光标，正文未变。
+    // 切回保留的 notes.txt：Normal，块插入所属标签的多光标立即经
+    // `vim_block_dirty` 折叠；随后输入 `iZ` 只改首行，不能写到第二行。
     press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
     assert!(!app.editor.commit_graph_view);
     assert_eq!(app.vim.mode(), VimMode::Normal);
     assert!(!app.vim_block_insert);
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(
         !app.editor.has_multi_cursor(),
-        "切回文本后的首个按键应折叠旧块多光标"
+        "切回 notes.txt 时应立即折叠旧块多光标"
     );
+    assert!(app.editor.selection.is_none());
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    press(&mut app, KeyCode::Char('Z'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(
+        app.editor.lines,
+        vec!["Zabcd", "1234"],
+        "切回后的 Insert 必须是单光标，不能同时改第二行"
+    );
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
     assert_eq!(app.editor.lines, vec!["abcd", "1234"]);
+}
+
+/// 切到 COMMITS/diff 只清理块/块插入所属标签的 Vim 多光标，不能无条件清掉
+/// 后台文本标签里用户有意保留的普通选区/多光标（如 Vim Normal 下的鼠标选区
+/// 或 Alt+点击多光标）。
+#[test]
+fn switching_to_commit_graph_preserves_plain_background_selection_and_carets() {
+    use crate::widgets::editor::EditorSelection;
+
+    let (_tmp, mut app, _notes) = pinned_notes_commits_for_close_others("abcd\n1234\n");
+    let selection = EditorSelection {
+        anchor: (0, 0),
+        head: (0, 2),
+    };
+    app.editor.selection = Some(selection);
+    app.editor.carets = vec![EditorSelection::new(1, 0)];
+    assert!(app.editor.has_multi_cursor(), "setup: notes 有普通多光标");
+    assert!(!app.vim_block_insert);
+    assert_eq!(app.vim.mode(), crate::vim::VimMode::Normal);
+
+    press(&mut app, KeyCode::Char('j'), KeyModifiers::ALT);
+    assert!(app.editor.commit_graph_view, "Alt+J 应在固定 notes 后切到 COMMITS");
+    let notes_editor = app
+        .editor
+        .editors
+        .iter()
+        .find(|ed| !ed.commit_graph_view)
+        .expect("后台 notes 标签");
+    assert_eq!(
+        notes_editor.selection,
+        Some(selection),
+        "切到 COMMITS 不应清掉后台文本标签的普通选区"
+    );
+    assert!(
+        notes_editor.has_multi_cursor(),
+        "切到 COMMITS 不应清掉后台文本标签的普通多光标"
+    );
+
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.editor.selection, Some(selection));
+    assert!(app.editor.has_multi_cursor());
+}
+
+/// 分屏焦点切换（Focus Group / Ctrl+W w / Ctrl+W h/j/k/l 共用
+/// `refocus_editor_group`）：左分屏 notes.txt 处于 Visual Block 多光标
+/// INSERT 时切到右分屏 COMMITS，必须退出 INSERT、结束撤销组并清掉旧分屏
+/// 的块多光标；切回左分屏后 `iZ` 只能单光标修改首行。
+#[test]
+fn split_focus_switch_clears_visual_block_insert_on_old_group() {
+    use crate::app::editor_layout::{Dir, SplitDir};
+    use crate::vim::VimMode;
+
+    fn split_with_left_block_insert() -> (tempfile::TempDir, App, PathBuf) {
+        let (tmp, mut app, notes) =
+            pinned_notes_commits_for_close_others("abcd\n1234\n");
+        app.split_editor_dir(SplitDir::Horizontal, true);
+        assert!(app.editor_layout.is_split());
+        assert_eq!(app.editor_layout.active_dfs_index(), 1, "新分屏在右侧");
+        // 右分屏（新组）打开 COMMITS，左分屏保留 notes.txt。
+        app.open_commit_graph_in_editor();
+        assert!(app.editor.commit_graph_view);
+        app.focus_editor_group(true);
+        assert_eq!(app.editor_layout.active_dfs_index(), 0);
+        assert!(!app.editor.commit_graph_view);
+        assert_eq!(app.editor.path.as_deref(), Some(notes.as_path()));
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(app.vim.mode(), VimMode::VisualBlock);
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('I'), KeyModifiers::NONE);
+        assert_eq!(app.vim.mode(), VimMode::Insert);
+        assert!(app.vim_block_insert);
+        assert!(app.editor.has_multi_cursor());
+        assert!(app.editor.undo_group_open());
+        (tmp, app, notes)
+    }
+
+    let switches: [(&str, fn(&mut App)); 3] = [
+        ("focus_editor_group", |app| app.focus_editor_group(false)),
+        ("vim_cycle_group", |app| app.vim_cycle_group(true)),
+        ("vim_focus_group_dir", |app| {
+            app.vim_focus_group_dir(Dir::Right);
+        }),
+    ];
+    for (name, switch) in switches {
+        let (_tmp, mut app, notes) = split_with_left_block_insert();
+        switch(&mut app);
+        assert_eq!(
+            app.editor_layout.active_dfs_index(),
+            1,
+            "{name}: 应聚焦右分屏 COMMITS"
+        );
+        assert!(app.editor.commit_graph_view, "{name}: 右分屏 COMMITS 活动");
+        assert_eq!(app.vim.mode(), VimMode::Normal, "{name}: 离开块插入回到 Normal");
+        assert!(!app.vim_block_insert, "{name}: 块插入标记应清除");
+        assert!(
+            app.editor.editors.iter().all(|ed| !ed.undo_group_open()),
+            "{name}: 所有标签的 Vim 撤销组应结束"
+        );
+        let left = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("{name}: 左分屏仍在");
+        let left_notes = left
+            .editors
+            .iter()
+            .find(|ed| ed.path.as_deref() == Some(notes.as_path()))
+            .expect("{name}: 左分屏 notes.txt 仍保留");
+        assert!(
+            !left_notes.has_multi_cursor(),
+            "{name}: 旧分屏 notes.txt 的块插入多光标应清除"
+        );
+        assert!(left_notes.selection.is_none());
+
+        // 切回左分屏 notes.txt：Normal、单光标，`iZ` 只改首行。
+        app.focus_editor_group(true);
+        assert_eq!(app.editor_layout.active_dfs_index(), 0);
+        assert!(!app.editor.commit_graph_view);
+        assert_eq!(app.vim.mode(), VimMode::Normal);
+        assert!(!app.editor.has_multi_cursor());
+        press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+        assert_eq!(app.vim.mode(), VimMode::Insert);
+        press(&mut app, KeyCode::Char('Z'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(
+            app.editor.lines,
+            vec!["Zabcd", "1234"],
+            "{name}: 切回后的 Insert 必须是单光标，不能同时改第二行"
+        );
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+        assert_eq!(app.editor.lines, vec!["abcd", "1234"]);
+    }
+}
+
+/// 固定的 notes.txt 停在 Vim Insert（撤销组打开）时 `Close Others` 使 COMMITS
+/// 成为活动页，再切回 notes 后用跳过 Vim 的粘贴修改：切走时必须关闭旧标签的
+/// Vim 撤销组，粘贴才能单独成为一个撤销步，不能并入旧的 Insert。
+#[test]
+fn closing_others_to_commit_graph_ends_vim_insert_undo_group() {
+    use crate::vim::VimMode;
+
+    let (_tmp, mut app, _notes) = pinned_notes_commits_for_close_others("one\n");
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('Q'), KeyModifiers::NONE);
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+    assert_eq!(app.editor.lines, vec!["Qone"]);
+    assert!(
+        app.editor.undo_group_open(),
+        "setup: Vim Insert 撤销组处于打开状态"
+    );
+    let commits_idx = app
+        .editor
+        .editors
+        .iter()
+        .position(|e| e.commit_graph_view)
+        .expect("COMMITS 标签");
+    app.close_other_tabs(commits_idx);
+    assert!(app.editor.commit_graph_view);
+    assert!(
+        !app.editor.editors.iter().any(|ed| ed.undo_group_open()),
+        "切到 COMMITS 必须结束所有标签仍打开的 Vim 撤销组"
+    );
+    assert_graph_revealed_and_clean(&mut app, "Vim Insert 中 Close Others 提前返回");
+
+    // 切回保留的 notes.txt：Vim Normal，内容保留刚输入的 Q。
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!app.editor.commit_graph_view);
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(app.editor.lines, vec!["Qone"]);
+    assert!(!app.editor.undo_group_open());
+
+    // 跳过 Vim 状态机的粘贴是新的一步：第一次 u 只撤销 Y，第二次 u 才撤销 Q。
+    app.handle_paste("Y");
+    let pasted = app.editor.lines[0].clone();
+    assert!(
+        pasted == "QYone" || pasted == "YQone",
+        "粘贴应插入光标处，实际：{pasted:?}"
+    );
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+    assert_eq!(
+        app.editor.lines,
+        vec!["Qone"],
+        "第一次 u 只撤销粘贴，不能连带撤销旧的 Insert 输入"
+    );
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+    assert_eq!(
+        app.editor.lines,
+        vec!["one"],
+        "第二次 u 撤销旧 Insert 输入的 Q"
+    );
     assert_eq!(app.vim.mode(), VimMode::Normal);
 }
 

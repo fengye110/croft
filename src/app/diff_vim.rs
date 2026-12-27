@@ -209,14 +209,18 @@ impl App {
     /// 非文本只读视图（diff 的无效模式、COMMITS）接管时，把文本标签遗留的
     /// 全部 Vim 临态收口清理：挂起的 remap / 窗口前缀、Insert / Replace 记录、
     /// Visual Block 多光标与块插入标记、incsearch 预览、`:s///c` 交互确认、
-    /// overwrite 模式，并回到 Normal。先 drop block editor，把旧编辑器登记进
-    /// `vim_block_dirty`，等切回文本标签时折叠它留下的多光标。
+    /// overwrite 模式，并回到 Normal。先 drop block editor：Visual Block 与
+    /// 块插入所属的旧标签身份记入 `vim_block_dirty`，切回该标签时只折叠它
+    /// 留下的多光标，不误清其它后台文本标签有意保留的普通选区/多光标。
     fn vim_drop_text_view_mode(&mut self) {
         self.vim_drop_block_editor();
         self.vim_clear_transient_state(true);
         if self.vim.mode() != crate::vim::VimMode::Normal || self.vim.has_pending() {
             self.vim.force_normal();
         }
+        // 文本标签的 Vim 变更到此结束：关闭所有分组/标签仍打开的撤销组，
+        // 避免切回后跳过 Vim 的编辑（如鼠标粘贴）并入旧的 Insert 撤销步。
+        self.end_vim_undo_groups();
     }
 
     pub(super) fn vim_normalize_for_current_view(&mut self) {

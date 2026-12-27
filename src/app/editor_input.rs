@@ -443,6 +443,12 @@ impl App {
                 self.request_close_tab(self.editor.active_index());
                 return;
             }
+            // 分屏/标签切换漏网的 Vim 临态不能带进 COMMITS：否则块插入
+            // 多光标等状态会留在旧文本标签上，且图按键不会走下方文本键的
+            // 归一化。Vim 启用时在任何图按键前先归一化。
+            if self.vim.enabled {
+                self.vim_normalize_for_current_view();
+            }
             self.handle_commit_graph_key(key);
             return;
         }
@@ -2008,6 +2014,7 @@ impl App {
             VimAction::ExitInsert => {
                 if self.vim_block_insert {
                     self.vim_block_insert = false;
+                    self.vim_block_editor = None;
                     self.editor.collapse_carets();
                     self.editor.clear_selection();
                 }
@@ -4794,6 +4801,10 @@ impl App {
                 .push(crate::widgets::editor::EditorSelection::new(r, col));
         }
         self.vim_block_insert = true;
+        // 块插入的多光标同样属于当前标签：离开/关闭它时让
+        // `vim_drop_block_editor` 能登记到 `vim_block_dirty`，切回时精准
+        // 折叠该标签的多光标，而不是无条件清掉别的文本标签的选区。
+        self.vim_block_editor = self.vim_editor_identity();
     }
 
     /// `d`/`x`/`y`/`c` over a Visual Block rectangle. The block's text is
@@ -6165,6 +6176,11 @@ impl App {
         if !self.editor.select(idx) {
             return false;
         }
+        // 切回文本标签时立即消费之前记下的非活动标签 Vim 临态（如块插入
+        // 多光标），不必等下一次编辑器按键。
+        if self.vim.enabled && !self.editor.commit_graph_view {
+            self.vim_normalize_for_current_view();
+        }
         self.settle_text_editor_transients_for_graph();
         self.sync_open_file_poll_mtime();
         true
@@ -6365,6 +6381,22 @@ impl App {
         true
     }
 
+    /// 切换编辑区分屏焦点：离开旧分屏前先结束旧标签的 Vim Insert/Visual
+    /// 临态并收口撤销组（避免块插入多光标留在旧分屏），聚焦目标分屏后在
+    /// COMMITS 接管时清理查找栏/补全/Vim 临态，并立即消费切回文本标签时
+    /// 记下的块多光标。各分屏焦点切换入口共用。
+    pub(super) fn refocus_editor_group(&mut self, target: usize) {
+        self.leave_editor_tab(true);
+        let current = std::mem::take(&mut self.editor);
+        self.editor = self.editor_layout.refocus_to_dfs(current, target);
+        self.focus_pane(Pane::Editor);
+        if self.vim.enabled && !self.editor.commit_graph_view {
+            self.vim_normalize_for_current_view();
+        }
+        self.settle_text_editor_transients_for_graph();
+        self.sync_run_debug_if_file_changed();
+    }
+
     /// `Ctrl+w h/j/k/l`: focus the spatially adjacent editor split in `dir`,
     /// falling back to the adjacent workbench pane (sidebar, editor, bottom
     /// panel) when no split lies that way.
@@ -6372,10 +6404,7 @@ impl App {
         if self.editor_layout.is_split() {
             let synth = ratatui::layout::Rect::new(0, 0, 10_000, 10_000);
             if let Some(target) = self.editor_layout.neighbor_leaf_in_dir(synth, 1, dir) {
-                let current = std::mem::take(&mut self.editor);
-                self.editor = self.editor_layout.refocus_to_dfs(current, target);
-                self.focus_pane(Pane::Editor);
-                self.sync_run_debug_if_file_changed();
+                self.refocus_editor_group(target);
                 return;
             }
         }
@@ -6431,10 +6460,7 @@ impl App {
         } else {
             (cur + n - 1) % n
         };
-        let current = std::mem::take(&mut self.editor);
-        self.editor = self.editor_layout.refocus_to_dfs(current, next);
-        self.focus_pane(Pane::Editor);
-        self.sync_run_debug_if_file_changed();
+        self.refocus_editor_group(next);
     }
 
     /// `Ctrl+w o` / `:only`: collapse all other splits, keeping the focused one.

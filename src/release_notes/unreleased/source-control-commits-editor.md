@@ -6,4 +6,6 @@ fix: 打开或切换到 COMMITS 标签页时会关闭文本标签遗留的内联
 
 fix: 查找栏打开时 `Alt+J`/`Alt+K` 仍切换编辑器标签，切到 COMMITS 时清理查找栏而不是把快捷键写成查询字符；关闭标签使 COMMITS 成为活动标签（关闭当前标签、Close Others、Close to the Right、Close All、Close Saved）时同样清理查找栏、补全/参数提示、片段与 Vim Insert 临态；编辑器 COMMITS 里 `Ctrl+Shift+点击` 保留 Go Back 鼠标手势；右键菜单绘制在编辑器/终端查找栏之上，不再被查找栏遮挡。
 
-fix: Filter Branches 与 COMMITS `j`/`k` 分支选择弹窗登记为居中 popup（图片避让、鼠标不穿透且点击外部关闭），Filter Branches 查询框支持粘贴；其它标签已固定时 `Close Others` 即使没有关闭标签、仅把活动页切到 COMMITS 也同步状态并清理；统一清理 COMMITS 接管时的全部 Vim 临态（含 `:s///c` 交互确认与 Visual Block 多光标 Insert），避免按键被旧确认吞掉或写错缓冲。
+fix: Filter Branches 与 COMMITS `j`/`k` 分支选择弹窗登记为居中 popup（图片避让、鼠标不穿透且点击外部关闭），Filter Branches 查询框支持粘贴；其它标签已固定时 `Close Others` 即使没有关闭标签、仅把活动页切到 COMMITS 也同步状态并清理；统一清理 COMMITS 接管时的全部 Vim 临态（含 `:s///c` 交互确认与 Visual Block 多光标 Insert），结束打开的 Vim 撤销组，避免切回后单光标输入变成多行修改或非 Vim 粘贴并入旧的 Insert 撤销步。
+
+fix: 分屏焦点切换（Focus Group、`Ctrl+W` 分组切换、鼠标点击其它分屏）与 COMMITS 图按键都会先收口离开标签的 Vim 临态：块插入多光标、`vim_block_insert` 与撤销组不会留在旧分屏；切回文本标签时立即清理块多光标，同时不误清后台文本标签里用户有意保留的普通选区/多光标。

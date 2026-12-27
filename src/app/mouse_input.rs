@@ -1496,10 +1496,7 @@ impl App {
         if self.editor_layout.is_split()
             && let Some(target) = self.editor_layout.inactive_dfs_index_at(col, row)
         {
-            let current = std::mem::take(&mut self.editor);
-            self.editor = self.editor_layout.refocus_to_dfs(current, target);
-            self.focus_pane(Pane::Editor);
-            self.sync_run_debug_if_file_changed();
+            self.refocus_editor_group(target);
             return;
         }
         if rect_contains(self.editor.last_full_area, col, row) {
@@ -2009,10 +2006,7 @@ impl App {
             && self.seam_at(m.column, m.row).is_none()
             && let Some(target) = self.editor_layout.inactive_dfs_index_at(m.column, m.row)
         {
-            let current = std::mem::take(&mut self.editor);
-            self.editor = self.editor_layout.refocus_to_dfs(current, target);
-            self.focus_pane(Pane::Editor);
-            self.sync_run_debug_if_file_changed();
+            self.refocus_editor_group(target);
         }
 
         // Hit-test the side panel against the ACTIVE widget's last_area

@@ -918,6 +918,68 @@ def main() -> None:
                 "激活后的左分栏 COMMITS 可点击 working tree",
             )
             print("split inactive COMMITS readonly paint, no key steal, click focus OK")
+
+            # 分屏焦点切换：右分栏 notes.txt 进入 Visual Block 多光标 INSERT，
+            # 鼠标点击左分栏 COMMITS 再点回右分栏 notes.txt：离开右分栏时
+            # 必须退出 INSERT 并清掉旧分屏的块插入多光标，切回后 `iZ` 只能
+            # 改首行（单光标）。覆盖鼠标分屏 refocus 入口。
+            lines = tui.screen_text().splitlines()
+            _left, right = sidebar_geometry(lines)
+            mid = (right + tui.cols) // 2
+            right_half = "\n".join(line[mid:] for line in lines)
+            one = find_cell(right_half, "one")
+            assert one is not None, f"右分栏找不到 notes.txt 正文：\n{tui.screen_text()}"
+            click(tui, mid + one[0] + 1, one[1], settle=0.6)
+            wait_sidebar_commits(tui, True, "点击右分栏 notes.txt 正文聚焦右组")
+            tui.send(b"\x16", settle=0.35)
+            wait_for(
+                tui,
+                lambda s: "VISUAL" in s,
+                "右分栏 notes.txt 进入 Visual Block",
+            )
+            tui.send("jI", settle=0.5)
+            wait_for(tui, lambda s: "INSERT" in s, "右分栏 Visual Block I 进入 INSERT")
+            lines = tui.screen_text().splitlines()
+            left_half = "\n".join(line[:mid] for line in lines)
+            wt = find_cell(left_half, "working tree", start_col=right + 1)
+            assert wt is not None, f"左分栏找不到 COMMITS：\n{tui.screen_text()}"
+            click(tui, wt[0] + 2, wt[1], settle=0.7)
+            wait_for(
+                tui,
+                lambda s: not sidebar_has_commits(s),
+                "鼠标点击非活动左分栏 COMMITS 使其激活",
+            )
+            wait_for(
+                tui,
+                lambda s: "INSERT" not in s and "VISUAL" not in s and "NORMAL" in s,
+                "分屏切到 COMMITS 后退出块插入回到 NORMAL",
+            )
+            tui.send("f", settle=0.5)
+            wait_popup(tui, "Filter Branches")
+            tui.send(ESC, settle=0.35)
+            lines = tui.screen_text().splitlines()
+            right_half = "\n".join(line[mid:] for line in lines)
+            one = find_cell(right_half, "one")
+            assert one is not None, f"切回前右分栏找不到 notes.txt 正文：\n{tui.screen_text()}"
+            click(tui, mid + one[0] + 1, one[1], settle=0.7)
+            wait_sidebar_commits(tui, True, "鼠标点击非活动右分栏 notes.txt 聚焦右组")
+            tui.send("gg0", settle=0.35)
+            tui.send("i", settle=0.35)
+            wait_for(tui, lambda s: "INSERT" in s, "切回右分栏 notes.txt 后进入 INSERT")
+            tui.send("Z", settle=0.4)
+            wait_for(
+                tui,
+                lambda s: "Zone" in editor_text(s) and "Ztwo" not in editor_text(s),
+                "切回右分栏 notes.txt 后 iZ 仅单光标修改首行",
+            )
+            tui.send(ESC, settle=0.35)
+            tui.send("u", settle=0.5)
+            wait_for(
+                tui,
+                lambda s: "Zone" not in editor_text(s) and "one" in editor_text(s),
+                "分屏块插入清理后 u 恢复正常首行",
+            )
+            print("split mouse focus clears Visual Block insert and keeps single caret OK")
         finally:
             tui.close()
 
@@ -1250,6 +1312,72 @@ def main() -> None:
             assert "1  X" not in editor_text(screen), (
                 f"旧 :s///c 确认不应把替换写进 notes.txt：\n{screen}"
             )
+            click_tab_menu(tui_find, "notes.txt", "Unpin")
+
+            # E4) 固定 notes.txt 后在 Vim Insert 中输入字符，Close Others 切走
+            #     再切回：旧 Insert 撤销组必须在切走时关闭，随后非 Vim 的括弧
+            #     粘贴不能并入旧 Insert 撤销步（u 只撤销粘贴，再 u 才撤销 Q）。
+            click_tab_menu(tui_find, "notes.txt", "Pin")
+            top = tui_find.screen_text().splitlines()[0]
+            notes_x = top.index("notes.txt")
+            click(tui_find, notes_x + 1, 0, settle=0.35)
+            tui_find.send("i", settle=0.35)
+            wait_for(tui_find, lambda s: "INSERT" in s, "E4 进入 Vim INSERT")
+            tui_find.send("Q", settle=0.35)
+            wait_for(
+                tui_find,
+                lambda s: "Qone" in editor_text(s)
+                and "Qtwo" not in editor_text(s),
+                "E4 在 notes.txt 单光标插入 Q",
+            )
+            click_tab_menu(tui_find, "COMMITS", "Close Others")
+            wait_for(
+                tui_find,
+                lambda s: "COMMITS" in editor_text(s)
+                and "working tree" in editor_text(s),
+                "E4 Close Others 切到 COMMITS",
+            )
+            wait_for(
+                tui_find,
+                lambda s: "INSERT" not in s and "NORMAL" in s,
+                "E4 切到 COMMITS 后退出 INSERT",
+            )
+            tui_find.send(ALT_K, settle=0.6)
+            wait_for(
+                tui_find,
+                lambda s: "Qone" in editor_text(s)
+                and "Qtwo" not in editor_text(s)
+                and "NORMAL" in s,
+                "E4 切回保留的 notes.txt 且仍为单光标",
+            )
+            tui_find.send("0", settle=0.25)
+            tui_find.send(b"\x1b[200~Y\x1b[201~", settle=0.4)
+            wait_for(
+                tui_find,
+                lambda s: ("QYone" in editor_text(s) or "YQone" in editor_text(s))
+                and "QYtwo" not in editor_text(s)
+                and "YQtwo" not in editor_text(s),
+                "E4 括号粘贴单光标插入 Y",
+            )
+            tui_find.send("u", settle=0.5)
+            wait_for(
+                tui_find,
+                lambda s: "Qone" in editor_text(s)
+                and "QYone" not in editor_text(s)
+                and "YQone" not in editor_text(s),
+                "E4 u 只撤销粘贴，保留旧 Insert 的 Q",
+            )
+            tui_find.send("u", settle=0.5)
+            wait_for(
+                tui_find,
+                lambda s: "one" in editor_text(s)
+                and "Qone" not in editor_text(s)
+                and "Qtwo" not in editor_text(s),
+                "E4 再按 u 撤销旧的 Q",
+            )
+            tui_find.send(":", settle=0.25)
+            tui_find.send("w", settle=0.25)
+            tui_find.send(b"\r", settle=0.5)
             click_tab_menu(tui_find, "notes.txt", "Unpin")
 
             # F) Vim Insert + 查找栏打开时右键 COMMITS 标签选 Close Others：
