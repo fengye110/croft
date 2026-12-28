@@ -161,6 +161,31 @@ impl Output {
         })
     }
 }
+
+/// 排空输出通道：持续转发直到通道断开（slave 都关闭后读取线程退出）或
+/// `grace` 内再无新数据（GDB 仍持有 slave 时的超时兜底），避免阻塞退出。
+#[cfg(unix)]
+fn drain_channel(
+    data: &std::sync::mpsc::Receiver<String>,
+    grace: Duration,
+    mut emit: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        let remain = deadline.saturating_duration_since(std::time::Instant::now());
+        if remain.is_zero() {
+            break;
+        }
+        match data.recv_timeout(remain) {
+            Ok(text) => emit(&text)?,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    while let Ok(text) = data.try_recv() {
+        emit(&text)?;
+    }
+    Ok(())
+}
 struct Session {
     #[cfg(unix)]
     output: Option<Output>,
@@ -647,21 +672,9 @@ impl Session {
             return Ok(());
         };
         output.slave.take();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let remain = deadline.saturating_duration_since(std::time::Instant::now());
-            if remain.is_zero() {
-                break;
-            }
-            match output.data.recv_timeout(remain) {
-                Ok(text) => w.event("output", json!({"category":"stdout","output":text}))?,
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        while let Ok(text) = output.data.try_recv() {
-            w.event("output", json!({"category":"stdout","output":text}))?;
-        }
-        Ok(())
+        drain_channel(&output.data, Duration::from_secs(2), |text| {
+            w.event("output", json!({"category":"stdout","output":text}))
+        })
     }
     fn events(&mut self, w: &mut Writer) -> Result<bool> {
         ensure!(!self.g.lost, "GDB connection lost");
@@ -973,19 +986,28 @@ done
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("Cortex-M3 requires attach and target"), "{err}");
+        assert!(
+            err.contains("Cortex-M3 requires attach and target"),
+            "{err}"
+        );
 
         let err = Session::start(&json!({"type": "arm-none-eabi-gdb"}), true)
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("Cortex-M3 requires attach and target"), "{err}");
+        assert!(
+            err.contains("Cortex-M3 requires attach and target"),
+            "{err}"
+        );
 
         let err = Session::start(&json!({"type": "gdb"}), true)
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+        assert!(
+            err.contains("attach requires exactly one of target or processId"),
+            "{err}"
+        );
 
         let err = Session::start(
             &json!({"type": "gdb", "target": "127.0.0.1:3333", "processId": 1}),
@@ -994,16 +1016,19 @@ done
         .err()
         .unwrap()
         .to_string();
-        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+        assert!(
+            err.contains("attach requires exactly one of target or processId"),
+            "{err}"
+        );
 
-        let err = Session::start(
-            &json!({"type": "gdb", "target": "127.0.0.1:3333"}),
-            false,
-        )
-        .err()
-        .unwrap()
-        .to_string();
-        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+        let err = Session::start(&json!({"type": "gdb", "target": "127.0.0.1:3333"}), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("attach requires exactly one of target or processId"),
+            "{err}"
+        );
 
         let err = Session::start(&json!({"type": "gdb"}), false)
             .err()
@@ -1054,7 +1079,10 @@ done
         assert!(startup.contains("ARG --interpreter=mi2"), "{startup}");
         assert!(startup.contains("-file-exec-and-symbols"), "{startup}");
         assert!(startup.contains("set substitute-path"), "{startup}");
-        assert!(startup.contains("/ci/fw") && startup.contains("/work/fw"), "{startup}");
+        assert!(
+            startup.contains("/ci/fw") && startup.contains("/work/fw"),
+            "{startup}"
+        );
         assert!(
             startup.contains("-target-select remote 127.0.0.1:3333"),
             "{startup}"
@@ -1143,9 +1171,7 @@ done
             "{log_text}"
         );
 
-        session
-            .request("configurationDone", &json!({}))
-            .unwrap();
+        session.request("configurationDone", &json!({})).unwrap();
         let log_text = fs::read_to_string(&log).unwrap();
         assert!(!log_text.contains("-exec-run"), "{log_text}");
 
@@ -1181,7 +1207,10 @@ done
                 )
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("unsupported console command"), "{rejected}: {err}");
+            assert!(
+                err.contains("unsupported console command"),
+                "{rejected}: {err}"
+            );
         }
 
         let mem = session
@@ -1266,8 +1295,14 @@ done
         )
         .unwrap();
         let text = fs::read_to_string(&log).unwrap();
-        assert!(text.contains("-target-select remote 127.0.0.1:2345"), "{text}");
-        assert!(!text.contains("0xe000ed00"), "native attach 不应读 Cortex-M3 CPUID");
+        assert!(
+            text.contains("-target-select remote 127.0.0.1:2345"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("0xe000ed00"),
+            "native attach 不应读 Cortex-M3 CPUID"
+        );
         session.close().unwrap();
 
         let (gdb_bad, _log) = mock_gdb(dir.path(), "30c20041", "arm");
@@ -1304,13 +1339,17 @@ done
         let mut session = Session::start(&args, false).unwrap();
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("-inferior-tty-set"), "{text}");
-        assert!(text.contains("-gdb-set environment CROFT_GDB_TEST_ENV=1"), "{text}");
-        assert!(text.contains("-exec-arguments 'two words' 'it'\\''s'"), "{text}");
+        assert!(
+            text.contains("-gdb-set environment CROFT_GDB_TEST_ENV=1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("-exec-arguments 'two words' 'it'\\''s'"),
+            "{text}"
+        );
         assert!(!text.contains("-exec-run"), "{text}");
 
-        session
-            .request("configurationDone", &json!({}))
-            .unwrap();
+        session.request("configurationDone", &json!({})).unwrap();
         assert!(session.running);
         assert!(session.ready);
         let text = fs::read_to_string(&log).unwrap();
@@ -1328,14 +1367,52 @@ done
             "stopOnEntry": false
         });
         let mut session2 = Session::start(&args2, false).unwrap();
-        session2
-            .request("configurationDone", &json!({}))
-            .unwrap();
+        session2.request("configurationDone", &json!({})).unwrap();
         let text2 = fs::read_to_string(&log2).unwrap();
         assert!(
             text2.lines().any(|line| line.ends_with("-exec-run")),
             "{text2}"
         );
         assert!(!text2.contains("-exec-run --start"), "{text2}");
+    }
+
+    #[test]
+    fn drain_channel_flushes_on_disconnect_and_times_out_when_sender_open() {
+        // 读取线程退出（sender drop）后立即排空队列，不等待 grace。
+        let (tx, data) = sync_channel(8);
+        tx.send("first".into()).unwrap();
+        tx.send("second".into()).unwrap();
+        drop(tx);
+        let mut got = Vec::new();
+        drain_channel(&data, Duration::from_secs(5), |text| {
+            got.push(text.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, ["first", "second"]);
+
+        // GDB 仍持有 slave 导致读取线程未退出时，超时兜底仍应转发已有
+        // 数据后返回，不会永久阻塞退出流程。
+        let (tx, data) = sync_channel(8);
+        tx.send("queued".into()).unwrap();
+        let mut got = Vec::new();
+        let start = std::time::Instant::now();
+        drain_channel(&data, Duration::from_millis(60), |text| {
+            got.push(text.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, ["queued"]);
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        // 函数返回时 sender 仍存活，确保走的是 Timeout 分支而非 Disconnected。
+        drop(tx);
+
+        // emit 返回错误时立即向外传播。
+        let (tx, data) = sync_channel(8);
+        tx.send("boom".into()).unwrap();
+        drop(tx);
+        let err =
+            drain_channel(&data, Duration::from_secs(5), |_| bail!("write failed")).unwrap_err();
+        assert!(err.to_string().contains("write failed"));
     }
 }

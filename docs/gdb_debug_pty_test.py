@@ -114,12 +114,13 @@ int main(int argc, char **argv) {
         x = add(x, i);
         counter = x;
     }
-    for (int j = 0; j < 200; ++j) {
+    for (int j = 0; j < 5000; ++j) {
         printf("burst %03d 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\\n", j);
     }
     printf("argc=%d argv1=%s env=%s cwd=%s done %d\\n",
            argc, argc > 1 ? argv[1] : "-", env ? env : "-", marker, counter);
-    printf("tail-marker\\n");
+    // 运行时拼出 marker，避免编辑器源码本身出现与 Debug Console 相同的字符串。
+    printf("tail-%s\\n", "marker");
     return 0;
 }
 """
@@ -588,7 +589,7 @@ def run_launch_scenario() -> None:
             open_output_channel(tui, "Debug Console")
             wait_screen(tui, "argc=2", "本机 GDB：stdout 未显示 argc=2", timeout=6.0)
             wait_screen(
-                tui, "argv1=two words", "本机 GDB：stdout 未原样传递 args", timeout=5.0
+                tui, "argv1=two words", "本机 GDB：stdout 未原样传递 args", timeout=20.0
             )
             wait_screen(tui, "env=1", "本机 GDB：stdout 未显示 env=1", timeout=5.0)
             wait_screen(

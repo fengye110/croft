@@ -224,14 +224,15 @@ def local_extras(tmp):
 
 
 def local_exit_output(tmp):
-    """退出前输出排空：程序突发写入 200 行并以标记行结尾，适配器必须在
-    exited 事件之前完整转发 stdout，且之后不再出现 stdout 事件。"""
+    """退出前输出排空：程序突发写入 5000 行（约 415KB，超过 sync_channel(64)
+    的 256KB 缓冲）并以标记行结尾，适配器必须在 exited 事件之前完整转发
+    stdout，且之后不再出现 stdout 事件。"""
     src = tmp/'burst.c'
     program = tmp/'burst output'
     src.write_text(
         '#include <stdio.h>\n'
         'int main(void) {\n'
-        '    for (int i = 0; i < 200; ++i)\n'
+        '    for (int i = 0; i < 5000; ++i)\n'
         '        printf("burst %03d 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\\n", i);\n'
         '    printf("payload-end-marker\\n");\n'
         '    return 0;\n'
@@ -254,7 +255,7 @@ def local_exit_output(tmp):
                 exited = r['body']
         text = ''.join(out)
         bursts = text.count('burst ')
-        assert bursts == 200, f'expected 200 burst lines before exited, got {bursts}'
+        assert bursts == 5000, f'expected 5000 burst lines before exited, got {bursts}'
         assert 'payload-end-marker' in text, 'tail marker missing before exited'
         assert exited.get('exitCode') == 0, exited
         # exited 之后不应再出现 stdout；整个输出必须在发 exited 前排空。
