@@ -72,6 +72,12 @@ use clap::Parser;
 use cli::Cli;
 
 fn main() -> Result<()> {
+    if std::env::args_os()
+        .skip(1)
+        .eq(["debug-adapter", "gdb-mi", "--stdio"].map(std::ffi::OsString::from))
+    {
+        return croft_gdb_mi::serve();
+    }
     #[cfg(feature = "cortex-m3-debug")]
     if std::env::args_os().skip(1).eq(["debug-adapter","cortex-m3","--stdio"].map(std::ffi::OsString::from)) {
         return croft_cortex_m3_debug::serve_stdio();

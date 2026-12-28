@@ -38,6 +38,7 @@ path = "src/main.rs"
 resolver = "3"
 members = [
     "crates/croft-cortex-m3-debug",
+    "crates/croft-gdb-mi",
     ".",
     "crates/croft-software-ts-pack",
     "crates/croft-software-core",
@@ -298,6 +299,7 @@ default = ["cortex-m3-debug"]
 cortex-m3-debug = ["dep:croft-cortex-m3-debug"]
 
 [dependencies]
+croft-gdb-mi = { path = "crates/croft-gdb-mi", version = "0.1.0" }
 croft-cortex-m3-debug = { path = "crates/croft-cortex-m3-debug", version = "0.2.0", optional = true }
 croft-software-ts-pack = { workspace = true }
 croft-software-core = { workspace = true }

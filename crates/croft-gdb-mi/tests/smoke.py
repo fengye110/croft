@@ -1,0 +1,228 @@
+"""Linux integration. Run with the adapter command as arguments. Uses real GDB/MI."""
+import json, os, signal, socket, subprocess, sys, tempfile, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+M3 = ROOT.parents[1]/'croft-cortex-m3-debug'/'tests'
+signal.alarm(90)
+
+class Client:
+    def __init__(self):
+        self.p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.seq = 0
+        self.events = []
+
+    def read(self):
+        line = self.p.stdout.readline()
+        assert line.startswith(b'Content-Length:'), line
+        assert self.p.stdout.readline() == b'\r\n'
+        return json.loads(self.p.stdout.read(int(line.split(b':')[1])))
+
+    def ask(self, cmd, **args):
+        self.seq += 1
+        buf = json.dumps(dict(seq=self.seq, type='request', command=cmd, arguments=args)).encode()
+        self.p.stdin.write(b'Content-Length: %d\r\n\r\n'%len(buf)+buf)
+        self.p.stdin.flush()
+        while True:
+            r = self.read()
+            if r['type'] == 'event':
+                self.events.append(r)
+                continue
+            assert r['request_seq'] == self.seq and r['success'], r
+            return r.get('body', {})
+
+    def ask_err(self, cmd, **args):
+        """Send a request the adapter must reject; return the error message."""
+        self.seq += 1
+        buf = json.dumps(dict(seq=self.seq, type='request', command=cmd, arguments=args)).encode()
+        self.p.stdin.write(b'Content-Length: %d\r\n\r\n'%len(buf)+buf)
+        self.p.stdin.flush()
+        while True:
+            r = self.read()
+            if r['type'] == 'event':
+                self.events.append(r)
+                continue
+            assert r['request_seq'] == self.seq and not r['success'], r
+            return r.get('message', '')
+
+    def wait(self, name):
+        while True:
+            r = self.events.pop(0) if self.events else self.read()
+            if r['event'] == name:
+                return r['body']
+            if r['event'] == 'output' and os.getenv('TRACE'):
+                print(r['body']['output'], end='', flush=True)
+            assert r['event'] != 'terminated', r
+
+def run(kind, tmp):
+    arm = kind == 'arm'
+    local = kind == 'local'
+    program = tmp/'test program'
+    src = M3/'emulated.c' if arm else ROOT/'native.c'
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = str(s.getsockname()[1])
+    target = '127.0.0.1:'+port
+    server = None
+    if arm:
+        subprocess.run(['arm-none-eabi-gcc','-mcpu=cortex-m3','-mthumb','-fno-use-linker-plugin','-g','-O0','-nostdlib',
+                        '-T',str(M3/'emulated.ld'),str(src),'-o',str(program)],check=True)
+        cmd = ['qemu-system-arm','-M','mps2-an385','-display','none','-S','-kernel',str(program),'-gdb','tcp:'+target]
+    else:
+        flags = [] if local else ['-nostdlib','-Wl,-e,main']
+        subprocess.run(['gcc','-g','-O0','-no-pie',*flags,str(src),'-o',str(program)],check=True)
+        cmd = ['qemu-x86_64','-g',port,str(program)]
+    c = Client()
+    try:
+        if not local:
+            server = subprocess.Popen(cmd)
+            time.sleep(.4)
+            assert server.poll() is None
+        c.ask('initialize')
+        if local:
+            c.ask('launch',type='gdb',program=str(program),stopOnEntry=True,args=['two words'])
+        else:
+            c.ask('attach',type='arm-none-eabi-gdb' if arm else 'gdb',program=str(program),target=target)
+        c.wait('initialized')
+        line = next(i for i,s in enumerate(src.read_text().splitlines(),1) if 'counter++' in s)
+        bp = c.ask('setBreakpoints',source={'path':str(src)},breakpoints=[{'line':line}])['breakpoints'][0]
+        assert bp['verified'], bp
+        c.ask('setExceptionBreakpoints', filters=[])
+        c.ask('configurationDone')
+        t = c.wait('stopped')['threadId']
+        assert c.ask('threads')['threads']
+        c.ask('continue',threadId=t)
+        assert c.wait('stopped')['reason']=='breakpoint'
+        f = c.ask('stackTrace',threadId=t)['stackFrames'][0]
+        assert f['name']=='tick', f
+        scopes = c.ask('scopes',frameId=f['id'])['scopes']
+        for scope in scopes:
+            v = c.ask('variables',variablesReference=scope['variablesReference'])
+            if scope['name']=='Registers':
+                assert v['variables']
+        addr = f['instructionPointerReference']
+        assert c.ask('readMemory',memoryReference=addr,count=4)['data']
+        assert c.ask('disassemble',memoryReference=addr,instructionCount=2)['instructions']
+        assert c.ask('evaluate',expression='counter',frameId=f['id'])['result']=='0'
+        c.ask('next',threadId=t)
+        c.wait('stopped')
+        assert c.ask('evaluate',expression='counter')['result']=='1'
+        assert c.ask('evaluate',expression='/gdb info registers',context='repl')['result']=='OK'
+        c.ask('setBreakpoints',source={'path':str(src)},breakpoints=[])
+        fbp=c.ask('setFunctionBreakpoints',breakpoints=[dict(name='tick',condition='counter == 1')])
+        assert fbp['breakpoints'][0]['verified'],fbp
+        c.ask('continue',threadId=t)
+        assert c.wait('stopped')['reason']=='breakpoint'
+        assert c.ask('evaluate',expression='counter')['result']=='1'
+        c.ask('setFunctionBreakpoints',breakpoints=[])
+        if arm or local or os.getenv('TEST_REMOTE_INTERRUPT'):
+            c.ask('continue',threadId=t)
+            c.wait('continued')
+            time.sleep(.1)
+            c.ask('pause',threadId=t)
+            c.wait('stopped')
+        c.ask('disconnect')
+        c.wait('terminated')
+        assert c.p.wait(timeout=3)==0
+        print('PASS',kind,flush=True)
+    finally:
+        for p in [c.p,server]:
+            if p and p.poll() is None:
+                p.terminate()
+                p.wait(timeout=5)
+
+def local_extras(tmp):
+    """额外真实 GDB 覆盖：stopOnEntry=false、条件/命中次数断点、拒绝项、
+    stepIn/指令粒度 next/stepOut、白名单全部与内存/反汇编边界。"""
+    src = ROOT/'native.c'
+    program = tmp/'native extras'
+    subprocess.run(['gcc','-g','-O0','-no-pie',str(src),'-o',str(program)],check=True)
+    c = Client()
+    try:
+        c.ask('initialize')
+        c.ask('launch', type='gdb', program=str(program), stopOnEntry=False)
+        c.wait('initialized')
+        line = next(i for i,s in enumerate(src.read_text().splitlines(),1) if 'counter++' in s)
+        fbp = c.ask('setFunctionBreakpoints', breakpoints=[dict(name='tick')])['breakpoints'][0]
+        assert fbp['verified'], fbp
+        c.ask('configurationDone')
+        stopped = c.wait('stopped')
+        assert stopped['reason'] == 'breakpoint', stopped
+        t = stopped['threadId']
+        f = c.ask('stackTrace', threadId=t)['stackFrames'][0]
+        assert f['name'] == 'tick', f
+        assert c.ask('evaluate', expression='counter')['result'] == '0'
+
+        # 清除函数断点；条件源码断点只在 counter == 5 时停。
+        c.ask('setFunctionBreakpoints', breakpoints=[])
+        bp = c.ask('setBreakpoints', source={'path': str(src)},
+                   breakpoints=[{'line': line, 'condition': 'counter == 5'}])['breakpoints'][0]
+        assert bp['verified'], bp
+        c.ask('continue', threadId=t)
+        assert c.wait('stopped')['reason'] == 'breakpoint'
+        assert c.ask('evaluate', expression='counter')['result'] == '5'
+
+        # 命中次数：忽略前 1 次，第 2 次命中时 counter 进到 7。
+        bp = c.ask('setBreakpoints', source={'path': str(src)},
+                   breakpoints=[{'line': line, 'hitCondition': '2'}])['breakpoints'][0]
+        assert bp['verified'], bp
+        c.ask('continue', threadId=t)
+        assert c.wait('stopped')['reason'] == 'breakpoint'
+        assert c.ask('evaluate', expression='counter')['result'] == '7'
+
+        # 日志断点与非正整数命中次数逐项拒绝。
+        bp = c.ask('setBreakpoints', source={'path': str(src)},
+                   breakpoints=[{'line': line, 'logMessage': 'hit'}])['breakpoints'][0]
+        assert not bp['verified'] and 'logpoints unsupported' in bp['message'], bp
+        bp = c.ask('setBreakpoints', source={'path': str(src)},
+                   breakpoints=[{'line': line, 'hitCondition': '0'}])['breakpoints'][0]
+        assert not bp['verified'] and 'positive hit count' in bp['message'], bp
+
+        # 函数断点命中后测试 stepIn、指令粒度 next 和 stepOut 回到 main。
+        fbp = c.ask('setFunctionBreakpoints', breakpoints=[dict(name='tick')])['breakpoints'][0]
+        assert fbp['verified'], fbp
+        c.ask('continue', threadId=t)
+        assert c.wait('stopped')['reason'] == 'breakpoint'
+        c.ask('stepIn', threadId=t)
+        c.wait('stopped')
+        c.ask('next', threadId=t, granularity='instruction')
+        c.wait('stopped')
+        c.ask('stepOut', threadId=t)
+        c.wait('stopped')
+        frames = c.ask('stackTrace', threadId=t)['stackFrames']
+        assert frames[0]['name'] == 'main', frames[0]
+
+        # /gdb 白名单全部允许，其余一律拒绝。
+        for allowed in ['info registers', 'bt', 'info breakpoints', 'info threads',
+                        'show version', 'info locals', 'info args', 'x/12i $pc']:
+            assert c.ask('evaluate', expression='/gdb ' + allowed, context='repl')['result'] == 'OK', allowed
+        for rejected in ['/gdb info all', '/gdb monitor reset', '/gdb shell true', '/gdb load']:
+            msg = c.ask_err('evaluate', expression=rejected, context='repl')
+            assert 'unsupported console command' in msg, (rejected, msg)
+
+        # readMemory / disassemble 边界。
+        addr = frames[0]['instructionPointerReference']
+        assert c.ask('readMemory', memoryReference=addr, count=4)['data']
+        for count in (0, 4097):
+            msg = c.ask_err('readMemory', memoryReference=addr, count=count)
+            assert 'read limit' in msg, (count, msg)
+        for count in (0, 257):
+            msg = c.ask_err('disassemble', memoryReference=addr, instructionCount=count)
+            assert 'expected forward disassembly' in msg, (count, msg)
+
+        c.ask('disconnect')
+        c.wait('terminated')
+        assert c.p.wait(timeout=3) == 0
+        print('PASS local extras', flush=True)
+    finally:
+        if c.p.poll() is None:
+            c.p.terminate()
+            c.p.wait(timeout=5)
+
+
+with tempfile.TemporaryDirectory() as d:
+    modes = os.environ.get('MODES','arm x86').split()
+    for mode in modes:
+        run(mode,Path(d))
+    if 'local' in modes:
+        local_extras(Path(d))

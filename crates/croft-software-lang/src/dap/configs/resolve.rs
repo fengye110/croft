@@ -8,6 +8,7 @@ use super::*;
 /// names the three bundled families are known under in existing repos.
 pub fn adapter_for_type(type_name: &str) -> Option<AdapterKind> {
     match type_name {
+        "arm-none-eabi-gdb" | "gdb" | "x86_64-gdb" => Some(AdapterKind::GdbMi),
         "cortex-m3" => Some(AdapterKind::CortexM3),
         "python" | "debugpy" => Some(AdapterKind::Debugpy),
         "lldb" | "lldb-dap" | "cppdbg" | "codelldb" => Some(AdapterKind::LldbDap),
@@ -281,7 +282,7 @@ pub fn ignored_cppdbg_keys(cfg: &DebugConfig) -> Vec<&'static str> {
 pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, String> {
     let kind = adapter_for_type(&cfg.type_name).ok_or_else(|| {
         format!(
-            "config \"{}\": unsupported type \"{}\" (python, lldb, node, go, chrome and msedge families are supported)",
+            "config \"{}\": unsupported type \"{}\" (cortex-m3, arm-none-eabi-gdb, gdb, x86_64-gdb, python, lldb, node, go, chrome and msedge families are supported)",
             cfg.name, cfg.type_name
         )
     })?;

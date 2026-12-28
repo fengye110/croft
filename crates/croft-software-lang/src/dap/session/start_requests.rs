@@ -36,6 +36,9 @@ pub fn initialize_request(child_sessions: bool) -> Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
     CortexM3,
+    /// 外部 GNU GDB（`arm-none-eabi-gdb` / 本机 `gdb`）的 MI2 桥接，见
+    /// `crates/croft-gdb-mi`。
+    GdbMi,
     /// debugpy (the adapter on croft's CPython 3.14+ venv), launches the `.py`
     /// source directly under the project's own interpreter.
     Debugpy,

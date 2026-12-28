@@ -117,6 +117,9 @@ impl App {
             .unwrap_or("")
             .to_ascii_lowercase();
         match crate::dap::registry::adapter_for_extension(&ext) {
+            Some(AdapterKind::GdbMi) => {
+                self.debug_error("Choose an explicit GDB configuration".to_string())
+            }
             Some(AdapterKind::CortexM3) => self.debug_error("Choose an explicit cortex-m3 attach config".to_string()),
             Some(AdapterKind::Debugpy) => self.start_python_debug_session(&path),
             Some(AdapterKind::LldbDap) => self.start_lldb_debug_session(&path),

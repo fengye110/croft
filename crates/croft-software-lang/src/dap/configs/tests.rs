@@ -83,6 +83,9 @@ fn maps_adapter_families_browser_types_and_rejects_unknown_types() {
         ("debugpy", Some(Debugpy), None),
         ("lldb", Some(LldbDap), None),
         ("cppdbg", Some(LldbDap), None),
+        ("arm-none-eabi-gdb", Some(GdbMi), None),
+        ("gdb", Some(GdbMi), None),
+        ("x86_64-gdb", Some(GdbMi), None),
         ("node", Some(JsDebug), None),
         ("pwa-node", Some(JsDebug), None),
         ("node-terminal", Some(JsDebug), None),
@@ -2074,4 +2077,63 @@ fn launch_breakpoint_strings_resolve_to_typed_specs() {
         let err = resolve(&cfg, &ctx()).unwrap_err();
         assert!(err.contains(needle), "{field}: {err}");
     }
+}
+
+#[test]
+fn gdb_mi_configs_resolve_native_and_arm_fields() {
+    for name in ["gdb", "x86_64-gdb", "arm-none-eabi-gdb"] {
+        assert_eq!(adapter_for_type(name), Some(AdapterKind::GdbMi));
+    }
+    assert_eq!(adapter_for_type("cortex-m3"), Some(AdapterKind::CortexM3));
+    assert_eq!(adapter_for_type("cppdbg"), Some(AdapterKind::LldbDap));
+
+    let rc = resolve(
+        &config(
+            r#"[{"name":"test","type":"gdb","request":"attach","processId":123,"gdbPath":"/usr/bin/gdb"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.kind, AdapterKind::GdbMi);
+    assert_eq!(rc.process_id, Some(123));
+    assert_eq!(rc.extra["gdbPath"], "/usr/bin/gdb");
+
+    let rc = resolve(
+        &config(
+            r#"[{"name":"local","type":"x86_64-gdb","request":"launch","program":"${workspaceFolder}/build/app","args":["two words"],"env":{"K":"V"},"cwd":"sub","stopOnEntry":true}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.kind, AdapterKind::GdbMi);
+    assert_eq!(rc.type_name, "x86_64-gdb");
+    assert_eq!(rc.program.as_deref(), Some("/work/proj/build/app"));
+    assert_eq!(rc.args, vec!["two words"]);
+    assert_eq!(rc.env.get("K").map(String::as_str), Some("V"));
+    assert_eq!(rc.cwd.as_deref(), Some(Path::new("/work/proj/sub")));
+    assert!(rc.stop_on_entry);
+
+    // ARM 配置的 target/sourceFileMap/gdbPath 原样透传，供 gdb-mi 桥接使用。
+    let rc = resolve(
+        &config(
+            r#"[{"name":"arm","type":"arm-none-eabi-gdb","request":"attach","program":"${workspaceFolder}/fw.elf","target":"127.0.0.1:3333","gdbPath":"/opt/arm/bin/arm-none-eabi-gdb","sourceFileMap":{"/ci/fw":"/work/proj/fw"}}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.kind, AdapterKind::GdbMi);
+    assert_eq!(rc.extra["target"], "127.0.0.1:3333");
+    assert_eq!(rc.extra["gdbPath"], "/opt/arm/bin/arm-none-eabi-gdb");
+    assert_eq!(rc.extra["sourceFileMap"]["/ci/fw"], "/work/proj/fw");
+
+    // pickProcess 由解析器抽走并标记，用于本机 GDB attach。
+    let rc = resolve(
+        &config(
+            r#"[{"name":"pick","type":"gdb","request":"attach","processId":"${command:pickProcess}"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert!(rc.pick_process);
+    assert_eq!(rc.process_id, None);
 }

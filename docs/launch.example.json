@@ -1,0 +1,43 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "M3 | arm-none-eabi-gdb",
+      "type": "arm-none-eabi-gdb",
+      "request": "attach",
+      "program": "${workspaceFolder}/build/fw.elf",
+      "target": "127.0.0.1:3333"
+    },
+    {
+      "name": "x86-64 | GDB launch",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "args": [],
+      "env": {},
+      "stopOnEntry": true,
+      "type": "gdb",
+      "program": "${workspaceFolder}/build/app"
+    },
+    {
+      "name": "x86-64 | GDB attach PID",
+      "request": "attach",
+      "processId": "${command:pickProcess}",
+      "type": "gdb",
+      "program": "${workspaceFolder}/build/app"
+    },
+    {
+      "name": "x86-64 | GDB remote",
+      "request": "attach",
+      "target": "127.0.0.1:2345",
+      "type": "gdb",
+      "program": "${workspaceFolder}/build/app"
+    },
+    {
+      "name": "M3 | Rust RSP",
+      "type": "cortex-m3",
+      "request": "attach",
+      "program": "${workspaceFolder}/build/fw.elf",
+      "target": "127.0.0.1:3333"
+    }
+  ]
+}

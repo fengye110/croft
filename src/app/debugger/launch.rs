@@ -295,12 +295,17 @@ impl App {
     ) {
         use crate::dap::configs::{self, RequestKind};
         use crate::dap::session::AdapterKind;
-        // The picker attaches by pid, which is lldb's attach; debugpy and
-        // js-debug attach by other means, and dropping the key silently would
-        // launch something the config did not ask for.
-        if rc.pick_process && rc.kind != AdapterKind::LldbDap {
+        // `${command:pickProcess}` 只适用于按 pid 附加的 LLDB 或本机 GDB
+        // attach；其它适配器按别的方式附加，静默丢弃该字段会启动一个
+        // 与配置要求不符的调试。
+        if rc.pick_process
+            && rc.kind != AdapterKind::LldbDap
+            && !(rc.kind == AdapterKind::GdbMi
+                && rc.type_name != "arm-none-eabi-gdb"
+                && rc.request == RequestKind::Attach)
+        {
             self.debug_error(format!(
-                "config \"{}\": ${{command:pickProcess}} is supported for lldb attach only",
+                "config \"{}\": ${{command:pickProcess}} is supported for LLDB or native GDB attach only",
                 rc.name
             ));
             return;
@@ -336,6 +341,39 @@ impl App {
         // Python launch, or a browser run headless (#1410).
         let mut launch_note = None;
         let result = match rc.kind {
+            AdapterKind::GdbMi => {
+                let Ok(path) = std::env::current_exe() else {
+                    self.debug_error("Cannot find current executable".to_string());
+                    return;
+                };
+                let Some(exe) = path.to_str() else {
+                    self.debug_error("Non UTF-8 executable path".to_string());
+                    return;
+                };
+                let mut args = serde_json::Value::Object(rc.extra.clone());
+                args["type"] = serde_json::json!(rc.type_name);
+                args["program"] = serde_json::json!(rc.program);
+                args["processId"] = serde_json::json!(rc.process_id);
+                args["args"] = serde_json::json!(rc.args);
+                args["env"] = serde_json::json!(rc.env);
+                args["stopOnEntry"] = serde_json::json!(rc.stop_on_entry);
+                let command = if rc.request == RequestKind::Launch {
+                    "launch"
+                } else {
+                    "attach"
+                };
+                crate::dap::session::DapSession::launch_with(
+                    exe,
+                    &[
+                        "debug-adapter".into(),
+                        "gdb-mi".into(),
+                        "--stdio".into(),
+                    ],
+                    &cwd,
+                    serde_json::json!({"type":"request","command":command,"arguments":args}),
+                    breakpoints,
+                )
+            }
             AdapterKind::CortexM3 => {
                 #[cfg(not(feature="cortex-m3-debug"))]
                 {

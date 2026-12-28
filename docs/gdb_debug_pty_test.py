@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""真实 PTY 端到端测试：外部本机 GNU GDB（`type: "gdb"` / `"x86_64-gdb"`）调试。
+
+前提：Linux 系统的 PATH 中有 `gcc` 与 `gdb`（支持本机 x86-64 调试且允许
+ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新编译的 `croft`
+二进制，分两个场景走真实用户路径：
+
+场景 A（本机 launch）：
+1. 在编辑器里按 F9 设置两个源码断点：`add` 的 `return a + b;` 行与
+   `main` 的 `x = add(x, i);` 调用行；
+2. `Ctrl+Shift+P` 打开命令面板，执行 `Debug: Select and Start Debugging`，
+   选择 `Local GDB launch`（`type: "gdb"`、`stopOnEntry: true`、带空格参数、
+   环境变量与 `cwd`）；停在 `main`，CALL STACK 显示 `main main.c:...`；
+3. F5 先命中 `main` 的调用行断点；F11 单步进入 `add`（停在 `add` 断点处），
+   Locals 显示 `a = 1 : int`、`b = 0 : int`；
+4. 在 Run and Debug 的调试控制台输入 `/gdb info registers`，输出寄存器列表；
+   输入表达式 `a + b` 求值得到 `1`；输入非白名单 `/gdb info all` 显示
+   `unsupported console command`；
+5. 展开 Registers 验证寄存器变量 `rip = 0x...`；Shift+F11 单步跳出回到
+   `main`；
+6. 从 BREAKPOINTS 列表的 `✕` 移除两个断点，F10 在 `main` 内单步，F5 运行
+   到程序退出，OUTPUT 的
+   Debug Console 显示程序 stdout（含 `argc=2`、`argv1=two words`、`env=1`、
+   `cwd=cwd-marker-ok` 与 `done 4`）；
+7. 重新设置断点，选择 `Local x86_64-gdb launch`（`type: "x86_64-gdb"`、
+   `stopOnEntry` 未开启），启动后直接命中断点停在 `add`，Shift+F5 停止。
+
+场景 B（本机 attach 与 pickProcess）：
+1. 脚本启动一个调用 `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` 循环调用
+   `tick()` 的 C 目标进程；配置 `"processId": "${command:pickProcess}"` 的
+   `gdb` 与 `arm-none-eabi-gdb` attach 配置，以及带目标 PID 与
+   `"breakpoints": ["target.c:tick"]` 的 `gdb` attach 配置；
+2. 选择 `Attach GDB pick process` 打开进程选择器（标题
+   `Attach "..." to process`），Esc 关闭；
+3. 选择 `Attach ARM GDB pick process` 被拒绝并提示 `pickProcess` 仅支持
+   LLDB 或本机 GDB attach，不打开进程选择器；
+4. 选择 `Attach GDB by PID` 真实附加到目标进程，自动暂停并显示
+   `Attached: Attach GDB by PID`；F5 继续后命中配置断点停在 `tick`，
+   CALL STACK 显示 `tick target.c:` / `main target.c:`，Locals 显示 `i = N : int`；
+5. Shift+F5 停止（detach）调试，退出码为 0。
+
+不在本脚本内执行（环境缺少真实工具链/服务器时）：`arm-none-eabi-gdb` +
+远端 Cortex-M3 GDB Server、`target` 远端 x86-64 gdbserver attach，以及
+ARM 的 CPUID/`-break-insert -h`/`sourceFileMap` 行为。它们由
+`crates/croft-gdb-mi` 的模拟测试与 `crates/croft-gdb-mi/tests/smoke.py`
+覆盖；真实 ARM 硬件/工具链需要在具备 `arm-none-eabi-gdb` 的机器上验证。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vim_pty_test as vt  # noqa: E402
+
+F5 = b"\x1b[15~"
+F9 = b"\x1b[20~"
+F10 = b"\x1b[21~"
+F11 = b"\x1b[23~"
+SHIFT_F5 = b"\x1b[15;2~"
+SHIFT_F11 = b"\x1b[23;2~"
+CTRL_SHIFT_P = b"\x1b[112;6u"
+CTRL_SHIFT_D = b"\x1b[100;6u"
+CTRL_SHIFT_U = b"\x1b[117;6u"
+ENTER = b"\r"
+ESC = b"\x1b"
+
+SOURCE = """#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+volatile int counter = 0;
+
+int add(int a, int b) {
+    return a + b;
+}
+
+int main(int argc, char **argv) {
+    const char *env = getenv("CROFT_GDB_TEST_ENV");
+    char marker[64] = "missing";
+    FILE *f = fopen("cwd_marker.txt", "r");
+    if (f) {
+        if (fgets(marker, sizeof(marker), f)) {
+            char *nl = marker;
+            while (*nl && *nl != '\\n') {
+                ++nl;
+            }
+            *nl = '\\0';
+        }
+        fclose(f);
+    }
+    int x = 1;
+    for (int i = 0; i < 3; ++i) {
+        x = add(x, i);
+        counter = x;
+    }
+    printf("argc=%d argv1=%s env=%s cwd=%s done %d\\n",
+           argc, argc > 1 ? argv[1] : "-", env ? env : "-", marker, counter);
+    return 0;
+}
+"""
+
+TARGET_SOURCE = """#include <sys/prctl.h>
+#include <unistd.h>
+
+volatile int tick_count = 0;
+
+__attribute__((noinline)) int tick(int i) {
+    tick_count = i;
+    return i + 1;
+}
+
+int main(void) {
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    for (int i = 0;; ++i) {
+        tick(i);
+        usleep(50000);
+    }
+    return 0;
+}
+"""
+
+
+def send_text(tui: vt.RealCroftPty, text: str, *, per_char: float = 0.01) -> None:
+    for ch in text:
+        tui.send(ch, settle=per_char)
+    tui.pump(0.05)
+
+
+def wait_screen(
+    tui: vt.RealCroftPty,
+    needle: str,
+    label: str,
+    *,
+    timeout: float = 8.0,
+    absent: bool = False,
+) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        if (needle in last) != absent:
+            return last
+    raise AssertionError(
+        f"{label}：期望屏幕上{'不出现' if absent else '出现'} {needle!r}\n{last}"
+    )
+
+
+def wait_screen_regex(
+    tui: vt.RealCroftPty,
+    pattern: re.Pattern[str],
+    label: str,
+    *,
+    timeout: float = 8.0,
+) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        if pattern.search(last):
+            return last
+    raise AssertionError(f"{label}：屏幕上未匹配 /{pattern.pattern}/\n{last}")
+
+
+def click_needle(tui: vt.RealCroftPty, needle: str, *, settle: float = 0.25) -> None:
+    screen = tui.screen_text()
+    for row, line in enumerate(screen.splitlines(), start=1):
+        col = line.find(needle)
+        if col >= 0:
+            x = col + 1
+            tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=settle)
+            return
+    raise AssertionError(f"屏幕上找不到 {needle!r}:\n{screen}")
+
+
+def click_editor(tui: vt.RealCroftPty) -> None:
+    col = max(60, tui.cols * 3 // 4)
+    row = max(8, tui.rows // 2)
+    tui.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m", settle=0.2)
+
+
+def goto_line(tui: vt.RealCroftPty, line: int) -> None:
+    click_editor(tui)
+    tui.send("gg", settle=0.2)
+    for _ in range(line - 1):
+        tui.send("j", settle=0.06)
+
+
+def select_config(tui: vt.RealCroftPty, config_name: str) -> None:
+    tui.send(CTRL_SHIFT_P, settle=0.25)
+    wait_screen(tui, "Command Palette", "Ctrl+Shift+P 未打开命令面板")
+    send_text(tui, "Select and Start Debugging", per_char=0.008)
+    wait_screen(tui, "Debug: Select and Start Debugging", "命令面板未显示目标命令")
+    tui.send(ENTER, settle=0.25)
+    wait_screen(tui, "Debug Configuration", "未打开 Debug Configuration 选择器")
+    wait_screen(tui, config_name, "配置选择器未列出目标配置")
+    send_text(tui, config_name, per_char=0.008)
+    wait_screen(tui, config_name, "过滤后配置未显示")
+    tui.send(ENTER, settle=0.25)
+
+
+def open_output_channel(tui: vt.RealCroftPty, channel: str) -> None:
+    tui.send(CTRL_SHIFT_U, settle=0.25)
+    wait_screen(tui, "OUTPUT", "未显示 OUTPUT 面板")
+    tui.send(CTRL_SHIFT_P, settle=0.25)
+    wait_screen(tui, "Command Palette", "未打开命令面板")
+    send_text(tui, "Select Channel", per_char=0.008)
+    wait_screen(tui, "Output: Select Channel", "命令面板未显示 Output: Select Channel")
+    tui.send(ENTER, settle=0.3)
+    wait_screen(tui, "Output Channels", "未打开 Output Channels 通道选择器")
+    send_text(tui, channel, per_char=0.008)
+    wait_screen(tui, channel, f"通道选择器未显示 {channel}")
+    tui.send(ENTER, settle=0.35)
+    wait_screen(tui, channel, f"OUTPUT 未切换到 {channel} 通道")
+
+
+def remove_breakpoint(tui: vt.RealCroftPty, label: str) -> None:
+    """点击 BREAKPOINTS 列表里目标行右侧的 `✕`。"""
+    screen = tui.screen_text()
+    lines = screen.splitlines()
+    start = next((i for i, line in enumerate(lines) if "BREAKPOINTS" in line), None)
+    assert start is not None, f"未显示 BREAKPOINTS 区段:\n{screen}"
+    needle = f"● {label}"
+    for idx in range(start + 1, len(lines)):
+        pos = lines[idx].find(needle)
+        if pos >= 0:
+            close = lines[idx].rfind("✕")
+            assert close >= 0, f"断点行没有 ✕: {lines[idx]!r}"
+            x = close + 1
+            row = idx + 1
+            tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=0.35)
+            return
+    raise AssertionError(f"BREAKPOINTS 中找不到 {label}:\n{screen}")
+
+
+def wait_repl_value(
+    tui: vt.RealCroftPty, echo: str, value: str, *, timeout: float = 6.0
+) -> str:
+    """等待调试控制台回显 `echo` 且紧随的下一行显示独立结果 `value`。"""
+    pattern = re.compile(
+        r"(?:▏|\|)\s*" + re.escape(value) + r"\s+[▕|]"
+    )
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        lines = last.splitlines()
+        for idx, line in enumerate(lines):
+            if echo in line:
+                for nxt in lines[idx + 1 : idx + 3]:
+                    if pattern.search(nxt):
+                        return last
+    raise AssertionError(
+        f"调试控制台未在 {echo!r} 后显示 {value!r}:\n{last}"
+    )
+
+
+def quit_tui(tui: vt.RealCroftPty) -> int:
+    click_editor(tui)
+    return tui.quit_and_wait()
+
+
+def wait_pty_ready(tui: vt.RealCroftPty, marker: str) -> None:
+    tui.wait_ready("NORMAL", timeout=10.0)
+    tui.wait_contains(marker, timeout=6.0)
+
+
+def env_overrides() -> dict[str, str]:
+    return {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"}
+
+
+def run_launch_scenario() -> None:
+    with tempfile.TemporaryDirectory(prefix="croft-gdb-pty-") as tmp_str:
+        ws = Path(tmp_str)
+        src = ws / "main.c"
+        src.write_text(SOURCE)
+        (ws / "cwd_marker.txt").write_text("cwd-marker-ok\n")
+        (ws / "build").mkdir()
+        subprocess.run(
+            ["gcc", "-g", "-O0", "-no-pie", str(src), "-o", str(ws / "build/app")],
+            check=True,
+        )
+        (ws / ".croft").mkdir()
+        (ws / ".croft/launch.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.2.0",
+                    "configurations": [
+                        {
+                            "name": "Local GDB launch",
+                            "type": "gdb",
+                            "request": "launch",
+                            "program": "${workspaceFolder}/build/app",
+                            "cwd": "${workspaceFolder}",
+                            "args": ["two words"],
+                            "env": {"CROFT_GDB_TEST_ENV": "1"},
+                            "stopOnEntry": True,
+                        },
+                        {
+                            "name": "Local x86_64-gdb launch",
+                            "type": "x86_64-gdb",
+                            "request": "launch",
+                            "program": "${workspaceFolder}/build/app",
+                            "cwd": "${workspaceFolder}",
+                        },
+                    ],
+                },
+                indent=2,
+            )
+        )
+        bp_line = next(
+            i
+            for i, s in enumerate(SOURCE.splitlines(), 1)
+            if "return a + b;" in s
+        )
+        call_line = next(
+            i
+            for i, s in enumerate(SOURCE.splitlines(), 1)
+            if "x = add(x, i);" in s
+        )
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=src,
+            zen=False,
+            cols=160,
+            rows=46,
+            env_overrides=env_overrides(),
+        )
+        try:
+            wait_pty_ready(tui, "main.c")
+
+            # 1) F9 设置 add 内与 main 调用行两个源码断点。
+            goto_line(tui, bp_line)
+            wait_screen(tui, f"Ln {bp_line},", "本机 GDB：光标未移到 add 断点行")
+            tui.send(F9, settle=0.3)
+            wait_screen(
+                tui,
+                f"Breakpoint set at main.c:{bp_line}",
+                "本机 GDB：F9 未设置 add 断点",
+            )
+            goto_line(tui, call_line)
+            wait_screen(
+                tui, f"Ln {call_line},", "本机 GDB：光标未移到 main 调用行"
+            )
+            tui.send(F9, settle=0.3)
+            wait_screen(
+                tui,
+                f"Breakpoint set at main.c:{call_line}",
+                "本机 GDB：F9 未设置调用行断点",
+            )
+
+            # 2) 启动 type=gdb launch，stopOnEntry 停在 main。
+            select_config(tui, "Local GDB launch")
+            wait_screen(tui, "Paused (", "本机 GDB：启动后未暂停", timeout=15.0)
+            wait_screen(
+                tui,
+                "main main.c:",
+                "本机 GDB：stopOnEntry 未停在 main（CALL STACK 无 main）",
+            )
+            screen = tui.screen_text()
+            assert f"● main.c:{bp_line}" in screen, (
+                f"本机 GDB：BREAKPOINTS 未显示 main.c:{bp_line}:\n{screen}"
+            )
+            assert f"● main.c:{call_line}" in screen, (
+                f"本机 GDB：BREAKPOINTS 未显示 main.c:{call_line}:\n{screen}"
+            )
+
+            # 3) F5 先命中 main 调用行断点；F11 单步进入 add（停在 add 断点），
+            #    检查调用栈与局部变量。
+            tui.send(F5, settle=0.4)
+            wait_screen(
+                tui,
+                f"main main.c:{call_line}",
+                "本机 GDB：继续后未命中 main 调用行断点",
+                timeout=10.0,
+            )
+            tui.send(F11, settle=0.4)
+            wait_screen(
+                tui,
+                "add main.c:",
+                "本机 GDB：F11 未单步进入 add",
+                timeout=10.0,
+            )
+            wait_screen(tui, "a = 1 : int", "本机 GDB：Locals 未显示 a", timeout=8.0)
+            wait_screen(tui, "b = 0 : int", "本机 GDB：Locals 未显示 b", timeout=5.0)
+            screen = tui.screen_text()
+            assert "main main.c:" in screen, f"本机 GDB：调用栈缺少 main:\n{screen}"
+
+            # 4) 调试控制台：/gdb 白名单命令、表达式求值、白名单拒绝。
+            tui.send(CTRL_SHIFT_D, settle=0.25)
+            send_text(tui, "/gdb info registers", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "fs_base",
+                "本机 GDB：/gdb info registers 未输出寄存器",
+                timeout=6.0,
+            )
+            send_text(tui, "a + b", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(tui, "❯ a + b", "本机 GDB：调试控制台未回显表达式")
+            wait_repl_value(tui, "❯ a + b", "1")
+            send_text(tui, "/gdb info all", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "unsupported console command",
+                "本机 GDB：非白名单 /gdb 命令未被拒绝",
+                timeout=6.0,
+            )
+
+            # 5) 展开 Registers；F10 单步回到 main。
+            if "▸ Registers" in tui.screen_text():
+                click_needle(tui, "▸ Registers")
+            wait_screen(
+                tui,
+                "rip = 0x",
+                "本机 GDB：Registers 未显示 rip = 0x...",
+                timeout=6.0,
+            )
+            click_needle(tui, "▾ Registers")
+            wait_screen(tui, "▸ Registers", "本机 GDB：Registers 未折叠")
+            tui.send(SHIFT_F11, settle=0.4)
+            wait_screen(
+                tui,
+                "main main.c:",
+                "本机 GDB：Shift+F11 未单步跳出回到 main",
+                timeout=10.0,
+            )
+
+            # 6) 从 BREAKPOINTS 的 ✕ 移除两个断点，F10 单步并 F5 运行到退出。
+            for line in (call_line, bp_line):
+                remove_breakpoint(tui, f"main.c:{line}")
+                wait_screen(
+                    tui,
+                    f"Breakpoint removed from main.c:{line}",
+                    f"本机 GDB：点击 ✕ 未移除 main.c:{line} 断点",
+                    timeout=6.0,
+                )
+                wait_screen(
+                    tui,
+                    f"● main.c:{line}",
+                    f"本机 GDB：移除后 BREAKPOINTS 仍显示 main.c:{line}",
+                    absent=True,
+                    timeout=5.0,
+                )
+            click_editor(tui)
+            tui.send(F10, settle=0.4)
+            wait_screen(tui, "Paused (s", "本机 GDB：移除断点后 F10 单步未暂停", timeout=10.0)
+            wait_screen(
+                tui,
+                "main main.c:",
+                "本机 GDB：F10 单步后 CALL STACK 不在 main",
+            )
+            tui.send(F5, settle=0.4)
+            wait_screen(tui, "Debug session ended", "本机 GDB：程序未运行结束", timeout=10.0)
+            open_output_channel(tui, "Debug Console")
+            wait_screen(tui, "argc=2", "本机 GDB：stdout 未显示 argc=2", timeout=6.0)
+            wait_screen(
+                tui, "argv1=two words", "本机 GDB：stdout 未原样传递 args", timeout=5.0
+            )
+            wait_screen(tui, "env=1", "本机 GDB：stdout 未显示 env=1", timeout=5.0)
+            wait_screen(
+                tui,
+                "cwd=cwd-marker-ok",
+                "本机 GDB：未在配置的 cwd 中启动程序",
+                timeout=5.0,
+            )
+            wait_screen(tui, "done 4", "本机 GDB：stdout 未显示 done 4", timeout=5.0)
+
+            # 7) 第二次用 x86_64-gdb 类型且 stopOnEntry=false，直接命中断点。
+            goto_line(tui, bp_line)
+            wait_screen(tui, f"Ln {bp_line},", "本机 GDB：第二次未定位断点行")
+            tui.send(F9, settle=0.3)
+            wait_screen(
+                tui,
+                f"Breakpoint set at main.c:{bp_line}",
+                "本机 GDB：第二次 F9 未设置断点",
+            )
+            select_config(tui, "Local x86_64-gdb launch")
+            wait_screen(
+                tui,
+                "add main.c:",
+                "本机 GDB：x86_64-gdb 启动后未直接命中 add",
+                timeout=15.0,
+            )
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(
+                tui,
+                "Debug session stopped",
+                "本机 GDB：Shift+F5 未停止调试",
+                timeout=8.0,
+            )
+            rc = quit_tui(tui)
+            assert rc == 0, f"本机 GDB：croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+    print(
+        "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/断点/"
+        "F10/F11/Shift+F11/求值/寄存器/白名单拒绝/移除断点/退出/"
+        "x86_64-gdb/Shift+F5"
+    )
+
+
+def run_attach_scenario() -> None:
+    with tempfile.TemporaryDirectory(prefix="croft-gdb-attach-") as tmp_str:
+        ws = Path(tmp_str)
+        src = ws / "target.c"
+        src.write_text(TARGET_SOURCE)
+        (ws / "build").mkdir()
+        subprocess.run(
+            ["gcc", "-g", "-O0", "-no-pie", str(src), "-o", str(ws / "build/target")],
+            check=True,
+        )
+        target = subprocess.Popen([str(ws / "build/target")])
+        try:
+            time.sleep(0.3)
+            (ws / ".croft").mkdir()
+            (ws / ".croft/launch.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.2.0",
+                        "configurations": [
+                            {
+                                "name": "Attach GDB pick process",
+                                "type": "gdb",
+                                "request": "attach",
+                                "processId": "${command:pickProcess}",
+                                "program": "${workspaceFolder}/build/target",
+                            },
+                            {
+                                "name": "Attach ARM GDB pick process",
+                                "type": "arm-none-eabi-gdb",
+                                "request": "attach",
+                                "processId": "${command:pickProcess}",
+                                "program": "${workspaceFolder}/build/target",
+                            },
+                            {
+                                "name": "Attach GDB by PID",
+                                "type": "gdb",
+                                "request": "attach",
+                                "processId": target.pid,
+                                "program": "${workspaceFolder}/build/target",
+                                "breakpoints": ["target.c:tick"],
+                            },
+                        ],
+                    },
+                    indent=2,
+                )
+            )
+            tui = vt.RealCroftPty(
+                vt.find_croft_bin(),
+                ws,
+                open_file=src,
+                zen=False,
+                cols=160,
+                rows=46,
+                env_overrides=env_overrides(),
+            )
+            try:
+                wait_pty_ready(tui, "target.c")
+
+                # 1) gdb attach 的 pickProcess 打开进程选择器，Esc 关闭。
+                select_config(tui, "Attach GDB pick process")
+                wait_screen(
+                    tui,
+                    'Attach "Attach GDB pick process" to process',
+                    "GDB attach：pickProcess 未打开进程选择器",
+                )
+                tui.send(ESC, settle=0.3)
+                wait_screen(
+                    tui,
+                    'Attach "Attach GDB pick process" to process',
+                    "GDB attach：Esc 未关闭进程选择器",
+                    absent=True,
+                    timeout=5.0,
+                )
+
+                # 2) ARM GDB 的 pickProcess 被拒绝，不打开选择器。
+                select_config(tui, "Attach ARM GDB pick process")
+                wait_screen(
+                    tui,
+                    "supported for LLDB or native GDB attach only",
+                    "GDB attach：ARM GDB pickProcess 未被拒绝",
+                    timeout=6.0,
+                )
+                wait_screen(
+                    tui,
+                    'Attach "Attach ARM GDB pick process" to process',
+                    "GDB attach：ARM GDB pickProcess 不应打开进程选择器",
+                    absent=True,
+                    timeout=3.0,
+                )
+
+                # 3) 真实 PID attach；configurationDone 后自动暂停。
+                select_config(tui, "Attach GDB by PID")
+                wait_screen(
+                    tui,
+                    "Attached: Attach GDB by PID",
+                    "GDB attach：未显示已附加状态",
+                    timeout=15.0,
+                )
+                wait_screen(tui, "Paused", "GDB attach：附加后未暂停", timeout=10.0)
+                wait_screen(
+                    tui,
+                    "● target.c:",
+                    "GDB attach：launch.json 配置的函数断点未进入 BREAKPOINTS",
+                    timeout=5.0,
+                )
+
+                # 4) F5 继续命中配置断点 tick，检查调用栈和局部变量。
+                tui.send(F5, settle=0.4)
+                wait_screen(
+                    tui,
+                    "tick target.c:",
+                    "GDB attach：继续后未命中 tick 断点",
+                    timeout=10.0,
+                )
+                wait_screen(
+                    tui,
+                    "main target.c:",
+                    "GDB attach：命中后调用栈缺少 main",
+                    timeout=5.0,
+                )
+                wait_screen_regex(
+                    tui,
+                    re.compile(r"i = \d+ : int"),
+                    "GDB attach：Locals 未显示参数 i",
+                )
+
+                # 5) Shift+F5 停止（detach）并退出。
+                tui.send(SHIFT_F5, settle=0.4)
+                wait_screen(
+                    tui,
+                    "Debug session stopped",
+                    "GDB attach：Shift+F5 未停止调试",
+                    timeout=8.0,
+                )
+                rc = quit_tui(tui)
+                assert rc == 0, f"GDB attach：croft 退出码应为 0，实际 {rc}"
+            finally:
+                tui.close()
+        finally:
+            target.terminate()
+            try:
+                target.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                target.kill()
+                target.wait()
+    print(
+        "PASS GDB PTY 场景 B：pickProcess 选择器/ARM pickProcess 拒绝/"
+        "PID attach/配置断点命中/Locals/Shift+F5"
+    )
+
+
+def main() -> None:
+    missing = [tool for tool in ("gcc", "gdb") if shutil.which(tool) is None]
+    if missing:
+        sys.exit("缺少真实 PTY GDB 测试所需工具: " + ", ".join(missing))
+    run_launch_scenario()
+    run_attach_scenario()
+    print("GDB_DEBUG_PTY_OK")
+
+
+if __name__ == "__main__":
+    main()

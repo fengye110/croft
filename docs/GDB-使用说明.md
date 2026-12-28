@@ -1,0 +1,59 @@
+# 外部 GNU GDB 调试使用说明
+
+Croft 内置 `crates/croft-gdb-mi` 桥接，通过 GNU GDB 的 MI2 接口把 DAP 请求转发给外部 GDB，支持 Cortex-M3 的 `arm-none-eabi-gdb` 以及本机 x86-64 的 `gdb` / `x86_64-gdb`。两种 GDB 均从 `PATH` 查找，也可以在单项配置中用 `gdbPath` 指定可执行文件绝对路径；不需要另外安装 DAP 适配器。原有 `cortex-m3`（内置 Rust RSP 后端与 `/m3` 视图）保持不变，默认的 C/C++、Python、JS/TS、Go 调试适配器也保持不变。
+
+## 构建与配置
+
+```bash
+cargo build --locked --bin croft
+./target/debug/croft --version
+```
+
+只用外部 GDB 时可省略默认 feature：`cargo build --locked --no-default-features --bin croft`。把 [launch.example.json](launch.example.json) 中需要的配置合并进工程的 `.croft/launch.json`（或 `.vscode/launch.json`），替换程序路径、端口等字段。进入工程后用编译好的 Croft 打开工程，在 Run and Debug 中选择配置，F5 开始/继续，F9 设置源码断点。
+
+| type | request | 适用方式 |
+|---|---|---|
+| `arm-none-eabi-gdb` | `attach` | 启动外部 `arm-none-eabi-gdb`，用 `program` 的 ARM ELF 符号连接 `target`（GDB Server 地址）。读取 CPUID，只接受 Cortex-M3 |
+| `gdb` 或 `x86_64-gdb` | `launch` | 启动系统 `gdb` 调试本机 x86-64 ELF。支持 `args` 数组、`env`、`envFile`、`cwd`；`stopOnEntry` 为 `true` 时停在 `main` |
+| `gdb` | `attach` | 用 `processId` 指定本机进程，或使用 `${command:pickProcess}` 进程选择器。`program` 与进程映像匹配；也可以省略 `program` 由 GDB 加载进程映像 |
+| `gdb` | `attach` | 用 `target` 指定远端 gdbserver 地址（如 `127.0.0.1:2345`），并提供本地匹配的 x86-64 ELF 作为 `program` |
+| `cortex-m3` | `attach` | 原有的原生 Rust RSP 客户端，不启动外部 GDB，提供 `/m3` 专用视图 |
+
+`arm-none-eabi-gdb` 只接受 `attach` + `target`，与 `cortex-m3` 一样；`${command:pickProcess}` 仅适用于本机 `gdb` 的 `attach`，ARM GDB 和 `launch` 配置会被拒绝并提示。
+
+## 使用说明
+
+ARM 调试前，由用户启动探针对应的 GDB Server，并确保板上程序与 `program` 指向的 ELF 一致。建议使用 `-mcpu=cortex-m3 -mthumb -Og -g3` 编译。默认不烧写、不复位；远端符号路径不同时可加：
+
+```json
+"sourceFileMap": { "/ci/fw": "/home/me/fw" }
+```
+
+这会在连接前通过 GDB 设置 `set substitute-path`。远程断开时请求 detach，之后 CPU 状态由 GDB Server 决定。不要同时让 `cortex-m3` 与外部 GDB 两个后端连接同一探针。
+
+本机示例可用 `gcc -g -O0 hello.c -o build/app` 编译。启动时工作目录默认是工程根目录，也可用 `cwd` 指定；`args` 与 `env` 会传给被调试程序。Linux 本机启动与 PID 附加需要系统允许 ptrace（Yama `ptrace_scope=1` 时，目标进程需要允许附加，例如设置 `PR_SET_PTRACER`，或由用户放宽设置）。`launch` 模式使用独立伪终端转发程序输出，不支持交互式输入；`attach` 模式保留原终端。
+
+仅使用可信的配置、ELF、GDB 和远端地址。GDB 表达式及断点条件可能改变目标状态或读取外设；Rust 后端的内存保护开关不适用于外部 GDB。
+
+## 调试功能
+
+- 支持源码与函数断点、条件断点、正整数命中次数（忽略前 N-1 次）、继续、暂停（F6）、单步进入（F11）、跨过（F10）、跳出（Shift+F11）、指令粒度单步、线程和调用栈、Locals / Registers 作用域、子变量、表达式求值。部分能力依赖 DAP 前端；如当前前端未提供 `readMemory` / `disassemble` 的可视化入口，它们仍可通过 DAP 请求使用（`readMemory` 单次最多 4096 字节，`disassemble` 支持向前解码至多 256 条指令）。
+- 外部后端不提供日志断点（带 `logMessage` 的断点会在响应中返回未验证及原因），也不提供完整 GDB 命令行和任意 monitor 操作。
+- 调试控制台可直接输入 `counter`、指针表达式或 `$pc` 求值。允许的 `/gdb` 命令为：`/gdb info registers`、`/gdb bt`、`/gdb info breakpoints`、`/gdb info threads`、`/gdb show version`、`/gdb info locals`、`/gdb info args`、`/gdb x/12i $pc`；其它 `/gdb ...` 命令会收到 `unsupported console command`。
+- 原有 `.croft/launch.json` 可继续使用；外部 GDB 配置从 [launch.example.json](launch.example.json) 按需新增。
+
+## 验证与限制
+
+```bash
+cargo test --locked -p croft-gdb-mi
+cargo test --locked -p croft-software-lang dap
+cargo build --locked --bin croft
+MODES=local python3 crates/croft-gdb-mi/tests/smoke.py target/debug/croft debug-adapter gdb-mi --stdio
+python3 docs/gdb_debug_pty_test.py
+```
+
+- `croft-gdb-mi` 的 Rust 单测使用模拟 GDB 脚本覆盖参数校验、ELF 校验、CPUID、ARM 的 `-break-insert -h`、`sourceFileMap`、断点条件/命中次数、`/gdb` 白名单和 `readMemory`/`disassemble` 边界，不需要真实 GDB。
+- `smoke.py` 的 `MODES=local` 模式使用真实本机 `gcc`/`gdb` 验证 launch、断点、求值、单步、白名单、内存/反汇编边界；设置 `TEST_REMOTE_INTERRUPT=1` 可额外验证运行中暂停。
+- `docs/gdb_debug_pty_test.py` 在真实 PTY 中验证本机启动（含 `args`/`env`/`cwd`、`stopOnEntry`、F9 断点、F5/F10/F11/Shift+F11、求值、Registers、`/gdb` 白名单、移除断点、`x86_64-gdb`、Shift+F5）以及 PID attach、`${command:pickProcess}` 和 ARM GDB 的 pickProcess 拒绝路径。
+- `smoke.py` 的 `arm` 与 `x86` 模式还需要 `arm-none-eabi-gcc`、`arm-none-eabi-gdb`、`qemu-system-arm` 与 `qemu-x86_64`；`target` 远端 attach 还需要对应的 gdbserver/QEMU 环境。仓库不包含这些工具链或可执行文件。`crates/croft-cortex-m3-debug/tests/build_fixtures.py` 可在安装 Zig 0.13.0 后重建可选的 Cortex-M3 回放 fixture。
+- 没有真实 `arm-none-eabi-gdb`/ARM GDB Server 的环境只能通过模拟 GDB 单测验证 ARM 桥接逻辑；真实 ARM 硬件、远端 x86-64 gdbserver、Windows 或完整交互界面需要在具备相应工具的主机上验证。

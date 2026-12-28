@@ -1,0 +1,1286 @@
+//! Croft DAP bridge for external ARM and native GNU GDB using MI2.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::mpsc::{RecvTimeoutError, sync_channel},
+    time::Duration,
+};
+
+fn read_dap(r: &mut impl BufRead) -> Result<Value> {
+    let mut len = None;
+    let mut budget = 8192;
+    loop {
+        let mut line = String::new();
+        let n = r.by_ref().take(budget).read_line(&mut line)?;
+        ensure!(n > 0, "EOF or header limit");
+        budget -= n as u64;
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(s) = line.strip_prefix("Content-Length:") {
+            ensure!(len.is_none(), "duplicate Content-Length");
+            len = Some(s.trim().parse::<usize>()?)
+        }
+    }
+    let n = len.context("missing length")?;
+    ensure!(n <= 8 << 20, "large request");
+    let mut b = vec![0; n];
+    r.read_exact(&mut b)?;
+    Ok(serde_json::from_slice(&b)?)
+}
+struct Writer(u64);
+impl Writer {
+    fn send(&mut self, mut msg: Value) -> Result<()> {
+        self.0 += 1;
+        msg["seq"] = json!(self.0);
+        let data = serde_json::to_vec(&msg)?;
+        let mut w = io::stdout().lock();
+        write!(w, "Content-Length: {}\r\n\r\n", data.len())?;
+        w.write_all(&data)?;
+        w.flush()?;
+        Ok(())
+    }
+    fn event(&mut self, name: &str, body: Value) -> Result<()> {
+        self.send(json!({"type":"event","event":name,"body":body}))
+    }
+    fn reply(&mut self, q: &Value, result: Result<Value>) -> Result<()> {
+        let mut r = json!({"type":"response","request_seq":q["seq"],"command":q["command"],"success":result.is_ok()});
+        match result {
+            Ok(body) => r["body"] = body,
+            Err(e) => r["message"] = json!(format!("{e:#}")),
+        }
+        self.send(r)
+    }
+}
+
+mod mi;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mi::{Mi, Record, quote};
+use std::collections::HashMap;
+
+fn strv(v: &Value) -> Result<&str> {
+    v.as_str().context("expected string")
+}
+fn num(v: &Value) -> Result<u64> {
+    if let Some(n) = v.as_u64() {
+        return Ok(n);
+    }
+    let s = strv(v)?;
+    Ok(if let Some(x) = s.strip_prefix("0x") {
+        u64::from_str_radix(x, 16)?
+    } else {
+        s.parse()?
+    })
+}
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn endpoint(s: &str) -> Result<()> {
+    let (h, p) = s.rsplit_once(':').context("target must be host:port")?;
+    ensure!(
+        !h.is_empty()
+            && !h.starts_with('-')
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+            && p.parse::<u16>()? != 0,
+        "invalid TCP target"
+    );
+    Ok(())
+}
+fn check_elf(path: &str, arm: bool) -> Result<()> {
+    let mut b = [0; 20];
+    std::fs::File::open(path)
+        .with_context(|| format!("ELF {path}"))?
+        .read_exact(&mut b)?;
+    ensure!(
+        &b[..4] == b"\x7fELF"
+            && b[5] == 1
+            && b[4] == if arm { 1 } else { 2 }
+            && u16::from_le_bytes([b[18], b[19]]) == if arm { 40 } else { 62 },
+        "expected little-endian {}",
+        if arm { "ARM ELF32" } else { "x86-64 ELF64" }
+    );
+    Ok(())
+}
+#[derive(Clone)]
+enum Ref {
+    Frame(u64, u64),
+    Locals(u64, u64),
+    Registers(u64, u64),
+    Children(String),
+}
+// GDB passes -exec-arguments through the startup shell on Unix.
+fn argument(v: &Value) -> Result<String> {
+    let s = strv(v)?;
+    ensure!(
+        !s.chars().any(char::is_control),
+        "control character in argument"
+    );
+    #[cfg(unix)]
+    return Ok(format!("'{}'", s.replace(char::from(39), "'\\''")));
+    #[cfg(not(unix))]
+    quote(s)
+}
+
+#[cfg(unix)]
+struct Output {
+    _pty: portable_pty::PtyPair,
+    data: std::sync::mpsc::Receiver<String>,
+}
+#[cfg(unix)]
+impl Output {
+    fn open(g: &mut Mi) -> Result<Self> {
+        let p = portable_pty::native_pty_system().openpty(portable_pty::PtySize::default())?;
+        let name = p.master.tty_name().context("missing local PTY")?;
+        g.cmd(&format!(
+            "-inferior-tty-set {}",
+            quote(name.to_str().context("invalid tty path")?)?
+        ))?;
+        let (tx, data) = sync_channel(64);
+        let mut r = p.master.try_clone_reader()?;
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0
+                    || tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self { _pty: p, data })
+    }
+}
+struct Session {
+    #[cfg(unix)]
+    output: Option<Output>,
+    g: Mi,
+    arm: bool,
+    attached: bool,
+    ready: bool,
+    running: bool,
+    entry: bool,
+    thread: u64,
+    points: HashMap<String, Vec<u64>>,
+    refs: HashMap<u64, Ref>,
+    serial: u64,
+    objects: Vec<String>,
+    initial: bool,
+}
+impl Session {
+    fn start(a: &Value, attached: bool) -> Result<Self> {
+        let arm = match strv(&a["type"])? {
+            "arm-none-eabi-gdb" => true,
+            "gdb" | "x86_64-gdb" => false,
+            _ => bail!("unknown GDB type"),
+        };
+        let target = a["target"].as_str();
+        let pid = a["processId"].as_u64().filter(|x| *x > 0);
+        ensure!(
+            !arm || (attached && target.is_some()),
+            "Cortex-M3 requires attach and target"
+        );
+        ensure!(
+            if attached {
+                target.is_some() ^ pid.is_some()
+            } else {
+                target.is_none() && pid.is_none()
+            },
+            "attach requires exactly one of target or processId, launch accepts neither"
+        );
+        if let Some(s) = target {
+            endpoint(s)?
+        }
+        let program = a["program"].as_str();
+        ensure!(program.is_some() || pid.is_some(), "program required");
+        if let Some(p) = program {
+            check_elf(p, arm)?
+        }
+        let path = a["gdbPath"]
+            .as_str()
+            .unwrap_or(if arm { "arm-none-eabi-gdb" } else { "gdb" });
+        let mut g = Mi::new(path)?;
+        #[cfg(unix)]
+        let mut output = None;
+        for cmd in [
+            "-gdb-set pagination off",
+            "-gdb-set confirm off",
+            "-gdb-set mi-async on",
+            "-gdb-set print elements 100",
+            "-gdb-set may-call-functions off",
+        ] {
+            g.cmd(cmd)?;
+        }
+        if let Some(p) = program {
+            g.cmd(&format!("-file-exec-and-symbols {}", quote(p)?))?;
+        }
+        if let Some(map) = a["sourceFileMap"].as_object() {
+            for (from, to) in map {
+                let line = format!("set substitute-path {} {}", quote(from)?, quote(strv(to)?)?);
+                g.cmd(&format!("-interpreter-exec console {}", quote(&line)?))?;
+            }
+        }
+        if let Some(s) = target {
+            g.cmd(&format!("-target-select remote {s}"))?;
+        } else if let Some(n) = pid {
+            g.cmd(&format!("-target-attach {n}"))?;
+        } else {
+            // Keep the inferior's stdout separate from MI records.
+            #[cfg(unix)]
+            {
+                output = Some(Output::open(&mut g)?);
+            }
+            g.cmd("-gdb-set startup-with-shell on")?;
+            if let Some(env) = a["env"].as_object() {
+                for (k, v) in env {
+                    ensure!(
+                        !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                        "invalid environment name"
+                    );
+                    g.cmd(&format!("-gdb-set environment {k}={}", strv(v)?))?;
+                }
+            }
+            let args = items(&a["args"])
+                .iter()
+                .map(argument)
+                .collect::<Result<Vec<_>>>()?;
+            if !args.is_empty() {
+                g.cmd(&format!("-exec-arguments {}", args.join(" ")))?;
+            }
+        }
+        if arm {
+            let mem = g.cmd("-data-read-memory-bytes 0xe000ed00 4")?;
+            let bytes = strv(&mem["memory"][0]["contents"])?;
+            let id = u32::from_str_radix(bytes, 16)?.swap_bytes();
+            ensure!(
+                id & 0xff00fff0 == 0x4100c230,
+                "target is not Cortex-M3 (CPUID {id:#x})"
+            );
+        }
+        let thread = if attached {
+            let t = g.cmd("-thread-info")?;
+            let id = num(&t["current-thread-id"]).or_else(|_| num(&t["threads"][0]["id"]))?;
+            if !arm && let Some(arch) = t["threads"][0]["frame"]["arch"].as_str() {
+                ensure!(arch.contains("x86-64"), "target architecture {arch}")
+            }
+            id
+        } else {
+            1
+        };
+        g.queue.retain(|r| r.0 == "output");
+        Ok(Self {
+            g,
+            arm,
+            attached,
+            #[cfg(unix)]
+            output,
+            ready: false,
+            running: false,
+            entry: a["stopOnEntry"] == true,
+            thread,
+            points: HashMap::new(),
+            refs: HashMap::new(),
+            serial: 0,
+            objects: vec![],
+            initial: false,
+        })
+    }
+    fn handle(&mut self, r: Ref) -> u64 {
+        self.serial += 1;
+        self.refs.insert(self.serial, r);
+        self.serial
+    }
+    fn frame(&self, id: &Value) -> Result<(u64, u64)> {
+        if id.is_null() {
+            return Ok((self.thread, 0));
+        }
+        match self.refs.get(&num(id)?) {
+            Some(Ref::Frame(t, f)) => Ok((*t, *f)),
+            _ => bail!("stale frame"),
+        }
+    }
+    fn clear(&mut self) {
+        self.refs.clear();
+        for obj in self.objects.drain(..) {
+            let _ = self.g.cmd(&format!("-var-delete {obj}"));
+        }
+    }
+    fn breakpoints(&mut self, a: &Value, functions: bool) -> Result<Value> {
+        let file = if functions {
+            ""
+        } else {
+            strv(&a["source"]["path"])?
+        };
+        let group = if functions {
+            "functions".into()
+        } else {
+            format!("file:{file}")
+        };
+        if let Some(old) = self.points.get(&group)
+            && !old.is_empty()
+        {
+            let ids = old.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+            self.g.cmd(&format!("-break-delete {ids}"))?;
+        }
+        let mut result = vec![];
+        let mut ids = vec![];
+        for b in items(&a["breakpoints"]) {
+            let bp = (|| -> Result<Value> {
+                ensure!(
+                    b["logMessage"].as_str().unwrap_or("").is_empty(),
+                    "logpoints unsupported by this backend"
+                );
+                let mut cmd = if self.arm {
+                    "-break-insert -h".to_owned()
+                } else {
+                    "-break-insert".to_owned()
+                };
+                if let Some(c) = b["condition"].as_str().filter(|s| !s.is_empty()) {
+                    cmd += &format!(" -c {}", quote(c)?);
+                }
+                if let Some(c) = b["hitCondition"].as_str().filter(|s| !s.is_empty()) {
+                    let n = c.parse::<u32>()?;
+                    ensure!(n > 0, "expected positive hit count");
+                    cmd += &format!(" -i {}", n - 1);
+                }
+                if functions {
+                    cmd += &format!(" --function {}", quote(strv(&b["name"])?)?);
+                } else {
+                    cmd += &format!(" --source {} --line {}", quote(file)?, num(&b["line"])?);
+                }
+                let v = self.g.cmd(&cmd)?;
+                let p = &v["bkpt"];
+                let id = num(&p["number"])?;
+                ids.push(id);
+                Ok(
+                    json!({"id":id,"verified":true,"line":num(&p["line"]).ok().or(b["line"].as_u64())}),
+                )
+            })();
+            result.push(bp.unwrap_or_else(
+                |e| json!({"verified":false,"message":e.to_string(),"line":b["line"]}),
+            ))
+        }
+        self.points.insert(group, ids);
+        Ok(json!({"breakpoints":result}))
+    }
+    fn var(&mut self, name: &str, t: u64, f: u64) -> Result<Value> {
+        ensure!(self.objects.len() < 512, "variable limit");
+        let o = self.g.cmd(&format!(
+            "-var-create --thread {t} --frame {f} - * {}",
+            quote(name)?
+        ))?;
+        let key = strv(&o["name"])?.to_owned();
+        self.objects.push(key.clone());
+        let id = if num(&o["numchild"])? > 0 {
+            self.handle(Ref::Children(key))
+        } else {
+            0
+        };
+        Ok(
+            json!({"name":name,"value":o["value"],"result":o["value"],"type":o["type"],"variablesReference":id,"evaluateName":name}),
+        )
+    }
+    fn variables(&mut self, a: &Value) -> Result<Value> {
+        let r = self
+            .refs
+            .get(&num(&a["variablesReference"])?)
+            .context("stale scope")?
+            .clone();
+        let mut vars = vec![];
+        match r {
+            Ref::Locals(t, f) => {
+                let v = self.g.cmd(&format!(
+                    "-stack-list-variables --thread {t} --frame {f} --simple-values"
+                ))?;
+                for x in items(&v["variables"]).iter().take(512) {
+                    let name = strv(&x["name"])?;
+                    if x["value"].is_null()
+                        && let Ok(o) = self.var(name, t, f)
+                    {
+                        vars.push(o);
+                        continue;
+                    }
+                    vars.push(json!({"name":name,"value":x["value"].as_str().unwrap_or("<unavailable>"),"type":x["type"],"variablesReference":0,"evaluateName":name}))
+                }
+            }
+            Ref::Registers(t, f) => {
+                let names = self.g.cmd("-data-list-register-names")?;
+                let v = self.g.cmd(&format!(
+                    "-data-list-register-values --thread {t} --frame {f} x"
+                ))?;
+                for x in items(&v["register-values"]) {
+                    let i = num(&x["number"])? as usize;
+                    if let Some(n) = names["register-names"][i]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                    {
+                        vars.push(json!({"name":n,"value":x["value"],"variablesReference":0}))
+                    }
+                }
+            }
+            Ref::Children(key) => {
+                let start = a["start"].as_u64().unwrap_or(0);
+                let count = a["count"]
+                    .as_u64()
+                    .filter(|v| *v != 0)
+                    .unwrap_or(256)
+                    .min(512);
+                let v = self.g.cmd(&format!(
+                    "-var-list-children --all-values {key} {start} {}",
+                    start.saturating_add(count)
+                ))?;
+                for x in items(&v["children"]) {
+                    let id = if num(&x["numchild"])? > 0 {
+                        self.handle(Ref::Children(strv(&x["name"])?.into()))
+                    } else {
+                        0
+                    };
+                    vars.push(json!({"name":x["exp"],"value":x["value"].as_str().unwrap_or(""),"type":x["type"],"variablesReference":id}))
+                }
+            }
+            _ => bail!("expected scope"),
+        }
+        Ok(json!({"variables":vars}))
+    }
+
+    fn request(&mut self, cmd: &str, a: &Value) -> Result<Value> {
+        let t = a["threadId"].as_u64().unwrap_or(self.thread);
+        match cmd {
+            "configurationDone" if !self.ready => {
+                if self.attached {
+                    self.initial = true
+                } else {
+                    self.g.cmd(if self.entry {
+                        "-exec-run --start"
+                    } else {
+                        "-exec-run"
+                    })?;
+                    self.running = true
+                }
+                self.ready = true;
+                Ok(json!({}))
+            }
+            "setExceptionBreakpoints" => Ok(json!({})),
+            "setBreakpoints" | "setFunctionBreakpoints" => {
+                self.breakpoints(a, cmd == "setFunctionBreakpoints")
+            }
+            "threads" => {
+                let v = self.g.cmd("-thread-info")?;
+                let mut threads = vec![];
+                for x in items(&v["threads"]) {
+                    threads.push(json!({"id":num(&x["id"])?,"name":x["name"].as_str().or(x["target-id"].as_str()).unwrap_or("thread")}))
+                }
+                Ok(json!({"threads":threads}))
+            }
+            "pause" if self.running => {
+                self.interrupt()?;
+                Ok(json!({}))
+            }
+            _ if !self.ready || self.running => bail!("wait for a stopped target"),
+            "stackTrace" => {
+                let from = a["startFrame"].as_u64().unwrap_or(0);
+                let n = a["levels"]
+                    .as_u64()
+                    .filter(|v| *v > 0)
+                    .unwrap_or(128)
+                    .min(512);
+                let v = self.g.cmd(&format!(
+                    "-stack-list-frames --thread {t} {from} {}",
+                    from.saturating_add(n - 1)
+                ))?;
+                let mut frames = vec![];
+                for x in items(&v["stack"]) {
+                    let mut frame = json!({"id":self.handle(Ref::Frame(t,num(&x["level"])?)),"name":x["func"].as_str().unwrap_or("??"),"instructionPointerReference":x["addr"],"line":num(&x["line"]).unwrap_or(0),"column":1});
+                    if let Some(p) = x["fullname"].as_str().or(x["file"].as_str()) {
+                        frame["source"] = json!({"path":p,"name":x["file"]})
+                    }
+                    frames.push(frame)
+                }
+                Ok(json!({"stackFrames":frames}))
+            }
+            "scopes" => {
+                let (t, f) = self.frame(&a["frameId"])?;
+                Ok(
+                    json!({"scopes":[{"name":"Locals","variablesReference":self.handle(Ref::Locals(t,f)),"expensive":false},{"name":"Registers","variablesReference":self.handle(Ref::Registers(t,f)),"expensive":true}]}),
+                )
+            }
+            "variables" => self.variables(a),
+            "evaluate" => {
+                let (t, f) = self.frame(&a["frameId"])?;
+                let e = strv(&a["expression"])?;
+                if a["context"] == "repl"
+                    && let Some(line) = e.strip_prefix("/gdb ")
+                {
+                    ensure!(
+                        matches!(
+                            line,
+                            "info registers"
+                                | "bt"
+                                | "info breakpoints"
+                                | "info threads"
+                                | "show version"
+                                | "info locals"
+                                | "info args"
+                                | "x/12i $pc"
+                        ),
+                        "unsupported console command"
+                    );
+                    self.g.cmd(&format!(
+                        "-interpreter-exec --thread {t} --frame {f} console {}",
+                        quote(line)?
+                    ))?;
+                    return Ok(json!({"result":"OK","variablesReference":0}));
+                }
+                self.var(e, t, f)
+            }
+            "readMemory" | "disassemble" => {
+                let addr = num(&a["memoryReference"])?
+                    .checked_add_signed(a["offset"].as_i64().unwrap_or(0))
+                    .context("address overflow")?;
+                if cmd == "readMemory" {
+                    let n = num(&a["count"])?;
+                    ensure!((1..=4096).contains(&n), "read limit");
+                    let v = self
+                        .g
+                        .cmd(&format!("-data-read-memory-bytes {addr:#x} {n}"))?;
+                    let m = &v["memory"][0];
+                    ensure!(num(&m["begin"])? == addr, "partial read");
+                    let h = strv(&m["contents"])?;
+                    ensure!(h.len() == 2 * n as usize && h.is_ascii(), "short read");
+                    let b = (0..h.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&h[i..i + 2], 16))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    Ok(json!({"address":format!("{addr:#x}"),"data":STANDARD.encode(b)}))
+                } else {
+                    let n = num(&a["instructionCount"])?;
+                    let skip = a["instructionOffset"].as_i64().unwrap_or(0);
+                    ensure!(
+                        (1..=256).contains(&n) && (0..=256).contains(&skip),
+                        "expected forward disassembly of at most 256 instructions"
+                    );
+                    let v = self.g.cmd(&format!(
+                        "-data-disassemble -s {addr:#x} -e {} -- 2",
+                        addr.checked_add((n + skip as u64) * if self.arm { 4 } else { 15 })
+                            .context("address overflow")?
+                    ))?;
+                    let rows=items(&v["asm_insns"]).iter().skip(skip as usize).take(n as usize).map(|x|json!({"address":x["address"],"instruction":x["inst"],"instructionBytes":x["opcodes"]})).collect::<Vec<_>>();
+                    Ok(json!({"instructions":rows}))
+                }
+            }
+            "continue" | "stepIn" | "next" | "stepOut" => {
+                let inst = a["granularity"] == "instruction";
+                let c = match cmd {
+                    "continue" => "-exec-continue",
+                    "stepIn" if inst => "-exec-step-instruction",
+                    "next" if inst => "-exec-next-instruction",
+                    "stepIn" => "-exec-step",
+                    "next" => "-exec-next",
+                    _ => "-exec-finish",
+                };
+                self.clear();
+                self.g.cmd(&format!("{c} --thread {t}"))?;
+                self.running = true;
+                Ok(json!({"allThreadsContinued":true}))
+            }
+            _ => bail!("unsupported request {cmd}"),
+        }
+    }
+    // A successful MI result acknowledges the request. The target can still
+    // be executing until GDB reports *stopped. Keep all records in event order.
+    fn interrupt(&mut self) -> Result<()> {
+        self.g.cmd("-exec-interrupt --all")?;
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        let mut pending = std::collections::VecDeque::new();
+        while std::time::Instant::now() < until && pending.len() < 8192 {
+            if let Some(rec) = self.g.poll()? {
+                let done = rec.0 == "stopped";
+                pending.push_back(rec);
+                if done {
+                    pending.append(&mut self.g.queue);
+                    self.g.queue = pending;
+                    return Ok(());
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+        }
+        pending.append(&mut self.g.queue);
+        self.g.queue = pending;
+        bail!("GDB did not confirm a stop within 3 s. Check the remote server and target.")
+    }
+    fn close(&mut self) -> Result<()> {
+        if self.running {
+            self.interrupt()?;
+        }
+        if self.attached {
+            self.g.cmd("-target-detach")?;
+        }
+        self.g.cmd("-gdb-exit")?;
+        Ok(())
+    }
+    fn events(&mut self, w: &mut Writer) -> Result<bool> {
+        ensure!(!self.g.lost, "GDB connection lost");
+        #[cfg(unix)]
+        if let Some(output) = &self.output {
+            for text in output.data.try_iter().take(64) {
+                w.event("output", json!({"category":"stdout","output":text}))?;
+            }
+        }
+        if self.initial {
+            self.initial = false;
+            w.event(
+                "stopped",
+                json!({"reason":"entry","threadId":self.thread,"allThreadsStopped":true}),
+            )?;
+        }
+        for _ in 0..128 {
+            let Some(Record(k, v)) = self.g.poll()? else {
+                break;
+            };
+            match k.as_str() {
+                "output" => w.event("output", v)?,
+                "running" => {
+                    self.running = true;
+                    w.event(
+                        "continued",
+                        json!({"threadId":self.thread,"allThreadsContinued":true}),
+                    )?
+                }
+                "stopped" => {
+                    self.running = false;
+                    let r = v["reason"].as_str().unwrap_or("pause");
+                    if r.starts_with("exited") {
+                        w.event(
+                            "exited",
+                            json!({"exitCode":num(&v["exit-code"]).unwrap_or(0)}),
+                        )?;
+                        return Ok(true);
+                    }
+                    self.thread = num(&v["thread-id"]).unwrap_or(self.thread);
+                    let reason = match r {
+                        "breakpoint-hit" => "breakpoint",
+                        "end-stepping-range" | "function-finished" | "location-reached" => "step",
+                        "signal-received" if v["signal-name"] != "SIGINT" => "exception",
+                        _ => "pause",
+                    };
+                    let mut body = json!({"reason":reason,"threadId":self.thread,"allThreadsStopped":true,"description":v["signal-name"].as_str().unwrap_or(r)});
+                    if let Ok(id) = num(&v["bkptno"]) {
+                        body["hitBreakpointIds"] = json!([id])
+                    }
+                    w.event("stopped", body)?;
+                }
+                _ => (),
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub fn serve() -> Result<()> {
+    let (tx, rx) = sync_channel(64);
+    std::thread::spawn(move || {
+        let mut r = io::stdin().lock();
+        while let Ok(q) = read_dap(&mut r) {
+            if tx.send(q).is_err() {
+                break;
+            }
+        }
+    });
+    let mut w = Writer(0);
+    let mut session: Option<Session> = None;
+    let mut init = false;
+    loop {
+        if let Some(s) = session.as_mut() {
+            match s.events(&mut w) {
+                Ok(false) => (),
+                Ok(true) => break,
+                Err(e) => {
+                    w.event(
+                        "output",
+                        json!({"category":"stderr","output":format!("{e:#}\n")}),
+                    )?;
+                    break;
+                }
+            }
+        }
+        let q = match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(_) => {
+                if let Some(s) = session.as_mut() {
+                    let _ = s.close();
+                }
+                return Ok(());
+            }
+        };
+        let cmd = q["command"].as_str().unwrap_or("");
+        let a = &q["arguments"];
+        match cmd {
+            "initialize" if !init => {
+                init = true;
+                w.reply(&q,Ok(json!({"supportsConfigurationDoneRequest":true,"supportsFunctionBreakpoints":true,"supportsConditionalBreakpoints":true,"supportsHitConditionalBreakpoints":true,"supportsReadMemoryRequest":true,"supportsDisassembleRequest":true,"supportsSteppingGranularity":true})))?
+            }
+            "launch" | "attach" if init && session.is_none() => {
+                match Session::start(a, cmd == "attach") {
+                    Ok(s) => {
+                        session = Some(s);
+                        w.reply(&q, Ok(json!({})))?;
+                        w.event("initialized", json!({}))?;
+                    }
+                    Err(e) => {
+                        w.reply(&q, Err(e))?;
+                        break;
+                    }
+                }
+            }
+            "disconnect" => {
+                w.reply(
+                    &q,
+                    session
+                        .as_mut()
+                        .map_or(Ok(()), Session::close)
+                        .map(|_| json!({})),
+                )?;
+                break;
+            }
+            _ => {
+                let r = session
+                    .as_mut()
+                    .context("initialize and launch or attach first")
+                    .and_then(|s| s.request(cmd, a));
+                let failed = cmd == "configurationDone" && r.is_err();
+                w.reply(&q, r)?;
+                if failed {
+                    break;
+                }
+            }
+        }
+    }
+    w.event("terminated", json!({}))
+}
+#[test]
+fn addresses() {
+    assert!(endpoint("127.0.0.1:3333").is_ok());
+    assert!(endpoint("|shell:12").is_err());
+    assert!(endpoint("localhost:0").is_err());
+    assert!(endpoint("localhost:123\nrun").is_err());
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    /// 串行化会创建/执行 mock GDB 的测试，避免并行 fork/exec 与写脚本
+    /// 文件交错触发 ETXTBSY。
+    static MOCK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!(
+                "croft-gdb-mi-{tag}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 写一个仅含 ELF 头的文件，供 check_elf 校验使用。
+    fn write_elf(dir: &Path, name: &str, class: u8, data: u8, machine: u16) -> String {
+        let mut bytes = [0u8; 52];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = class;
+        bytes[5] = data;
+        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn shell_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+
+    const MOCK_GDB: &str = r#"#!/bin/sh
+LOG=@LOG@
+: > "$LOG"
+for arg in "$@"; do
+    printf 'ARG %s\n' "$arg" >> "$LOG"
+done
+while IFS= read -r line; do
+    printf 'CMD %s\n' "$line" >> "$LOG"
+    token=""
+    case "$line" in
+        [0-9]*) token="${line%%[!0-9]*}" ;;
+    esac
+    case "$line" in
+        *"-data-read-memory-bytes 0xe000ed00 4"*)
+            printf '%s^done,memory=[{begin="0xe000ed00",offset="0x0",end="0xe000ed04",contents="@CPUID@"}]\n' "$token"
+            ;;
+        *"-data-read-memory-bytes 0x8000000 4"*)
+            printf '%s^done,memory=[{begin="0x8000000",offset="0x0",end="0x8000004",contents="01020304"}]\n' "$token"
+            ;;
+        *"-thread-info"*)
+            printf '%s^done,threads=[{id="1",target-id="Thread 1",frame={level="0",addr="0x08000000",func="Reset_Handler",arch="@ARCH@"}}],current-thread-id="1"\n' "$token"
+            ;;
+        *"-data-disassemble"*)
+            printf '%s^done,asm_insns=[{address="0x8000000",inst="nop",opcodes="00bf"},{address="0x8000002",inst="nop",opcodes="00bf"}]\n' "$token"
+            ;;
+        *"-break-insert"*)
+            printf '%s^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x08000010",func="tick",file="tick.c",line="4"}\n' "$token"
+            ;;
+        *"-exec-run --start"*)
+            printf '%s^running\n' "$token"
+            ;;
+        *"-exec-run"*|*"-exec-continue"*|*"-exec-step"*|*"-exec-next"*|*"-exec-finish"*)
+            printf '%s^running\n' "$token"
+            ;;
+        *"-gdb-exit"*)
+            printf '%s^exit\n' "$token"
+            exit 0
+            ;;
+        *)
+            printf '%s^done\n' "$token"
+            ;;
+    esac
+done
+"#;
+
+    fn mock_gdb(dir: &Path, cpuid: &str, arch: &str) -> (String, PathBuf) {
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let log = dir.join(format!("mock-gdb-{id}.log"));
+        let script_path = dir.join(format!("mock-gdb-{id}.sh"));
+        let script = MOCK_GDB
+            .replace("@LOG@", &shell_quote(log.to_str().unwrap()))
+            .replace("@CPUID@", cpuid)
+            .replace("@ARCH@", arch);
+        fs::write(&script_path, script).unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        (script_path.to_str().unwrap().to_owned(), log)
+    }
+
+    #[test]
+    fn elf_check_requires_matching_format_and_machine() {
+        let dir = TempDir::new("elf");
+        let arm = write_elf(dir.path(), "arm.elf", 1, 1, 40);
+        let x86 = write_elf(dir.path(), "x86.elf", 2, 1, 62);
+        assert!(check_elf(&arm, true).is_ok());
+        assert!(check_elf(&x86, false).is_ok());
+        let err = check_elf(&x86, true).unwrap_err().to_string();
+        assert!(err.contains("expected little-endian ARM ELF32"), "{err}");
+        let err = check_elf(&arm, false).unwrap_err().to_string();
+        assert!(err.contains("expected little-endian x86-64 ELF64"), "{err}");
+        let big_endian = write_elf(dir.path(), "be.elf", 1, 2, 40);
+        assert!(check_elf(&big_endian, true).is_err());
+        let wrong_machine = write_elf(dir.path(), "m0.elf", 1, 1, 41);
+        assert!(check_elf(&wrong_machine, true).is_err());
+        assert!(check_elf(dir.path().join("missing.elf").to_str().unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn argument_quotes_unix_shell_and_rejects_control() {
+        assert!(argument(&json!("bad\narg")).is_err());
+        assert!(argument(&json!("bad\rarg")).is_err());
+        #[cfg(unix)]
+        {
+            assert_eq!(argument(&json!("two words")).unwrap(), "'two words'");
+            assert_eq!(argument(&json!("it's")).unwrap(), "'it'\\''s'");
+            assert_eq!(argument(&json!("$HOME")).unwrap(), "'$HOME'");
+        }
+    }
+
+    #[test]
+    fn start_validates_arm_and_native_parameters_before_spawning() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new("params");
+        let arm = write_elf(dir.path(), "arm.elf", 1, 1, 40);
+        let x86 = write_elf(dir.path(), "x86.elf", 2, 1, 62);
+
+        let err = Session::start(&json!({"type": "bogus"}), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("unknown GDB type"), "{err}");
+
+        let err = Session::start(&json!({"type": "arm-none-eabi-gdb"}), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("Cortex-M3 requires attach and target"), "{err}");
+
+        let err = Session::start(&json!({"type": "arm-none-eabi-gdb"}), true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("Cortex-M3 requires attach and target"), "{err}");
+
+        let err = Session::start(&json!({"type": "gdb"}), true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+
+        let err = Session::start(
+            &json!({"type": "gdb", "target": "127.0.0.1:3333", "processId": 1}),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+
+        let err = Session::start(
+            &json!({"type": "gdb", "target": "127.0.0.1:3333"}),
+            false,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("attach requires exactly one of target or processId"), "{err}");
+
+        let err = Session::start(&json!({"type": "gdb"}), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("program required"), "{err}");
+
+        let err = Session::start(
+            &json!({"type": "arm-none-eabi-gdb", "program": x86, "target": "127.0.0.1:3333"}),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("expected little-endian ARM ELF32"), "{err}");
+
+        let err = Session::start(&json!({"type": "gdb", "program": arm}), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("expected little-endian x86-64 ELF64"), "{err}");
+
+        let err = Session::start(
+            &json!({"type": "gdb", "processId": 123, "gdbPath": "/no/such/gdb"}),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("check gdbPath"), "{err}");
+    }
+
+    #[test]
+    fn arm_attach_mock_runs_cpuid_breakpoints_whitelist_and_memory() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new("arm");
+        let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
+        let args = json!({
+            "type": "arm-none-eabi-gdb",
+            "program": elf,
+            "target": "127.0.0.1:3333",
+            "gdbPath": gdb,
+            "sourceFileMap": {"/ci/fw": "/work/fw"}
+        });
+        let mut session = Session::start(&args, true).unwrap();
+        let startup = fs::read_to_string(&log).unwrap();
+        assert!(startup.contains("ARG --interpreter=mi2"), "{startup}");
+        assert!(startup.contains("-file-exec-and-symbols"), "{startup}");
+        assert!(startup.contains("set substitute-path"), "{startup}");
+        assert!(startup.contains("/ci/fw") && startup.contains("/work/fw"), "{startup}");
+        assert!(
+            startup.contains("-target-select remote 127.0.0.1:3333"),
+            "{startup}"
+        );
+        assert!(
+            startup.contains("-data-read-memory-bytes 0xe000ed00 4"),
+            "{startup}"
+        );
+        assert!(!startup.contains("monitor"), "{startup}");
+        assert!(!startup.contains("-target-attach"), "{startup}");
+
+        let bps = session
+            .request(
+                "setBreakpoints",
+                &json!({
+                    "source": {"path": "/ci/fw/tick.c"},
+                    "breakpoints": [
+                        {"line": 4, "condition": "counter == 0", "hitCondition": "2"},
+                        {"line": 5, "logMessage": "hit"},
+                        {"line": 6, "hitCondition": "0"}
+                    ]
+                }),
+            )
+            .unwrap();
+        let bps = bps["breakpoints"].as_array().unwrap();
+        assert_eq!(bps.len(), 3);
+        assert_eq!(bps[0]["verified"], true);
+        assert_eq!(bps[1]["verified"], false);
+        assert!(
+            bps[1]["message"]
+                .as_str()
+                .unwrap()
+                .contains("logpoints unsupported")
+        );
+        assert_eq!(bps[2]["verified"], false);
+        assert!(
+            bps[2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("positive hit count")
+        );
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains(
+                "-break-insert -h -c \"counter == 0\" -i 1 --source \"/ci/fw/tick.c\" --line 4"
+            ),
+            "{log_text}"
+        );
+
+        session
+            .request(
+                "setBreakpoints",
+                &json!({
+                    "source": {"path": "/ci/fw/tick.c"},
+                    "breakpoints": [{"line": 7}]
+                }),
+            )
+            .unwrap();
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(log_text.contains("-break-delete 1"), "{log_text}");
+        assert!(
+            log_text.contains("-break-insert -h --source \"/ci/fw/tick.c\" --line 7"),
+            "{log_text}"
+        );
+
+        let fb = session
+            .request(
+                "setFunctionBreakpoints",
+                &json!({"breakpoints": [{"name": "tick", "condition": "counter == 1"}]}),
+            )
+            .unwrap();
+        assert_eq!(fb["breakpoints"][0]["verified"], true);
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains("-break-insert -h -c \"counter == 1\" --function \"tick\""),
+            "{log_text}"
+        );
+
+        session
+            .request("configurationDone", &json!({}))
+            .unwrap();
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(!log_text.contains("-exec-run"), "{log_text}");
+
+        for allowed in [
+            "info registers",
+            "bt",
+            "info breakpoints",
+            "info threads",
+            "show version",
+            "info locals",
+            "info args",
+            "x/12i $pc",
+        ] {
+            let v = session
+                .request(
+                    "evaluate",
+                    &json!({"expression": format!("/gdb {allowed}"), "context": "repl"}),
+                )
+                .unwrap();
+            assert_eq!(v["result"], "OK", "{allowed}");
+        }
+        for rejected in [
+            "/gdb info all",
+            "/gdb monitor reset",
+            "/gdb shell true",
+            "/gdb load",
+            "/gdb x/4i $pc",
+        ] {
+            let err = session
+                .request(
+                    "evaluate",
+                    &json!({"expression": rejected, "context": "repl"}),
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unsupported console command"), "{rejected}: {err}");
+        }
+
+        let mem = session
+            .request(
+                "readMemory",
+                &json!({"memoryReference": "0x8000000", "count": 4}),
+            )
+            .unwrap();
+        assert_eq!(mem["address"], "0x8000000");
+        assert_eq!(mem["data"], "AQIDBA==");
+        assert!(
+            session
+                .request(
+                    "readMemory",
+                    &json!({"memoryReference": "0x8000000", "count": 0}),
+                )
+                .is_err()
+        );
+        assert!(
+            session
+                .request(
+                    "readMemory",
+                    &json!({"memoryReference": "0x8000000", "count": 4097}),
+                )
+                .is_err()
+        );
+
+        let dis = session
+            .request(
+                "disassemble",
+                &json!({"memoryReference": "0x8000000", "instructionCount": 2}),
+            )
+            .unwrap();
+        let rows = dis["instructions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["instruction"], "nop");
+        assert_eq!(rows[0]["instructionBytes"], "00bf");
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains("-data-disassemble -s 0x8000000 -e 134217736 -- 2"),
+            "{log_text}"
+        );
+
+        session.close().unwrap();
+    }
+
+    #[test]
+    fn arm_attach_rejects_non_cortex_m3_cpuid() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new("badcpuid");
+        let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
+        let (gdb, _log) = mock_gdb(dir.path(), "00000000", "arm");
+        let err = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": elf,
+                "target": "127.0.0.1:3333",
+                "gdbPath": gdb
+            }),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("target is not Cortex-M3"), "{err}");
+    }
+
+    #[test]
+    fn native_remote_attach_checks_x86_64_arch_and_reports_bad_target() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new("remote");
+        let elf = write_elf(dir.path(), "app.elf", 2, 1, 62);
+        let (gdb_ok, log) = mock_gdb(dir.path(), "30c20041", "i386:x86-64");
+        let mut session = Session::start(
+            &json!({
+                "type": "gdb",
+                "program": elf,
+                "target": "127.0.0.1:2345",
+                "gdbPath": gdb_ok
+            }),
+            true,
+        )
+        .unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("-target-select remote 127.0.0.1:2345"), "{text}");
+        assert!(!text.contains("0xe000ed00"), "native attach 不应读 Cortex-M3 CPUID");
+        session.close().unwrap();
+
+        let (gdb_bad, _log) = mock_gdb(dir.path(), "30c20041", "arm");
+        let err = Session::start(
+            &json!({
+                "type": "gdb",
+                "program": elf,
+                "target": "127.0.0.1:2345",
+                "gdbPath": gdb_bad
+            }),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("target architecture arm"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_launch_mock_forwards_args_env_and_stop_on_entry() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new("launch");
+        let elf = write_elf(dir.path(), "app.elf", 2, 1, 62);
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "i386:x86-64");
+        let args = json!({
+            "type": "x86_64-gdb",
+            "program": elf,
+            "gdbPath": gdb,
+            "args": ["two words", "it's"],
+            "env": {"CROFT_GDB_TEST_ENV": "1"},
+            "stopOnEntry": true
+        });
+        let mut session = Session::start(&args, false).unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("-inferior-tty-set"), "{text}");
+        assert!(text.contains("-gdb-set environment CROFT_GDB_TEST_ENV=1"), "{text}");
+        assert!(text.contains("-exec-arguments 'two words' 'it'\\''s'"), "{text}");
+        assert!(!text.contains("-exec-run"), "{text}");
+
+        session
+            .request("configurationDone", &json!({}))
+            .unwrap();
+        assert!(session.running);
+        assert!(session.ready);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("-exec-run --start"), "{text}");
+        // 这里不调用 close()：launch 正在运行时 close() 会等 3 秒确认停住；
+        // 直接 drop 由 Mi::drop 发 -gdb-exit 结束模拟 GDB，并让出脚本文件。
+        drop(session);
+
+        // stopOnEntry 为 false 时发送不带 --start 的 -exec-run。
+        let (gdb2, log2) = mock_gdb(dir.path(), "30c20041", "i386:x86-64");
+        let args2 = json!({
+            "type": "gdb",
+            "program": elf,
+            "gdbPath": gdb2,
+            "stopOnEntry": false
+        });
+        let mut session2 = Session::start(&args2, false).unwrap();
+        session2
+            .request("configurationDone", &json!({}))
+            .unwrap();
+        let text2 = fs::read_to_string(&log2).unwrap();
+        assert!(
+            text2.lines().any(|line| line.ends_with("-exec-run")),
+            "{text2}"
+        );
+        assert!(!text2.contains("-exec-run --start"), "{text2}");
+    }
+}

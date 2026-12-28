@@ -5381,6 +5381,75 @@ fn lldb_attach_validation_and_pick_process_picker() {
     }
 }
 
+/// 外部本机 GDB attach 的 `${command:pickProcess}` 打开进程选择器并停靠
+/// 配置；ARM GDB attach 与 GDB launch 不允许按进程选择器附加。
+#[test]
+fn gdb_attach_pick_process_is_allowed_and_other_gdb_modes_refused() {
+    use crate::widgets::list_picker::ListPurpose;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+
+    // 1. 本机 gdb attach 的 pickProcess 打开 AttachProcess 选择器并停靠。
+    let rc = resolved_attach(
+        r#"{ "configurations": [ { "name": "GdbAttach", "type": "gdb", "request": "attach",
+             "processId": "${command:pickProcess}" } ] }"#,
+    );
+    app.launch_resolved_config(rc);
+    let picker = app.list_picker.as_ref().expect("the picker opens");
+    assert!(matches!(picker.purpose, ListPurpose::AttachProcess));
+    assert!(app.debug.sessions.is_empty());
+    let (rc, _) = app.take_pending_attach(4242).expect("the attach is parked");
+    assert_eq!(rc.process_id, Some(4242));
+    assert!(app.take_pending_attach(4242).is_none(), "taken once");
+    app.list_picker = None;
+
+    // 2. arm-none-eabi-gdb attach 不允许 pickProcess。
+    let rc = resolved_attach(
+        r#"{ "configurations": [ { "name": "ArmGdb", "type": "arm-none-eabi-gdb", "request": "attach",
+             "processId": "${command:pickProcess}", "target": "127.0.0.1:3333" } ] }"#,
+    );
+    app.launch_resolved_config(rc);
+    assert!(app.list_picker.is_none());
+    assert!(app.pending_attach.is_none());
+    assert!(
+        app.status.contains("pickProcess")
+            || app
+                .run_debug
+                .feedback
+                .as_deref()
+                .unwrap_or("")
+                .contains("pickProcess"),
+        "status: {} / feedback: {:?}",
+        app.status,
+        app.run_debug.feedback
+    );
+    app.status.clear();
+    app.run_debug.feedback = None;
+    app.run_debug.feedback_is_error = false;
+
+    // 3. gdb launch 不是按 pid 附加，也不允许 pickProcess。
+    let rc = resolved_attach(
+        r#"{ "configurations": [ { "name": "GdbLaunch", "type": "gdb", "request": "launch",
+             "program": "/no/such/app", "processId": "${command:pickProcess}" } ] }"#,
+    );
+    app.launch_resolved_config(rc);
+    assert!(app.list_picker.is_none());
+    assert!(app.pending_attach.is_none());
+    assert!(app.debug.sessions.is_empty());
+    assert!(
+        app.status.contains("pickProcess")
+            || app
+                .run_debug
+                .feedback
+                .as_deref()
+                .unwrap_or("")
+                .contains("pickProcess"),
+        "status: {} / feedback: {:?}",
+        app.status,
+        app.run_debug.feedback
+    );
+}
+
 /// #567, #867: `stopAll: true` stops sibling sessions when either a background
 /// or focused member ends and preserves its explanation; `stopAll: false`
 /// leaves siblings running; a refused `stopAll: true` compound never taints an

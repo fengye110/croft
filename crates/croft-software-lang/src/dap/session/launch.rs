@@ -42,7 +42,12 @@ impl DapSession {
         let transport = DapTransport::spawn(adapter_program, adapter_args, cwd)?;
         let mut init = initialize_request(false);
         if adapter_args.first().is_some_and(|s| s == "debug-adapter") {
-            init["arguments"]["adapterID"] = serde_json::json!("cortex-m3");
+            init["arguments"]["adapterID"] = serde_json::json!(
+                adapter_args
+                    .get(1)
+                    .map(String::as_str)
+                    .unwrap_or("cortex-m3")
+            );
         }
         transport.send(init)?;
         let attached = is_attach(&launch_request);

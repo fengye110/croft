@@ -559,6 +559,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "croft-gdb-mi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "portable-pty",
+ "serde_json",
+]
+
+[[package]]
 name = "croft-software"
 version = "0.2.314"
 dependencies = [
@@ -567,6 +577,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "croft-cortex-m3-debug",
+ "croft-gdb-mi",
  "croft-software-core",
  "croft-software-formats",
  "croft-software-lang",
