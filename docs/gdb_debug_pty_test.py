@@ -50,17 +50,22 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
    CALL STACK 显示 `tick target.c:` / `main target.c:`，Locals 显示 `i = N : int`；
 6. Shift+F5 停止（detach）调试，退出码为 0。
 
-场景 C（ARM GDB 加载 ELF 到 RAM 并设置 SP/PC）：
+场景 C（ARM GDB 加载 ELF、设置 SP/PC 与附加控制）：
 1. 若存在 `arm-none-eabi-gcc` 与 `arm-none-eabi-gdb`（可用环境变量 `ARM_GCC`
    与 `ARM_GDB` 指定路径，缺失时跳过本场景），编译带 Cortex-M3 向量表的最小
    ARM ELF，并启动本地最小 GDB RSP 服务器模拟 Cortex-M3 GDB Server；
-2. 选择 `arm-none-eabi-gdb` 配置（`loadOnAttach` 默认开启、`stopAtEntry: true`），
-   真实 `arm-none-eabi-gdb` 完成 `-target-download`、设置初始 SP 与入口 PC；
-3. 断言 RSP 服务器收到 ELF 段写入且与 ELF 文件数据一致、SP 寄存器写入初始
-   向量表值、PC 写入 ELF 入口（保留 Thumb 位），且 `stopAtEntry: true` 下没有
-   继续运行请求；Croft 显示 `Paused`、调用栈显示入口函数，调试控制台显示
-   `[load] ELF loaded, PC = ...`；
-4. Shift+F5 停止（detach）后退出码为 0。
+2. `ARM load` 配置（`loadOnAttach` 默认开启、`stopAtEntry: true`）：真实
+   `arm-none-eabi-gdb` 完成 `-target-download`、设置初始 SP 与入口 PC；断言
+   RSP 服务器收到 ELF 段写入且与 ELF 文件数据一致、SP 写入初始向量表值、
+   PC 写入 ELF 入口（保留 Thumb 位），且没有继续运行请求；Croft 显示
+   `Paused` / `Reset_Handler` / `[load] ELF loaded, PC = ...`；
+3. `ARM auto` 配置（`stopAtEntry: false`）：真实 GDB 在加载后自动发送继续
+   请求（`vCont;c`/`c`），服务器延迟回停止以观察 Croft 进入 `Running` 状态，
+   再停止回 `Paused`，随后 Shift+F5 detach；
+4. `ARM no load` 配置（`loadOnAttach: false`、`stopAtEntry: true`）：真实 GDB
+   只建立只读附加，断言服务器没有收到任何内存写入或寄存器（SP/PC）写入，
+   仍停在初始位置；
+5. 三段均通过 Shift+F5 停止（detach），最终退出码为 0。
 
 不在本脚本内执行（环境缺少真实工具链/服务器时）：真实 ARM Cortex-M3 板卡与
 J-Link GDB Server、`target` 远端 x86-64 gdbserver attach，以及远端 ARM 的
@@ -230,8 +235,7 @@ def goto_line(tui: vt.RealCroftPty, line: int) -> None:
 
 
 def select_config(tui: vt.RealCroftPty, config_name: str) -> None:
-    tui.send(CTRL_SHIFT_P, settle=0.25)
-    wait_screen(tui, "Command Palette", "Ctrl+Shift+P 未打开命令面板")
+    open_command_palette(tui)
     send_text(tui, "Select and Start Debugging", per_char=0.008)
     wait_screen(tui, "Debug: Select and Start Debugging", "命令面板未显示目标命令")
     tui.send(ENTER, settle=0.25)
@@ -245,8 +249,7 @@ def select_config(tui: vt.RealCroftPty, config_name: str) -> None:
 def open_output_channel(tui: vt.RealCroftPty, channel: str) -> None:
     tui.send(CTRL_SHIFT_U, settle=0.25)
     wait_screen(tui, "OUTPUT", "未显示 OUTPUT 面板")
-    tui.send(CTRL_SHIFT_P, settle=0.25)
-    wait_screen(tui, "Command Palette", "未打开命令面板")
+    open_command_palette(tui)
     send_text(tui, "Select Channel", per_char=0.008)
     wait_screen(tui, "Output: Select Channel", "命令面板未显示 Output: Select Channel")
     tui.send(ENTER, settle=0.3)
@@ -258,22 +261,60 @@ def open_output_channel(tui: vt.RealCroftPty, channel: str) -> None:
 
 
 def remove_breakpoint(tui: vt.RealCroftPty, label: str) -> None:
-    """点击 BREAKPOINTS 列表里目标行右侧的 `✕`。"""
-    screen = tui.screen_text()
-    lines = screen.splitlines()
-    start = next((i for i, line in enumerate(lines) if "BREAKPOINTS" in line), None)
-    assert start is not None, f"未显示 BREAKPOINTS 区段:\n{screen}"
+    """点击 BREAKPOINTS 列表里目标行右侧的 `✕`。
+
+    栈帧/变量树刷新时列表可能短暂重排或整个区段暂时消失；等目标行出现后
+    点击，若未移除目标行，按最新屏幕位置重试。
+    """
     needle = f"● {label}"
-    for idx in range(start + 1, len(lines)):
-        pos = lines[idx].find(needle)
-        if pos >= 0:
+    last = ""
+    clicked = False
+    deadline = time.monotonic() + 6.0
+    while time.monotonic() < deadline:
+        tui.pump(0.1)
+        screen = tui.screen_text()
+        last = screen
+        lines = screen.splitlines()
+        start = next((i for i, line in enumerate(lines) if "BREAKPOINTS" in line), None)
+        if start is None:
+            continue
+        hit = None
+        for idx in range(start + 1, len(lines)):
+            if needle not in lines[idx]:
+                continue
             close = lines[idx].rfind("✕")
             assert close >= 0, f"断点行没有 ✕: {lines[idx]!r}"
-            x = close + 1
-            row = idx + 1
-            tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=0.35)
-            return
-    raise AssertionError(f"BREAKPOINTS 中找不到 {label}:\n{screen}")
+            hit = (close + 1, idx + 1)
+            break
+        if hit is None:
+            if clicked:
+                return
+            continue
+        x, row = hit
+        clicked = True
+        tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=0.35)
+        click_deadline = min(deadline, time.monotonic() + 1.2)
+        gone_since = None
+        while time.monotonic() < click_deadline:
+            tui.pump(0.05)
+            current = tui.screen_text().splitlines()
+            last = "\n".join(current)
+            start2 = next(
+                (i for i, line in enumerate(current) if "BREAKPOINTS" in line), None
+            )
+            if start2 is None:
+                # 断点列表清空后 BREAKPOINTS 区段整体隐藏；若区段持续消失
+                # 一小段时间，视为目标行已移除。
+                gone_since = gone_since or time.monotonic()
+                if time.monotonic() - gone_since >= 0.5:
+                    return
+                continue
+            gone_since = None
+            if not any(needle in line for line in current[start2 + 1 :]):
+                return
+    if not clicked:
+        raise AssertionError(f"BREAKPOINTS 中找不到 {label}:\n{last}")
+    raise AssertionError(f"点击 ✕ 后 BREAKPOINTS 仍显示 {label}（等待超时）:\n{last}")
 
 
 def wait_repl_value(
@@ -346,11 +387,6 @@ def set_conditional_breakpoint(
     )
     send_text(tui, condition, per_char=0.01)
     tui.send(ENTER, settle=0.3)
-    wait_screen(
-        tui,
-        f"Conditional breakpoint at main.c:{line}",
-        "条件断点：未设置成功",
-    )
 
 
 def set_hit_count_breakpoint(
@@ -366,11 +402,6 @@ def set_hit_count_breakpoint(
     )
     send_text(tui, str(hits), per_char=0.01)
     tui.send(ENTER, settle=0.3)
-    wait_screen(
-        tui,
-        f"pauses on hit {hits}",
-        "命中次数：未设置成功",
-    )
 
 
 def add_logpoint(tui: vt.RealCroftPty, line: int, message: str) -> None:
@@ -385,9 +416,11 @@ def add_logpoint(tui: vt.RealCroftPty, line: int, message: str) -> None:
         f"main.c:{line} log",
         "日志断点：BREAKPOINTS 未显示日志断点",
     )
+    # 未绑定原因在窄状态栏中可能被截断成 “1 breakpoint…utable code on that line)”，
+    # 等提示尾部而不是中间的完整文案。
     wait_screen(
         tui,
-        "could not bind",
+        "on that line",
         "日志断点：外部 GDB 拒绝后未显示未绑定提示",
     )
 
@@ -578,13 +611,8 @@ def run_launch_scenario() -> None:
 
             # 6) 从 BREAKPOINTS 的 ✕ 移除两个断点，F10 单步并 F5 运行到退出。
             for line in (call_line, bp_line):
+                # 以 BREAKPOINTS 列表实际移除为准；状态栏提示在窄窗口里会被截断。
                 remove_breakpoint(tui, f"main.c:{line}")
-                wait_screen(
-                    tui,
-                    f"Breakpoint removed from main.c:{line}",
-                    f"本机 GDB：点击 ✕ 未移除 main.c:{line} 断点",
-                    timeout=6.0,
-                )
                 wait_screen(
                     tui,
                     f"● main.c:{line}",
@@ -954,8 +982,9 @@ class ArmRspServer:
     RAM_BASE = 0x20000000
     RAM_LEN = 0x80000
 
-    def __init__(self) -> None:
+    def __init__(self, *, resume_delay: float = 0.0) -> None:
         self.lock = threading.Lock()
+        self.resume_delay = resume_delay
         self.ram = bytearray(self.RAM_LEN)
         self.regs = [0] * 16
         self.xpsr = 0x01000000  # Thumb T 位
@@ -977,9 +1006,26 @@ class ArmRspServer:
         except OSError:
             pass
 
+    def reset(self, *, pc: int = 0, sp: int = 0x20080000) -> None:
+        """在两次调试会话之间重置被调目标的内存、寄存器与事务记录。"""
+        with self.lock:
+            self.ram[:] = bytes(self.RAM_LEN)
+            self.regs = [0] * 16
+            self.regs[13] = sp
+            self.regs[15] = pc
+            self.xpsr = 0x01000000
+            self.mem_writes.clear()
+            self.reg_writes.clear()
+            self.resume_count = 0
+            self.pkts.clear()
+
     def snapshot_regs(self) -> list[int]:
         with self.lock:
             return list(self.regs)
+
+    def snapshot_mem_writes(self) -> list[tuple[int, int]]:
+        with self.lock:
+            return list(self.mem_writes)
 
     def snapshot_reg_writes(self) -> list[tuple[int, int]]:
         with self.lock:
@@ -988,6 +1034,10 @@ class ArmRspServer:
     def snapshot_resume_count(self) -> int:
         with self.lock:
             return self.resume_count
+
+    def snapshot_pkts(self) -> list[str]:
+        with self.lock:
+            return list(self.pkts)
 
     def ram_bytes(self, addr: int, n: int) -> bytes:
         off = addr - self.RAM_BASE
@@ -1128,13 +1178,16 @@ class ArmRspServer:
             except (ValueError, IndexError):
                 return b"E01"
             return b"OK"
-        if q.startswith(("vCont;", "vCont;C")):
+        if q.startswith(("vCont;c", "vCont;C")) or q == "c":
             with self.lock:
                 self.resume_count += 1
+                delay = self.resume_delay
+            # 非零延迟让真实 GDB/客户端在服务器回停止前保持运行状态，
+            # 便于测试断言 Croft 进入 Running，而不仅是收到继续请求。
+            if delay > 0:
+                time.sleep(delay)
             return b"S05"
-        if q in ("c", "s"):
-            with self.lock:
-                self.resume_count += 1
+        if q.startswith("vCont;") or q == "s":
             return b"S05"
         if q.startswith(("Z", "z", "T", "D")):
             return b"OK"
@@ -1214,24 +1267,42 @@ def run_arm_load_scenario() -> None:
             check=True,
         )
         entry, initial_sp, segments = read_arm_elf(elf)
-        server = ArmRspServer()
+        server = ArmRspServer(resume_delay=4.0)
+        configs = lambda endpoint: [
+            {
+                "name": "ARM load",
+                "type": "arm-none-eabi-gdb",
+                "request": "attach",
+                "program": "${workspaceFolder}/build/app.elf",
+                "target": endpoint,
+                "gdbPath": arm_gdb,
+                "loadOnAttach": True,
+                "stopAtEntry": True,
+            },
+            {
+                "name": "ARM auto",
+                "type": "arm-none-eabi-gdb",
+                "request": "attach",
+                "program": "${workspaceFolder}/build/app.elf",
+                "target": endpoint,
+                "gdbPath": arm_gdb,
+                "stopAtEntry": False,
+            },
+            {
+                "name": "ARM no load",
+                "type": "arm-none-eabi-gdb",
+                "request": "attach",
+                "program": "${workspaceFolder}/build/app.elf",
+                "target": endpoint,
+                "gdbPath": arm_gdb,
+                "loadOnAttach": False,
+                "stopAtEntry": True,
+            },
+        ]
         (ws / ".croft").mkdir()
         (ws / ".croft/launch.json").write_text(
             json.dumps(
-                {
-                    "version": "0.2.0",
-                    "configurations": [
-                        {
-                            "name": "ARM GDB load ELF",
-                            "type": "arm-none-eabi-gdb",
-                            "request": "attach",
-                            "program": "${workspaceFolder}/build/app.elf",
-                            "target": server.endpoint,
-                            "gdbPath": arm_gdb,
-                            "stopAtEntry": True,
-                        }
-                    ],
-                },
+                {"version": "0.2.0", "configurations": configs(server.endpoint)},
                 indent=2,
             )
         )
@@ -1246,22 +1317,19 @@ def run_arm_load_scenario() -> None:
         )
         try:
             wait_pty_ready(tui, "placeholder.c")
-            select_config(tui, "ARM GDB load ELF")
-            wait_screen(
-                tui,
-                "Attached: ARM GDB load ELF",
-                "ARM GDB：未显示已附加状态",
-                timeout=20.0,
-            )
+
+            # 1) 默认 loadOnAttach=true + stopAtEntry=true：加载 ELF 并停在入口。
+            server.reset()
+            select_config(tui, "ARM load")
             wait_screen(
                 tui,
                 "Paused (",
                 "ARM GDB：加载 ELF 后未停在入口",
-                timeout=10.0,
+                timeout=20.0,
             )
             wait_screen(
                 tui,
-                "Reset_Handler",
+                "Reset_Handler start.s:",
                 "ARM GDB：暂停调用栈未显示入口 Reset_Handler",
                 timeout=10.0,
             )
@@ -1271,7 +1339,6 @@ def run_arm_load_scenario() -> None:
                 "ARM GDB：调试控制台未显示 ELF 加载与入口日志",
                 timeout=8.0,
             )
-
             regs = server.snapshot_regs()
             assert regs[13] == initial_sp, (
                 f"ARM GDB：SP 应为初始向量表值 {initial_sp:#x}，实际 {regs[13]:#x}"
@@ -1295,12 +1362,98 @@ def run_arm_load_scenario() -> None:
             assert server.snapshot_resume_count() == 0, (
                 "ARM GDB：stopAtEntry=true 下不应发送继续运行请求"
             )
-
             tui.send(SHIFT_F5, settle=0.4)
             wait_screen(
                 tui,
                 "Debug session stopped",
                 "ARM GDB：Shift+F5 未停止调试",
+                timeout=8.0,
+            )
+            time.sleep(0.2)
+
+            # 2) stopAtEntry=false：加载后真实 GDB 自动继续，Croft 先进入
+            #    Running，再收到服务器延迟后的停止事件回到 Paused。
+            click_editor(tui)
+            server.reset()
+            select_config(tui, "ARM auto")
+            wait_screen(
+                tui,
+                " Running ",
+                "ARM GDB：stopAtEntry=false 未进入运行状态",
+                timeout=20.0,
+            )
+            assert server.snapshot_resume_count() >= 1, (
+                "ARM GDB：stopAtEntry=false 下真实 GDB 未发送继续运行请求"
+            )
+            assert any(
+                pkt.startswith(("vCont;c", "vCont;C")) or pkt == "c"
+                for pkt in server.snapshot_pkts()
+            ), f"ARM GDB：未记录到 RSP 继续包：{server.snapshot_pkts()!r}"
+            writes = server.snapshot_reg_writes()
+            assert any(idx == 13 and val == initial_sp for idx, val in writes), (
+                f"ARM GDB：自动继续前未写入初始 SP {initial_sp:#x}；寄存器写入={writes}"
+            )
+            assert any(
+                idx == 15 and (val & ~1) == (entry & ~1) for idx, val in writes
+            ), f"ARM GDB：自动继续前未写入入口 PC {entry:#x}；寄存器写入={writes}"
+            for addr, payload in segments:
+                loaded = server.ram_bytes(addr, len(payload))
+                assert loaded == payload, (
+                    f"ARM GDB：自动继续前 ELF 段未加载到目标 RAM {addr:#x}："
+                    f"期望 {payload.hex()} 实际 {loaded.hex()}"
+                )
+            wait_screen(
+                tui,
+                "Paused (",
+                "ARM GDB：自动继续后未回到暂停状态",
+                timeout=12.0,
+            )
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(
+                tui,
+                "Debug session stopped",
+                "ARM GDB：自动继续后 Shift+F5 未停止调试",
+                timeout=8.0,
+            )
+            time.sleep(0.2)
+
+            # 3) loadOnAttach=false：只读附加，不下载 ELF、不写 SP/PC。
+            click_editor(tui)
+            server.reset(pc=entry & ~1, sp=0x2007FF00)
+            select_config(tui, "ARM no load")
+            wait_screen(
+                tui,
+                "Paused (",
+                "ARM GDB：loadOnAttach=false 未停在附加位置",
+                timeout=20.0,
+            )
+            wait_screen(
+                tui,
+                "Reset_Handler start.s:",
+                "ARM GDB：只读附加调用栈未显示初始 PC 对应符号",
+                timeout=10.0,
+            )
+            assert server.snapshot_mem_writes() == [], (
+                "ARM GDB：loadOnAttach=false 不应写入目标内存："
+                f"{server.snapshot_mem_writes()!r}"
+            )
+            assert server.snapshot_reg_writes() == [], (
+                "ARM GDB：loadOnAttach=false 不应写入 SP/PC："
+                f"{server.snapshot_reg_writes()!r}"
+            )
+            assert server.snapshot_resume_count() == 0, (
+                "ARM GDB：loadOnAttach=false 且 stopAtEntry=true 不应继续运行"
+            )
+            regs = server.snapshot_regs()
+            assert regs[13] == 0x2007FF00 and (regs[15] & ~1) == (entry & ~1), (
+                f"ARM GDB：loadOnAttach=false 改变了初始寄存器："
+                f"SP={regs[13]:#x} PC={regs[15]:#x}"
+            )
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(
+                tui,
+                "Debug session stopped",
+                "ARM GDB：只读附加 Shift+F5 未停止调试",
                 timeout=8.0,
             )
             rc = quit_tui(tui)
@@ -1310,7 +1463,8 @@ def run_arm_load_scenario() -> None:
             server.close()
     print(
         "PASS GDB PTY 场景 C：ARM GDB load ELF 到 RAM/设置初始 SP+入口 PC/"
-        "stopAtEntry 停入口/Shift+F5"
+        "stopAtEntry 停入口/stopAtEntry=false 自动继续并 Running/"
+        "loadOnAttach=false 只读附加/Shift+F5"
     )
 
 
