@@ -113,6 +113,7 @@ impl Parser<'_> {
         }
     }
 }
+#[derive(Debug)]
 pub struct Record(pub String, pub Value);
 fn parse(s: &str) -> Result<Record> {
     let mut p = Parser(s.as_bytes());
@@ -200,6 +201,9 @@ impl Mi {
         }
     }
     pub fn cmd(&mut self, command: &str) -> Result<Value> {
+        self.cmd_timeout(command, Duration::from_secs(15))
+    }
+    pub fn cmd_timeout(&mut self, command: &str, timeout: Duration) -> Result<Value> {
         ensure!(!self.lost, "GDB session lost");
         ensure!(!command.contains(['\r', '\n', '\0']), "invalid MI command");
         self.lost = true;
@@ -208,7 +212,7 @@ impl Mi {
         let w = self.child.stdin.as_mut().unwrap();
         writeln!(w, "{}{command}", self.token)?;
         w.flush()?;
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + timeout;
         loop {
             let line = self
                 .rx

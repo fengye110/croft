@@ -6,7 +6,9 @@
       "type": "arm-none-eabi-gdb",
       "request": "attach",
       "program": "${workspaceFolder}/build/fw.elf",
-      "target": "127.0.0.1:3333"
+      "target": "127.0.0.1:3333",
+      "loadOnAttach": true,
+      "stopAtEntry": true
     },
     {
       "name": "x86-64 | GDB launch",

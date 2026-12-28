@@ -401,9 +401,12 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
         post_debug_task: get_str("postDebugTask"),
         stop_on_entry: obj
             .get("stopOnEntry")
-            .or_else(|| obj.get("stopAtEntry").filter(|_| cppdbg))
+            .or_else(|| {
+                obj.get("stopAtEntry")
+                    .filter(|_| cppdbg || kind == AdapterKind::GdbMi)
+            })
             .and_then(Value::as_bool)
-            .unwrap_or(false),
+            .unwrap_or(kind == AdapterKind::GdbMi && cfg.type_name == "arm-none-eabi-gdb"),
         port,
         process_id,
         pick_process,

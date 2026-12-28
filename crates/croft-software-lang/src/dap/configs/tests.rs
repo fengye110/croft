@@ -2125,6 +2125,27 @@ fn gdb_mi_configs_resolve_native_and_arm_fields() {
     assert_eq!(rc.extra["target"], "127.0.0.1:3333");
     assert_eq!(rc.extra["gdbPath"], "/opt/arm/bin/arm-none-eabi-gdb");
     assert_eq!(rc.extra["sourceFileMap"]["/ci/fw"], "/work/proj/fw");
+    // ARM GDB attach 默认加载 ELF 后停在入口。
+    assert!(rc.stop_on_entry);
+
+    // GDB MI 支持 stopAtEntry 作为 stopOnEntry 的别名，并透传 loadOnAttach。
+    let rc = resolve(
+        &config(
+            r#"[{"name":"arm-stop","type":"arm-none-eabi-gdb","request":"attach","program":"${workspaceFolder}/fw.elf","target":"127.0.0.1:3333","stopAtEntry":true,"loadOnAttach":false}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert!(rc.stop_on_entry);
+    assert_eq!(rc.extra["loadOnAttach"], false);
+    let rc = resolve(
+        &config(
+            r#"[{"name":"arm-run","type":"arm-none-eabi-gdb","request":"attach","program":"${workspaceFolder}/fw.elf","target":"127.0.0.1:3333","stopAtEntry":false}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert!(!rc.stop_on_entry);
 
     // pickProcess 由解析器抽走并标记，用于本机 GDB attach。
     let rc = resolve(

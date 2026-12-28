@@ -3,7 +3,7 @@
 
 前提：Linux 系统的 PATH 中有 `gcc` 与 `gdb`（支持本机 x86-64 调试且允许
 ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新编译的 `croft`
-二进制，分两个场景走真实用户路径：
+二进制，分三个场景走真实用户路径（场景 C 需要 ARM 工具链，缺失时跳过）：
 
 场景 A（本机 launch）：
 1. 在编辑器里按 F9 设置两个源码断点：`add` 的 `return a + b;` 行与
@@ -50,21 +50,37 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
    CALL STACK 显示 `tick target.c:` / `main target.c:`，Locals 显示 `i = N : int`；
 6. Shift+F5 停止（detach）调试，退出码为 0。
 
-不在本脚本内执行（环境缺少真实工具链/服务器时）：`arm-none-eabi-gdb` +
-远端 Cortex-M3 GDB Server、`target` 远端 x86-64 gdbserver attach，以及
-ARM 的 CPUID/`-break-insert -h`/`sourceFileMap` 行为。它们由
-`crates/croft-gdb-mi` 的模拟测试与 `crates/croft-gdb-mi/tests/smoke.py`
-覆盖；真实 ARM 硬件/工具链需要在具备 `arm-none-eabi-gdb` 的机器上验证。
+场景 C（ARM GDB 加载 ELF 到 RAM 并设置 SP/PC）：
+1. 若存在 `arm-none-eabi-gcc` 与 `arm-none-eabi-gdb`（可用环境变量 `ARM_GCC`
+   与 `ARM_GDB` 指定路径，缺失时跳过本场景），编译带 Cortex-M3 向量表的最小
+   ARM ELF，并启动本地最小 GDB RSP 服务器模拟 Cortex-M3 GDB Server；
+2. 选择 `arm-none-eabi-gdb` 配置（`loadOnAttach` 默认开启、`stopAtEntry: true`），
+   真实 `arm-none-eabi-gdb` 完成 `-target-download`、设置初始 SP 与入口 PC；
+3. 断言 RSP 服务器收到 ELF 段写入且与 ELF 文件数据一致、SP 寄存器写入初始
+   向量表值、PC 写入 ELF 入口（保留 Thumb 位），且 `stopAtEntry: true` 下没有
+   继续运行请求；Croft 显示 `Paused`、调用栈显示入口函数，调试控制台显示
+   `[load] ELF loaded, PC = ...`；
+4. Shift+F5 停止（detach）后退出码为 0。
+
+不在本脚本内执行（环境缺少真实工具链/服务器时）：真实 ARM Cortex-M3 板卡与
+J-Link GDB Server、`target` 远端 x86-64 gdbserver attach，以及远端 ARM 的
+`-break-insert -h`/`sourceFileMap` 行为。它们由 `crates/croft-gdb-mi` 的模拟
+测试与 `crates/croft-gdb-mi/tests/smoke.py` 覆盖；真实 ARM 硬件需要在具备
+对应探针和 GDB Server 的机器上验证。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -868,12 +884,443 @@ def run_attach_scenario() -> None:
     )
 
 
+ARM_START_SOURCE = """.syntax unified
+.thumb
+.section .isr_vector, "a", %progbits
+.word _estack
+.word Reset_Handler
+.section .text
+.thumb_func
+.global Reset_Handler
+Reset_Handler:
+    b main
+.thumb_func
+.global main
+main:
+    b main
+"""
+
+ARM_LINK_SCRIPT = """ENTRY(Reset_Handler)
+MEMORY { RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 0x10000 }
+SECTIONS {
+  .text : { KEEP(*(.isr_vector)) *(.text*) *(.rodata*) } > RAM
+  .data : { *(.data*) } > RAM
+  .bss : { *(.bss*) *(COMMON) } > RAM
+  _estack = ORIGIN(RAM) + LENGTH(RAM);
+}
+"""
+
+
+def read_arm_elf(path: Path) -> tuple[int, int, list[tuple[int, bytes]]]:
+    """解析 ELF32 LE ARM：返回入口、向量表初始 SP 与 PT_LOAD 段（加载地址、数据）。"""
+    data = path.read_bytes()
+    assert data[:4] == b"\x7fELF" and data[4] == 1 and data[5] == 1
+    entry = struct.unpack_from("<I", data, 24)[0]
+    phoff = struct.unpack_from("<I", data, 28)[0]
+    phentsize = struct.unpack_from("<H", data, 42)[0]
+    phnum = struct.unpack_from("<H", data, 44)[0]
+    segments: list[tuple[int, bytes]] = []
+    vector: tuple[int, bytes] | None = None
+    for i in range(phnum):
+        off = phoff + i * phentsize
+        p_type, p_offset, p_vaddr, p_paddr, p_filesz, _memsz, _flags, _align = (
+            struct.unpack_from("<IIIIIIII", data, off)
+        )
+        if p_type != 1:
+            continue
+        payload = data[p_offset : p_offset + p_filesz]
+        segments.append((p_paddr, payload))
+        key = min(p_vaddr, p_paddr)
+        if vector is None or key < vector[0]:
+            vector = (key, payload)
+    assert segments and vector is not None and len(vector[1]) >= 8
+    initial_sp, reset = struct.unpack_from("<II", vector[1], 0)
+    assert reset & 1 and (reset & ~1) == (entry & ~1), (
+        f"向量表 reset={reset:#x} 与入口 {entry:#x} 不匹配"
+    )
+    assert initial_sp != 0 and initial_sp % 4 == 0, f"非法初始 SP {initial_sp:#x}"
+    return entry, initial_sp, segments
+
+
+class ArmRspServer:
+    """供真实 arm-none-eabi-gdb 使用的最小 GDB RSP 服务器（Cortex-M3 模拟）。
+
+    采用 GDB 默认 ARM 寄存器布局（r0-r12/sp/lr/pc 为 0..15，xpsr 在 25），
+    支持内存读写（m/M/X）、寄存器读写（g/G/p/P）、CPU 内存映射读取
+    （0xe000ed00 返回 Cortex-M3 CPUID）及停止/线程查询；记录内存写入与
+    寄存器写入供测试断言。
+    """
+
+    RAM_BASE = 0x20000000
+    RAM_LEN = 0x80000
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.ram = bytearray(self.RAM_LEN)
+        self.regs = [0] * 16
+        self.xpsr = 0x01000000  # Thumb T 位
+        self.mem_writes: list[tuple[int, int]] = []
+        self.reg_writes: list[tuple[int, int]] = []
+        self.resume_count = 0
+        self.pkts: list[str] = []
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.endpoint = "127.0.0.1:%d" % self.sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def snapshot_regs(self) -> list[int]:
+        with self.lock:
+            return list(self.regs)
+
+    def snapshot_reg_writes(self) -> list[tuple[int, int]]:
+        with self.lock:
+            return list(self.reg_writes)
+
+    def snapshot_resume_count(self) -> int:
+        with self.lock:
+            return self.resume_count
+
+    def ram_bytes(self, addr: int, n: int) -> bytes:
+        off = addr - self.RAM_BASE
+        with self.lock:
+            if off < 0 or off + n > len(self.ram):
+                return b""
+            return bytes(self.ram[off : off + n])
+
+    def _read_mem(self, addr: int, n: int) -> bytes:
+        if addr == 0xE000ED00:
+            cpuid = struct.pack("<I", 0x412FC230)
+            return (cpuid + bytes(max(0, n - 4)))[:n]
+        off = addr - self.RAM_BASE
+        with self.lock:
+            if 0 <= off and off + n <= len(self.ram):
+                return bytes(self.ram[off : off + n])
+        # 其它地址（如 0 / 外设）返回零，保证 GDB 的辅助读取不报错。
+        return bytes(n)
+
+    def _write_mem(self, addr: int, data: bytes) -> None:
+        off = addr - self.RAM_BASE
+        with self.lock:
+            self.mem_writes.append((addr, len(data)))
+            if 0 <= off and off + len(data) <= len(self.ram):
+                self.ram[off : off + len(data)] = data
+
+    def _regs_g(self) -> bytes:
+        with self.lock:
+            core = b"".join(struct.pack("<I", r) for r in self.regs)
+            fpa = bytes(8 * 12)
+            fps = bytes(4)
+            xpsr = struct.pack("<I", self.xpsr)
+            return core + fpa + fps + xpsr
+
+    def _set_reg(self, idx: int, raw: int) -> None:
+        with self.lock:
+            self.reg_writes.append((idx, raw))
+            if idx < 16:
+                # Cortex-M 硬件 PC 读回 bit0 为 0（Thumb 位在 xPSR.T）。
+                self.regs[idx] = raw & ~1 if idx == 15 else raw
+            elif idx == 25:
+                self.xpsr = raw
+
+    def _reply(self, raw: bytes) -> bytes:
+        q = raw.decode("latin1")
+        if q.startswith("qSupported"):
+            return b"PacketSize=1000;swbreak+;hwbreak+;vContSupported+"
+        if q == "vCont?":
+            return b"vCont;c;s"
+        if q == "vMustReplyEmpty":
+            return b""
+        if q in ("Hg0", "Hg1", "Hc-1", "Hc0"):
+            return b"OK"
+        if q == "qTStatus":
+            return b""
+        if q == "?":
+            return b"S05"
+        if q == "qfThreadInfo":
+            return b"m1"
+        if q == "qsThreadInfo":
+            return b"l"
+        if q == "qC":
+            return b"QC1"
+        if q == "qAttached":
+            return b"1"
+        if q == "qOffsets":
+            return b"Text=0;Data=0;Bss=0"
+        if q.startswith("qSymbol"):
+            return b"OK"
+        if q.startswith(("qXfer", "qThreadExtraInfo")):
+            return b""
+        if q.startswith("qRcmd"):
+            return b"OK"
+        if q == "g":
+            return self._regs_g().hex().encode()
+        if q.startswith("p"):
+            try:
+                idx = int(q[1:], 16)
+            except ValueError:
+                return b"E01"
+            with self.lock:
+                if idx < 16:
+                    return struct.pack("<I", self.regs[idx]).hex().encode()
+                if idx == 25:
+                    return struct.pack("<I", self.xpsr).hex().encode()
+                if 16 <= idx < 24:
+                    return (b"00" * 12)
+                if idx == 24:
+                    return b"00000000"
+            return b"E01"
+        if q.startswith("P"):
+            try:
+                eq = q.index("=")
+                idx = int(q[1:eq], 16)
+                val = int.from_bytes(bytes.fromhex(q[eq + 1 :]), "little")
+            except ValueError:
+                return b"E01"
+            self._set_reg(idx, val)
+            return b"OK"
+        if q.startswith("G"):
+            try:
+                data = bytes.fromhex(q[1:])
+                for i in range(16):
+                    self._set_reg(i, struct.unpack_from("<I", data, i * 4)[0])
+                if len(data) >= 168:
+                    self._set_reg(25, struct.unpack_from("<I", data, 164)[0])
+            except (ValueError, struct.error):
+                return b"E01"
+            return b"OK"
+        if q.startswith("m"):
+            try:
+                addr_s, len_s = q[1:].split(",")
+                return self._read_mem(int(addr_s, 16), int(len_s, 16)).hex().encode()
+            except ValueError:
+                return b"E01"
+        if q.startswith("M"):
+            try:
+                head, hexdata = q[1:].split(":", 1)
+                addr_s, _len_s = head.split(",")
+                self._write_mem(int(addr_s, 16), bytes.fromhex(hexdata))
+            except ValueError:
+                return b"E01"
+            return b"OK"
+        if q.startswith("X"):
+            try:
+                head, binary = raw[1:].split(b":", 1)
+                addr_s, _len_s = head.split(b",")
+                out = bytearray()
+                i = 0
+                while i < len(binary):
+                    b = binary[i]
+                    if b == 0x7D:
+                        i += 1
+                        b = binary[i] ^ 0x20
+                    out.append(b)
+                    i += 1
+                self._write_mem(int(addr_s, 16), bytes(out))
+            except (ValueError, IndexError):
+                return b"E01"
+            return b"OK"
+        if q.startswith(("vCont;", "vCont;C")):
+            with self.lock:
+                self.resume_count += 1
+            return b"S05"
+        if q in ("c", "s"):
+            with self.lock:
+                self.resume_count += 1
+            return b"S05"
+        if q.startswith(("Z", "z", "T", "D")):
+            return b"OK"
+        if q in ("k",) or q.startswith("vKill"):
+            return b""
+        return b""
+
+    def _send(self, conn: socket.socket, payload: bytes) -> None:
+        conn.sendall(b"$" + payload + b"#" + f"{sum(payload) % 256:02x}".encode())
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                f = conn.makefile("rb")
+                while True:
+                    b = f.read(1)
+                    if not b:
+                        break
+                    if b in (b"+", b"-"):
+                        continue
+                    if b == b"\x03":
+                        self._send(conn, b"S02")
+                        continue
+                    if b != b"$":
+                        continue
+                    payload = bytearray()
+                    while True:
+                        ch = f.read(1)
+                        if not ch or ch == b"#":
+                            break
+                        payload.extend(ch)
+                    csum = f.read(2)
+                    if len(csum) < 2 or int(csum, 16) != sum(payload) % 256:
+                        conn.sendall(b"-")
+                        continue
+                    conn.sendall(b"+")
+                    with self.lock:
+                        self.pkts.append(payload.decode("latin1")[:100])
+                    self._send(conn, self._reply(bytes(payload)))
+
+
+def run_arm_load_scenario() -> None:
+    arm_gcc = os.environ.get("ARM_GCC") or shutil.which("arm-none-eabi-gcc")
+    arm_gdb = os.environ.get("ARM_GDB") or shutil.which("arm-none-eabi-gdb")
+    if not arm_gcc or not arm_gdb:
+        print(
+            "SKIP GDB PTY 场景 C：未找到 arm-none-eabi-gcc 或 arm-none-eabi-gdb"
+            "（可设置 ARM_GCC/ARM_GDB 指定路径）"
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="croft-gdb-arm-") as tmp_str:
+        ws = Path(tmp_str)
+        (ws / "build").mkdir()
+        (ws / "start.s").write_text(ARM_START_SOURCE)
+        (ws / "link.ld").write_text(ARM_LINK_SCRIPT)
+        placeholder = ws / "placeholder.c"
+        placeholder.write_text("int placeholder = 1;\n")
+        elf = ws / "build/app.elf"
+        subprocess.run(
+            [
+                arm_gcc,
+                "-mcpu=cortex-m3",
+                "-mthumb",
+                "-O0",
+                "-g",
+                "-nostdlib",
+                "-T",
+                str(ws / "link.ld"),
+                str(ws / "start.s"),
+                "-o",
+                str(elf),
+            ],
+            check=True,
+        )
+        entry, initial_sp, segments = read_arm_elf(elf)
+        server = ArmRspServer()
+        (ws / ".croft").mkdir()
+        (ws / ".croft/launch.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.2.0",
+                    "configurations": [
+                        {
+                            "name": "ARM GDB load ELF",
+                            "type": "arm-none-eabi-gdb",
+                            "request": "attach",
+                            "program": "${workspaceFolder}/build/app.elf",
+                            "target": server.endpoint,
+                            "gdbPath": arm_gdb,
+                            "stopAtEntry": True,
+                        }
+                    ],
+                },
+                indent=2,
+            )
+        )
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=placeholder,
+            zen=False,
+            cols=160,
+            rows=46,
+            env_overrides=env_overrides(),
+        )
+        try:
+            wait_pty_ready(tui, "placeholder.c")
+            select_config(tui, "ARM GDB load ELF")
+            wait_screen(
+                tui,
+                "Attached: ARM GDB load ELF",
+                "ARM GDB：未显示已附加状态",
+                timeout=20.0,
+            )
+            wait_screen(
+                tui,
+                "Paused (",
+                "ARM GDB：加载 ELF 后未停在入口",
+                timeout=10.0,
+            )
+            wait_screen(
+                tui,
+                "Reset_Handler",
+                "ARM GDB：暂停调用栈未显示入口 Reset_Handler",
+                timeout=10.0,
+            )
+            wait_screen(
+                tui,
+                "[load] ELF loaded, PC = ",
+                "ARM GDB：调试控制台未显示 ELF 加载与入口日志",
+                timeout=8.0,
+            )
+
+            regs = server.snapshot_regs()
+            assert regs[13] == initial_sp, (
+                f"ARM GDB：SP 应为初始向量表值 {initial_sp:#x}，实际 {regs[13]:#x}"
+            )
+            assert (regs[15] & ~1) == (entry & ~1), (
+                f"ARM GDB：PC 应为 ELF 入口 {entry:#x}，实际 {regs[15]:#x}"
+            )
+            writes = server.snapshot_reg_writes()
+            assert any(idx == 13 and val == initial_sp for idx, val in writes), (
+                f"ARM GDB：未通过 GDB 写入初始 SP {initial_sp:#x}；寄存器写入={writes}"
+            )
+            assert any(
+                idx == 15 and (val & ~1) == (entry & ~1) for idx, val in writes
+            ), f"ARM GDB：未通过 GDB 写入入口 PC {entry:#x}；寄存器写入={writes}"
+            for addr, payload in segments:
+                loaded = server.ram_bytes(addr, len(payload))
+                assert loaded == payload, (
+                    f"ARM GDB：ELF 段未加载到目标 RAM {addr:#x}："
+                    f"期望 {payload.hex()} 实际 {loaded.hex()}"
+                )
+            assert server.snapshot_resume_count() == 0, (
+                "ARM GDB：stopAtEntry=true 下不应发送继续运行请求"
+            )
+
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(
+                tui,
+                "Debug session stopped",
+                "ARM GDB：Shift+F5 未停止调试",
+                timeout=8.0,
+            )
+            rc = quit_tui(tui)
+            assert rc == 0, f"ARM GDB：croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server.close()
+    print(
+        "PASS GDB PTY 场景 C：ARM GDB load ELF 到 RAM/设置初始 SP+入口 PC/"
+        "stopAtEntry 停入口/Shift+F5"
+    )
+
+
 def main() -> None:
     missing = [tool for tool in ("gcc", "gdb") if shutil.which(tool) is None]
     if missing:
         sys.exit("缺少真实 PTY GDB 测试所需工具: " + ", ".join(missing))
     run_launch_scenario()
     run_attach_scenario()
+    run_arm_load_scenario()
     print("GDB_DEBUG_PTY_OK")
 
 

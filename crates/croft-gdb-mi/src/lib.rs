@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
     sync::mpsc::{RecvTimeoutError, sync_channel},
     time::Duration,
 };
@@ -103,6 +103,76 @@ fn check_elf(path: &str, arm: bool) -> Result<()> {
     );
     Ok(())
 }
+
+/// ARM attach 加载 ELF 所需的信息：ELF 入口地址，以及 Cortex-M 向量表
+/// 中的初始 SP（仅当向量表 reset 向量与入口一致时采用）。
+#[derive(Debug)]
+struct ArmLoad {
+    entry: u32,
+    initial_sp: Option<u32>,
+}
+
+fn arm_load_info(path: &str) -> Result<ArmLoad> {
+    let mut f = std::fs::File::open(path).with_context(|| format!("ELF {path}"))?;
+    let len = f.metadata()?.len();
+    let mut h = [0u8; 52];
+    f.read_exact(&mut h)?;
+    ensure!(
+        &h[..4] == b"\x7fELF" && h[4] == 1 && h[5] == 1 && u16::from_le_bytes([h[18], h[19]]) == 40,
+        "expected little-endian ARM ELF32"
+    );
+    let entry = u32::from_le_bytes(h[24..28].try_into().unwrap());
+    let phoff = u32::from_le_bytes(h[28..32].try_into().unwrap()) as u64;
+    let phentsize = u16::from_le_bytes(h[42..44].try_into().unwrap()) as u64;
+    let phnum = u16::from_le_bytes(h[44..46].try_into().unwrap()) as u64;
+    ensure!(
+        phentsize >= 32 && (1..=1024).contains(&phnum),
+        "invalid ARM ELF program headers"
+    );
+    let table_end = phoff
+        .checked_add(phentsize * phnum)
+        .context("ARM ELF program headers overflow")?;
+    ensure!(table_end <= len, "truncated ARM ELF program headers");
+    // 取地址最低的 PT_LOAD 段读取向量表；Cortex-M 的向量表位于镜像起始处。
+    let mut vector: Option<(u32, u64)> = None;
+    f.seek(SeekFrom::Start(phoff))?;
+    for _ in 0..phnum {
+        let mut ph = [0u8; 32];
+        f.read_exact(&mut ph)?;
+        let skip = phentsize - 32;
+        if skip > 0 {
+            f.seek(SeekFrom::Current(skip as i64))?;
+        }
+        if u32::from_le_bytes(ph[..4].try_into().unwrap()) != 1 {
+            continue;
+        }
+        let offset = u32::from_le_bytes(ph[4..8].try_into().unwrap()) as u64;
+        let vaddr = u32::from_le_bytes(ph[8..12].try_into().unwrap());
+        let paddr = u32::from_le_bytes(ph[12..16].try_into().unwrap());
+        let filesz = u32::from_le_bytes(ph[16..20].try_into().unwrap());
+        if filesz < 8 || offset.checked_add(8).is_none_or(|end| end > len) {
+            continue;
+        }
+        let key = vaddr.min(paddr);
+        match vector {
+            Some((old, _)) if old <= key => {}
+            _ => vector = Some((key, offset)),
+        }
+    }
+    ensure!(entry != 0, "ARM ELF has no entry point");
+    let (_, offset) = vector.context("ARM ELF has no loadable segment")?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut head = [0u8; 8];
+    f.read_exact(&mut head)?;
+    let initial_sp = u32::from_le_bytes(head[..4].try_into().unwrap());
+    let reset = u32::from_le_bytes(head[4..].try_into().unwrap());
+    // 与 Cortex-M 向量表约定一致：reset 向量为带 Thumb 位的入口地址，
+    // 初始 SP 需对齐；否则跳过 SP 设置，只设置 PC。
+    let initial_sp =
+        (reset & 1 == 1 && (reset & !1) == (entry & !1) && initial_sp != 0 && initial_sp % 4 == 0)
+            .then_some(initial_sp);
+    Ok(ArmLoad { entry, initial_sp })
+}
 #[derive(Clone)]
 enum Ref {
     Frame(u64, u64),
@@ -195,6 +265,7 @@ struct Session {
     ready: bool,
     running: bool,
     entry: bool,
+    resume_on_config_done: bool,
     thread: u64,
     points: HashMap<String, Vec<u64>>,
     refs: HashMap<u64, Ref>,
@@ -231,6 +302,29 @@ impl Session {
         if let Some(p) = program {
             check_elf(p, arm)?
         }
+        // ARM attach 默认与原生 cortex-m3 后端一致：把 ELF 加载到目标 RAM，
+        // 设置 SP/PC 停在入口；loadOnAttach:false 可恢复纯 attach 只读连接。
+        let load_on_attach = match a.get("loadOnAttach") {
+            None | Some(Value::Null) => arm,
+            Some(Value::Bool(v)) => *v,
+            Some(_) => bail!("loadOnAttach must be a boolean"),
+        };
+        ensure!(
+            !load_on_attach || arm,
+            "loadOnAttach requires arm-none-eabi-gdb attach"
+        );
+        let arm_load = if load_on_attach {
+            Some(arm_load_info(
+                program.context("program required for ARM load")?,
+            )?)
+        } else {
+            None
+        };
+        // stopAtEntry 是 stopOnEntry 的兼容别名；ARM 加载后默认停在入口。
+        let entry = a["stopOnEntry"]
+            .as_bool()
+            .or_else(|| a["stopAtEntry"].as_bool())
+            .unwrap_or(arm && load_on_attach);
         let path = a["gdbPath"]
             .as_str()
             .unwrap_or(if arm { "arm-none-eabi-gdb" } else { "gdb" });
@@ -292,6 +386,35 @@ impl Session {
                 "target is not Cortex-M3 (CPUID {id:#x})"
             );
         }
+        if let Some(load) = &arm_load {
+            // 由 GDB 按 ELF 的 PT_LOAD 段下载到目标地址（N20 等 RAM 固件由
+            // J-Link GDB Server 写入 SRAM）；下载完成后显式从向量表设置
+            // 初始 SP，并把 PC 设为 ELF 入口（保留 Thumb 位）。
+            g.cmd_timeout("-target-download", Duration::from_secs(60))
+                .context("GDB failed to load ELF into target")?;
+            if let Some(sp) = load.initial_sp {
+                let set = format!("set $sp = {sp:#x}");
+                g.cmd(&format!("-interpreter-exec console {}", quote(&set)?))
+                    .context("GDB failed to set initial SP")?;
+            }
+            let set = format!("set $pc = {:#x}", load.entry);
+            g.cmd(&format!("-interpreter-exec console {}", quote(&set)?))
+                .context("GDB failed to set entry PC")?;
+            let sp = load
+                .initial_sp
+                .map(|sp| format!("{sp:#010x}"))
+                .unwrap_or_else(|| String::from("unchanged"));
+            g.queue.push_back(Record(
+                "output".into(),
+                json!({
+                    "category": "console",
+                    "output": format!(
+                        "[load] ELF loaded, PC = {:#010x}, SP = {sp}\n",
+                        load.entry
+                    )
+                }),
+            ));
+        }
         let thread = if attached {
             let t = g.cmd("-thread-info")?;
             let id = num(&t["current-thread-id"]).or_else(|_| num(&t["threads"][0]["id"]))?;
@@ -311,7 +434,8 @@ impl Session {
             output,
             ready: false,
             running: false,
-            entry: a["stopOnEntry"] == true,
+            entry,
+            resume_on_config_done: arm && load_on_attach && !entry,
             thread,
             points: HashMap::new(),
             refs: HashMap::new(),
@@ -492,7 +616,13 @@ impl Session {
         match cmd {
             "configurationDone" if !self.ready => {
                 if self.attached {
-                    self.initial = true
+                    if self.resume_on_config_done {
+                        self.g
+                            .cmd(&format!("-exec-continue --thread {}", self.thread))?;
+                        self.running = true;
+                    } else {
+                        self.initial = true
+                    }
                 } else {
                     self.g.cmd(if self.entry {
                         "-exec-run --start"
@@ -870,6 +1000,46 @@ mod tests {
         path.to_str().unwrap().to_owned()
     }
 
+    /// 写一个带单个 PT_LOAD 段和 Cortex-M 向量表的 ARM ELF32 测试镜像。
+    fn write_arm_fw(
+        dir: &Path,
+        name: &str,
+        entry: u32,
+        sp: u32,
+        reset: u32,
+        data: &[u8],
+    ) -> String {
+        let filesz = (8 + data.len()) as u32;
+        let mut bytes = vec![0u8; 84];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 1;
+        bytes[5] = 1;
+        bytes[6] = 1;
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&40u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..28].copy_from_slice(&entry.to_le_bytes());
+        bytes[28..32].copy_from_slice(&52u32.to_le_bytes());
+        bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
+        bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
+        bytes[44..46].copy_from_slice(&1u16.to_le_bytes());
+        let p = 52;
+        bytes[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[p + 4..p + 8].copy_from_slice(&84u32.to_le_bytes());
+        bytes[p + 8..p + 12].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+        bytes[p + 12..p + 16].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+        bytes[p + 16..p + 20].copy_from_slice(&filesz.to_le_bytes());
+        bytes[p + 20..p + 24].copy_from_slice(&filesz.to_le_bytes());
+        bytes[p + 24..p + 28].copy_from_slice(&7u32.to_le_bytes());
+        bytes[p + 28..p + 32].copy_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&sp.to_le_bytes());
+        bytes.extend_from_slice(&reset.to_le_bytes());
+        bytes.extend_from_slice(data);
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
     fn shell_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
@@ -902,6 +1072,13 @@ while IFS= read -r line; do
         *"-break-insert"*)
             printf '%s^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x08000010",func="tick",file="tick.c",line="4"}\n' "$token"
             ;;
+        *"-target-download"*)
+            if [ "@FAIL_LOAD@" = "1" ]; then
+                printf '%s^error,msg="simulated load failure"\n' "$token"
+            else
+                printf '%s^done,address="0x20000009",load-size="12",transfer-rate="1",write-rate="1"\n' "$token"
+            fi
+            ;;
         *"-exec-run --start"*)
             printf '%s^running\n' "$token"
             ;;
@@ -920,13 +1097,18 @@ done
 "#;
 
     fn mock_gdb(dir: &Path, cpuid: &str, arch: &str) -> (String, PathBuf) {
+        mock_gdb_with(dir, cpuid, arch, false)
+    }
+
+    fn mock_gdb_with(dir: &Path, cpuid: &str, arch: &str, fail_load: bool) -> (String, PathBuf) {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let log = dir.join(format!("mock-gdb-{id}.log"));
         let script_path = dir.join(format!("mock-gdb-{id}.sh"));
         let script = MOCK_GDB
             .replace("@LOG@", &shell_quote(log.to_str().unwrap()))
             .replace("@CPUID@", cpuid)
-            .replace("@ARCH@", arch);
+            .replace("@ARCH@", arch)
+            .replace("@FAIL_LOAD@", if fail_load { "1" } else { "0" });
         use std::io::Write as _;
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -1059,13 +1241,60 @@ done
         .unwrap()
         .to_string();
         assert!(err.contains("check gdbPath"), "{err}");
+
+        let arm_fw = write_arm_fw(
+            dir.path(),
+            "arm-fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
+        let err = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": arm_fw,
+                "target": "127.0.0.1:3333",
+                "gdbPath": "/no/such/gdb",
+                "loadOnAttach": "yes"
+            }),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("loadOnAttach must be a boolean"), "{err}");
+
+        let err = Session::start(
+            &json!({
+                "type": "gdb",
+                "program": x86,
+                "gdbPath": "/no/such/gdb",
+                "loadOnAttach": true
+            }),
+            false,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            err.contains("loadOnAttach requires arm-none-eabi-gdb attach"),
+            "{err}"
+        );
     }
 
     #[test]
     fn arm_attach_mock_runs_cpuid_breakpoints_whitelist_and_memory() {
         let _guard = MOCK_LOCK.lock().unwrap();
         let dir = TempDir::new();
-        let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[0xfe, 0xe7],
+        );
         let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
         let args = json!({
             "type": "arm-none-eabi-gdb",
@@ -1089,6 +1318,15 @@ done
         );
         assert!(
             startup.contains("-data-read-memory-bytes 0xe000ed00 4"),
+            "{startup}"
+        );
+        assert!(startup.contains("-target-download"), "{startup}");
+        assert!(
+            startup.contains("-interpreter-exec console \"set $sp = 0x20008000\""),
+            "{startup}"
+        );
+        assert!(
+            startup.contains("-interpreter-exec console \"set $pc = 0x20000009\""),
             "{startup}"
         );
         assert!(!startup.contains("monitor"), "{startup}");
@@ -1261,7 +1499,14 @@ done
     fn arm_attach_rejects_non_cortex_m3_cpuid() {
         let _guard = MOCK_LOCK.lock().unwrap();
         let dir = TempDir::new();
-        let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
         let (gdb, _log) = mock_gdb(dir.path(), "00000000", "arm");
         let err = Session::start(
             &json!({
@@ -1374,6 +1619,196 @@ done
             "{text2}"
         );
         assert!(!text2.contains("-exec-run --start"), "{text2}");
+    }
+
+    #[test]
+    fn arm_attach_loads_elf_sets_sp_and_pc_and_stops_at_entry() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new();
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[0xfe, 0xe7],
+        );
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
+        // 不传 stopOnEntry/stopAtEntry：ARM 加载后默认停在入口。
+        let mut session = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": elf,
+                "target": "127.0.0.1:3333",
+                "gdbPath": gdb
+            }),
+            true,
+        )
+        .unwrap();
+        assert!(session.entry);
+        assert!(!session.resume_on_config_done);
+        let text = fs::read_to_string(&log).unwrap();
+        let remote = text.find("-target-select remote 127.0.0.1:3333").unwrap();
+        let download = text.find("-target-download").unwrap();
+        let sp = text
+            .find("-interpreter-exec console \"set $sp = 0x20008000\"")
+            .unwrap();
+        let pc = text
+            .find("-interpreter-exec console \"set $pc = 0x20000009\"")
+            .unwrap();
+        assert!(remote < download && download < sp && sp < pc, "{text}");
+        assert!(
+            session.g.queue.iter().any(|Record(k, v)| k == "output"
+                && v["output"].as_str().is_some_and(
+                    |s| s.contains("[load] ELF loaded, PC = 0x20000009, SP = 0x20008000")
+                )),
+            "{:?}",
+            session.g.queue
+        );
+        session.request("configurationDone", &json!({})).unwrap();
+        assert!(session.initial);
+        assert!(!session.running);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(!text.contains("-exec-continue"), "{text}");
+        assert!(!text.contains("-exec-run"), "{text}");
+        drop(session);
+    }
+
+    #[test]
+    fn arm_attach_stop_at_entry_false_continues_on_configuration_done() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new();
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
+        let mut session = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": elf,
+                "target": "127.0.0.1:3333",
+                "gdbPath": gdb,
+                "stopAtEntry": false
+            }),
+            true,
+        )
+        .unwrap();
+        assert!(!session.entry);
+        assert!(session.resume_on_config_done);
+        session.request("configurationDone", &json!({})).unwrap();
+        assert!(session.running);
+        assert!(!session.initial);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("-exec-continue --thread 1"), "{text}");
+        drop(session);
+    }
+
+    #[test]
+    fn arm_attach_load_on_attach_false_keeps_read_only_attach() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new();
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
+        let mut session = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": elf,
+                "target": "127.0.0.1:3333",
+                "gdbPath": gdb,
+                "loadOnAttach": false,
+                "stopAtEntry": false
+            }),
+            true,
+        )
+        .unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(!text.contains("-target-download"), "{text}");
+        assert!(!text.contains("set $sp"), "{text}");
+        assert!(!text.contains("set $pc"), "{text}");
+        assert!(!session.resume_on_config_done);
+        session.request("configurationDone", &json!({})).unwrap();
+        assert!(session.initial);
+        assert!(!session.running);
+        assert!(!fs::read_to_string(&log).unwrap().contains("-exec-continue"));
+        drop(session);
+    }
+
+    #[test]
+    fn arm_attach_load_failure_and_elf_validation() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new();
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
+        let (gdb, _log) = mock_gdb_with(dir.path(), "30c20041", "arm", true);
+        let err = Session::start(
+            &json!({
+                "type": "arm-none-eabi-gdb",
+                "program": elf,
+                "target": "127.0.0.1:3333",
+                "gdbPath": gdb
+            }),
+            true,
+        )
+        .err()
+        .unwrap();
+        let err = format!("{err:#}");
+        assert!(err.contains("GDB failed to load ELF into target"), "{err}");
+        assert!(err.contains("simulated load failure"), "{err}");
+
+        // 向量表 reset 与入口不匹配或 SP 未对齐时跳过 SP；入口为 0 或
+        // 缺少 program headers 时报错。
+        let mismatch = write_arm_fw(
+            dir.path(),
+            "mismatch.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_000b,
+            &[],
+        );
+        let info = arm_load_info(&mismatch).unwrap();
+        assert_eq!(info.entry, 0x2000_0009);
+        assert_eq!(info.initial_sp, None);
+        let no_entry = write_arm_fw(dir.path(), "noentry.elf", 0, 0x2000_8000, 0, &[]);
+        assert!(
+            arm_load_info(&no_entry)
+                .unwrap_err()
+                .to_string()
+                .contains("no entry point")
+        );
+        let bare = write_elf(dir.path(), "bare.elf", 1, 1, 40);
+        assert!(
+            arm_load_info(&bare)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid ARM ELF program headers")
+        );
+        let unaligned = write_arm_fw(
+            dir.path(),
+            "unaligned.elf",
+            0x2000_0009,
+            0x2000_8001,
+            0x2000_0009,
+            &[],
+        );
+        assert_eq!(arm_load_info(&unaligned).unwrap().initial_sp, None);
     }
 
     #[test]
