@@ -213,45 +213,56 @@ const GDB_COMMAND_WORDS: &[&str] = &[
     "x",
 ];
 
-/// 无参数时也能明确识别为 GDB 命令的词（避免把单字母同名变量如 `x`、
-/// `i`、`f` 当成命令）。
-const GDB_BARE_COMMANDS: &[&str] = &[
-    "backtrace",
-    "bt",
-    "continue",
-    "detach",
-    "disas",
-    "disassemble",
-    "finish",
-    "help",
-    "info",
-    "kill",
-    "list",
-    "load",
-    "monitor",
-    "next",
-    "nexti",
-    "pwd",
-    "quit",
-    "return",
-    "run",
+/// 无参数时也能明确识别为只读调试命令的词。运行控制命令（`run`、`next`、
+/// `continue`、`load` 等）以及 `info`/`list` 等合法变量名不在此列，须用
+/// `/gdb <命令>` 或 `-exec <命令>` 显式执行，避免误触发或重启目标。
+const GDB_BARE_COMMANDS: &[&str] = &["backtrace", "bt", "disas", "disassemble", "where"];
+
+/// 支持 `/` 格式修饰的 GDB 命令（如 `p/x expr`、`x/4i addr`）。
+const FORMAT_GDB_COMMANDS: &[&str] = &["p", "print", "x", "examine"];
+
+/// 调试控制台禁止执行的会逃逸到本机 shell/脚本解释器的命令。调试类
+/// GDB 指令（`p`/`b`/`info`/`x`/`set`/`monitor`/`load` 等）不受影响。
+const FORBIDDEN_GDB_COMMANDS: &[&str] = &[
+    "commands",
+    "compile",
+    "define",
+    "document",
+    "eval",
+    "guile",
+    "guile-repl",
+    "if",
+    "pi",
+    "python",
+    "python-interactive",
+    "source",
     "shell",
-    "start",
-    "starti",
-    "step",
-    "stepi",
-    "where",
+    "while",
 ];
 
-/// 与程序变量名高度冲突的单字母 GDB 命令缩写（`p`/`b` 例外，见下文）。
-const SINGLE_LETTER_GDB_COMMANDS: &[&str] = &[
-    "b", "c", "d", "f", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "w", "x",
-];
+/// GDB 中会执行脚本/代码的短缩写。直接输入且无参数时仍按同名变量表达式
+/// 求值（如 `so`）；带参数或显式 `/gdb`/`-exec` 时拒绝。
+const FORBIDDEN_GDB_ALIASES: &[&str] = &["doc", "ev", "py", "so"];
+
+fn forbidden_gdb_console_command(line: &str, bare_alias_ok: bool) -> bool {
+    let line = line.trim_start();
+    if line.starts_with('!') {
+        return true;
+    }
+    let mut parts = line.splitn(2, |c: char| c.is_whitespace() || c == '/');
+    let word = parts.next().unwrap_or("").to_ascii_lowercase();
+    let rest = parts.next().unwrap_or("").trim();
+    if FORBIDDEN_GDB_COMMANDS.contains(&word.as_str()) {
+        return true;
+    }
+    FORBIDDEN_GDB_ALIASES.contains(&word.as_str()) && (!bare_alias_ok || !rest.is_empty())
+}
 
 /// 判断调试控制台输入是否按 GDB CLI 命令执行，并返回实际命令文本。
-/// 支持 `/gdb <命令>`、`-exec <命令>` 强制走 GDB，以及直接输入常见 GDB
-/// 命令（如 `p/x xx`、`b main`、`info registers`、`x/4i $pc`）；普通
-/// 表达式返回 `None`，继续走表达式求值。
+/// 支持 `/gdb <命令>`、`-exec <命令>` 强制走 GDB，以及直接输入常见
+/// 带参数/格式的调试命令（如 `p/x xx`、`b main`、`info registers`、
+/// `x/4i $pc`、`bt`）；普通表达式返回 `None` 继续走表达式求值。
+/// 危险命令也返回 `Some`，由请求层统一拒绝并给出明确错误。
 fn gdb_console_command(input: &str) -> Option<String> {
     let input = input.trim();
     if input.is_empty() {
@@ -265,6 +276,9 @@ fn gdb_console_command(input: &str) -> Option<String> {
             return (!line.is_empty()).then(|| line.to_string());
         }
     }
+    if forbidden_gdb_console_command(input, true) {
+        return Some(input.to_string());
+    }
     looks_like_gdb_command(input).then(|| input.to_string())
 }
 
@@ -276,26 +290,35 @@ fn looks_like_gdb_command(input: &str) -> bool {
     if base.is_empty() || !GDB_COMMAND_WORDS.contains(&base) {
         return false;
     }
-    if input[cut..].starts_with('/') {
-        // `p/x`、`x/4i` 等带格式修饰的命令一定是 GDB 命令。
-        return true;
+    let tail = &input[cut..];
+    if let Some(format_tail) = tail.strip_prefix('/') {
+        // 只有 p/print/x/examine 支持 `/` 格式修饰；格式段需含格式字母且
+        // 必须带非空参数，`x/2`、`i/2`、`p/x` 等仍按表达式求值。
+        if !FORMAT_GDB_COMMANDS.contains(&base) {
+            return false;
+        }
+        let mut parts = format_tail.splitn(2, char::is_whitespace);
+        let fmt = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        if fmt.is_empty() || arg.is_empty() || !fmt.chars().any(|c| c.is_ascii_alphabetic()) {
+            return false;
+        }
+        return !looks_like_expression_tail(arg);
     }
-    let rest = input[cut..].trim_start();
+    let rest = tail.trim_start();
     if rest.is_empty() {
         return GDB_BARE_COMMANDS.contains(&base);
     }
-    if rest.starts_with('=') {
-        // `x = 1`、`f = 2` 等赋值/比较表达式，不当作同名单字母命令。
-        return false;
-    }
-    if SINGLE_LETTER_GDB_COMMANDS.contains(&base)
-        && !matches!(base, "p" | "b")
-        && rest.starts_with(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?', '~'])
-    {
-        // `x + 1`、`n - 1` 等以变量名开头的表达式；`p`/`b` 明确按命令处理。
-        return false;
-    }
-    true
+    !looks_like_expression_tail(rest)
+}
+
+/// 参数以运算符、下标或分组符号开头时按表达式处理（例如 `i != 0`、
+/// `next + 1`、`x [0]`、`run + 1`、`frame - 1`）。需要 GDB 的
+/// `b *addr`、`p &x` 等参数时用 `/gdb` 或 `-exec` 显式执行。
+fn looks_like_expression_tail(rest: &str) -> bool {
+    rest.starts_with([
+        '=', '+', '-', '*', '/', '%', '&', '|', '^', '~', '<', '>', '!', '?', ':', '[', '(', '{',
+    ])
 }
 
 fn endpoint(s: &str) -> Result<()> {
@@ -907,6 +930,10 @@ impl Session {
                 if a["context"] == "repl"
                     && let Some(line) = gdb_console_command(e)
                 {
+                    ensure!(
+                        !forbidden_gdb_console_command(&line, false),
+                        "command not allowed: shell/source/python/eval are disabled in the debug console"
+                    );
                     self.g
                         .cmd_timeout(
                             &format!(
@@ -1142,13 +1169,21 @@ pub fn serve() -> Result<()> {
                 }
             }
             "disconnect" => {
-                w.reply(
-                    &q,
-                    session
-                        .as_mut()
-                        .map_or(Ok(()), Session::close)
-                        .map(|_| json!({})),
-                )?;
+                let result = match session.as_mut() {
+                    Some(s) => {
+                        let result = s.close();
+                        // 断开阶段（interrupt/detach/quit）产生的命令日志在
+                        // break 之前刷给前端，不随会话销毁丢失。
+                        while let Some(Record(k, v)) = s.g.queue.pop_front() {
+                            if k == "output" {
+                                w.event("output", v)?;
+                            }
+                        }
+                        result
+                    }
+                    None => Ok(()),
+                };
+                w.reply(&q, result.map(|_| json!({})))?;
                 break;
             }
             _ => {
@@ -1504,30 +1539,110 @@ done
             ("b main", Some("b main")),
             ("info registers", Some("info registers")),
             ("x/4i $pc", Some("x/4i $pc")),
+            ("x/4xw 0x20000000", Some("x/4xw 0x20000000")),
             ("set $pc = 0x20000009", Some("set $pc = 0x20000009")),
             ("monitor reset", Some("monitor reset")),
-            ("load", Some("load")),
             ("bt", Some("bt")),
             ("disassemble", Some("disassemble")),
             ("/gdb info all", Some("info all")),
+            ("/gdb load", Some("load")),
+            ("/gdb shell true", Some("shell true")),
             ("-exec p/x a", Some("p/x a")),
             ("  /gdb   bt  ", Some("bt")),
+            ("shell ls", Some("shell ls")),
+            ("!ls", Some("!ls")),
+            // 同名变量开头的表达式不能被误判成 GDB 命令。
             ("a + b", None),
             ("counter", None),
             ("$pc", None),
             ("x", None),
             ("i", None),
             ("f", None),
+            ("doc", None),
+            ("ev", None),
+            ("py", None),
+            ("so", None),
+            ("next + 1", None),
+            ("next != 0", None),
+            ("frame - 1", None),
+            ("frame + 1", None),
+            ("run + 1", None),
             ("x + 1", None),
             ("n - 1", None),
+            ("p + 1", None),
+            ("b + 1", None),
             ("f = 1", None),
             ("x = 1", None),
+            ("x != 1", None),
+            ("x !=y", None),
+            ("i != 0", None),
+            ("n != 0", None),
+            ("x [0]", None),
+            ("i/2", None),
+            ("n/2", None),
+            ("x/2", None),
+            ("p/x", None),
+            // 无参数运行控制命令、`info`/`list` 等合法变量名须用 /gdb 或
+            // -exec 显式执行。
+            ("load", None),
+            ("run", None),
+            ("next", None),
+            ("list", None),
+            ("info", None),
             ("/gdb", None),
             ("/gdb ", None),
             ("-exec", None),
             ("-exec-continue", None),
         ] {
             assert_eq!(gdb_console_command(input).as_deref(), expected, "{input}");
+        }
+        for denied in [
+            "shell ls",
+            "SHELL ls",
+            "!true",
+            "python print(1)",
+            "python-interactive",
+            "py print(1)",
+            "pi print(1)",
+            "source /tmp/x.gdb",
+            "so /tmp/x.gdb",
+            "eval shell true",
+            "ev shell true",
+            "define foo",
+            "doc foo",
+            "document foo",
+            "commands 1",
+            "compile code 1",
+            "if 1",
+            "while 1",
+            "/gdb shell true",
+            "/gdb so /tmp/x.gdb",
+            "/gdb so",
+            "/gdb py",
+            "-exec python print(1)",
+        ] {
+            let line = gdb_console_command(denied).unwrap_or_default();
+            assert!(
+                forbidden_gdb_console_command(&line, false),
+                "{denied}: {line}"
+            );
+        }
+        for allowed in [
+            "p/x a",
+            "b main",
+            "info registers",
+            "x/4i $pc",
+            "set $pc = 0x20000009",
+            "monitor reset",
+            "/gdb load",
+            "/gdb info all",
+            "bt",
+        ] {
+            let line = gdb_console_command(allowed).unwrap();
+            assert!(
+                !forbidden_gdb_console_command(&line, false),
+                "{allowed}: {line}"
+            );
         }
     }
 
@@ -1674,7 +1789,6 @@ done
             "/gdb x/12i $pc",
             "/gdb info all",
             "/gdb monitor reset",
-            "/gdb shell true",
             "/gdb load",
             "/gdb x/4i $pc",
             "p/x a",
@@ -1691,12 +1805,36 @@ done
                 .unwrap();
             assert_eq!(v["result"], "", "{command}");
         }
+        // shell/python/source/eval 等逃逸到本机执行器的命令仍被拒绝，
+        // 且不会发给 GDB；调试类命令（含旧白名单拒绝的 monitor/load 等）才放行。
+        for denied in [
+            "/gdb shell true",
+            "/gdb python print(1)",
+            "/gdb py print(1)",
+            "/gdb source /tmp/x.gdb",
+            "/gdb so /tmp/x.gdb",
+            "/gdb eval shell true",
+            "/gdb ev shell true",
+            "shell ls",
+            "python print(1)",
+            "source /tmp/x.gdb",
+            "eval shell true",
+            "!true",
+        ] {
+            let err = session
+                .request(
+                    "evaluate",
+                    &json!({"expression": denied, "context": "repl"}),
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not allowed"), "{denied}: {err}");
+        }
         let log_text = fs::read_to_string(&log).unwrap();
         for expected in [
             "console \"info registers\"",
             "console \"info all\"",
             "console \"monitor reset\"",
-            "console \"shell true\"",
             "console \"load\"",
             "console \"x/4i $pc\"",
             "console \"p/x a\"",
@@ -1704,6 +1842,19 @@ done
             "console \"info threads\"",
         ] {
             assert!(log_text.contains(expected), "{expected}: {log_text}");
+        }
+        for forbidden in [
+            "console \"shell true\"",
+            "console \"python print(1)\"",
+            "console \"py print(1)\"",
+            "console \"source /tmp/x.gdb\"",
+            "console \"so /tmp/x.gdb\"",
+            "console \"eval shell true\"",
+            "console \"ev shell true\"",
+            "console \"shell ls\"",
+            "console \"!true\"",
+        ] {
+            assert!(!log_text.contains(forbidden), "{forbidden}: {log_text}");
         }
 
         let mem = session
@@ -1748,6 +1899,18 @@ done
         );
 
         session.close().unwrap();
+        let logs: Vec<String> = session
+            .g
+            .queue
+            .iter()
+            .filter_map(|Record(k, v)| {
+                (k == "output" && v["category"] == "gdb")
+                    .then(|| v["output"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .collect();
+        assert!(logs.iter().any(|l| l == "[gdb] detach\n"), "{logs:?}");
+        assert!(logs.iter().any(|l| l == "[gdb] quit\n"), "{logs:?}");
     }
 
     #[test]
@@ -1854,6 +2017,29 @@ done
         assert!(session.ready);
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("-exec-run --start"), "{text}");
+        // 发往 GDB 的真实 env/args 不变，但 OUTPUT 命令日志必须打码。
+        let logs: Vec<String> = session
+            .g
+            .queue
+            .iter()
+            .filter_map(|Record(k, v)| {
+                (k == "output" && v["category"] == "gdb")
+                    .then(|| v["output"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .collect();
+        assert!(
+            logs.iter()
+                .any(|l| l == "[gdb] set environment CROFT_GDB_TEST_ENV=***\n"),
+            "{logs:?}"
+        );
+        assert!(logs.iter().any(|l| l == "[gdb] set args ***\n"), "{logs:?}");
+        assert!(
+            !logs
+                .iter()
+                .any(|l| l.contains("two words") || l.contains("CROFT_GDB_TEST_ENV=1")),
+            "{logs:?}"
+        );
         // 这里不调用 close()：launch 正在运行时 close() 会等 3 秒确认停住；
         // 直接 drop 由 Mi::drop 发 -gdb-exit 结束模拟 GDB，并让出脚本文件。
         drop(session);

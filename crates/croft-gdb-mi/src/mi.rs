@@ -18,8 +18,10 @@ pub fn quote(s: &str) -> Result<String> {
 }
 
 /// 展示给用户的已发送命令文本：把常用 MI 操作还原成等价的 GDB CLI 形式，
-/// 内部查询保留原 MI 命令；`-interpreter-exec ... console` 直接展示其内的
-/// CLI 命令，便于在 OUTPUT 中阅读与搜索。
+/// 内部查询与 MI 专有断点命令保留原样；`-interpreter-exec ... console`
+/// 直接展示其内的 CLI 命令，便于在 OUTPUT 中阅读与搜索。
+/// 环境变量值（`set environment KEY=VALUE`）与启动参数（`set args`）打码，
+/// 避免 launch.json 中的 token/密码明文出现在 OUTPUT。
 pub fn display_command(command: &str) -> String {
     if let Some(rest) = command.strip_prefix("-interpreter-exec ") {
         let payload = rest.strip_prefix("console ").or_else(|| {
@@ -29,7 +31,7 @@ pub fn display_command(command: &str) -> String {
         if let Some(payload) = payload
             && let Ok(text) = serde_json::from_str::<String>(payload.trim())
         {
-            return text;
+            return redact_gdb_command(&text);
         }
     }
     let (head, tail) = command.split_once(' ').unwrap_or((command, ""));
@@ -39,6 +41,7 @@ pub fn display_command(command: &str) -> String {
         "-target-attach" => Some(format!("attach {tail}")),
         "-target-detach" => Some(String::from("detach")),
         "-file-exec-and-symbols" => Some(format!("file {tail}")),
+        "-exec-arguments" => Some(String::from("set args ***")),
         "-exec-run" if tail.starts_with("--start") => Some(String::from("start")),
         "-exec-run" => Some(format!("run {tail}").trim_end().to_owned()),
         "-exec-continue" => Some(String::from("continue")),
@@ -48,15 +51,26 @@ pub fn display_command(command: &str) -> String {
         "-exec-step" => Some(String::from("step")),
         "-exec-next" => Some(String::from("next")),
         "-exec-finish" => Some(String::from("finish")),
-        "-break-insert" if tail.is_empty() => Some(String::from("break")),
-        "-break-insert" => Some(format!("break {tail}")),
-        "-break-delete" if tail.is_empty() => Some(String::from("delete")),
-        "-break-delete" => Some(format!("delete {tail}")),
         "-gdb-set" => Some(format!("set {tail}").trim_end().to_owned()),
         "-gdb-exit" => Some(String::from("quit")),
         _ => None,
     };
-    mapped.unwrap_or_else(|| command.to_string())
+    redact_gdb_command(&mapped.unwrap_or_else(|| command.to_string()))
+}
+
+/// 对展示出来的 GDB CLI 命令脱敏：环境变量只留 `KEY=***`，启动参数统一
+/// 显示为 `set args ***`。
+fn redact_gdb_command(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix("set environment ") {
+        let shown = rest
+            .split_once('=')
+            .map_or_else(|| rest.to_string(), |(key, _)| format!("{key}=***"));
+        return format!("set environment {shown}");
+    }
+    if text == "set args" || text.starts_with("set args ") {
+        return String::from("set args ***");
+    }
+    text.to_string()
 }
 struct Parser<'a>(&'a [u8]);
 impl Parser<'_> {
@@ -330,8 +344,9 @@ fn display_command_maps_mi_commands_for_output() {
     );
     assert_eq!(
         display_command("-break-insert --source \"main.c\" --line 8"),
-        "break --source \"main.c\" --line 8"
+        "-break-insert --source \"main.c\" --line 8"
     );
+    assert_eq!(display_command("-break-delete 1"), "-break-delete 1");
     assert_eq!(display_command("-exec-continue --thread 1"), "continue");
     assert_eq!(
         display_command("-stack-list-frames --thread 1 0 127"),
@@ -344,5 +359,21 @@ fn display_command_maps_mi_commands_for_output() {
     assert_eq!(
         display_command("-file-exec-and-symbols \"/tmp/a.elf\""),
         "file \"/tmp/a.elf\""
+    );
+    assert_eq!(
+        display_command("-gdb-set environment API_TOKEN=secret"),
+        "set environment API_TOKEN=***"
+    );
+    assert_eq!(
+        display_command("-exec-arguments --password secret"),
+        "set args ***"
+    );
+    assert_eq!(
+        display_command("-interpreter-exec console \"set environment X=secret\""),
+        "set environment X=***"
+    );
+    assert_eq!(
+        display_command("-interpreter-exec console \"set args --token secret\""),
+        "set args ***"
     );
 }

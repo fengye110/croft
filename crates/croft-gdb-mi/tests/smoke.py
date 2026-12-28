@@ -137,7 +137,7 @@ def run(kind, tmp):
 def local_extras(tmp):
     """额外真实 GDB 覆盖：stopOnEntry=false、条件/命中次数断点、日志断点与
     命中次数拒绝、stepIn/指令粒度 next/stepOut、GDB 控制台指令（/gdb 与直接
-    输入）与内存/反汇编边界。"""
+    输入）、shell/python/source 危险命令拒绝、断开日志刷新与内存/反汇编边界。"""
     src = ROOT/'native.c'
     program = tmp/'native extras'
     subprocess.run(['gcc','-g','-O0','-no-pie',str(src),'-o',str(program)],check=True)
@@ -199,7 +199,8 @@ def local_extras(tmp):
         frames = c.ask('stackTrace', threadId=t)['stackFrames']
         assert frames[0]['name'] == 'main', frames[0]
 
-        # /gdb 不再有白名单；常见 GDB 指令直接输入与 /gdb 前缀都交给真实 GDB。
+        # /gdb 与直接输入的调试类 GDB 指令交给真实 GDB；逃逸到本机
+        # shell/脚本解释器的命令仍拒绝且不发给 GDB。
         for command in [
             '/gdb info registers', '/gdb bt', '/gdb info breakpoints',
             '/gdb info threads', '/gdb show version', '/gdb info locals',
@@ -207,6 +208,15 @@ def local_extras(tmp):
             'p/x counter', 'info threads', 'x/2i $pc',
         ]:
             assert c.ask('evaluate', expression=command, context='repl')['result'] == '', command
+        for denied in [
+            '/gdb shell true', '/gdb python print(1)', '/gdb py print(1)',
+            '/gdb source /tmp/x.gdb', '/gdb so /tmp/x.gdb',
+            '/gdb eval shell true', '/gdb ev shell true',
+            'shell true', 'python print(1)', 'source /tmp/x.gdb',
+            'eval shell true', '!true',
+        ]:
+            msg = c.ask_err('evaluate', expression=denied, context='repl')
+            assert 'not allowed' in msg, (denied, msg)
         msg = c.ask_err('evaluate', expression='/gdb monitor reset', context='repl')
         assert 'not supported' in msg, msg
         msg = c.ask_err('evaluate', expression='monitor reset', context='repl')
@@ -223,6 +233,13 @@ def local_extras(tmp):
             assert 'expected forward disassembly' in msg, (count, msg)
 
         c.ask('disconnect')
+        # 断开阶段的 -gdb-exit 日志在 disconnect 响应前刷给客户端。
+        assert any(
+            e.get('event') == 'output'
+            and e['body'].get('category') == 'gdb'
+            and e['body'].get('output') == '[gdb] quit\n'
+            for e in c.events
+        ), c.events[-5:]
         c.wait('terminated')
         assert c.p.wait(timeout=3) == 0
         print('PASS local extras', flush=True)

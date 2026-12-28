@@ -11,16 +11,17 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
 2. `Ctrl+Shift+P` 打开命令面板，执行 `Debug: Select and Start Debugging`，
    选择 `Local GDB launch`（`type: "gdb"`、`stopOnEntry: true`、带空格参数、
    环境变量与 `cwd`）；停在 `main`，CALL STACK 显示 `main main.c:...`；
-   OUTPUT 的 Debug Console 通道显示 `[gdb] break ...` 等已发送命令；
+   OUTPUT 的 Debug Console 通道显示 `[gdb] -break-insert ...` 等已发送命令；
 3. F5 先命中 `main` 的调用行断点；F11 单步进入 `add`（停在 `add` 断点处），
    Locals 显示 `a = 1 : int`、`b = 0 : int`；
 4. 在 Run and Debug 的调试控制台输入 `/gdb info registers` 输出寄存器列表；
    直接输入 GDB 指令 `p/x a`（结果 `= 0x1`）、`b main`、`clear main`，并验证
-   表达式 `a + b` 仍求值为 `1`、`/gdb monitor reset` 交由真实 GDB 执行并显示
-   `GDB command failed`（不再受旧白名单限制）；OUTPUT 的 Debug Console 通道
-   显示 `[gdb] ...` 命令日志；
+   易误判表达式 `b + 1`、`a + b` 仍求值为 `1`、`/gdb monitor reset` 交由真实
+   GDB 执行并显示 `GDB command failed`、`/gdb shell true` 被拒绝并显示
+   `command not allowed`；OUTPUT 的 Debug Console 通道显示 `[gdb] ...` 命令日志；
 5. 展开 Registers 验证寄存器变量 `rip = 0x...`；Shift+F11 单步跳出回到
-   `main`；
+   `main`，再在调试控制台输入 `i != 0` 与 `i/2`，验证以命令同名/斜杠开头的
+   表达式都求值为 `0` 而非被误判为 GDB 命令；
 6. 程序退出前先输出一批 burst 行，再输出 summary 与最后一行
    `tail-marker`；从 BREAKPOINTS 列表的 `✕` 移除两个断点，F10 在 `main`
    内单步，F5 运行到程序退出，OUTPUT 的 Debug Console 显示程序 stdout
@@ -558,12 +559,12 @@ def run_launch_scenario() -> None:
             assert f"● main.c:{call_line}" in screen, (
                 f"本机 GDB：BREAKPOINTS 未显示 main.c:{call_line}:\n{screen}"
             )
-            # F9 断点在启动时下发为 GDB break 命令，并记录到 OUTPUT 的
+            # F9 断点在启动时下发为 GDB 的断点 MI 命令，并记录到 OUTPUT 的
             # Debug Console 通道。
             open_output_channel(tui, "Debug Console")
             wait_screen(
                 tui,
-                "[gdb] break ",
+                "[gdb] -break-insert ",
                 "本机 GDB：OUTPUT 未显示断点 GDB 命令",
                 timeout=6.0,
             )
@@ -625,6 +626,10 @@ def run_launch_scenario() -> None:
                 "本机 GDB：调试控制台直接输入 clear main 未删除 GDB 断点",
                 timeout=6.0,
             )
+            send_text(tui, "b + 1", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(tui, "❯ b + 1", "本机 GDB：调试控制台未回显 b + 1")
+            wait_repl_value(tui, "❯ b + 1", "1")
             send_text(tui, "a + b", per_char=0.008)
             tui.send(ENTER, settle=0.4)
             wait_screen(tui, "❯ a + b", "本机 GDB：调试控制台未回显表达式")
@@ -651,6 +656,14 @@ def run_launch_scenario() -> None:
                 timeout=6.0,
             )
             tui.send(CTRL_SHIFT_D, settle=0.3)
+            send_text(tui, "/gdb shell true", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "command not allowed",
+                "本机 GDB：/gdb shell 命令未被拒绝",
+                timeout=6.0,
+            )
 
             # 5) 展开 Registers；F10 单步回到 main。
             if "▸ Registers" in tui.screen_text():
@@ -670,6 +683,15 @@ def run_launch_scenario() -> None:
                 "本机 GDB：Shift+F11 未单步跳出回到 main",
                 timeout=10.0,
             )
+
+            # 5b) 在 main 帧验证以命令同名/斜杠开头的表达式不被误判为
+            #     GDB 命令（i == 0）：`i != 0` 与 `i/2` 都应求值为 0。
+            tui.send(CTRL_SHIFT_D, settle=0.25)
+            for expr in ("i != 0", "i/2"):
+                send_text(tui, expr, per_char=0.008)
+                tui.send(ENTER, settle=0.4)
+                wait_screen(tui, f"❯ {expr}", f"本机 GDB：调试控制台未回显 {expr}")
+                wait_repl_value(tui, f"❯ {expr}", "0")
 
             # 6) 从 BREAKPOINTS 的 ✕ 移除两个断点，F10 单步并 F5 运行到退出。
             for line in (call_line, bp_line):
@@ -788,8 +810,9 @@ def run_launch_scenario() -> None:
             tui.close()
     print(
         "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/退出前突发输出/"
-        "断点/F10/F11/Shift+F11/求值/寄存器/直接输入 GDB 指令/OUTPUT 命令日志/"
-        "移除断点/条件断点/命中次数/x86_64-gdb/未验证日志断点/Shift+F5"
+        "断点/F10/F11/Shift+F11/求值/易误判表达式/寄存器/直接输入 GDB 指令/"
+        "危险命令拒绝/OUTPUT 命令日志/移除断点/条件断点/命中次数/x86_64-gdb/"
+        "未验证日志断点/Shift+F5"
     )
 
 
