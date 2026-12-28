@@ -86,7 +86,7 @@ def run(kind, tmp):
         c.wait('initialized')
         line = next(i for i,s in enumerate(src.read_text().splitlines(),1) if 'counter++' in s)
         bp = c.ask('setBreakpoints',source={'path':str(src)},breakpoints=[{'line':line}])['breakpoints'][0]
-        assert bp['verified'], bp
+        assert bp['verified'] and bp['source']['path'] == str(src), bp
         c.ask('setExceptionBreakpoints', filters=[])
         c.ask('configurationDone')
         t = c.wait('stopped')['threadId']
@@ -157,7 +157,7 @@ def local_extras(tmp):
         c.ask('setFunctionBreakpoints', breakpoints=[])
         bp = c.ask('setBreakpoints', source={'path': str(src)},
                    breakpoints=[{'line': line, 'condition': 'counter == 5'}])['breakpoints'][0]
-        assert bp['verified'], bp
+        assert bp['verified'] and bp['source']['path'] == str(src), bp
         c.ask('continue', threadId=t)
         assert c.wait('stopped')['reason'] == 'breakpoint'
         assert c.ask('evaluate', expression='counter')['result'] == '5'
@@ -170,13 +170,16 @@ def local_extras(tmp):
         assert c.wait('stopped')['reason'] == 'breakpoint'
         assert c.ask('evaluate', expression='counter')['result'] == '7'
 
-        # 日志断点与非正整数命中次数逐项拒绝。
+        # 日志断点与非正整数命中次数逐项拒绝；verified:false 报告仍需带
+        # source.path，前端才能把该行标为未验证而非丢弃报告。
         bp = c.ask('setBreakpoints', source={'path': str(src)},
                    breakpoints=[{'line': line, 'logMessage': 'hit'}])['breakpoints'][0]
         assert not bp['verified'] and 'logpoints unsupported' in bp['message'], bp
+        assert bp['source']['path'] == str(src), bp
         bp = c.ask('setBreakpoints', source={'path': str(src)},
                    breakpoints=[{'line': line, 'hitCondition': '0'}])['breakpoints'][0]
         assert not bp['verified'] and 'positive hit count' in bp['message'], bp
+        assert bp['source']['path'] == str(src), bp
 
         # 函数断点命中后测试 stepIn、指令粒度 next 和 stepOut 回到 main。
         fbp = c.ask('setFunctionBreakpoints', breakpoints=[dict(name='tick')])['breakpoints'][0]
@@ -220,9 +223,59 @@ def local_extras(tmp):
             c.p.wait(timeout=5)
 
 
+def local_exit_output(tmp):
+    """退出前输出排空：程序突发写入 200 行并以标记行结尾，适配器必须在
+    exited 事件之前完整转发 stdout，且之后不再出现 stdout 事件。"""
+    src = tmp/'burst.c'
+    program = tmp/'burst output'
+    src.write_text(
+        '#include <stdio.h>\n'
+        'int main(void) {\n'
+        '    for (int i = 0; i < 200; ++i)\n'
+        '        printf("burst %03d 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\\n", i);\n'
+        '    printf("payload-end-marker\\n");\n'
+        '    return 0;\n'
+        '}\n'
+    )
+    subprocess.run(['gcc', '-g', '-O0', '-no-pie', str(src), '-o', str(program)], check=True)
+    c = Client()
+    try:
+        c.ask('initialize')
+        c.ask('launch', type='gdb', program=str(program), stopOnEntry=False)
+        c.wait('initialized')
+        c.ask('configurationDone')
+        out = []
+        exited = None
+        while exited is None:
+            r = c.events.pop(0) if c.events else c.read()
+            if r['event'] == 'output' and r['body'].get('category') == 'stdout':
+                out.append(r['body']['output'])
+            elif r['event'] == 'exited':
+                exited = r['body']
+        text = ''.join(out)
+        bursts = text.count('burst ')
+        assert bursts == 200, f'expected 200 burst lines before exited, got {bursts}'
+        assert 'payload-end-marker' in text, 'tail marker missing before exited'
+        assert exited.get('exitCode') == 0, exited
+        # exited 之后不应再出现 stdout；整个输出必须在发 exited 前排空。
+        while True:
+            r = c.events.pop(0) if c.events else c.read()
+            if r['event'] == 'output':
+                assert r['body'].get('category') != 'stdout', 'stdout after exited'
+            elif r['event'] == 'terminated':
+                break
+        assert c.p.wait(timeout=3) == 0
+        print('PASS local exit output drain', flush=True)
+    finally:
+        if c.p.poll() is None:
+            c.p.terminate()
+            c.p.wait(timeout=5)
+
+
 with tempfile.TemporaryDirectory() as d:
     modes = os.environ.get('MODES','arm x86').split()
     for mode in modes:
         run(mode,Path(d))
     if 'local' in modes:
         local_extras(Path(d))
+        local_exit_output(Path(d))

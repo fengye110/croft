@@ -1,1 +1,2 @@
 feature: 新增外部 GNU GDB 调试支持（`arm-none-eabi-gdb`、`gdb`、`x86_64-gdb`）：通过内置 GDB/MI2 桥接 `debug-adapter gdb-mi --stdio` 支持源码/函数断点、条件与命中次数断点、继续/暂停/单步进入/跨过/跳出/指令粒度、线程与调用栈、Locals/Registers、表达式求值、`readMemory`、`disassemble` 与 `/gdb` 白名单命令；本机 `gdb` 支持 launch（`args`/`env`/`cwd`/`stopOnEntry`）与 PID/远端 attach、`${command:pickProcess}`，ARM GDB 支持 Cortex-M3 远程 attach 与 `sourceFileMap`，原有 `cortex-m3` Rust RSP 后端保持不变。
+fix: 外部 GDB 调试在 inferior 退出前排空 PTY 中的最后一段 stdout，不再丢失程序末尾输出；被 GDB 拒绝的源码断点（如日志断点）会正确在编辑器中显示未验证标记与未绑定原因。

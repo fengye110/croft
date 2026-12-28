@@ -125,7 +125,10 @@ fn argument(v: &Value) -> Result<String> {
 
 #[cfg(unix)]
 struct Output {
-    _pty: portable_pty::PtyPair,
+    // 先声明 slave：drop 时先于 master 释放（与 PtyPair 的顺序一致）。
+    // 保留 slave 直到 inferior 退出，避免读取线程在 inferior 启动前就收到 EOF。
+    slave: Option<Box<dyn portable_pty::SlavePty + Send>>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
     data: std::sync::mpsc::Receiver<String>,
 }
 #[cfg(unix)]
@@ -151,7 +154,11 @@ impl Output {
                 }
             }
         });
-        Ok(Self { _pty: p, data })
+        Ok(Self {
+            slave: Some(p.slave),
+            _master: p.master,
+            data,
+        })
     }
 }
 struct Session {
@@ -314,6 +321,9 @@ impl Session {
         } else {
             strv(&a["source"]["path"])?
         };
+        // Croft 的 breakpoint_reports 按 source.path 归并未验证断点；源码断点
+        // 的成功与失败报告都带上原 source，否则会被前端全部丢弃。
+        let source = (!functions && a["source"].is_object()).then(|| a["source"].clone());
         let group = if functions {
             "functions".into()
         } else {
@@ -355,13 +365,19 @@ impl Session {
                 let p = &v["bkpt"];
                 let id = num(&p["number"])?;
                 ids.push(id);
-                Ok(
-                    json!({"id":id,"verified":true,"line":num(&p["line"]).ok().or(b["line"].as_u64())}),
-                )
+                let mut out = json!({"id":id,"verified":true,"line":num(&p["line"]).ok().or(b["line"].as_u64())});
+                if let Some(source) = &source {
+                    out["source"] = source.clone();
+                }
+                Ok(out)
             })();
-            result.push(bp.unwrap_or_else(
-                |e| json!({"verified":false,"message":e.to_string(),"line":b["line"]}),
-            ))
+            result.push(bp.unwrap_or_else(|e| {
+                let mut out = json!({"verified":false,"message":e.to_string(),"line":b["line"]});
+                if let Some(source) = &source {
+                    out["source"] = source.clone();
+                }
+                out
+            }))
         }
         self.points.insert(group, ids);
         Ok(json!({"breakpoints":result}))
@@ -622,6 +638,31 @@ impl Session {
         self.g.cmd("-gdb-exit")?;
         Ok(())
     }
+    /// 在 inferior 退出时排空 PTY stdout：释放父进程持有的 slave 端，让读取
+    /// 线程在所有写端关闭后读到 EOF/EIO 并排尽内核缓冲区中的最后输出；
+    /// 若 GDB 仍持有 slave 导致未断开，则用超时兜底避免阻塞退出流程。
+    #[cfg(unix)]
+    fn drain_output(&mut self, w: &mut Writer) -> Result<()> {
+        let Some(output) = &mut self.output else {
+            return Ok(());
+        };
+        output.slave.take();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            if remain.is_zero() {
+                break;
+            }
+            match output.data.recv_timeout(remain) {
+                Ok(text) => w.event("output", json!({"category":"stdout","output":text}))?,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        while let Ok(text) = output.data.try_recv() {
+            w.event("output", json!({"category":"stdout","output":text}))?;
+        }
+        Ok(())
+    }
     fn events(&mut self, w: &mut Writer) -> Result<bool> {
         ensure!(!self.g.lost, "GDB connection lost");
         #[cfg(unix)]
@@ -654,10 +695,17 @@ impl Session {
                     self.running = false;
                     let r = v["reason"].as_str().unwrap_or("pause");
                     if r.starts_with("exited") {
-                        w.event(
-                            "exited",
-                            json!({"exitCode":num(&v["exit-code"]).unwrap_or(0)}),
-                        )?;
+                        let exit_code = num(&v["exit-code"]).unwrap_or(0);
+                        // 先发出队列里剩余的 GDB output 和 PTY 中程序退出前的
+                        // 最后 stdout，再发 exited/terminated，避免截断输出。
+                        while let Some(Record(k, v)) = self.g.queue.pop_front() {
+                            if k == "output" {
+                                w.event("output", v)?;
+                            }
+                        }
+                        #[cfg(unix)]
+                        self.drain_output(w)?;
+                        w.event("exited", json!({"exitCode": exit_code}))?;
                         return Ok(true);
                     }
                     self.thread = num(&v["thread-id"]).unwrap_or(self.thread);
@@ -783,27 +831,17 @@ mod tests {
     /// 文件交错触发 ETXTBSY。
     static MOCK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct TempDir(PathBuf);
+    /// 独占、随机命名且权限为 0700 的临时目录，避免可预测路径被复用或
+    /// 跟随符号链接（测试会写出可执行 mock 脚本并运行）。
+    struct TempDir(tempfile::TempDir);
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
-            let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!(
-                "croft-gdb-mi-{tag}-{}-{id}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+        fn new() -> Self {
+            Self(tempfile::tempdir().expect("create temp dir"))
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            self.0.path()
         }
     }
 
@@ -876,14 +914,21 @@ done
             .replace("@LOG@", &shell_quote(log.to_str().unwrap()))
             .replace("@CPUID@", cpuid)
             .replace("@ARCH@", arch);
-        fs::write(&script_path, script).unwrap();
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&script_path)
+            .unwrap();
+        file.write_all(script.as_bytes()).unwrap();
+        drop(file);
         fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
         (script_path.to_str().unwrap().to_owned(), log)
     }
 
     #[test]
     fn elf_check_requires_matching_format_and_machine() {
-        let dir = TempDir::new("elf");
+        let dir = TempDir::new();
         let arm = write_elf(dir.path(), "arm.elf", 1, 1, 40);
         let x86 = write_elf(dir.path(), "x86.elf", 2, 1, 62);
         assert!(check_elf(&arm, true).is_ok());
@@ -914,7 +959,7 @@ done
     #[test]
     fn start_validates_arm_and_native_parameters_before_spawning() {
         let _guard = MOCK_LOCK.lock().unwrap();
-        let dir = TempDir::new("params");
+        let dir = TempDir::new();
         let arm = write_elf(dir.path(), "arm.elf", 1, 1, 40);
         let x86 = write_elf(dir.path(), "x86.elf", 2, 1, 62);
 
@@ -994,7 +1039,7 @@ done
     #[test]
     fn arm_attach_mock_runs_cpuid_breakpoints_whitelist_and_memory() {
         let _guard = MOCK_LOCK.lock().unwrap();
-        let dir = TempDir::new("arm");
+        let dir = TempDir::new();
         let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
         let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
         let args = json!({
@@ -1051,6 +1096,11 @@ done
                 .unwrap()
                 .contains("positive hit count")
         );
+        // 源码断点的成功与 verified:false 报告都必须带 source.path，
+        // 否则 Croft 前端 breakpoint_reports 会丢弃这些报告。
+        for bp in bps {
+            assert_eq!(bp["source"]["path"], "/ci/fw/tick.c", "{bp}");
+        }
         let log_text = fs::read_to_string(&log).unwrap();
         assert!(
             log_text.contains(
@@ -1082,6 +1132,11 @@ done
             )
             .unwrap();
         assert_eq!(fb["breakpoints"][0]["verified"], true);
+        assert!(
+            fb["breakpoints"][0].get("source").is_none(),
+            "函数断点不应携带 source: {}",
+            fb["breakpoints"][0]
+        );
         let log_text = fs::read_to_string(&log).unwrap();
         assert!(
             log_text.contains("-break-insert -h -c \"counter == 1\" --function \"tick\""),
@@ -1176,7 +1231,7 @@ done
     #[test]
     fn arm_attach_rejects_non_cortex_m3_cpuid() {
         let _guard = MOCK_LOCK.lock().unwrap();
-        let dir = TempDir::new("badcpuid");
+        let dir = TempDir::new();
         let elf = write_elf(dir.path(), "fw.elf", 1, 1, 40);
         let (gdb, _log) = mock_gdb(dir.path(), "00000000", "arm");
         let err = Session::start(
@@ -1197,7 +1252,7 @@ done
     #[test]
     fn native_remote_attach_checks_x86_64_arch_and_reports_bad_target() {
         let _guard = MOCK_LOCK.lock().unwrap();
-        let dir = TempDir::new("remote");
+        let dir = TempDir::new();
         let elf = write_elf(dir.path(), "app.elf", 2, 1, 62);
         let (gdb_ok, log) = mock_gdb(dir.path(), "30c20041", "i386:x86-64");
         let mut session = Session::start(
@@ -1235,7 +1290,7 @@ done
     #[test]
     fn native_launch_mock_forwards_args_env_and_stop_on_entry() {
         let _guard = MOCK_LOCK.lock().unwrap();
-        let dir = TempDir::new("launch");
+        let dir = TempDir::new();
         let elf = write_elf(dir.path(), "app.elf", 2, 1, 62);
         let (gdb, log) = mock_gdb(dir.path(), "30c20041", "i386:x86-64");
         let args = json!({

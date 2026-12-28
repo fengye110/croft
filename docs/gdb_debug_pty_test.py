@@ -18,26 +18,37 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
    `unsupported console command`；
 5. 展开 Registers 验证寄存器变量 `rip = 0x...`；Shift+F11 单步跳出回到
    `main`；
-6. 从 BREAKPOINTS 列表的 `✕` 移除两个断点，F10 在 `main` 内单步，F5 运行
-   到程序退出，OUTPUT 的
-   Debug Console 显示程序 stdout（含 `argc=2`、`argv1=two words`、`env=1`、
-   `cwd=cwd-marker-ok` 与 `done 4`）；
-7. 重新设置断点，选择 `Local x86_64-gdb launch`（`type: "x86_64-gdb"`、
-   `stopOnEntry` 未开启），启动后直接命中断点停在 `add`，Shift+F5 停止。
+6. 程序退出前先输出一批 burst 行，再输出 summary 与最后一行
+   `tail-marker`；从 BREAKPOINTS 列表的 `✕` 移除两个断点，F10 在 `main`
+   内单步，F5 运行到程序退出，OUTPUT 的 Debug Console 显示程序 stdout
+   （含 `argc=2`、`argv1=two words`、`env=1`、`cwd=cwd-marker-ok`、`done 4`
+   与最后一行 `tail-marker`，验证退出前输出不丢）；
+7. 在 `main` 的 `x = add(x, i);` 行用 Shift+F9 设置条件断点 `i == 2`，
+   在 `counter = x;` 行用命令面板 `Debug: Add Hit Count Breakpoint` 设置
+   命中次数 `2`（两者均显示 `◆`）；选择 `Local x86_64-gdb launch`
+   （`type: "x86_64-gdb"`、`stopOnEntry` 未开启）启动：先在第 2 次命中
+   `counter = x;`（Locals `i = 1`，证明第 1 次命中被跳过），F5 后停在
+   条件断点 `x = add(x, i);`（Locals `i = 2`）；
+8. 在该暂停会话中用命令面板 `Debug: Add Logpoint` 在 `return 0;` 行添加
+   日志断点；外部 GDB 拒绝日志断点时返回带 `source` 的 `verified:false`
+   报告，编辑器 gutter 该行显示未验证空心圆 `○`。随后 Shift+F5 停止并退出。
 
-场景 B（本机 attach 与 pickProcess）：
+场景 B（本机 attach、暂停与 pickProcess）：
 1. 脚本启动一个调用 `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` 循环调用
-   `tick()` 的 C 目标进程；配置 `"processId": "${command:pickProcess}"` 的
-   `gdb` 与 `arm-none-eabi-gdb` attach 配置，以及带目标 PID 与
-   `"breakpoints": ["target.c:tick"]` 的 `gdb` attach 配置；
-2. 选择 `Attach GDB pick process` 打开进程选择器（标题
+   `tick()` 的 C 目标进程；配置不带断点的 `Attach GDB pause`、带
+   `"processId": "${command:pickProcess}"` 的 `gdb` 与 `arm-none-eabi-gdb`
+   attach 配置，以及带目标 PID 与 `"breakpoints": ["target.c:tick"]` 的
+   `gdb` attach 配置；
+2. 选择 `Attach GDB pause` 附加后自动暂停；F5 继续运行循环中的目标，F6
+   中断使其显示 `Paused (p...)`，Shift+F5 停止；
+3. 选择 `Attach GDB pick process` 打开进程选择器（标题
    `Attach "..." to process`），Esc 关闭；
-3. 选择 `Attach ARM GDB pick process` 被拒绝并提示 `pickProcess` 仅支持
+4. 选择 `Attach ARM GDB pick process` 被拒绝并提示 `pickProcess` 仅支持
    LLDB 或本机 GDB attach，不打开进程选择器；
-4. 选择 `Attach GDB by PID` 真实附加到目标进程，自动暂停并显示
+5. 选择 `Attach GDB by PID` 真实附加到目标进程，自动暂停并显示
    `Attached: Attach GDB by PID`；F5 继续后命中配置断点停在 `tick`，
    CALL STACK 显示 `tick target.c:` / `main target.c:`，Locals 显示 `i = N : int`；
-5. Shift+F5 停止（detach）调试，退出码为 0。
+6. Shift+F5 停止（detach）调试，退出码为 0。
 
 不在本脚本内执行（环境缺少真实工具链/服务器时）：`arm-none-eabi-gdb` +
 远端 Cortex-M3 GDB Server、`target` 远端 x86-64 gdbserver attach，以及
@@ -61,10 +72,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vim_pty_test as vt  # noqa: E402
 
 F5 = b"\x1b[15~"
+F6 = b"\x1b[17~"
 F9 = b"\x1b[20~"
 F10 = b"\x1b[21~"
 F11 = b"\x1b[23~"
 SHIFT_F5 = b"\x1b[15;2~"
+SHIFT_F9 = b"\x1b[20;2~"
 SHIFT_F11 = b"\x1b[23;2~"
 CTRL_SHIFT_P = b"\x1b[112;6u"
 CTRL_SHIFT_D = b"\x1b[100;6u"
@@ -101,8 +114,12 @@ int main(int argc, char **argv) {
         x = add(x, i);
         counter = x;
     }
+    for (int j = 0; j < 200; ++j) {
+        printf("burst %03d 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\\n", j);
+    }
     printf("argc=%d argv1=%s env=%s cwd=%s done %d\\n",
            argc, argc > 1 ? argv[1] : "-", env ? env : "-", marker, counter);
+    printf("tail-marker\\n");
     return 0;
 }
 """
@@ -265,6 +282,99 @@ def wait_repl_value(
     )
 
 
+def open_command_palette(tui: vt.RealCroftPty) -> None:
+    tui.send(CTRL_SHIFT_P, settle=0.25)
+    wait_screen(tui, "Type a command", "Ctrl+Shift+P 未打开命令面板")
+
+
+def run_palette_command(tui: vt.RealCroftPty, query: str, label: str) -> None:
+    open_command_palette(tui)
+    send_text(tui, query, per_char=0.008)
+    wait_screen(tui, label, f"命令面板未显示 {label}")
+    tui.send(ENTER, settle=0.3)
+
+
+def wait_gutter_mark(
+    tui: vt.RealCroftPty,
+    source_text: str,
+    mark: str,
+    label: str,
+    *,
+    timeout: float = 6.0,
+) -> str:
+    """等待编辑器中包含 source_text 的行出现 gutter 标记 mark。"""
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        for line in last.splitlines():
+            if source_text in line and mark in line:
+                return last
+    raise AssertionError(
+        f"{label}：未在含 {source_text!r} 的行看到 {mark!r}\n{last}"
+    )
+
+
+def set_conditional_breakpoint(
+    tui: vt.RealCroftPty, line: int, condition: str
+) -> None:
+    goto_line(tui, line)
+    wait_screen(tui, f"Ln {line},", "条件断点：光标未移到目标行")
+    tui.send(SHIFT_F9, settle=0.3)
+    wait_screen(
+        tui,
+        f"Add Conditional Breakpoint · line {line}",
+        "条件断点：Shift+F9 未打开条件弹窗",
+    )
+    send_text(tui, condition, per_char=0.01)
+    tui.send(ENTER, settle=0.3)
+    wait_screen(
+        tui,
+        f"Conditional breakpoint at main.c:{line}",
+        "条件断点：未设置成功",
+    )
+
+
+def set_hit_count_breakpoint(
+    tui: vt.RealCroftPty, line: int, hits: int
+) -> None:
+    goto_line(tui, line)
+    wait_screen(tui, f"Ln {line},", "命中次数：光标未移到目标行")
+    run_palette_command(tui, "Add Hit Count Breakpoint", "Debug: Add Hit Count Breakpoint")
+    wait_screen(
+        tui,
+        "Pause after how many hits?",
+        "命中次数：未打开命中次数弹窗",
+    )
+    send_text(tui, str(hits), per_char=0.01)
+    tui.send(ENTER, settle=0.3)
+    wait_screen(
+        tui,
+        f"pauses on hit {hits}",
+        "命中次数：未设置成功",
+    )
+
+
+def add_logpoint(tui: vt.RealCroftPty, line: int, message: str) -> None:
+    goto_line(tui, line)
+    wait_screen(tui, f"Ln {line},", "日志断点：光标未移到目标行")
+    run_palette_command(tui, "Add Logpoint", "Debug: Add Logpoint")
+    wait_screen(tui, f"Add Logpoint · line {line}", "日志断点：未打开日志弹窗")
+    send_text(tui, message, per_char=0.01)
+    tui.send(ENTER, settle=0.3)
+    wait_screen(
+        tui,
+        f"main.c:{line} log",
+        "日志断点：BREAKPOINTS 未显示日志断点",
+    )
+    wait_screen(
+        tui,
+        "could not bind",
+        "日志断点：外部 GDB 拒绝后未显示未绑定提示",
+    )
+
+
 def quit_tui(tui: vt.RealCroftPty) -> int:
     click_editor(tui)
     return tui.quit_and_wait()
@@ -327,6 +437,16 @@ def run_launch_scenario() -> None:
             i
             for i, s in enumerate(SOURCE.splitlines(), 1)
             if "x = add(x, i);" in s
+        )
+        hit_line = next(
+            i
+            for i, s in enumerate(SOURCE.splitlines(), 1)
+            if s.strip() == "counter = x;"
+        )
+        return_line = next(
+            i
+            for i, s in enumerate(SOURCE.splitlines(), 1)
+            if s.strip() == "return 0;"
         )
         tui = vt.RealCroftPty(
             vt.find_croft_bin(),
@@ -478,23 +598,73 @@ def run_launch_scenario() -> None:
                 timeout=5.0,
             )
             wait_screen(tui, "done 4", "本机 GDB：stdout 未显示 done 4", timeout=5.0)
-
-            # 7) 第二次用 x86_64-gdb 类型且 stopOnEntry=false，直接命中断点。
-            goto_line(tui, bp_line)
-            wait_screen(tui, f"Ln {bp_line},", "本机 GDB：第二次未定位断点行")
-            tui.send(F9, settle=0.3)
             wait_screen(
                 tui,
-                f"Breakpoint set at main.c:{bp_line}",
-                "本机 GDB：第二次 F9 未设置断点",
+                "tail-marker",
+                "本机 GDB：程序退出前最后一行 stdout 丢失",
+                timeout=5.0,
+            )
+
+            # 7) 条件断点（Shift+F9）与命中次数（命令面板），用 x86_64-gdb
+            #    stopOnEntry=false 启动验证真实命中/跳过。
+            set_conditional_breakpoint(tui, call_line, "i == 2")
+            wait_gutter_mark(
+                tui,
+                "x = add(x, i);",
+                "◆",
+                "本机 GDB：条件断点未显示条件菱形",
+            )
+            set_hit_count_breakpoint(tui, hit_line, 2)
+            wait_gutter_mark(
+                tui,
+                "counter = x;",
+                "◆",
+                "本机 GDB：命中次数断点未显示条件菱形",
+            )
+            screen = tui.screen_text()
+            assert f"● main.c:{call_line}" in screen, (
+                f"本机 GDB：BREAKPOINTS 未显示条件断点行:\n{screen}"
+            )
+            assert f"● main.c:{hit_line}" in screen, (
+                f"本机 GDB：BREAKPOINTS 未显示命中次数断点行:\n{screen}"
             )
             select_config(tui, "Local x86_64-gdb launch")
             wait_screen(
                 tui,
-                "add main.c:",
-                "本机 GDB：x86_64-gdb 启动后未直接命中 add",
+                f"main main.c:{hit_line}",
+                "本机 GDB：命中次数断点未在第 2 次命中时停在 counter = x;",
                 timeout=15.0,
             )
+            wait_screen(
+                tui,
+                "i = 1 : int",
+                "本机 GDB：命中次数断点未跳过第 1 次命中（期望 i = 1）",
+                timeout=8.0,
+            )
+            tui.send(F5, settle=0.4)
+            wait_screen(
+                tui,
+                f"main main.c:{call_line}",
+                "本机 GDB：条件断点 i == 2 未在 i=2 时命中",
+                timeout=10.0,
+            )
+            wait_screen(
+                tui,
+                "i = 2 : int",
+                "本机 GDB：条件断点命中时 Locals 未显示 i = 2",
+                timeout=8.0,
+            )
+
+            # 8) 日志断点会被 GDB 后端拒绝；带 source 的 verified:false 报告
+            #    应让编辑器 gutter 显示未验证空心圆，而非日志断点菱形。
+            add_logpoint(tui, return_line, "gdb-logpoint")
+            wait_gutter_mark(
+                tui,
+                "return 0;",
+                "○",
+                "本机 GDB：GDB 拒绝的日志断点未显示未验证空心圆",
+            )
+
             tui.send(SHIFT_F5, settle=0.4)
             wait_screen(
                 tui,
@@ -507,9 +677,9 @@ def run_launch_scenario() -> None:
         finally:
             tui.close()
     print(
-        "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/断点/"
-        "F10/F11/Shift+F11/求值/寄存器/白名单拒绝/移除断点/退出/"
-        "x86_64-gdb/Shift+F5"
+        "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/退出前突发输出/"
+        "断点/F10/F11/Shift+F11/求值/寄存器/白名单拒绝/移除断点/"
+        "条件断点/命中次数/x86_64-gdb/未验证日志断点/Shift+F5"
     )
 
 
@@ -532,6 +702,13 @@ def run_attach_scenario() -> None:
                     {
                         "version": "0.2.0",
                         "configurations": [
+                            {
+                                "name": "Attach GDB pause",
+                                "type": "gdb",
+                                "request": "attach",
+                                "processId": target.pid,
+                                "program": "${workspaceFolder}/build/target",
+                            },
                             {
                                 "name": "Attach GDB pick process",
                                 "type": "gdb",
@@ -570,6 +747,32 @@ def run_attach_scenario() -> None:
             )
             try:
                 wait_pty_ready(tui, "target.c")
+
+                # 0) 无断点 attach；F5 继续循环中的目标，F6 中断暂停。
+                select_config(tui, "Attach GDB pause")
+                wait_screen(
+                    tui,
+                    "Attached: Attach GDB pause",
+                    "GDB attach：无断点配置未显示已附加状态",
+                    timeout=15.0,
+                )
+                wait_screen(tui, "Paused", "GDB attach：附加后未暂停", timeout=10.0)
+                tui.send(F5, settle=0.4)
+                tui.pump(0.6)
+                tui.send(F6, settle=0.4)
+                wait_screen(
+                    tui,
+                    "Paused (p",
+                    "GDB attach：F6 未让运行中的目标暂停",
+                    timeout=10.0,
+                )
+                tui.send(SHIFT_F5, settle=0.4)
+                wait_screen(
+                    tui,
+                    "Debug session stopped",
+                    "GDB attach：F6 暂停后 Shift+F5 未停止调试",
+                    timeout=8.0,
+                )
 
                 # 1) gdb attach 的 pickProcess 打开进程选择器，Esc 关闭。
                 select_config(tui, "Attach GDB pick process")
@@ -659,8 +862,8 @@ def run_attach_scenario() -> None:
                 target.kill()
                 target.wait()
     print(
-        "PASS GDB PTY 场景 B：pickProcess 选择器/ARM pickProcess 拒绝/"
-        "PID attach/配置断点命中/Locals/Shift+F5"
+        "PASS GDB PTY 场景 B：无断点 attach+F5+F6 暂停/pickProcess 选择器/"
+        "ARM pickProcess 拒绝/PID attach/配置断点命中/Locals/Shift+F5"
     )
 
 
