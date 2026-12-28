@@ -1007,6 +1007,106 @@ fn an_expensive_scope_is_fetched_only_once_opened() {
     assert_eq!(fetched(&log), [10, 20, 10, 20, 10]);
 }
 
+/// 普通 scope 默认展开，点击折叠后下一次 stop 不再请求其变量，展开时重新
+/// 拉取；同名普通 scope 按 index 独立折叠/展开。
+#[test]
+fn ordinary_scopes_collapse_and_refetch_by_index() {
+    if python3_missing() {
+        return;
+    }
+    let script = FAKE_DAP.replace(
+        "    elif c == \"disconnect\":",
+        r#"    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 5, "name": "work", "line": 4,
+                    "source": {"path": "/w/fw.c"}}]})
+    elif c == "scopes":
+        reply(req, {"scopes": [
+            {"name": "Local", "variablesReference": 10, "expensive": False},
+            {"name": "Local", "variablesReference": 11, "expensive": False},
+            {"name": "Global", "variablesReference": 20, "expensive": True}]})
+    elif c == "variables":
+        ref = req["arguments"]["variablesReference"]
+        reply(req, {"variables": [{"name": "v%d" % ref, "value": "1", "variablesReference": 0}]})
+    elif c == "disconnect":"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("fake_dap.py");
+    std::fs::write(&path, script).unwrap();
+    let log = tmp.path().join("requests.jsonl");
+    let mut session = DapSession::launch_with(
+        "python3",
+        &[path.display().to_string(), log.display().to_string()],
+        tmp.path(),
+        json!({"type": "request", "command": "launch", "arguments": {}}),
+        BTreeMap::new(),
+    )
+    .expect("fake adapter spawns");
+    let fetched = |log: &Path| -> Vec<i64> {
+        requests(log)
+            .iter()
+            .filter(|q| q["command"] == "variables")
+            .filter_map(|q| q["arguments"]["variablesReference"].as_i64())
+            .collect()
+    };
+    let scopes_asked = |log: &Path| {
+        requests(log)
+            .iter()
+            .filter(|q| q["command"] == "scopes")
+            .count()
+    };
+    poll_until(&mut session, &log, |_| fetched(&log).len() == 2);
+    for _ in 0..20 {
+        session.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        fetched(&log),
+        [10, 11],
+        "两个普通 scope 默认展开；expensive 收起"
+    );
+    assert_eq!(session.scopes.len(), 3);
+    assert!(session.scopes[0].name == "Local" && !session.scopes[0].expensive);
+    assert!(session.scopes[1].name == "Local" && !session.scopes[1].expensive);
+    assert!(session.scope_open(0) && session.scope_open(1));
+    assert!(!session.scope_open(2));
+
+    // 关闭第一个 Local：按 index 只影响它，第二个同名 Local 仍打开。
+    let first_key = (String::from("Local"), 0);
+    let second_key = (String::from("Local"), 1);
+    session.toggle_scope(0);
+    assert!(!session.scope_open(0));
+    assert!(session.scope_open(1));
+    assert!(session.closed_scopes.contains(&first_key));
+    assert!(!session.closed_scopes.contains(&second_key));
+    session.continue_execution();
+    poll_until(&mut session, &log, |_| {
+        scopes_asked(&log) == 2 && fetched(&log).len() == 3
+    });
+    for _ in 0..20 {
+        session.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(fetched(&log), [10, 11, 11], "折叠的第一个 Local 不再请求");
+
+    // 重新打开第一个 Local：立即重新拉取。
+    session.toggle_scope(0);
+    poll_until(&mut session, &log, |_| fetched(&log) == [10, 11, 11, 10]);
+    assert!(session.scope_open(0));
+    assert!(!session.closed_scopes.contains(&first_key));
+
+    // expensive scope 的默认收起与点击展开保持原行为；下一次 stop 会请求全部打开项。
+    session.toggle_scope(2);
+    poll_until(&mut session, &log, |_| {
+        fetched(&log) == [10, 11, 11, 10, 20]
+    });
+    assert!(session.scope_open(2));
+    session.continue_execution();
+    poll_until(&mut session, &log, |_| {
+        scopes_asked(&log) == 3 && fetched(&log).len() == 8
+    });
+    assert_eq!(fetched(&log), [10, 11, 11, 10, 20, 10, 11, 20]);
+}
+
 /// #264 against a fake adapter with two goroutines: a stop lists both,
 /// selecting the other shows its own stack, and an attached session's
 /// disconnect leaves the process running.
@@ -1165,6 +1265,119 @@ fn breakpoint_kinds_reach_the_adapter() {
     assert_eq!(
         session.data_breakpoints,
         [(String::from("var:total"), String::from("total"))]
+    );
+    session.disconnect();
+}
+
+/// 适配器把函数断点标记为 `verified:false` 时，在 Debug Console 点名是哪
+/// 个函数（连同适配器给的原因），已绑定的函数不产生提示。
+#[test]
+fn unverified_function_breakpoints_are_reported_in_console() {
+    if python3_missing() {
+        return;
+    }
+    let handler = r#"    elif c == "setFunctionBreakpoints":
+        names = [b["name"] for b in req["arguments"]["breakpoints"]]
+        reply(req, {"breakpoints": [{"verified": n == "main", "message": "function missing or ambiguous"} for n in names]})
+"#;
+    let script = FAKE_DAP.replace(
+        "    elif c == \"dataBreakpointInfo\":",
+        &format!("{handler}    elif c == \"dataBreakpointInfo\":"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("fake_dap.py");
+    std::fs::write(&path, script).unwrap();
+    let log = tmp.path().join("requests.jsonl");
+    let mut session = DapSession::launch_with(
+        "python3",
+        &[path.display().to_string(), log.display().to_string()],
+        tmp.path(),
+        json!({"type": "request", "command": "launch", "arguments": {}}),
+        BTreeMap::new(),
+    )
+    .expect("fake adapter spawns");
+    session.set_function_breakpoints(vec![String::from("main"), String::from("ghost")]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut output = String::new();
+    while !output.contains("ghost") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no console output yet: {output:?}"
+        );
+        for ev in session.poll() {
+            if let DapEvent::Output { text, .. } = ev {
+                output.push_str(&text);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        output.contains(
+            "Function breakpoint ghost could not be bound: function missing or ambiguous"
+        ),
+        "{output:?}"
+    );
+    assert!(!output.contains("Function breakpoint main"), "{output:?}");
+    session.disconnect();
+}
+
+/// Cortex-M3 适配器在目标运行中把函数断点排队并返回 `binding on next halt`：
+/// 这是延迟绑定，不是失败，不应在 Debug Console 报 `could not be bound`。
+#[test]
+fn deferred_function_breakpoints_are_not_reported_as_failed() {
+    if python3_missing() {
+        return;
+    }
+    let handler = r#"    elif c == "setFunctionBreakpoints":
+        reply(req, {"breakpoints": [{"verified": False, "message": "binding on next halt"} for _ in req["arguments"]["breakpoints"]]})
+"#;
+    let script = FAKE_DAP.replace(
+        "    elif c == \"dataBreakpointInfo\":",
+        &format!("{handler}    elif c == \"dataBreakpointInfo\":"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("fake_dap.py");
+    std::fs::write(&path, script).unwrap();
+    let log = tmp.path().join("requests.jsonl");
+    let mut session = DapSession::launch_with(
+        "python3",
+        &[path.display().to_string(), log.display().to_string()],
+        tmp.path(),
+        json!({"type": "request", "command": "launch", "arguments": {}}),
+        BTreeMap::new(),
+    )
+    .expect("fake adapter spawns");
+    session.set_function_breakpoints(vec![String::from("queued")]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut output = String::new();
+    while std::time::Instant::now() < deadline {
+        for ev in session.poll() {
+            if let DapEvent::Output { text, .. } = ev {
+                output.push_str(&text);
+            }
+        }
+        let reqs = requests(&log);
+        if reqs.iter().any(|q| q["command"] == "configurationDone") {
+            // 给 setFunctionBreakpoints 响应留出处理时间。
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            for ev in session.poll() {
+                if let DapEvent::Output { text, .. } = ev {
+                    output.push_str(&text);
+                }
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        requests(&log)
+            .iter()
+            .any(|q| q["command"] == "setFunctionBreakpoints"),
+        "请求应已发送"
+    );
+    assert!(
+        !output.contains("could not be bound"),
+        "延迟绑定不应报失败: {output:?}"
     );
     session.disconnect();
 }

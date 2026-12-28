@@ -241,6 +241,67 @@ fn substitutes_workspace_file_env_and_named_folder_variables() {
     );
 }
 
+/// `${NAME:-default}`, `${NAME-default}` and `${NAME}` follow bash's
+/// environment semantics in launch configurations, so a Cortex-M3 `target`
+/// like `${GDB_SERVER_IP:-192.168.70.53}:2331` uses GDB_SERVER_IP when set
+/// and falls back to the default otherwise.
+#[test]
+fn substitutes_bash_style_environment_defaults() {
+    // SAFETY: test-only env mutation with names unique to this test.
+    unsafe {
+        std::env::set_var("CROFT_TEST_BASH_IP", "10.1.2.3");
+        std::env::set_var("CROFT_TEST_BASH_EMPTY", "");
+        std::env::remove_var("CROFT_TEST_BASH_UNSET");
+        std::env::remove_var("CROFT_TEST_BASH_NESTED");
+    }
+    let c = ctx();
+    for (input, expected) in [
+        ("${CROFT_TEST_BASH_IP:-192.168.70.53}:2331", "10.1.2.3:2331"),
+        (
+            "${CROFT_TEST_BASH_UNSET:-192.168.70.53}:2331",
+            "192.168.70.53:2331",
+        ),
+        ("${CROFT_TEST_BASH_EMPTY:-192.168.70.53}", "192.168.70.53"),
+        ("${CROFT_TEST_BASH_EMPTY-192.168.70.53}", ""),
+        ("${CROFT_TEST_BASH_IP}", "10.1.2.3"),
+        ("${env:CROFT_TEST_BASH_IP:-192.168.70.53}", "10.1.2.3"),
+        (
+            "${env:CROFT_TEST_BASH_UNSET:-192.168.70.53}",
+            "192.168.70.53",
+        ),
+        ("${CROFT_TEST_BASH_UNSET:-}", ""),
+        (
+            "${CROFT_TEST_BASH_NESTED:-${CROFT_TEST_BASH_IP}}",
+            "10.1.2.3",
+        ),
+    ] {
+        assert_eq!(substitute(input, &c).unwrap(), expected, "{input}");
+    }
+    for input in ["${CROFT_TEST_BASH_UNSET}", "${env:CROFT_TEST_BASH_UNSET}"] {
+        let err = substitute(input, &c).unwrap_err();
+        assert!(err.contains("CROFT_TEST_BASH_UNSET"), "{input}: {err}");
+    }
+
+    // `target` 走 passthrough 字段，解析配置后应为展开后的 host:port。
+    let cfg = config(
+        r#"[{
+            "name": "M3",
+            "type": "cortex-m3",
+            "request": "attach",
+            "program": "/fw.elf",
+            "target": "${CROFT_TEST_BASH_IP:-192.168.70.53}:2331"
+        }]"#,
+    );
+    let rc = resolve(&cfg, &c).unwrap();
+    assert_eq!(rc.extra["target"], "10.1.2.3:2331");
+
+    // SAFETY: same test-only variables as above.
+    unsafe {
+        std::env::remove_var("CROFT_TEST_BASH_IP");
+        std::env::remove_var("CROFT_TEST_BASH_EMPTY");
+    }
+}
+
 /// Parses `.env` files (comments, `export`, quotes, escapes, multiline values,
 /// `${VAR}` expansion; #1389) and merges `envFile` underneath explicit `env`.
 #[test]
@@ -1898,4 +1959,119 @@ fn an_lldb_config_debugs_rust_for_cargo_builds_and_cargo_projects_only() {
             .is_none(),
         "a non-Rust target gets no Rust formatters"
     );
+}
+
+#[test]
+fn launch_breakpoint_strings_resolve_to_typed_specs() {
+    let cfg = config(
+        r#"[{
+            "name": "Firmware",
+            "type": "cortex-m3",
+            "request": "attach",
+            "program": "fw.elf",
+            "target": "127.0.0.1:3333",
+            "breakpoints": [
+                "main",
+                "board.c:1777",
+                "board.c:fun1",
+                "fun1():11",
+                "board.c:fun1():12",
+                "main()",
+                "${workspaceFolder}/src/board.c:8",
+                "ns::worker():2",
+                "fun1:11",
+                "rt_hw_net_init_nr:10",
+                "board.cpp:Port::reset",
+                "board.cpp:Port::reset():2"
+            ]
+        }]"#,
+    );
+    let rc = resolve(&cfg, &ctx()).unwrap();
+    assert_eq!(rc.workspace_folder, PathBuf::from("/work/proj"));
+    assert_eq!(
+        rc.breakpoints,
+        vec![
+            LaunchBreakpoint::Function {
+                name: String::from("main"),
+            },
+            LaunchBreakpoint::Source {
+                path: PathBuf::from("/work/proj/board.c"),
+                line: 1777,
+            },
+            LaunchBreakpoint::FileFunction {
+                path: PathBuf::from("/work/proj/board.c"),
+                function: String::from("fun1"),
+            },
+            LaunchBreakpoint::FunctionLine {
+                function: String::from("fun1"),
+                line: 11,
+            },
+            LaunchBreakpoint::FileFunctionLine {
+                path: PathBuf::from("/work/proj/board.c"),
+                function: String::from("fun1"),
+                line: 12,
+            },
+            LaunchBreakpoint::Function {
+                name: String::from("main"),
+            },
+            LaunchBreakpoint::Source {
+                path: PathBuf::from("/work/proj/src/board.c"),
+                line: 8,
+            },
+            LaunchBreakpoint::FunctionLine {
+                function: String::from("ns::worker"),
+                line: 2,
+            },
+            LaunchBreakpoint::FunctionLine {
+                function: String::from("fun1"),
+                line: 11,
+            },
+            LaunchBreakpoint::FunctionLine {
+                function: String::from("rt_hw_net_init_nr"),
+                line: 10,
+            },
+            LaunchBreakpoint::FileFunction {
+                path: PathBuf::from("/work/proj/board.cpp"),
+                function: String::from("Port::reset"),
+            },
+            LaunchBreakpoint::FileFunctionLine {
+                path: PathBuf::from("/work/proj/board.cpp"),
+                function: String::from("Port::reset"),
+                line: 2,
+            },
+        ]
+    );
+    assert!(
+        rc.extra.get("breakpoints").is_none(),
+        "breakpoints 不应透传给 adapter: {}",
+        Value::Object(rc.extra.clone())
+    );
+
+    let empty =
+        config(r#"[{ "name": "P", "type": "python", "program": "a.py", "breakpoints": null }]"#);
+    assert!(resolve(&empty, &ctx()).unwrap().breakpoints.is_empty());
+
+    for (field, needle) in [
+        (r#""breakpoints": "main""#, "must be an array"),
+        (
+            r#""breakpoints": ["main", 3]"#,
+            "breakpoints[1] must be a string",
+        ),
+        (r#""breakpoints": [""]"#, "empty breakpoint"),
+        (
+            r#""breakpoints": ["board.c:0"]"#,
+            "line number must be >= 1",
+        ),
+        (r#""breakpoints": ["fun1():0"]"#, "line number must be >= 1"),
+        (r#""breakpoints": ["fun1:0"]"#, "line number must be >= 1"),
+        (r#""breakpoints": ["board.c:"]"#, "invalid"),
+        (r#""breakpoints": [":12"]"#, "invalid"),
+        (r#""breakpoints": ["bad name"]"#, "invalid"),
+    ] {
+        let cfg = config(&format!(
+            r#"[{{ "name": "B", "type": "python", "program": "a.py", {field} }}]"#
+        ));
+        let err = resolve(&cfg, &ctx()).unwrap_err();
+        assert!(err.contains(needle), "{field}: {err}");
+    }
 }

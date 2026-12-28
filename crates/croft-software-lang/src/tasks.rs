@@ -301,7 +301,14 @@ fn expand_task_text(
         };
         literal(&mut out, &rest[..start]);
         let var = &rest[start + 2..start + 2 + len];
-        match crate::dap::configs::substitute(&format!("${{{var}}}"), ctx) {
+        // A bare `${HOME}` stays the shell's to expand; only croft's own
+        // substitutions and bash-style defaults resolve in a task line.
+        let expanded = if crate::dap::configs::is_bare_env_ref(var) {
+            Err(String::new())
+        } else {
+            crate::dap::configs::substitute(&format!("${{{var}}}"), ctx)
+        };
+        match expanded {
             Ok(value) if needs_quote(&value) || (quote_literals && value.is_empty()) => {
                 out.push_str(&quote_word(&value));
             }
@@ -342,7 +349,12 @@ fn expand_task_value(raw: &str, ctx: &crate::dap::configs::SubstCtx) -> Result<S
         out.push_str(&rest[..start]);
         let var = &rest[start + 2..start + 2 + len];
         let whole = format!("${{{var}}}");
-        match crate::dap::configs::substitute(&whole, ctx) {
+        let expanded = if crate::dap::configs::is_bare_env_ref(var) {
+            Err(String::new())
+        } else {
+            crate::dap::configs::substitute(&whole, ctx)
+        };
+        match expanded {
             Ok(value) => out.push_str(&value),
             Err(e) if e.contains("no active file") => return Err(e),
             Err(_) if var.starts_with("input:") || var.starts_with("command:") => {

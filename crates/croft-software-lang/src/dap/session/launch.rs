@@ -40,7 +40,11 @@ impl DapSession {
         breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
     ) -> Result<DapSession> {
         let transport = DapTransport::spawn(adapter_program, adapter_args, cwd)?;
-        transport.send(initialize_request(false))?;
+        let mut init = initialize_request(false);
+        if adapter_args.first().is_some_and(|s| s == "debug-adapter") {
+            init["arguments"]["adapterID"] = serde_json::json!("cortex-m3");
+        }
+        transport.send(init)?;
         let attached = is_attach(&launch_request);
         let pytest_test = is_pytest_module_launch(&launch_request);
         transport.send(launch_request)?;
@@ -210,6 +214,7 @@ impl DapSession {
             stack_frames: Vec::new(),
             scopes: Vec::new(),
             open_expensive_scopes: std::collections::BTreeSet::new(),
+            closed_scopes: std::collections::BTreeSet::new(),
             variables: BTreeMap::new(),
             selected_frame: None,
             pending_var_refs: std::collections::HashMap::new(),
@@ -229,6 +234,7 @@ impl DapSession {
             known_thread: None,
             capabilities: Value::Null,
             function_breakpoints: Vec::new(),
+            pending_function_breakpoints: std::collections::HashMap::new(),
             run_to: None,
             data_breakpoints: Vec::new(),
             pending_data_info: std::collections::HashMap::new(),

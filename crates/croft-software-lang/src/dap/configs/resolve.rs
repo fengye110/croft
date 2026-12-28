@@ -8,6 +8,7 @@ use super::*;
 /// names the three bundled families are known under in existing repos.
 pub fn adapter_for_type(type_name: &str) -> Option<AdapterKind> {
     match type_name {
+        "cortex-m3" => Some(AdapterKind::CortexM3),
         "python" | "debugpy" => Some(AdapterKind::Debugpy),
         "lldb" | "lldb-dap" | "cppdbg" | "codelldb" => Some(AdapterKind::LldbDap),
         "go" => Some(AdapterKind::Delve),
@@ -16,6 +17,164 @@ pub fn adapter_for_type(type_name: &str) -> Option<AdapterKind> {
         t if browser_type(t).is_some() => Some(AdapterKind::JsDebug),
         _ => None,
     }
+}
+
+/// `launch.json` `"breakpoints"` 的一个条目，由字符串形式解析得到：
+///
+/// - `"main"` —— 函数入口断点
+/// - `"board.c:1777"` —— `board.c` 第 1777 行
+/// - `"board.c:fun1"` —— `board.c` 中的 `fun1` 函数
+/// - `"fun1():11"` / `"fun1:11"` —— `fun1` 的第 11 行（函数名所在行算第 1 行）
+/// - `"board.c:fun1():11"` —— 同上，但限定在 `board.c`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchBreakpoint {
+    Function {
+        name: String,
+    },
+    Source {
+        path: PathBuf,
+        line: u64,
+    },
+    FileFunction {
+        path: PathBuf,
+        function: String,
+    },
+    FunctionLine {
+        function: String,
+        line: u64,
+    },
+    FileFunctionLine {
+        path: PathBuf,
+        function: String,
+        line: u64,
+    },
+}
+
+fn valid_symbol_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphabetic() || matches!(first, '_' | '$')) {
+        return false;
+    }
+    if name.ends_with(':') || name.ends_with('.') {
+        return false;
+    }
+    name.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ':' | '.'))
+}
+
+/// 从左拆分 `file:function`：函数名本身可能带 `::`（`file.cpp:Port::reset`），
+/// Windows 盘符路径也含冒号（`C:\src\board.c:fun1`），所以取第一个让右侧
+/// 成为合法函数名（可带尾部 `()`）的冒号；`ns::func` 的冒号右侧以 `:` 开头，
+/// 不会被误判为文件分隔。
+fn split_file_and_function(text: &str) -> Option<(&str, &str)> {
+    for (index, _) in text.match_indices(':') {
+        let file = text[..index].trim_end();
+        let raw = text[index + 1..].trim();
+        if file.is_empty() || file.ends_with(':') {
+            continue;
+        }
+        let function = raw.strip_suffix("()").unwrap_or(raw).trim();
+        if valid_symbol_name(function) {
+            return Some((file, function));
+        }
+    }
+    None
+}
+
+fn parse_launch_breakpoint(
+    text: &str,
+    workspace_folder: &Path,
+) -> Result<LaunchBreakpoint, String> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Err(String::from("empty breakpoint"));
+    }
+    // `[file:]func():line`、`[file:]func:line` 与 `file:line`：最后一个
+    // 冒号后是 1-based 行号。
+    if let Some((head, tail)) = s.rsplit_once(':')
+        && let Ok(line) = tail.trim().parse::<u64>()
+    {
+        if line == 0 {
+            return Err(format!("breakpoint {text:?}: line number must be >= 1"));
+        }
+        if let Some(func_part) = head.trim().strip_suffix("()") {
+            if let Some((file, function)) = split_file_and_function(func_part) {
+                return Ok(LaunchBreakpoint::FileFunctionLine {
+                    path: absolute_in(file, workspace_folder),
+                    function: function.to_string(),
+                    line,
+                });
+            }
+            let function = func_part.trim();
+            if valid_symbol_name(function) {
+                return Ok(LaunchBreakpoint::FunctionLine {
+                    function: function.to_string(),
+                    line,
+                });
+            }
+            return Err(format!("invalid function breakpoint {text:?}"));
+        }
+        let file = head.trim();
+        if file.is_empty() {
+            return Err(format!("invalid breakpoint {text:?}"));
+        }
+        // `fun1:11`：左侧不含 `.` / 路径分隔符且是合法符号名，视为函数
+        // 相对行；`board.c:11`、`src/board:11`、`/abs/board:11` 仍是文件:行。
+        if !file.chars().any(|c| matches!(c, '.' | '/' | '\\')) && valid_symbol_name(file) {
+            return Ok(LaunchBreakpoint::FunctionLine {
+                function: file.to_string(),
+                line,
+            });
+        }
+        return Ok(LaunchBreakpoint::Source {
+            path: absolute_in(file, workspace_folder),
+            line,
+        });
+    }
+    // `file:function`、“文件”里可能含盘符冒号，函数名里可能含 `::`。
+    if let Some((file, function)) = split_file_and_function(s) {
+        return Ok(LaunchBreakpoint::FileFunction {
+            path: absolute_in(file, workspace_folder),
+            function: function.to_string(),
+        });
+    }
+    // `main`、`main()` 与 `ns::main`。
+    let name = s.strip_suffix("()").unwrap_or(s).trim();
+    if !valid_symbol_name(name) {
+        return Err(format!("invalid function breakpoint {text:?}"));
+    }
+    Ok(LaunchBreakpoint::Function {
+        name: name.to_string(),
+    })
+}
+
+fn parse_launch_breakpoints(
+    value: Option<&Value>,
+    workspace_folder: &Path,
+) -> Result<Vec<LaunchBreakpoint>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let array = value
+        .as_array()
+        .ok_or_else(|| String::from("breakpoints must be an array of strings"))?;
+    let mut breakpoints = Vec::with_capacity(array.len());
+    for (index, item) in array.iter().enumerate() {
+        let Some(text) = item.as_str() else {
+            return Err(format!("breakpoints[{index}] must be a string"));
+        };
+        breakpoints.push(
+            parse_launch_breakpoint(text, workspace_folder)
+                .map_err(|e| format!("breakpoints[{index}] {e}"))?,
+        );
+    }
+    Ok(breakpoints)
 }
 
 /// A configuration with substitution done and the mapped fields split out,
@@ -46,6 +205,11 @@ pub struct ResolvedConfig {
     /// process at launch, so `process_id` is `None` until they have.
     pub pick_process: bool,
     pub extra: Map<String, Value>,
+    /// `launch.json` `"breakpoints"` 断点配置，已做变量替换并保留
+    /// `board.c:fun1` / `fun1():11` 这类需要再定位到源码行的项。
+    pub breakpoints: Vec<LaunchBreakpoint>,
+    /// The workspace folder this configuration belongs to (`${workspaceFolder}`).
+    pub workspace_folder: PathBuf,
     /// The cppdbg keys lldb-dap ignores (#1394), carried with the resolved
     /// config so every launch path (a preLaunchTask resume, a compound
     /// member) can say so in the debug console once the session starts.
@@ -68,6 +232,7 @@ pub(super) const MAPPED_KEYS: &[&str] = &[
     "stopOnEntry",
     "port",
     "processId",
+    "breakpoints",
     // Forced to internalConsole: croft debugs in-process and declines the
     // `runInTerminal` reverse request, so honouring an integratedTerminal
     // console would hang the session at launch.
@@ -123,6 +288,10 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     // `${command:pickProcess}` is not a substitution but a request for a
     // picker at launch (#250), so it is taken out before substitution would
     // reject it as an unknown variable.
+    if kind == AdapterKind::CortexM3 && (cfg.request != RequestKind::Attach ||
+        ["preLaunchTask","postDebugTask","envFile","env","processId","cwd","args","port","module"].iter().any(|key| cfg.raw.contains_key(*key))) {
+        return Err("Cortex-M3 accepts only direct firmware attach".into());
+    }
     let mut raw_obj = cfg.raw.clone();
     let pick_process = raw_obj
         .get("processId")
@@ -211,6 +380,8 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     if kind == AdapterKind::Delve && cfg.request == RequestKind::Launch {
         resolve_go_auto_mode(&mut extra, &mut program, ctx.file.as_deref());
     }
+    let breakpoints = parse_launch_breakpoints(obj.get("breakpoints"), &ctx.workspace_folder)
+        .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
     Ok(ResolvedConfig {
         name: cfg.name.clone(),
         kind,
@@ -236,6 +407,8 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
         process_id,
         pick_process,
         extra,
+        breakpoints,
+        workspace_folder: ctx.workspace_folder.clone(),
         ignored_keys: ignored_cppdbg_keys(cfg),
     })
 }

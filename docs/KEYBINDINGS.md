@@ -745,7 +745,7 @@ Regex transforms such as `${TM_FILENAME/(.*)\\..+$/$1/}` stay literal. A choice 
 | Commit while MERGE CONFLICTS lists a file | Refused with "Resolve N merge conflict(s) (…) and stage them before committing". Stage each resolved file (or use Complete Merge) first |
 | Command Palette "Merge: Open Merge Editor" | Three-way merge editor: Current and Incoming panes above an editable Result. `F7`/`Shift`+`F7` and `Ctrl`+`Alt`+`↓`/`↑` (macOS `Cmd`+`Opt`+`↓`/`↑`) hop conflicts with wrap (from inside a conflict, `Shift`+`F7`/`Ctrl`+`Alt`+`Up` skip that conflict to the previous one), bare `Alt`+`↑`/`↓` scrolls the source panes, and while a Vim command/search line or pending prefix is open those keys go to Vim instead; `Ctrl`+`Alt`+`Shift`+`↑`/`↓` keeps the editor's column selection; plain `Ctrl`+`↑`/`↓` (sent by some terminals/SSH clients when `Alt` is dropped from `Ctrl`+`Alt`+arrows) hops conflicts the same way (but yields to an open completion popup or inline suggestion; `Ctrl`+`Alt`+`↑`/`↓` still hops); A `Shift`+`F7` sent as `CSI 31~` is decoded as `Shift`+`F7` (`CSI 29~` stays F14). Accept buttons or `[ ]` checkboxes choose sides |
 | Command Palette "Merge: Show Base" | Toggle the common-ancestor pane between Current and Incoming in the merge editor |
-| Command Palette "Debug: Add Watch Expression" | Add a WATCH row in Run and Debug (also its "+ Add Expression" row), re-evaluated at every stop. `✕` removes a row; "Debug: Remove All Watch Expressions" clears all |
+| Command Palette "Debug: Add Watch Expression" | Add a WATCH row in Run and Debug (also its "+ Add Expression" row), re-evaluated at every stop. The prompt completes Locals and Globals / Statics variables and their struct members from the paused frame (`Tab` / `Ctrl+Space` opens the list, `↑` / `↓` or `Ctrl+J` / `Ctrl+K` choose, `Tab` / `Enter` accept, `Esc` dismisses the list before closing the prompt); typing `port->`, `payload.` or `channels[1].` loads the needed children on demand and completes `port->xx`-style expressions. `✕` removes a row; "Debug: Remove All Watch Expressions" clears all |
 | `F2` | Rename Symbol across every file it touches (open tabs are edited in memory and stay unsaved). Command id: `rename_symbol` |
 | `F12` / `Ctrl`+click | Go to Definition (`Shift`+`Ctrl`+click navigates back); on a link (a URL, an import specifier) the click follows it. Command id: `go_to_definition` |
 | `q`{a-z} … `q` (vim Normal) | Record a keyboard macro into a register: `qa` starts, a bare `q` stops. A red `● REC @a` badge shows in the status bar while recording |
@@ -1113,9 +1113,11 @@ Breakpoint debugging. Adapters by language:
 
 croft reads **debug configurations** from `.vscode/launch.json` (JSONC) and `.croft/launch.json` (same schema, for repos that don't want a `.vscode/` directory; it also accepts a bare configuration array).
 
-Mapped fields: `name`, `type` (`python`/`debugpy`, `lldb`/`cppdbg`, `node`/`pwa-node`, `chrome`/`pwa-chrome`, `msedge`/`pwa-msedge`), `request` (`launch`/`attach`), `program`, `module`, `args`, `env`, `envFile`, `cwd`, `preLaunchTask`, `stopOnEntry`, `port` (node and python attach), and `processId` (lldb attach). Every other field passes through to the adapter.
+Mapped fields: `name`, `type` (`python`/`debugpy`, `lldb`/`cppdbg`, `node`/`pwa-node`, `chrome`/`pwa-chrome`, `msedge`/`pwa-msedge`), `request` (`launch`/`attach`), `program`, `module`, `args`, `env`, `envFile`, `cwd`, `preLaunchTask`, `stopOnEntry`, `port` (node and python attach), `processId` (lldb attach), and `breakpoints`. Every other field passes through to the adapter.
 
 * `preLaunchTask` matches a Tasks: Run Task label. The launch waits for exit 0, or, for an `"isBackground": true` watch task, for its first build to end with no errors.
+
+* `breakpoints` 在配置启动时设置断点：`"main"`（函数入口）、`"board.c:1777"`（文件第 1777 行）、`"board.c:fun1"`（`board.c` 中 `fun1` 函数起始位置）、`"fun1():11"` 或 `"fun1:11"`（`fun1` 第 11 行，函数名所在行算第 1 行），以及带文件限定的 `"board.c:fun1():11"` / `"board.c:fun1:11"`。不含 `.` 或路径分隔符的 `名字:行号` 按函数相对行解析（`file:line` 请写成 `board.c:1777`、`src/board:1777` 这类路径形式；无扩展名的文件写成 `./Makefile:10` 或带目录路径）。只写文件名（不带目录）时在整个工作区查找；不带文件的函数先查已打开编辑器，再查工作区。解析成功的条目会加入 BREAKPOINTS 列表（包括函数断点），行为与手动设置的断点一致；成功应用的条目与无法解析的条目（以及适配器报告未绑定的函数断点）都会在调试控制台点名提示，且无法解析的条目不阻止启动。
 
 * A `cppdbg` configuration's `environment` and `stopAtEntry` map to `env` and `stopOnEntry`; its gdb-only keys (`MIMode`, `miDebuggerPath`, `setupCommands`, …) have no effect.
 
@@ -1149,7 +1151,7 @@ Mapped fields: `name`, `type` (`python`/`debugpy`, `lldb`/`cppdbg`, `node`/`pwa-
 
 "Debug: Add Configuration…" writes a new entry to `.croft/launch.json`. A `.croft/launch.json` with comments or trailing commas is left alone and the entry is shown for you to paste in; a `.vscode/launch.json` is never touched.
 
-Pick a configuration with "Debug: Select and Start Debugging" or the config row under the Run and Debug panel's button. `F5` and restart launch that pick, and an edited launch.json is re-read on the next `F5`.
+The Run and Debug empty state lists the workspace's visible `launch.json` configurations and compounds directly under the config row, so clicking an entry selects and starts it without opening the picker. When no target has been picked explicitly, the first visible configuration in `.croft/launch.json` is selected automatically, so the primary button and `F5` start it right away (for example `Debug N20 Cortex-M3`); a `.vscode/launch.json` alone does not auto-select. Pick a configuration with "Debug: Select and Start Debugging" or the config row under the panel's button (the full picker also offers "Debug active file — no configuration" and "Add Configuration…"). Picking "Debug active file" keeps the active-file target instead of re-selecting the default. The panel's primary button then shows `Debug <configuration name>` and starts that pick (as `F5` and restart do); with no configuration selected it shows `Debug <file>` for compiled source or `Run <file>` for scripts/executables, and a source extension with a debug adapter stays `Debug` even if the file's permission bits carry `+x`. An edited launch.json is re-read on the next `F5`.
 
 Every launch (`F5`, restart, a picked configuration or compound, Debug Test, the Run button) first saves the unsaved editors (VS Code's `debug.saveBeforeStart`), without format on save. A file changed on disk since it was opened is not overwritten; the status line names it.
 
@@ -1186,11 +1188,15 @@ It relaunches into a landed update, or rebuilds and reinstalls when croft is old
 
 Right-click the editor **gutter** for a breakpoint menu on that line: **Add Breakpoint** / **Remove Breakpoint** and **Add Conditional Breakpoint** / **Edit Condition**.
 
+调试器暂停时，右键编辑器**正文**可选择 **Add to Watch**（取指针所在的变量或成员访问路径，例如 `channels[1].status` 或 `p->head`，存在单行选区时优先使用选区；声明中的数组维度会被省略，例如 `struct lane_port g_ports[2]` 加入 `g_ports`）以及点击行上的 **Add Breakpoint** / **Remove Breakpoint**。`Alt`+`M`、`Shift+F10` 和 `Menu` 键也会在光标处打开同一菜单；这些调试菜单项仅在暂停时出现。
+
 When paused, the Run and Debug panel shows the **call stack** (click a frame to inspect it), an expandable **variables** tree, and a **debug console** with a `❯` **REPL prompt** that evaluates expressions in the selected frame.
 
 Scroll the debug tree with the mouse wheel, drag its scrollbar, or press `PageUp` / `PageDown` from the prompt. `Tab` from an empty prompt or `Shift+Tab` moves to the first or last row. Use the arrows, `Home`, `End` and the page keys to move through rows, `Enter` to open a row and `Esc` to return to the prompt.
 
 The console is mirrored to the OUTPUT panel's **Debug Console** channel, where it can be searched and copied. Hovering a variable in the editor shows its current value.
+
+**BREAKPOINTS** 列表同时显示源码行断点与函数断点（包括 `launch.json` 的 `"breakpoints"` 条目，例如 `rt_hw_board_init`）。点击函数断点行会跳到它的定义；`✕` 或 `Delete` 将其移除。每次启动调试时，成功应用的 `"breakpoints"` 条目会记录到 Debug Console；适配器报告未验证的函数断点会在那里点名并给出原因，而不是静默失败。
 
 The panel's rows take the keys too, as VS Code's VARIABLES, WATCH and CALL STACK lists do:
 
@@ -1206,7 +1212,8 @@ The panel's rows take the keys too, as VS Code's VARIABLES, WATCH and CALL STACK
 | `F2` on a variable, `Enter` on a leaf | Set Value when the paused debugger supports assignment. The context menu offers the same action. Variables, watches and inline values refresh after each edit or console evaluation |
 | `Enter` / `Space` | What a click on the row does: inspect a frame, expand a variable, jump to a breakpoint, add a watch |
 | `Delete` (`Cmd+Backspace` on a Mac) | Stop watching a WATCH row, or remove a BREAKPOINTS row. Plain `Backspace` edits the prompt, as typing does |
-| `Alt`+`M` / `Shift+F10` / Menu key | The row's right-click menu: Copy Value, Copy as Expression, Add to Watch, Remove Expression, Copy Call Stack |
+| `Alt`+`M` / `Shift+F10` / Menu key | The row's right-click menu: Copy Value, Copy as Expression, Edit Expression, Add to Watch, Remove Expression, Copy Call Stack. Edit Expression opens the same prompt prefilled with the watch expression and replaces it in place (Esc cancels) |
+| In the Add Watch Expression / Edit Watch Expression prompt | Typing filters the paused frame's Locals and Globals / Statics variables and their struct members (`arr[0]`, `obj.field`, `port->xx`); a member path such as `port->`, `payload.` or `channels[1].` loads the needed children on demand. `Tab` / `Ctrl+Space` opens the list, `↑` / `↓` or `Ctrl+J` / `Ctrl+K`, `PageUp` / `PageDown` choose, `Tab` / click / `Enter` accepts, and `Esc` dismisses the list first and closes the prompt on the next press. `Enter` on an exact candidate submits; when a candidate changes the text, `Enter` first accepts it and a second `Enter` submits |
 
 * Click a structured watch or use `Enter` or `→` to expand it. Hover to read the full value. Expanded watches reopen at the next pause.
 * CONSOLE RESULTS holds the last 32 distinct object expressions at this pause. Expand one to inspect its children without running the command again. Leaving the frame clears these rows and keeps the console transcript.

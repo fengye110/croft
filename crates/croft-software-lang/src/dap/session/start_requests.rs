@@ -35,6 +35,7 @@ pub fn initialize_request(child_sessions: bool) -> Value {
 /// adapter is spawned and the `launch` shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
+    CortexM3,
     /// debugpy (the adapter on croft's CPython 3.14+ venv), launches the `.py`
     /// source directly under the project's own interpreter.
     Debugpy,

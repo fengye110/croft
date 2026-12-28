@@ -196,7 +196,13 @@ impl DapSession {
             let _ = t.send(set_breakpoints_request(path, lines));
         }
         if !self.function_breakpoints.is_empty() {
-            let _ = t.send(set_function_breakpoints_request(&self.function_breakpoints));
+            let seq = t
+                .send(set_function_breakpoints_request(&self.function_breakpoints))
+                .ok();
+            if let Some(seq) = seq {
+                self.pending_function_breakpoints
+                    .insert(seq, self.function_breakpoints.clone());
+            }
         }
     }
 
@@ -204,9 +210,14 @@ impl DapSession {
     pub fn set_function_breakpoints(&mut self, names: Vec<String>) {
         self.function_breakpoints = names;
         if !matches!(self.phase, SessionPhase::Initializing) {
-            let _ = self
+            let seq = self
                 .active()
-                .send(set_function_breakpoints_request(&self.function_breakpoints));
+                .send(set_function_breakpoints_request(&self.function_breakpoints))
+                .ok();
+            if let Some(seq) = seq {
+                self.pending_function_breakpoints
+                    .insert(seq, self.function_breakpoints.clone());
+            }
         }
     }
 

@@ -38,6 +38,109 @@ pub fn symbols_for_lines(path: &std::path::Path, lines: &[String]) -> Vec<Outlin
     symbols_for(kind, lines.join("\n").as_bytes())
 }
 
+/// 一个函数定义在源文件中的位置（行号均为 0-based）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionSpan {
+    pub name: String,
+    /// 函数名所在行；`fun1():11` 以这一行为第 1 行。
+    pub name_line: u32,
+    /// 整个函数定义节点的首、末行（含）。
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// 列出 `path` 中的函数定义：C/C++ 直接遍历 tree-sitter AST，其他有 OUTLINE
+/// 语法查询的语言复用 [`symbols_for`]。
+pub fn function_spans_for_lines(path: &std::path::Path, lines: &[String]) -> Vec<FunctionSpan> {
+    let Some(kind) =
+        crate::highlight::lang_for_path_and_first_line(path, lines.first().map(String::as_str))
+    else {
+        return Vec::new();
+    };
+    let source = lines.join("\n");
+    if matches!(kind, LangKind::C | LangKind::Cpp) {
+        return c_function_spans(kind, source.as_bytes());
+    }
+    symbols_for(kind, source.as_bytes())
+        .into_iter()
+        .filter(|symbol| {
+            matches!(
+                symbol.kind,
+                OutlineKind::Function | OutlineKind::Method | OutlineKind::Constructor
+            )
+        })
+        .map(|symbol| FunctionSpan {
+            name: symbol.name,
+            name_line: symbol.line,
+            start_line: symbol.range_start_line,
+            end_line: symbol.range_end_line,
+        })
+        .collect()
+}
+
+fn c_function_spans(kind: LangKind, source: &[u8]) -> Vec<FunctionSpan> {
+    let lang: Language = match kind {
+        LangKind::C => tree_sitter_c::LANGUAGE.into(),
+        LangKind::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        _ => return Vec::new(),
+    };
+    let mut parser = Parser::new();
+    if parser.set_language(&lang).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "function_definition"
+            && let Some(name) = node
+                .child_by_field_name("declarator")
+                .and_then(declarator_name_node)
+        {
+            let text = name.utf8_text(source).unwrap_or("").trim();
+            if !text.is_empty() {
+                spans.push(FunctionSpan {
+                    name: text.to_string(),
+                    name_line: name.start_position().row as u32,
+                    start_line: node.start_position().row as u32,
+                    end_line: node.end_position().row as u32,
+                });
+            }
+        }
+        let mut cursor = node.walk();
+        let mut children: Vec<_> = node.named_children(&mut cursor).collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    spans.sort_by_key(|span| (span.start_line, span.name_line));
+    spans
+}
+
+/// 沿声明符的 `declarator` 字段找函数名节点，避免误取参数列表里的标识符。
+fn declarator_name_node<'a>(node: tree_sitter::Node<'a>) -> Option<tree_sitter::Node<'a>> {
+    match node.kind() {
+        "identifier" | "field_identifier" | "type_identifier" | "destructor_name"
+        | "operator_name" => Some(node),
+        // 类外定义 `void Port::reset()`：保留限定名，`board.cpp:Port::reset`
+        // 与 `board.cpp:reset` 都能匹配。
+        "qualified_identifier" => Some(node),
+        _ => {
+            if let Some(child) = node.child_by_field_name("declarator") {
+                return declarator_name_node(child);
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if let Some(found) = declarator_name_node(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Extract the outline for `source` in `kind`'s grammar. Returns an empty vec
 /// for languages without an outline query (the panel then falls back to the
 /// LSP reply, exactly as before this provider existed) or when parsing fails.
@@ -609,5 +712,135 @@ mod tests {
         assert_eq!(syms[0].name, "alpha");
         // `fn ` is three columns; the name starts at column 3.
         assert_eq!((syms[0].line, syms[0].character), (0, 3));
+    }
+
+    #[test]
+    fn function_spans_cover_c_cpp_and_outline_languages() {
+        let c: Vec<String> = [
+            "volatile unsigned counter;",
+            "__attribute__((noinline)) unsigned inc(unsigned x) {",
+            "    counter = x + 1;",
+            "    return counter;",
+            "}",
+            "void start(void) {",
+            "    for (;;) inc(counter);",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            function_spans_for_lines(std::path::Path::new("fw.c"), &c),
+            vec![
+                FunctionSpan {
+                    name: String::from("inc"),
+                    name_line: 1,
+                    start_line: 1,
+                    end_line: 4,
+                },
+                FunctionSpan {
+                    name: String::from("start"),
+                    name_line: 5,
+                    start_line: 5,
+                    end_line: 7,
+                },
+            ]
+        );
+
+        // 函数原型不算定义；返回指针的函数也能沿声明符找到名字。
+        let header: Vec<String> = [
+            "int fun1(void);",
+            "char *fun2(int a) {",
+            "    return 0;",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            function_spans_for_lines(std::path::Path::new("board.c"), &header),
+            vec![FunctionSpan {
+                name: String::from("fun2"),
+                name_line: 1,
+                start_line: 1,
+                end_line: 3,
+            }]
+        );
+
+        let cpp: Vec<String> = [
+            "class Port {",
+            "public:",
+            "    void reset() {",
+            "        value = 0;",
+            "    }",
+            "};",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let spans = function_spans_for_lines(std::path::Path::new("port.cpp"), &cpp);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].name, "reset");
+        assert_eq!(spans[0].name_line, 2);
+
+        // 类外定义保留 `Port::reset` 限定名；多行签名以函数名所在行为准。
+        let out_of_line: Vec<String> = [
+            "int",
+            "Port::reset(int value)",
+            "{",
+            "    return value;",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let spans = function_spans_for_lines(std::path::Path::new("port.cpp"), &out_of_line);
+        assert_eq!(
+            spans,
+            vec![FunctionSpan {
+                name: String::from("Port::reset"),
+                name_line: 1,
+                start_line: 0,
+                end_line: 4,
+            }]
+        );
+
+        // 构造函数、析构函数与运算符重载；类内声明不算定义。
+        let members: Vec<String> = [
+            "class Port {",
+            "public:",
+            "    Port();",
+            "    ~Port() {",
+            "        release();",
+            "    }",
+            "    Port operator+(const Port& other) {",
+            "        return other;",
+            "    }",
+            "};",
+            "Port::Port() {",
+            "    init();",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let spans = function_spans_for_lines(std::path::Path::new("port.cpp"), &members);
+        let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+        assert_eq!(names, vec!["~Port", "operator+", "Port::Port"], "{spans:?}");
+
+        // 已有 OUTLINE 查询的语言复用函数/方法符号。
+        let py: Vec<String> = [
+            "def work() -> int:",
+            "    return 1",
+            "class Box:",
+            "    def run(self):",
+            "        pass",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let spans = function_spans_for_lines(std::path::Path::new("box.py"), &py);
+        assert!(spans.iter().any(|s| s.name == "work" && s.name_line == 0));
+        assert!(spans.iter().any(|s| s.name == "run" && s.name_line == 3));
     }
 }

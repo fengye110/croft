@@ -1,0 +1,16 @@
+[package]
+name="croft-cortex-m3-debug"
+version="0.2.0"
+edition="2024"
+license="MIT"
+
+[dependencies]
+anyhow="1"
+serde_json="1"
+base64="0.22"
+object={version="0.37",default-features=false,features=["read","elf","std"]}
+gimli="0.32"
+yaxpeax-arm="0.3"
+yaxpeax-arch="0.3"
+roxmltree="0.20"
+hex="0.4"

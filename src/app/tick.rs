@@ -213,8 +213,10 @@ fn tick_highlights_and_pictures(app: &mut App) -> bool {
         | app.poll_pdf_previews();
     // A closed tab's bookmarks are kept, and come back with its file.
     let bookmarks_changed = app.settle_bookmarks();
+    // 切换/新建标签或编辑重映射行号后同步全局断点，让 gutter 与列表一致。
+    let breakpoints_changed = app.settle_breakpoint_state();
     crate::startup_trace::mark("highlights and pictures polled");
-    highlights_changed || images_changed || bookmarks_changed
+    highlights_changed || images_changed || bookmarks_changed || breakpoints_changed
 }
 
 /// Live Run, Markdown previews and the minimap, code lenses, the config

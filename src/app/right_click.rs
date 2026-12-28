@@ -727,6 +727,7 @@ impl App {
     /// line's breakpoint, condition and logpoint, then the navigator's ask.
     fn open_gutter_menu(&mut self, line0: usize, at: (u16, u16)) {
         self.focus_pane(Pane::Editor);
+        self.settle_breakpoint_state();
         let line = line0 + 1; // 1-based, as breakpoints are stored
         let (has_bp, has_cond, has_log) = self
             .editor
@@ -795,6 +796,20 @@ impl App {
         }
         self.context_menu = Some(ContextMenu::flat(at, items, self.tree.root.clone()));
         self.bind_context_menu_to_active_editor();
+    }
+
+    /// 编辑器右键 “Add to Watch” 的表达式：单行选区优先，否则取鼠标下的
+    /// 变量或成员访问链（`g_ports[0].valid`、`p->next->field`）。空白处、
+    /// 标点或纯数字不提供该菜单项。
+    pub(super) fn editor_watch_expression_at(&self, row: usize, col: usize) -> Option<String> {
+        let selection = self.editor.selection_text();
+        if !selection.is_empty() && !selection.contains('\n') {
+            let expr = selection.trim();
+            if !expr.is_empty() {
+                return Some(expr.to_string());
+            }
+        }
+        watch_path_in_line(self.editor.lines.get(row)?, col)
     }
 
     /// The text's menu at buffer position `(row, col)`.
@@ -931,6 +946,35 @@ impl App {
             ));
         }
         let mut menu = ContextMenu::flat(at, items, self.tree.root.clone());
+        let mut debug_items = Vec::new();
+        // 调试暂停时右键编辑器正文：把鼠标下的变量加入 WATCH，或对鼠标
+        // 所在行添加/移除断点（标签与行号槽右键菜单一致）。
+        if self.run_debug.debug_paused && self.editor_is_text() {
+            self.settle_breakpoint_state();
+            if let Some(expr) = self.editor_watch_expression_at(row, col) {
+                debug_items.push(MenuEntry::item(
+                    "Add to Watch",
+                    MenuAction::AddDebugWatch(expr),
+                ));
+            }
+            if let Some(path) = self.editor.path.as_ref() {
+                let line = row + 1;
+                let has_bp = self
+                    .editor
+                    .breakpoints
+                    .get(path)
+                    .is_some_and(|s| s.contains(&line));
+                let label = if has_bp {
+                    "Remove Breakpoint"
+                } else {
+                    "Add Breakpoint"
+                };
+                debug_items.push(MenuEntry::item(
+                    label,
+                    MenuAction::ToggleBreakpointAt { line },
+                ));
+            }
+        }
         if let Some(session) = self.debug.sessions.focused()
             && let Some(inspection) = session.paused_inspection()
             && let Some(path) = self.editor.path.as_ref()
@@ -942,13 +986,14 @@ impl App {
                 inspection,
                 jump,
             };
-            menu.items.push(MenuEntry::Separator);
-            menu.items
-                .push(MenuEntry::item("Run to Cursor", action(false)));
+            debug_items.push(MenuEntry::item("Run to Cursor", action(false)));
             if session.can_jump_to_cursor() {
-                menu.items
-                    .push(MenuEntry::item("Jump to Cursor", action(true)));
+                debug_items.push(MenuEntry::item("Jump to Cursor", action(true)));
             }
+        }
+        if !debug_items.is_empty() {
+            menu.items.push(MenuEntry::Separator);
+            menu.items.extend(debug_items);
         }
         // Then the clipboard and the palette, as VS Code's editor
         // menu ends (#1117): the way to copy where the keys are
@@ -992,4 +1037,207 @@ fn row_drawn(area: Rect, drawn: impl Fn(u16) -> bool) -> u16 {
     (area.y..area.y + area.height)
         .find(|&y| drawn(y))
         .unwrap_or(area.y)
+}
+
+/// 鼠标位置所在的变量访问链：`ident`、`a.b`、`p->next`、`arr[i].field`
+/// 及其组合。点击落在链内（包括 `.`、`->`、`[...]`）或紧邻其右的空白时
+/// 返回整条表达式；数字字面量、标点或其余空白返回 `None`。
+/// 若链是声明中的数组维度（如 `struct lane_port g_ports[2]`），维度属于
+/// 声明而不是下标访问，只返回变量名 `g_ports`。
+pub(super) fn watch_path_in_line(line: &str, col: usize) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let ident_start = |c: char| c.is_alphabetic() || matches!(c, '_' | '$');
+    let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let skip_blanks = |mut i: usize| {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        if !ident_start(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < chars.len() && ident(chars[i]) {
+            i += 1;
+        }
+        loop {
+            let dot = skip_blanks(i);
+            if dot < chars.len() && chars[dot] == '.' {
+                let next = skip_blanks(dot + 1);
+                if next < chars.len() && ident_start(chars[next]) {
+                    i = next + 1;
+                    while i < chars.len() && ident(chars[i]) {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            if dot + 1 < chars.len() && chars[dot] == '-' && chars[dot + 1] == '>' {
+                let next = skip_blanks(dot + 2);
+                if next < chars.len() && ident_start(chars[next]) {
+                    i = next + 1;
+                    while i < chars.len() && ident(chars[i]) {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            if dot < chars.len() && chars[dot] == '[' {
+                let mut depth = 0usize;
+                let mut close = None;
+                for (k, &c) in chars.iter().enumerate().skip(dot) {
+                    match c {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(k);
+                                break;
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                if let Some(close) = close {
+                    i = close + 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        let end = i;
+        let trailing_blank = col == end
+            && match chars.get(col) {
+                Some(c) => c.is_whitespace(),
+                None => true,
+            };
+        if (start..end).contains(&col) || trailing_blank {
+            if let Some(name) = array_declaration_name(&chars, start, end) {
+                return Some(name);
+            }
+            return Some(chars[start..end].iter().collect());
+        }
+    }
+    None
+}
+
+/// 声明里数组名的维度属于声明而不是下标访问：
+/// `struct lane_port g_ports[2]` 右键得到 `g_ports`，而表达式 `arr[0]`
+/// 或 `channels[1].field` 仍保留下标。
+fn array_declaration_name(chars: &[char], start: usize, end: usize) -> Option<String> {
+    let is_ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut ident_end = start;
+    while ident_end < end && is_ident(chars[ident_end]) {
+        ident_end += 1;
+    }
+    if ident_end == start {
+        return None;
+    }
+    // 标识符后只能跟空白和 `[...]` 维度（可多维），不能有 `.`/`->` 成员后缀。
+    let mut k = ident_end;
+    let mut saw_bracket = false;
+    while k < end {
+        if chars[k].is_whitespace() {
+            k += 1;
+            continue;
+        }
+        if chars[k] != '[' {
+            return None;
+        }
+        let mut depth = 0usize;
+        while k < end {
+            match chars[k] {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        k += 1;
+                        break;
+                    }
+                }
+                _ => (),
+            }
+            k += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        saw_bracket = true;
+    }
+    if !saw_bracket || !looks_like_declaration_prefix(chars, start) {
+        return None;
+    }
+    Some(chars[start..ident_end].iter().collect())
+}
+
+/// 标识符之前（到语句或参数分隔符为止）是否像 C 风格声明前缀，
+/// 如 `struct lane_port`、`int`、`static const char *`。括号/逗号后的
+/// `Type *name[N]` 若没有已知类型词则保持保守判断，不当作声明。
+fn looks_like_declaration_prefix(chars: &[char], ident_start: usize) -> bool {
+    let mut begin = ident_start;
+    while begin > 0 {
+        let c = chars[begin - 1];
+        if matches!(c, ';' | '{' | '}' | '(' | ',' | '\n') {
+            break;
+        }
+        begin -= 1;
+    }
+    let prefix: String = chars[begin..ident_start].iter().collect();
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        return false;
+    }
+    // `default:`、`label:`、`case X:` 等标签以冒号结尾，不是声明前缀。
+    if prefix.ends_with(':') {
+        return false;
+    }
+    if !prefix.chars().all(|c| {
+        c.is_alphanumeric() || matches!(c, '_' | '$' | ':' | '*' | '&') || c.is_whitespace()
+    }) {
+        return false;
+    }
+    let keywords = [
+        "return", "if", "while", "for", "switch", "case", "default", "sizeof", "typeof", "defined",
+        "offsetof", "alignof", "goto", "else", "do", "break", "continue",
+    ];
+    let type_words = [
+        "struct", "union", "enum", "const", "static", "volatile", "extern", "register", "auto",
+        "signed", "unsigned", "long", "short", "int", "char", "void", "float", "double", "_Bool",
+        "size_t", "ssize_t", "bool", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t",
+    ];
+    let mut saw_word = false;
+    let mut saw_type_word = false;
+    for word in prefix.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$'))) {
+        if word.is_empty() {
+            continue;
+        }
+        if word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        if keywords.contains(&word) {
+            return false;
+        }
+        if type_words.contains(&word) {
+            saw_type_word = true;
+        }
+        saw_word = true;
+    }
+    // `a * b[0]` 与 `char *name[2]` 的纯文本形态相同：带 `*`/`&` 时要求
+    // 前缀出现已知类型词，或处于语句/行开头（typedef 指针数组声明，如
+    // `lane_port *g_ports[2];`）。`(`、`,` 后的表达式位置保守地不剥离，
+    // 避免把 `if (x * b[0])`、`foo(x & b[0])` 误判成声明；参数中的 typedef
+    // 指针数组仍需带 `struct`/`const` 等类型词才会剥离维度。行首的
+    // `x * b[0];` 与 `lane_port *g_ports[2];` 纯文本无法区分，优先支持
+    // typedef 指针数组声明。
+    let statement_start = begin == 0 || matches!(chars[begin - 1], ';' | '{' | '}' | '\n');
+    if (prefix.contains('*') || prefix.contains('&')) && !saw_type_word && !statement_start {
+        return false;
+    }
+    saw_word
 }

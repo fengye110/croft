@@ -439,6 +439,10 @@ impl App {
                 self.close_input_prompt();
                 self.add_watch_expression(value);
             }
+            InputPurpose::EditWatch { index } => {
+                self.close_input_prompt();
+                self.edit_watch_expression(index, value);
+            }
             InputPurpose::SetDebugVariable(target) => {
                 self.close_input_prompt();
                 let name = target.name.clone();
@@ -1273,43 +1277,7 @@ impl App {
                     self.prompt_debug_config_field(first, None);
                 }
             }
-            ListPurpose::DebugConfig => {
-                if let Some(idx) = row.id.strip_prefix("compound:") {
-                    // Index the row straight through rather than round-tripping
-                    // via the name. `discover_compounds` dedupes by name, so a
-                    // lookup would find the same element today — but it asks a
-                    // weaker question than the one the row already answers, and
-                    // it made the not-found arm unreachable-but-present.
-                    let found = idx
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| self.debug.compounds.get(i));
-                    if let Some(compound) = found.cloned() {
-                        self.selected_debug_config = None;
-                        self.selected_debug_compound = Some(compound.name.clone());
-                        self.run_debug.selected_config = Some(compound.name.clone());
-                        self.launch_with_unsaved_saved(|app| app.launch_compound(&compound));
-                    }
-                } else if row.id == "add" {
-                    self.open_add_debug_config();
-                } else if row.id == "active" {
-                    self.selected_debug_config = None;
-                    self.selected_debug_compound = None;
-                    self.run_debug.selected_config = None;
-                    self.start_selected_debug();
-                } else if let Some(cfg) = row
-                    .id
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|i| self.debug.configs.get(i))
-                    .cloned()
-                {
-                    self.selected_debug_config = Some(cfg.name.clone());
-                    self.selected_debug_compound = None;
-                    self.run_debug.selected_config = Some(cfg.name.clone());
-                    self.launch_with_unsaved_saved(|app| app.launch_debug_config(&cfg));
-                }
-            }
+            ListPurpose::DebugConfig => self.apply_debug_config_row(&row.id),
             ListPurpose::SessionParticipant => {
                 if let Ok(id) = row.id.parse::<u64>() {
                     self.open_participant_actions(id);
@@ -1625,11 +1593,72 @@ impl App {
                     .collect();
                 prompt.push_str(&flat);
             }
+            self.refresh_add_watch_completions();
             return;
         }
         let Some(prompt) = self.input_prompt.as_mut() else {
             return;
         };
+        // 输入补全：列表可见时方向键选择、Tab/Enter 接受、Esc 先收起候选；
+        // 列表不可见时 Tab 或 Ctrl+Space 按当前输入主动打开。
+        if prompt.completions_visible() {
+            // 补全列表与列表选择器一致：Ctrl+J 下一条、Ctrl+K 上一条。
+            if key.modifiers == KeyModifiers::CONTROL {
+                match key.code {
+                    KeyCode::Char('j') => {
+                        prompt.select_next_completion();
+                        return;
+                    }
+                    KeyCode::Char('k') => {
+                        prompt.select_prev_completion();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::BackTab => {
+                    prompt.select_prev_completion();
+                    return;
+                }
+                KeyCode::Down => {
+                    prompt.select_next_completion();
+                    return;
+                }
+                KeyCode::PageUp => {
+                    prompt.page_completions(false);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    prompt.page_completions(true);
+                    return;
+                }
+                KeyCode::Tab => {
+                    prompt.accept_completion();
+                    return;
+                }
+                KeyCode::Enter => {
+                    let before = prompt.value.clone();
+                    prompt.accept_completion();
+                    let submit = prompt.value == before;
+                    if submit {
+                        self.submit_input_prompt();
+                    }
+                    return;
+                }
+                KeyCode::Esc => {
+                    prompt.dismiss_completions();
+                    return;
+                }
+                _ => {}
+            }
+        } else if key.code == KeyCode::Tab
+            || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
+        {
+            if prompt.open_completions() {
+                return;
+            }
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => self.close_input_prompt(),
             (KeyCode::Enter, _) => self.submit_input_prompt(),
@@ -1656,6 +1685,9 @@ impl App {
             }
             _ => {}
         }
+        // 输入或光标变化后，Add Watch Expression 需要按当前成员路径继续
+        // 按需加载结构体子项并刷新候选。
+        self.refresh_add_watch_completions();
     }
 
     pub(super) fn handle_input_prompt_mouse(&mut self, m: MouseEvent) {
@@ -1669,6 +1701,15 @@ impl App {
         ) && !inside
         {
             self.close_input_prompt();
+            return;
+        }
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+            && self
+                .input_prompt
+                .as_mut()
+                .is_some_and(|p| p.click_completion(m.column, m.row))
+        {
+            return;
         }
     }
 

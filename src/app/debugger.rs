@@ -18,6 +18,7 @@ mod debug_test;
 mod events;
 mod inline_values;
 mod launch;
+mod launch_breakpoints;
 mod python;
 mod setup;
 mod view;
@@ -129,6 +130,10 @@ pub(super) struct DebugState {
     /// Variable `variablesReference`s the user has expanded in the Variables
     /// panel. Persisted across polls so re-fetched variables stay open.
     pub(super) expanded: std::collections::HashSet<i64>,
+    /// Debug-tree section headers (CALL STACK, VARIABLES, WATCH, ...) the
+    /// user clicked closed. Persisted across panel rebuilds and sessions so
+    /// the chosen sections stay collapsed.
+    pub(super) collapsed_sections: std::collections::HashSet<String>,
     /// Expandable structured results from Debug Console REPL evaluations at the
     /// current stop (#1405). Cleared on resume, new stop, or frame switch.
     pub(super) repl_results: Vec<ReplResult>,
@@ -173,6 +178,7 @@ impl DebugState {
             tooling: std::sync::Arc::new(crate::dap::install::MachineTooling),
             build: None,
             expanded: std::collections::HashSet::new(),
+            collapsed_sections: std::collections::HashSet::new(),
             repl_results: Vec::new(),
             copy_pending: None,
             console: Vec::new(),

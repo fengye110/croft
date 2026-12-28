@@ -82,11 +82,13 @@ pub use presentation::visible_and_sorted;
 use presentation::*;
 pub use python::debugpy_connect_address;
 pub use python::debugpy_request;
+pub use resolve::LaunchBreakpoint;
 pub use resolve::ResolvedConfig;
 pub use resolve::absolute_in;
 pub use resolve::resolve;
 use resolve::*;
 pub use substitution::SubstCtx;
+pub(crate) use substitution::is_bare_env_ref;
 pub use substitution::substitute;
 use substitution::*;
 

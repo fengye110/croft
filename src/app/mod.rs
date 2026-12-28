@@ -1029,6 +1029,8 @@ enum MenuAction {
         target: crate::dap::session::VariableTarget,
         value: String,
     },
+    /// WATCH row: edit expression `index` in place.
+    EditDebugWatch(usize),
     /// WATCH row: stop watching expression `index`.
     RemoveDebugWatch(usize),
     /// CALL STACK row: copy the whole stack, a frame a line.
@@ -3712,6 +3714,10 @@ pub struct App {
     /// compound. Exclusive with `selected_debug_config`: a compound and a
     /// configuration may share a name, so one string cannot say which (#567).
     selected_debug_compound: Option<String>,
+    /// 用户是否显式选过调试目标（配置、compound 或 Debug active file）。
+    /// 未显式选择时，`ensure_default_debug_config` 自动选中本工作区
+    /// `.croft/launch.json` 的第一个可见配置；工作区切换时重置。
+    debug_target_explicit: bool,
     /// A config launch parked behind its `preLaunchTask`: the task runs in
     /// its pane, and the FinishedCommand sweep launches (exit 0) or aborts
     /// (non-zero) when the matching command completes. Replaced by a newer
@@ -5087,6 +5093,7 @@ impl App {
             process_picker: None,
             selected_debug_config: None,
             selected_debug_compound: None,
+            debug_target_explicit: false,
             pending_debug_launch: None,
             input_run: None,
             pending_attach: None,

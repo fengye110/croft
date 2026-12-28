@@ -72,6 +72,10 @@ use clap::Parser;
 use cli::Cli;
 
 fn main() -> Result<()> {
+    #[cfg(feature = "cortex-m3-debug")]
+    if std::env::args_os().skip(1).eq(["debug-adapter","cortex-m3","--stdio"].map(std::ffi::OsString::from)) {
+        return croft_cortex_m3_debug::serve_stdio();
+    }
     croft_software_core::mark_real_binary();
     cold_pager::reinstall_after_rust_init();
     startup_trace::init();

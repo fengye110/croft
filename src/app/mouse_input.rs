@@ -3542,6 +3542,10 @@ impl App {
                         }
                     } else if self.run_debug.click_button(m.column, m.row) {
                         self.run_debug_button_action();
+                    } else if let Some(id) =
+                        self.run_debug.config_entry_at(m.column, m.row)
+                    {
+                        self.apply_debug_config_row(&id);
                     } else if self.run_debug.click_config(m.column, m.row) {
                         self.open_debug_config_picker();
                     }

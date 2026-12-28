@@ -180,6 +180,14 @@ impl App {
                     success,
                     variables_ref,
                 } if context == "repl" => {
+                    if success && expression.starts_with("/m3 ") && result.starts_with("M3 | ") {
+                        self.message_card = Some(crate::widgets::message_card::MessageCard::new(
+                            &format!("Cortex-M3  {}", expression),
+                            &result,
+                        ));
+                        changed = true;
+                        continue;
+                    }
                     for (i, line) in expression.lines().enumerate() {
                         let prefix = if i == 0 { "❯ " } else { "  " };
                         self.debug_console_push(format!("{prefix}{}", line.replace('\t', "    ")));
@@ -307,9 +315,17 @@ impl App {
                         self.refresh_watches();
                     }
                     self.refresh_inline_values();
+                    self.refresh_add_watch_completions();
                     changed = true;
                 }
                 DapEvent::Stopped { reason, .. } => {
+                    if self
+                        .message_card
+                        .as_ref()
+                        .is_some_and(|c| c.title.starts_with("Cortex-M3  /m3 "))
+                    {
+                        self.message_card = None;
+                    }
                     self.run_debug.feedback = Some(format!("Paused ({reason})"));
                     self.run_debug.feedback_is_error = false;
                     self.watch_baseline_pending = true;
@@ -325,9 +341,18 @@ impl App {
                     self.debug.pause_reason = Some(reason);
                     self.debug.revealed_stop = None;
                     self.clear_all_stop_lines();
+                    self.refresh_add_watch_completions();
                 }
                 DapEvent::Continued => {
+                    if self
+                        .message_card
+                        .as_ref()
+                        .is_some_and(|c| c.title.starts_with("Cortex-M3  /m3 "))
+                    {
+                        self.message_card = None;
+                    }
                     self.clear_debug_handles();
+                    self.refresh_add_watch_completions();
                     if self.list_picker.as_ref().is_some_and(|p| {
                         matches!(
                             p.purpose,
@@ -370,6 +395,7 @@ impl App {
                         .unwrap_or_default();
                     let total: usize = unverified.values().map(|s| s.len()).sum();
                     self.editor.unverified_breakpoints = unverified;
+                    self.broadcast_unverified_breakpoints_from_active();
                     if total > 0 {
                         self.status = format!(
                             "{total} breakpoint(s) could not bind (no executable code on that line)"
@@ -433,6 +459,8 @@ impl App {
                 self.debug.revealed_stop = None;
                 self.clear_all_stop_lines();
                 self.editor.unverified_breakpoints.clear();
+                self.broadcast_unverified_breakpoints_from_active();
+                self.refresh_add_watch_completions();
                 // A session that ends on its own must take croft's own
                 // breakpoint with it, exactly as Shift+F5 does (#373):
                 // this is the path a passing test takes, so it is the
@@ -504,7 +532,7 @@ impl App {
                 crate::dap::reaper::reap_orphaned_js_debug_async(std::time::Duration::from_millis(
                     REAPER_TEARDOWN_GRACE_MS,
                 ));
-                let had_breakpoints = !self.editor.breakpoints.is_empty();
+                let had_breakpoints = !self.breakpoint_snapshot().lines.is_empty();
                 match launch_error {
                     Some(reason) => {
                         let msg = format!("Could not start debugging: {reason}");

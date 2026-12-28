@@ -1,5 +1,5 @@
 use ratatui::style::{Color, Modifier, Style};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, RwLock};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
@@ -845,6 +845,8 @@ pub enum LangKind {
     /// `<style>` blocks in the language their `lang` attribute names.
     Vue,
     Svelte,
+    /// ARM/Thumb 汇编（`.s`/`.S`），使用内置词法高亮器而非 tree-sitter。
+    ArmAsm,
 }
 
 /// Display name for a language mode, matching VS Code's status-bar labels.
@@ -879,15 +881,16 @@ pub fn language_label(lang: Option<LangKind>) -> &'static str {
         Some(LangKind::Dockerfile) => "Dockerfile",
         Some(LangKind::Vue) => "Vue",
         Some(LangKind::Svelte) => "Svelte",
+        Some(LangKind::ArmAsm) => "ARM Assembly",
     }
 }
 
-/// The bare tree-sitter grammar handle for `kind` — the parser the
-/// expand-selection node-ancestry fallback walks (#254). Kept beside
-/// `build_config` so a new grammar joins highlighting and selection
-/// growth in one place.
-pub fn language_for(kind: LangKind) -> tree_sitter::Language {
-    match kind {
+/// 返回 `kind` 的 tree-sitter 语法句柄，供 expand-selection 的节点祖先回退
+/// 路径使用（#254）；没有 tree-sitter 语法的语言（如使用内置词法高亮器的
+/// ARM 汇编）返回 `None`。放在 `build_config` 旁，让新语法在高亮与选择扩展
+/// 两处一起接入。
+pub fn language_for(kind: LangKind) -> Option<tree_sitter::Language> {
+    Some(match kind {
         LangKind::Rust => tree_sitter_rust::LANGUAGE.into(),
         LangKind::Python => tree_sitter_python::LANGUAGE.into(),
         LangKind::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
@@ -914,7 +917,9 @@ pub fn language_for(kind: LangKind) -> tree_sitter::Language {
         LangKind::Make => tree_sitter_make::LANGUAGE.into(),
         LangKind::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
         LangKind::Vue | LangKind::Svelte => tree_sitter_html::LANGUAGE.into(),
-    }
+        // 内置词法高亮，没有 tree-sitter 语法。
+        LangKind::ArmAsm => return None,
+    })
 }
 
 pub fn lang_for_extension(ext: &str) -> Option<LangKind> {
@@ -949,6 +954,7 @@ pub fn lang_for_extension(ext: &str) -> Option<LangKind> {
         "dockerfile" | "containerfile" => LangKind::Dockerfile,
         "vue" => LangKind::Vue,
         "svelte" => LangKind::Svelte,
+        "s" | "S" => LangKind::ArmAsm,
         _ => return None,
     })
 }
@@ -1038,9 +1044,9 @@ pub fn lang_for_first_line(first_line: &str) -> Option<LangKind> {
     None
 }
 
-/// The highlighter language for a VS Code language id (`html`,
-/// `typescriptreact`, `shellscript`), the ids `files_associations` names
-/// (#1574). None for an id croft has no grammar for.
+/// VS Code 语言 id（`html`、`typescriptreact`、`shellscript`、`asm` 等，
+/// 即 `files.associations` 使用的 id，#1574）对应的高亮语言；croft 没有
+/// 对应高亮器的 id 返回 `None`。
 pub fn lang_for_language_id(id: &str) -> Option<LangKind> {
     Some(match normalised_language_id(id).as_str() {
         "rust" => LangKind::Rust,
@@ -1070,6 +1076,7 @@ pub fn lang_for_language_id(id: &str) -> Option<LangKind> {
         "dockerfile" => LangKind::Dockerfile,
         "vue" => LangKind::Vue,
         "svelte" => LangKind::Svelte,
+        "asm" => LangKind::ArmAsm,
         _ => return None,
     })
 }
@@ -1094,6 +1101,7 @@ pub fn normalised_language_id(id: &str) -> String {
         "py" => "python",
         "rs" => "rust",
         "rb" => "ruby",
+        "assembly" | "arm" | "armasm" | "arm-asm" => "asm",
         "text" | "txt" | "plain" => "plaintext",
         _ => return id,
     }
@@ -1229,6 +1237,7 @@ pub fn lang_for_fence(info: &str) -> Option<LangKind> {
         "ruby" => LangKind::Ruby,
         "make" | "makefile" => LangKind::Make,
         "docker" => LangKind::Dockerfile,
+        "asm" | "arm" | "assembly" | "armasm" => LangKind::ArmAsm,
         other => return lang_for_extension(other),
     })
 }
@@ -1285,19 +1294,19 @@ struct LangQueries {
     locals: std::borrow::Cow<'static, str>,
 }
 
-/// True when `kind` uses the direct incremental `tree_sitter::Tree` engine
-/// (every bundled language except the 4 injection-heavy markup grammars
-/// `Markdown`, `Html`, `Vue`, and `Svelte`).
+/// 当 `kind` 使用直接的增量 `tree_sitter::Tree` 引擎时返回 true：除四个含
+/// 注入的标记语法（`Markdown`、`Html`、`Vue`、`Svelte`）与内置词法高亮的
+/// ARM 汇编（`ArmAsm`）外，所有内置语言都使用增量解析。
 pub fn supports_incremental(kind: LangKind) -> bool {
     !matches!(
         kind,
-        LangKind::Markdown | LangKind::Html | LangKind::Vue | LangKind::Svelte
+        LangKind::Markdown | LangKind::Html | LangKind::Vue | LangKind::Svelte | LangKind::ArmAsm
     )
 }
 
-fn lang_queries(kind: LangKind) -> LangQueries {
+fn lang_queries(kind: LangKind) -> Option<LangQueries> {
     use std::borrow::Cow;
-    match kind {
+    Some(match kind {
         LangKind::Rust => {
             // Prepend a broad `(identifier) @variable` carrier so the locals
             // query can emit a parameter reference's resolved colour (the
@@ -1602,11 +1611,13 @@ fn lang_queries(kind: LangKind) -> LangQueries {
             injections: "",
             locals: Cow::Borrowed(""),
         },
-    }
+        // ARM 汇编走内置词法高亮器，没有 tree-sitter 语法查询。
+        LangKind::ArmAsm => return None,
+    })
 }
 
 fn build_config(kind: LangKind) -> Option<HighlightConfiguration> {
-    let q = lang_queries(kind);
+    let q = lang_queries(kind)?;
     let mut cfg = HighlightConfiguration::new(
         q.language,
         q.name,
@@ -1678,7 +1689,7 @@ fn shared_incremental_config(kind: LangKind) -> Option<&'static IncrementalConfi
 }
 
 fn build_incremental_config(kind: LangKind) -> Option<IncrementalConfig> {
-    let q = lang_queries(kind);
+    let q = lang_queries(kind)?;
     let has_locals = !q.locals.trim().is_empty();
     let mut combined = String::with_capacity(q.locals.len() + q.highlights.len() + 1);
     let locals_len = q.locals.len();
@@ -2732,6 +2743,9 @@ fn highlight_text_with_palette_cancel(
     palette: &SyntaxPalette,
     cancel: Option<&std::sync::atomic::AtomicUsize>,
 ) -> Option<HighlightWithProtected> {
+    if kind == LangKind::ArmAsm {
+        return highlight_arm_asm_with_palette(text, line_starts, palette, cancel);
+    }
     if supports_incremental(kind) {
         let tree = parse_tree_incremental(kind, text, None, cancel)?;
         return highlight_tree_with_palette_cancel(
@@ -2871,6 +2885,1083 @@ fn project_range(
         }
     }
     *cursor_line = line_idx.min(line_starts.len().saturating_sub(1));
+}
+
+// ===== 内置 ARM/Thumb 汇编词法高亮 =====================================
+//
+// tree-sitter 没有内置 ARM 汇编语法，这里逐字节扫描词法并复用现有 capture
+// 角色输出 `HiSpan` 与 protected 范围，因此配色、注释标签复染、括号着色和
+// 主题切换都与其它语言一致。覆盖 GNU as 的 ARM/Thumb 常见写法：`.` 开头的
+// 伪指令、C 预处理器指令（`.S`）、`@`/`//`/`/* */` 注释、寄存器、立即数、
+// 数字局部标签（`1:`、`1b`、`2f`）、宏标签（`loop\@:`）以及
+// `#define`/`.macro`/`.equ` 符号表。
+
+const ARM_ASM_CONDITION_CODES: &[&str] = &[
+    "eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le",
+    "al",
+];
+
+const ARM_ASM_MNEMONICS: &[&str] = &[
+    "adc", "add", "adr", "and", "asr", "b", "bic", "bkpt", "bl", "blx", "bx", "cbnz", "cbz", "cdp",
+    "clrex", "clz", "cmn", "cmp", "cps", "cpsid", "cpsie", "dbg", "dmb", "dsb", "eor", "hvc",
+    "isb", "it", "ldc", "ldm", "ldmda", "ldmdb", "ldmea", "ldmed", "ldmfa", "ldmfd", "ldmia",
+    "ldmib", "ldr", "ldrb", "ldrbt", "ldrd", "ldrex", "ldrexb", "ldrexh", "ldrh", "ldrht", "ldrsb",
+    "ldrsbt", "ldrsh", "ldrsht", "ldrt", "lsl", "lsr", "mcr", "mcrr", "mla", "mls", "mov", "movt",
+    "movw", "mrc", "mrrc", "mrs", "msr", "mul", "mvn", "neg", "nop", "orn", "orr", "pkhbt",
+    "pkhtb", "pld", "pli", "pop", "push", "qadd", "qdadd", "qdsub", "qsub", "rbit", "rev", "rev16",
+    "revsh", "rfe", "ror", "rrx", "rrxs", "rsb", "rsc", "sadd16", "sadd8", "sasx", "sbc", "sbfx",
+    "sdiv", "sel", "setend", "sev", "smc", "smlabb", "smlabt", "smlad", "smladx", "smlald",
+    "smlaldx", "smlal", "smlalbb", "smlalbt", "smlaltb", "smlaltt", "smlatb", "smlatt", "smlawb",
+    "smlawt", "smlsd", "smlsdx", "smlsld", "smlsldx", "smmul", "smmulr", "smmla", "smmlar",
+    "smmls", "smmlsr", "smuad", "smuadx", "smulbb", "smulbt", "smull", "smultb", "smultt",
+    "smulwb", "smulwt", "smusd", "smusdx", "srs", "ssat", "ssat16", "ssax", "ssub16", "ssub8",
+    "stc", "stm", "stmda", "stmdb", "stmea", "stmed", "stmfa", "stmfd", "stmia", "stmib", "str",
+    "strb", "strbt", "strd", "strex", "strexb", "strexh", "strh", "strht", "strt", "sub", "svc",
+    "swi", "sxtab", "sxtab16", "sxtah", "sxtb", "sxtb16", "sxth", "tbb", "tbh", "teq", "tst",
+    "uadd16", "uadd8", "uasx", "ubfx", "udf", "udiv", "umlal", "umull", "usat", "usat16", "usax",
+    "usub16", "usub8", "uxtab", "uxtab16", "uxtah", "uxtb", "uxtb16", "uxth", "vabs", "vadd",
+    "vcmp", "vcmpe", "vcvt", "vdiv", "vfma", "vfms", "vfnma", "vfnms", "vldm", "vldmia", "vldmdb",
+    "vldr", "vmov", "vmrs", "vmsr", "vmul", "vneg", "vnmla", "vnmls", "vnmul", "vpop", "vpush",
+    "vsqrt", "vstm", "vstmia", "vstmdb", "vstr", "vsub", "wfe", "wfi", "yield",
+];
+
+struct ArmAsmStyles {
+    comment: Style,
+    preprocessor: Style,
+    directive: Style,
+    instruction: Style,
+    register: Style,
+    number: Style,
+    constant: Style,
+    label: Style,
+    macro_call: Style,
+    parameter: Style,
+    string: Style,
+    variable: Style,
+    operator: Style,
+    bracket: Style,
+    delimiter: Style,
+    is_light: bool,
+}
+
+impl ArmAsmStyles {
+    fn new(palette: &SyntaxPalette) -> Self {
+        let style = |name: &str| palette_style_for_name(palette, name);
+        Self {
+            comment: style("comment"),
+            preprocessor: style("attribute"),
+            directive: style("type"),
+            instruction: style("keyword"),
+            register: style("variable.builtin"),
+            number: style("number"),
+            constant: style("constant"),
+            label: style("function"),
+            macro_call: style("function.macro"),
+            parameter: style("variable.parameter"),
+            string: style("string"),
+            variable: style("variable"),
+            operator: style("operator"),
+            bracket: style("punctuation.bracket"),
+            delimiter: style("punctuation.delimiter"),
+            is_light: palette_is_light(palette),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ArmAsmSymbols {
+    labels: HashSet<String>,
+    macros: HashSet<String>,
+    equates: HashSet<String>,
+}
+
+struct ArmAsmEmitter<'a> {
+    text: &'a [u8],
+    line_starts: &'a [usize],
+    per_line: &'a mut [Vec<HiSpan>],
+    protected: &'a mut Vec<(usize, usize)>,
+    cursor_line: usize,
+    comment_style: Style,
+    is_light: bool,
+}
+
+impl ArmAsmEmitter<'_> {
+    fn span(&mut self, start: usize, end: usize, style: Style) {
+        if start >= end {
+            return;
+        }
+        project_range(
+            start,
+            end,
+            style,
+            self.line_starts,
+            &mut self.cursor_line,
+            self.per_line,
+        );
+    }
+
+    fn protected(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        match self.protected.last_mut() {
+            Some(last) if last.1 >= start => last.1 = last.1.max(end),
+            _ => self.protected.push((start, end)),
+        }
+    }
+
+    fn comment(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        self.protected(start, end);
+        for (s, e, style) in
+            comment_keyword_spans(self.text, start, end, self.comment_style, self.is_light)
+        {
+            project_range(
+                s,
+                e,
+                style,
+                self.line_starts,
+                &mut self.cursor_line,
+                self.per_line,
+            );
+        }
+    }
+
+    fn string(&mut self, start: usize, end: usize, style: Style) {
+        self.protected(start, end);
+        self.span(start, end, style);
+    }
+}
+
+fn find_asm_line_end(text: &[u8], from: usize) -> usize {
+    if from >= text.len() {
+        return text.len();
+    }
+    memchr::memchr(b'\n', &text[from..])
+        .map(|i| from + i)
+        .unwrap_or(text.len())
+}
+
+fn find_asm_comment_close(text: &[u8], from: usize, line_end: usize) -> Option<usize> {
+    let end = line_end.min(text.len());
+    let mut i = from;
+    while i + 1 < end {
+        if text[i] == b'*' && text[i + 1] == b'/' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_asm_byte(text: &[u8], needle: u8, from: usize, line_end: usize) -> Option<usize> {
+    let end = line_end.min(text.len());
+    let mut i = from;
+    while i < end {
+        if text[i] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_asm_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+fn is_asm_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+/// 扫描普通标识符，允许内部 `.`（如 `bne.n`、`foo.bar`）与宏参数 `\x`（如
+/// `loop\@`），但不吃掉行末孤立的 `.`。
+fn scan_asm_ident(text: &[u8], start: usize, line_end: usize) -> usize {
+    let mut p = start;
+    while p < line_end {
+        let b = text[p];
+        if is_asm_ident_continue(b) {
+            p += 1;
+        } else if b == b'.'
+            && p + 1 < line_end
+            && (text[p + 1].is_ascii_alphanumeric() || text[p + 1] == b'_' || text[p + 1] == b'$')
+        {
+            p += 1;
+        } else if b == b'\\'
+            && p + 1 < line_end
+            && text[p + 1].is_ascii()
+            && !text[p + 1].is_ascii_whitespace()
+        {
+            p += 2;
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+/// 扫描 `.` 开头的伪指令或符号（`.syntax`、`.Lloop`、`.text.Reset_Handler`）。
+fn scan_asm_dotted(text: &[u8], start: usize, line_end: usize) -> usize {
+    let mut p = start + 1;
+    if p < line_end && (is_asm_ident_start(text[p]) || text[p] == b'_') {
+        p += 1;
+        while p < line_end {
+            let b = text[p];
+            if is_asm_ident_continue(b) {
+                p += 1;
+            } else if b == b'.'
+                && p + 1 < line_end
+                && (text[p + 1].is_ascii_alphanumeric()
+                    || text[p + 1] == b'_'
+                    || text[p + 1] == b'$')
+            {
+                p += 1;
+            } else if b == b'\\'
+                && p + 1 < line_end
+                && text[p + 1].is_ascii()
+                && !text[p + 1].is_ascii_whitespace()
+            {
+                p += 2;
+            } else {
+                break;
+            }
+        }
+    }
+    p
+}
+
+/// 宏参数（`\msg_char`、`\@`）；续行反斜杠由调用方先行识别。
+fn scan_asm_backslash_token(text: &[u8], start: usize, line_end: usize) -> usize {
+    let mut p = start + 1;
+    if p < line_end && text[p].is_ascii() && !text[p].is_ascii_whitespace() {
+        p += 1;
+        while p < line_end && is_asm_ident_continue(text[p]) {
+            p += 1;
+        }
+    }
+    p
+}
+
+fn scan_asm_quoted(text: &[u8], start: usize, quote: u8, line_end: usize) -> Option<usize> {
+    let mut p = start + 1;
+    while p < line_end {
+        match text[p] {
+            b'\\' => {
+                p += 1;
+                if p < line_end {
+                    p += 1;
+                }
+            }
+            b if b == quote => return Some(p + 1),
+            _ => p += 1,
+        }
+    }
+    None
+}
+
+/// `1b` / `2f` 这类数字局部标签引用（返回结束偏移）。
+fn scan_asm_local_label_ref(text: &[u8], start: usize, line_end: usize) -> Option<usize> {
+    let mut p = start;
+    while p < line_end && text[p].is_ascii_digit() {
+        p += 1;
+    }
+    if p == start || p >= line_end || !matches!(text[p], b'b' | b'f') {
+        return None;
+    }
+    if p + 1 < line_end && is_asm_ident_continue(text[p + 1]) {
+        return None;
+    }
+    Some(p + 1)
+}
+
+fn scan_asm_number(text: &[u8], start: usize, line_end: usize) -> usize {
+    let mut p = start;
+    if text[p] == b'0' && p + 1 < line_end && matches!(text[p + 1], b'x' | b'X') {
+        p += 2;
+        while p < line_end && (text[p].is_ascii_hexdigit() || text[p] == b'_') {
+            p += 1;
+        }
+        return p;
+    }
+    if text[p] == b'0'
+        && p + 2 < line_end
+        && matches!(text[p + 1], b'b' | b'B')
+        && matches!(text[p + 2], b'0' | b'1' | b'_')
+    {
+        p += 2;
+        while p < line_end && matches!(text[p], b'0' | b'1' | b'_') {
+            p += 1;
+        }
+        return p;
+    }
+    while p < line_end && (text[p].is_ascii_digit() || text[p] == b'_') {
+        p += 1;
+    }
+    if p + 1 < line_end && text[p] == b'.' && text[p + 1].is_ascii_digit() {
+        p += 1;
+        while p < line_end && (text[p].is_ascii_digit() || text[p] == b'_') {
+            p += 1;
+        }
+    }
+    if p < line_end && matches!(text[p], b'e' | b'E') {
+        let mut q = p + 1;
+        if q < line_end && matches!(text[q], b'+' | b'-') {
+            q += 1;
+        }
+        if q < line_end && text[q].is_ascii_digit() {
+            p = q;
+            while p < line_end && (text[p].is_ascii_digit() || text[p] == b'_') {
+                p += 1;
+            }
+        }
+    }
+    p
+}
+
+fn arm_syntax_lower(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    if let Some(base) = lower
+        .strip_suffix(".w")
+        .or_else(|| lower.strip_suffix(".n"))
+    {
+        return base.to_string();
+    }
+    lower
+}
+
+fn arm_syntax_is_it(word: &str) -> bool {
+    let lower = arm_syntax_lower(word);
+    let bytes = lower.as_bytes();
+    bytes.len() >= 2
+        && bytes.len() <= 5
+        && bytes.starts_with(b"it")
+        && bytes[2..].iter().all(|&b| b == b't' || b == b'e')
+}
+
+/// 指令的候选基名：原文、去掉标志后缀 `s`、去掉条件码、以及二者组合
+/// （例如 `bne.n` → `b`、`addsne` → `add`）。
+fn arm_syntax_bases(word: &str) -> Vec<String> {
+    let lower = arm_syntax_lower(word);
+    let mut bases = Vec::with_capacity(4);
+    bases.push(lower.clone());
+    let push = |candidate: &str, bases: &mut Vec<String>| {
+        if !candidate.is_empty() && !bases.iter().any(|b| b == candidate) {
+            bases.push(candidate.to_string());
+        }
+    };
+    if let Some(no_s) = lower.strip_suffix('s') {
+        push(no_s, &mut bases);
+    }
+    for &cond in ARM_ASM_CONDITION_CODES {
+        if let Some(no_cond) = lower.strip_suffix(cond) {
+            push(no_cond, &mut bases);
+            if let Some(no_s) = no_cond.strip_suffix('s') {
+                push(no_s, &mut bases);
+            }
+        }
+        if let Some(no_s) = lower.strip_suffix('s')
+            && let Some(no_cond) = no_s.strip_suffix(cond)
+        {
+            push(no_cond, &mut bases);
+        }
+    }
+    bases
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmMnemonicKind {
+    None,
+    Instruction,
+    Branch,
+    It,
+}
+
+fn arm_syntax_classify(word: &str) -> ArmMnemonicKind {
+    if arm_syntax_is_it(word) {
+        return ArmMnemonicKind::It;
+    }
+    let bases = arm_syntax_bases(word);
+    if !bases
+        .iter()
+        .any(|base| ARM_ASM_MNEMONICS.contains(&base.as_str()))
+    {
+        return ArmMnemonicKind::None;
+    }
+    if bases
+        .iter()
+        .any(|base| matches!(base.as_str(), "b" | "bl" | "blx" | "bx"))
+    {
+        ArmMnemonicKind::Branch
+    } else {
+        ArmMnemonicKind::Instruction
+    }
+}
+
+fn is_arm_condition_code(word: &str) -> bool {
+    word.len() == 2
+        && ARM_ASM_CONDITION_CODES
+            .iter()
+            .any(|c| word.eq_ignore_ascii_case(c))
+}
+
+fn is_arm_register(word: &str) -> bool {
+    if word.is_empty() || word.len() > 12 {
+        return false;
+    }
+    let lower = word.to_ascii_lowercase();
+    match lower.as_str() {
+        "sp" | "lr" | "pc" | "fp" | "ip" | "sl" | "sb" | "a1" | "a2" | "a3" | "a4" | "v1"
+        | "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "cpsr" | "spsr" | "apsr" | "xpsr"
+        | "ipsr" | "epsr" | "iepsr" | "iapsr" | "msp" | "psp" | "primask" | "basepri"
+        | "basepri_max" | "faultmask" | "control" | "fpscr" | "fpexc" | "fpsid" => return true,
+        _ => {}
+    }
+    let Some(first) = lower.bytes().next() else {
+        return false;
+    };
+    let digits = &lower[1..];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(n) = digits.parse::<u8>() else {
+        return false;
+    };
+    match first {
+        b'r' => n <= 15,
+        b's' | b'd' => n <= 31,
+        b'q' => n <= 15,
+        _ => false,
+    }
+}
+
+fn looks_like_asm_constant(word: &str) -> bool {
+    let mut has_letter = false;
+    for b in word.bytes() {
+        if b.is_ascii_uppercase() {
+            has_letter = true;
+        } else if !b.is_ascii_digit() && b != b'_' && b != b'$' {
+            return false;
+        }
+    }
+    has_letter
+}
+
+fn arm_asm_word_style(
+    word: &str,
+    symbols: &ArmAsmSymbols,
+    styles: &ArmAsmStyles,
+    preproc_line: bool,
+) -> Style {
+    if preproc_line && word == "defined" {
+        return styles.macro_call;
+    }
+    if symbols.labels.contains(word) {
+        return styles.label;
+    }
+    if symbols.macros.contains(word) {
+        return styles.macro_call;
+    }
+    if symbols.equates.contains(word) {
+        return styles.constant;
+    }
+    if is_arm_register(word) {
+        return styles.register;
+    }
+    if is_arm_condition_code(word) && word == word.to_ascii_uppercase() {
+        return styles.instruction;
+    }
+    if looks_like_asm_constant(word) {
+        return styles.constant;
+    }
+    styles.variable
+}
+
+/// 预扫描标签、宏与 `.equ`/`.set` 常量名，让前向引用也能着色；忽略注释与
+/// 字符串中的内容。
+fn scan_arm_asm_symbols(text: &[u8]) -> ArmAsmSymbols {
+    let mut symbols = ArmAsmSymbols::default();
+    let mut in_block_comment = false;
+    let mut preproc_cont = false;
+    let mut line_start = 0usize;
+    loop {
+        let line_end = find_asm_line_end(text, line_start);
+        let line = &text[line_start..line_end];
+        let mut i = 0usize;
+        let mut at_line_start = true;
+        let mut preproc_line = preproc_cont;
+        preproc_cont = false;
+        let mut pending_macro_name = false;
+        let mut pending_equ_name = false;
+        let mut pending_define_name = false;
+        let mut pending_decl = false;
+        let mut expect_include_angle = false;
+        while i < line.len() {
+            if in_block_comment {
+                if let Some(close) = find_asm_comment_close(line, i, line.len()) {
+                    i = close + 2;
+                    in_block_comment = false;
+                    continue;
+                }
+                break;
+            }
+            let b = line[i];
+            if b == b' ' || b == b'\t' || b == b'\r' {
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < line.len() && line[i + 1] == b'/' {
+                break;
+            }
+            if b == b'/' && i + 1 < line.len() && line[i + 1] == b'*' {
+                if let Some(close) = find_asm_comment_close(line, i + 2, line.len()) {
+                    i = close + 2;
+                } else {
+                    in_block_comment = true;
+                    break;
+                }
+                continue;
+            }
+            if b == b'@' {
+                break;
+            }
+            if b == b'\\'
+                && line[i + 1..]
+                    .iter()
+                    .all(|&c| matches!(c, b' ' | b'\t' | b'\r'))
+            {
+                if preproc_line {
+                    preproc_cont = true;
+                }
+                break;
+            }
+            if b == b'"' || b == b'\'' {
+                if let Some(end) = scan_asm_quoted(line, i, b, line.len()) {
+                    i = end;
+                } else if b == b'\'' {
+                    i += 1;
+                } else {
+                    break;
+                }
+                at_line_start = false;
+                continue;
+            }
+            if preproc_line && expect_include_angle && b == b'<' {
+                i = find_asm_byte(line, b'>', i + 1, line.len())
+                    .map(|c| c + 1)
+                    .unwrap_or(line.len());
+                expect_include_angle = false;
+                at_line_start = false;
+                continue;
+            }
+            if at_line_start && !preproc_line && b == b'#' {
+                let mut q = i + 1;
+                while q < line.len() && matches!(line[q], b' ' | b'\t') {
+                    q += 1;
+                }
+                if q < line.len() && (line[q].is_ascii_alphabetic() || line[q] == b'_') {
+                    let end = scan_asm_ident(line, q, line.len());
+                    let name = std::str::from_utf8(&line[q..end])
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    preproc_line = true;
+                    pending_define_name = name == "define";
+                    expect_include_angle =
+                        matches!(name.as_str(), "include" | "include_next" | "import");
+                    i = end;
+                    at_line_start = false;
+                    continue;
+                }
+            }
+            if b == b'#' {
+                i += 1;
+                at_line_start = false;
+                continue;
+            }
+            if b == b'.'
+                && i + 1 < line.len()
+                && (is_asm_ident_start(line[i + 1]) || line[i + 1] == b'.')
+            {
+                let end = scan_asm_dotted(line, i, line.len());
+                let word = std::str::from_utf8(&line[i..end]).unwrap_or("");
+                if end < line.len() && line[end] == b':' {
+                    symbols.labels.insert(word.to_string());
+                    i = end + 1;
+                    at_line_start = false;
+                    continue;
+                }
+                match word.to_ascii_lowercase().as_str() {
+                    ".macro" | ".macroname" => pending_macro_name = true,
+                    ".equ" | ".set" | ".equiv" => pending_equ_name = true,
+                    ".global" | ".globl" | ".weak" | ".extern" | ".type" | ".size" | ".hidden"
+                    | ".protected" | ".internal" => pending_decl = true,
+                    ".include" | ".include_next" => expect_include_angle = true,
+                    _ => {}
+                }
+                i = end;
+                at_line_start = false;
+                continue;
+            }
+            if is_asm_ident_start(b) {
+                let end = scan_asm_ident(line, i, line.len());
+                let word = std::str::from_utf8(&line[i..end]).unwrap_or("");
+                let is_label_def = end < line.len() && line[end] == b':';
+                if pending_macro_name {
+                    pending_macro_name = false;
+                    symbols.macros.insert(word.to_string());
+                } else if pending_equ_name {
+                    pending_equ_name = false;
+                    symbols.equates.insert(word.to_string());
+                } else if pending_define_name && preproc_line {
+                    pending_define_name = false;
+                    symbols.macros.insert(word.to_string());
+                } else if pending_decl {
+                    pending_decl = false;
+                    symbols.labels.insert(word.to_string());
+                } else if is_label_def {
+                    symbols.labels.insert(word.to_string());
+                }
+                i = if is_label_def { end + 1 } else { end };
+                at_line_start = false;
+                continue;
+            }
+            if b.is_ascii_digit() {
+                let mut q = i;
+                while q < line.len() && line[q].is_ascii_digit() {
+                    q += 1;
+                }
+                if q > i && q < line.len() && line[q] == b':' {
+                    symbols
+                        .labels
+                        .insert(std::str::from_utf8(&line[i..q]).unwrap_or("").to_string());
+                    i = q + 1;
+                    at_line_start = false;
+                    continue;
+                }
+                i = q;
+                at_line_start = false;
+                continue;
+            }
+            if b == b'\\' {
+                i = scan_asm_backslash_token(line, i, line.len()).max(i + 1);
+                at_line_start = false;
+                continue;
+            }
+            i += 1;
+            at_line_start = false;
+        }
+        if line_end >= text.len() {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+    symbols
+}
+
+fn highlight_arm_asm_with_palette(
+    text: &[u8],
+    line_starts: &[usize],
+    palette: &SyntaxPalette,
+    cancel: Option<&std::sync::atomic::AtomicUsize>,
+) -> Option<HighlightWithProtected> {
+    use std::sync::atomic::Ordering;
+
+    let mut per_line: Vec<Vec<HiSpan>> = vec![Vec::new(); line_starts.len()];
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    if text.is_empty() || line_starts.is_empty() {
+        return Some((per_line, protected));
+    }
+    let styles = ArmAsmStyles::new(palette);
+    let symbols = scan_arm_asm_symbols(text);
+    let mut emitter = ArmAsmEmitter {
+        text,
+        line_starts,
+        per_line: &mut per_line,
+        protected: &mut protected,
+        cursor_line: 0,
+        comment_style: styles.comment,
+        is_light: styles.is_light,
+    };
+
+    let mut pos = 0usize;
+    let mut line_end = find_asm_line_end(text, 0);
+    let mut in_block_comment = false;
+    let mut preproc_line = false;
+    let mut expect_instruction = true;
+    let mut at_line_start = true;
+    let mut pending_define_name = false;
+    let mut pending_macro_name = false;
+    let mut pending_equ_name = false;
+    let mut pending_macro_params = false;
+    let mut expect_include_angle = false;
+    let mut branch_target_pending = false;
+    let mut pending_it_condition = false;
+    let mut line_continues = false;
+    let mut steps = 0usize;
+
+    while pos < text.len() {
+        steps = steps.wrapping_add(1);
+        if steps & 0x3FF == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed) != 0) {
+            return None;
+        }
+
+        if in_block_comment {
+            if pos < line_end {
+                if let Some(close) = find_asm_comment_close(text, pos, line_end) {
+                    emitter.comment(pos, close + 2);
+                    pos = close + 2;
+                    in_block_comment = false;
+                } else {
+                    emitter.comment(pos, line_end);
+                    pos = line_end;
+                }
+                continue;
+            }
+            // 本行的块注释部分已到行尾：交给下面的换行分支推进 pos，
+            // 同时保持 in_block_comment 进入下一行。
+        }
+
+        let b = text[pos];
+        if b == b'\n' {
+            pos += 1;
+            line_end = find_asm_line_end(text, pos);
+            let next_preproc = line_continues && preproc_line;
+            let next_code = line_continues && !preproc_line;
+            preproc_line = next_preproc;
+            expect_instruction = !next_preproc && !next_code;
+            at_line_start = true;
+            pending_define_name = false;
+            pending_macro_name = false;
+            pending_equ_name = false;
+            pending_macro_params = false;
+            expect_include_angle = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            line_continues = false;
+            continue;
+        }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            pos += 1;
+            continue;
+        }
+
+        // `#include <系统头>`：整段按字符串着色。
+        if preproc_line && expect_include_angle && b == b'<' {
+            let end = find_asm_byte(text, b'>', pos + 1, line_end)
+                .map(|c| c + 1)
+                .unwrap_or(line_end);
+            emitter.string(pos, end, styles.string);
+            pos = end;
+            expect_include_angle = false;
+            at_line_start = false;
+            continue;
+        }
+
+        // 行尾续行反斜杠；其余反斜杠是宏参数（`\msg_char`、`\@`）。
+        if b == b'\\' {
+            if text[pos + 1..line_end]
+                .iter()
+                .all(|&c| matches!(c, b' ' | b'\t' | b'\r'))
+            {
+                emitter.span(pos, pos + 1, styles.operator);
+                line_continues = true;
+                pos = line_end;
+                continue;
+            }
+            let end = scan_asm_backslash_token(text, pos, line_end).max(pos + 1);
+            emitter.span(pos, end, styles.parameter);
+            pos = end;
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            continue;
+        }
+
+        // 注释：`//`、`@` 到行尾，`/* */` 可跨行。
+        if b == b'/' && pos + 1 < line_end && text[pos + 1] == b'/' {
+            emitter.comment(pos, line_end);
+            pos = line_end;
+            continue;
+        }
+        if b == b'/' && pos + 1 < line_end && text[pos + 1] == b'*' {
+            if let Some(close) = find_asm_comment_close(text, pos + 2, line_end) {
+                emitter.comment(pos, close + 2);
+                pos = close + 2;
+            } else {
+                emitter.comment(pos, line_end);
+                pos = line_end;
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if b == b'@' {
+            emitter.comment(pos, line_end);
+            pos = line_end;
+            continue;
+        }
+
+        // 字符串与字符字面量。
+        if b == b'"' {
+            let end = scan_asm_quoted(text, pos, b'"', line_end).unwrap_or(line_end);
+            emitter.string(pos, end, styles.string);
+            pos = end;
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            expect_include_angle = false;
+            continue;
+        }
+        if b == b'\'' {
+            if let Some(end) = scan_asm_quoted(text, pos, b'\'', line_end) {
+                emitter.string(pos, end, styles.string);
+                pos = end;
+            } else {
+                emitter.span(pos, pos + 1, styles.operator);
+                pos += 1;
+            }
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            expect_include_angle = false;
+            continue;
+        }
+
+        // C 预处理器行（`.S`）：行首 `#` 后跟指令名。
+        if at_line_start && expect_instruction && !preproc_line && b == b'#' {
+            let mut q = pos + 1;
+            while q < line_end && matches!(text[q], b' ' | b'\t') {
+                q += 1;
+            }
+            if q < line_end && (text[q].is_ascii_alphabetic() || text[q] == b'_') {
+                let name_end = scan_asm_ident(text, q, line_end);
+                let name = std::str::from_utf8(&text[q..name_end])
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                emitter.span(pos, name_end, styles.preprocessor);
+                preproc_line = true;
+                expect_instruction = false;
+                at_line_start = false;
+                pending_define_name = name == "define";
+                expect_include_angle =
+                    matches!(name.as_str(), "include" | "include_next" | "import");
+                pos = name_end;
+                continue;
+            }
+        }
+
+        // 行首 `#` 在普通操作数位置是立即数前缀或 C 字符串化操作符。
+        if b == b'#' {
+            emitter.span(pos, pos + 1, styles.operator);
+            pos += 1;
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            continue;
+        }
+
+        // 指令位置：伪指令、局部标签、普通标签、指令与宏调用。
+        if expect_instruction && !preproc_line {
+            if b == b'.'
+                && pos + 1 < line_end
+                && (is_asm_ident_start(text[pos + 1]) || text[pos + 1] == b'_')
+            {
+                let end = scan_asm_dotted(text, pos, line_end);
+                if end < line_end && text[end] == b':' {
+                    emitter.span(pos, end, styles.label);
+                    emitter.span(end, end + 1, styles.delimiter);
+                    pos = end + 1;
+                    at_line_start = false;
+                    continue;
+                }
+                let name = std::str::from_utf8(&text[pos..end])
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                emitter.span(pos, end, styles.directive);
+                expect_instruction = false;
+                at_line_start = false;
+                branch_target_pending = false;
+                pending_it_condition = false;
+                pending_macro_name = matches!(name.as_str(), ".macro" | ".macroname");
+                pending_equ_name = matches!(name.as_str(), ".equ" | ".set" | ".equiv");
+                if matches!(name.as_str(), ".include" | ".include_next" | ".incbin") {
+                    expect_include_angle = name == ".include";
+                }
+                pos = end;
+                continue;
+            }
+            if b.is_ascii_digit() {
+                let mut q = pos;
+                while q < line_end && text[q].is_ascii_digit() {
+                    q += 1;
+                }
+                if q > pos && q < line_end && text[q] == b':' {
+                    emitter.span(pos, q, styles.label);
+                    emitter.span(q, q + 1, styles.delimiter);
+                    pos = q + 1;
+                    at_line_start = false;
+                    continue;
+                }
+            }
+            if is_asm_ident_start(b) {
+                let end = scan_asm_ident(text, pos, line_end);
+                if end < line_end && text[end] == b':' {
+                    emitter.span(pos, end, styles.label);
+                    emitter.span(end, end + 1, styles.delimiter);
+                    pos = end + 1;
+                    at_line_start = false;
+                    continue;
+                }
+                let word = std::str::from_utf8(&text[pos..end]).unwrap_or("");
+                match arm_syntax_classify(word) {
+                    ArmMnemonicKind::It => {
+                        emitter.span(pos, end, styles.instruction);
+                        pending_it_condition = true;
+                        branch_target_pending = false;
+                    }
+                    ArmMnemonicKind::Branch => {
+                        emitter.span(pos, end, styles.instruction);
+                        branch_target_pending = true;
+                        pending_it_condition = false;
+                    }
+                    ArmMnemonicKind::Instruction => {
+                        emitter.span(pos, end, styles.instruction);
+                        branch_target_pending = false;
+                        pending_it_condition = false;
+                    }
+                    ArmMnemonicKind::None => {
+                        // 预扫描到的宏与未知的外部宏调用都放在指令位置。
+                        emitter.span(pos, end, styles.macro_call);
+                        branch_target_pending = false;
+                        pending_it_condition = false;
+                    }
+                }
+                expect_instruction = false;
+                at_line_start = false;
+                pos = end;
+                continue;
+            }
+        }
+
+        // 非指令位置的点符号：节名、`.L` 标签引用、当前地址的 `.`。
+        if b == b'.'
+            && pos + 1 < line_end
+            && (is_asm_ident_start(text[pos + 1]) || text[pos + 1] == b'_')
+        {
+            let end = scan_asm_dotted(text, pos, line_end);
+            let word = std::str::from_utf8(&text[pos..end]).unwrap_or("");
+            let style = if symbols.labels.contains(word) || word.starts_with(".L") {
+                styles.label
+            } else {
+                styles.variable
+            };
+            emitter.span(pos, end, style);
+            pos = end;
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            continue;
+        }
+
+        // `%function` / `%progbits` 等节标志与 ELF 重定位符号。
+        if b == b'%' {
+            let mut end = pos + 1;
+            while end < line_end && is_asm_ident_continue(text[end]) {
+                end += 1;
+            }
+            if end > pos + 1 {
+                emitter.span(pos, end, styles.directive);
+                pos = end;
+                at_line_start = false;
+                branch_target_pending = false;
+                pending_it_condition = false;
+                continue;
+            }
+        }
+
+        // 标识符：宏名/常量名、寄存器、标签引用、浮点条件码等。
+        if is_asm_ident_start(b) {
+            let end = scan_asm_ident(text, pos, line_end);
+            let word = std::str::from_utf8(&text[pos..end]).unwrap_or("");
+            let style = if preproc_line && pending_define_name {
+                pending_define_name = false;
+                styles.macro_call
+            } else if !preproc_line && pending_macro_name {
+                pending_macro_name = false;
+                pending_macro_params = true;
+                styles.macro_call
+            } else if !preproc_line && pending_equ_name {
+                pending_equ_name = false;
+                styles.constant
+            } else if !preproc_line && pending_macro_params {
+                styles.parameter
+            } else if branch_target_pending {
+                branch_target_pending = false;
+                if is_arm_register(word) {
+                    styles.register
+                } else {
+                    styles.label
+                }
+            } else if pending_it_condition {
+                pending_it_condition = false;
+                if is_arm_condition_code(word) {
+                    styles.instruction
+                } else {
+                    arm_asm_word_style(word, &symbols, &styles, preproc_line)
+                }
+            } else {
+                arm_asm_word_style(word, &symbols, &styles, preproc_line)
+            };
+            emitter.span(pos, end, style);
+            pos = end;
+            at_line_start = false;
+            continue;
+        }
+
+        // 数字字面量、局部标签引用（`1b`/`2f`）或数字局部标签定义。
+        if b.is_ascii_digit() {
+            if let Some(end) = scan_asm_local_label_ref(text, pos, line_end) {
+                emitter.span(pos, end, styles.label);
+                pos = end;
+                at_line_start = false;
+                branch_target_pending = false;
+                pending_it_condition = false;
+                continue;
+            }
+            let end = scan_asm_number(text, pos, line_end).max(pos + 1);
+            emitter.span(pos, end, styles.number);
+            pos = end;
+            at_line_start = false;
+            branch_target_pending = false;
+            pending_it_condition = false;
+            continue;
+        }
+
+        // 其余操作符与标点；普通文本中的非 ASCII 字符保持默认前景色。
+        if b >= 0x80 {
+            pos += 1;
+            while pos < line_end && (text[pos] & 0b1100_0000) == 0b1000_0000 {
+                pos += 1;
+            }
+            at_line_start = false;
+            continue;
+        }
+        let style = match b {
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' => styles.bracket,
+            b',' | b':' | b';' => styles.delimiter,
+            _ => styles.operator,
+        };
+        emitter.span(pos, pos + 1, style);
+        if b == b';' && !preproc_line {
+            expect_instruction = true;
+        }
+        branch_target_pending = false;
+        pending_it_condition = false;
+        pos += 1;
+        at_line_start = false;
+    }
+
+    Some((per_line, protected))
 }
 
 /// Map a standard LSP semantic-token type name onto a croft capture
@@ -3181,6 +4272,8 @@ mod tests {
             ("dbscheme", Some(LangKind::Dbscheme)),
             ("vue", Some(LangKind::Vue)),
             ("svelte", Some(LangKind::Svelte)),
+            ("s", Some(LangKind::ArmAsm)),
+            ("S", Some(LangKind::ArmAsm)),
             ("xyz", None),
             ("", None),
         ];
@@ -3213,6 +4306,8 @@ mod tests {
             ("app.code-workspace", Some(LangKind::Json)),
             ("main.rs", Some(LangKind::Rust)),
             ("App.vue", Some(LangKind::Vue)),
+            ("startup_gcc.S", Some(LangKind::ArmAsm)),
+            ("boot.s", Some(LangKind::ArmAsm)),
             ("README", None),
             ("notes.txt", None),
             ("Makefile.am", None),
@@ -3225,6 +4320,8 @@ mod tests {
         }
         assert!(shared_config(LangKind::Vue).is_some());
         assert!(shared_config(LangKind::Svelte).is_some());
+        assert!(shared_config(LangKind::ArmAsm).is_none());
+        assert!(language_for(LangKind::ArmAsm).is_none());
     }
 
     /// `compute_line_starts` tracks empty, single-line, multi-line, trailing-LF,
@@ -4206,6 +5303,262 @@ fn f() {\n\
             embedded_style(LangKind::Html, html_lang, 1, "number"),
             embedded_style(LangKind::TypeScript, "const n: number = 1;\n", 0, "number")
         );
+    }
+
+    /// ARM/Thumb 汇编（`.s`/`.S`）使用内置词法高亮器：扩展名、语言 id/fence
+    /// 映射、无 tree-sitter 语法与增量高亮能力。
+    #[test]
+    fn arm_assembly_language_mapping_and_engine_flags() {
+        for ext in ["s", "S"] {
+            assert_eq!(lang_for_extension(ext), Some(LangKind::ArmAsm), "{ext}");
+        }
+        for id in ["asm", "arm", "armasm", "assembly", "ARM-ASM"] {
+            assert_eq!(lang_for_language_id(id), Some(LangKind::ArmAsm), "{id}");
+        }
+        assert_eq!(normalised_language_id(" ArmAsm "), "asm");
+        assert_eq!(lang_for_fence("asm"), Some(LangKind::ArmAsm));
+        assert_eq!(lang_for_fence("arm"), Some(LangKind::ArmAsm));
+        assert_eq!(language_label(Some(LangKind::ArmAsm)), "ARM Assembly");
+        assert!(language_for(LangKind::ArmAsm).is_none());
+        assert!(!supports_incremental(LangKind::ArmAsm));
+        assert!(shared_config(LangKind::ArmAsm).is_none());
+        assert!(known_language_id("asm"));
+    }
+
+    /// ARM 汇编内置词法高亮：各类别角色配色互异，跨行块注释、宏标签、
+    /// 预处理行与 protected 范围都正确；注释内 TODO 复染保留。
+    #[test]
+    fn arm_assembly_highlights_roles_and_protected_ranges() {
+        let src = "\
+#include <rtconfig.h>
+.syntax unified
+.cpu cortex-m3
+.thumb
+.global Reset_Handler
+#define MAGIC 0x4E323046
+#define BIT(nr) (1<<(nr))
+.equ IRQ_CNT, 240
+.macro UART_INIT
+    ldr r9, =UART0_BASE
+.endm
+.section .isr_vector,\"ax\",%progbits
+.word Reset_Handler
+Reset_Handler:
+    ldr r0, =0x20000000
+    mov r1, #13
+    IT NE
+    bne.n Reset_Handler
+    bx lr
+    ldr r2, /* inline */ r3
+    // line comment TODO
+    /* block comment
+       second line */
+    .string \"hello\"
+    .rept IRQ_CNT
+    .endr
+    UART_INIT
+1:  subs r0, r0, #1
+    bne 1b
+loop\\@:
+    b loop\\@
+@ at comment
+";
+        let p = SyntaxPalette::BASE16;
+        let ls = compute_line_starts(src.as_bytes());
+        let mut reg = LangRegistry::new();
+        let (h, protected) =
+            highlight_text_with_palette(&mut reg, LangKind::ArmAsm, src.as_bytes(), &ls, &p);
+        assert_eq!(h.len(), ls.len());
+        let lines: Vec<&str> = src.lines().collect();
+        let role = |name: &str| palette_style_for_name(&p, name);
+        let style = |row: usize, needle: &str| {
+            span_at(&h[row], lines[row], needle)
+                .unwrap_or_else(|| panic!("no span for {needle:?} on {:?}", lines[row]))
+                .style
+        };
+        assert_eq!(style(0, "#include"), role("attribute"));
+        assert_eq!(style(0, "<rtconfig.h>"), role("string"));
+        assert_eq!(style(1, ".syntax"), role("type"));
+        assert_eq!(style(4, "Reset_Handler"), role("function"));
+        assert_eq!(style(5, "MAGIC"), role("function.macro"));
+        assert_eq!(style(5, "0x4E323046"), role("number"));
+        assert_eq!(style(6, "BIT"), role("function.macro"));
+        assert_eq!(style(6, "1"), role("number"));
+        assert_eq!(style(7, "IRQ_CNT"), role("constant"));
+        assert_eq!(style(7, "240"), role("number"));
+        assert_eq!(style(8, ".macro"), role("type"));
+        assert_eq!(style(8, "UART_INIT"), role("function.macro"));
+        assert_eq!(style(9, "ldr"), role("keyword"));
+        assert_eq!(style(9, "r9"), role("variable.builtin"));
+        assert_eq!(style(9, "UART0_BASE"), role("constant"));
+        assert_eq!(style(11, ".section"), role("type"));
+        assert_eq!(style(11, "\"ax\""), role("string"));
+        assert_eq!(style(11, "%progbits"), role("type"));
+        assert_eq!(style(12, "Reset_Handler"), role("function"));
+        assert_eq!(style(13, "Reset_Handler"), role("function"));
+        assert_eq!(style(14, "ldr"), role("keyword"));
+        assert_eq!(style(14, "r0"), role("variable.builtin"));
+        assert_eq!(style(14, "0x20000000"), role("number"));
+        assert_eq!(style(15, "mov"), role("keyword"));
+        assert_eq!(style(15, "13"), role("number"));
+        assert_eq!(style(16, "IT"), role("keyword"));
+        assert_eq!(style(16, "NE"), role("keyword"));
+        assert_eq!(style(17, "bne.n"), role("keyword"));
+        assert_eq!(style(17, "Reset_Handler"), role("function"));
+        assert_eq!(style(18, "bx"), role("keyword"));
+        assert_eq!(style(18, "lr"), role("variable.builtin"));
+        assert_eq!(style(19, "/* inline */"), role("comment"));
+        assert_eq!(style(19, "r3"), role("variable.builtin"));
+        assert_eq!(style(20, "// line comment"), role("comment"));
+        let todo = span_at(&h[20], lines[20], "TODO").expect("TODO span");
+        assert_ne!(todo.style, role("comment"));
+        assert!(todo.style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(style(21, "block comment"), role("comment"));
+        assert_eq!(style(22, "second line"), role("comment"));
+        assert_eq!(style(23, ".string"), role("type"));
+        assert_eq!(style(23, "\"hello\""), role("string"));
+        assert_eq!(style(24, "IRQ_CNT"), role("constant"));
+        assert_eq!(style(26, "UART_INIT"), role("function.macro"));
+        assert_eq!(style(27, "1"), role("function"));
+        assert_eq!(style(27, "subs"), role("keyword"));
+        assert_eq!(style(28, "bne"), role("keyword"));
+        assert_eq!(style(28, "1b"), role("function"));
+        assert_eq!(style(29, r"loop\@"), role("function"));
+        assert_eq!(style(30, "b"), role("keyword"));
+        assert_eq!(style(30, r"loop\@"), role("function"));
+        assert_eq!(style(31, "@ at comment"), role("comment"));
+
+        // 注释、伪指令、指令、寄存器、立即数、标签与字符串七类颜色互不相同。
+        let core = [
+            role("comment"),
+            role("type"),
+            role("keyword"),
+            role("variable.builtin"),
+            role("number"),
+            role("function"),
+            role("string"),
+        ];
+        for (i, a) in core.iter().enumerate() {
+            for b in core.iter().skip(i + 1) {
+                assert_ne!(a, b, "core roles must differ: {a:?}");
+            }
+        }
+
+        let in_protected = |needle: &str| {
+            let at = src
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?}"));
+            protected.iter().any(|&(s, e)| s <= at && at < e)
+        };
+        for needle in [
+            "<rtconfig.h>",
+            "/* inline */",
+            "line comment",
+            "block comment",
+            "second line",
+            "\"hello\"",
+            "@ at comment",
+        ] {
+            assert!(in_protected(needle), "{needle:?} should be protected");
+        }
+        assert!(!in_protected("mov r1"));
+        assert!(!in_protected("Reset_Handler:"));
+    }
+
+    /// N20 `startup_gcc.S` 里的典型写法：宏参数 `\msg_char`、字符字面量
+    /// `'F'`、含反斜杠宏引用的 `.string "\msg"` 与长表达式反斜杠续行。
+    #[test]
+    fn arm_assembly_highlights_macro_arguments_char_literals_and_continuations() {
+        let src = "\
+.macro PUTC msg_char
+    mov r8, #\\msg_char
+    .string \"\\msg\"
+.endm
+PUTC 'F'
+ldr r0, = (0xffff << 16) \\
+    | (1 << 8)
+";
+        let p = SyntaxPalette::BASE16;
+        let ls = compute_line_starts(src.as_bytes());
+        let mut reg = LangRegistry::new();
+        let (h, protected) =
+            highlight_text_with_palette(&mut reg, LangKind::ArmAsm, src.as_bytes(), &ls, &p);
+        let lines: Vec<&str> = src.lines().collect();
+        let role = |name: &str| palette_style_for_name(&p, name);
+        let style = |row: usize, needle: &str| {
+            span_at(&h[row], lines[row], needle)
+                .unwrap_or_else(|| panic!("no span for {needle:?} on {:?}", lines[row]))
+                .style
+        };
+        assert_eq!(style(0, ".macro"), role("type"));
+        assert_eq!(style(0, "PUTC"), role("function.macro"));
+        assert_eq!(style(0, "msg_char"), role("variable.parameter"));
+        assert_eq!(style(1, "#"), role("operator"));
+        assert_eq!(style(1, "\\msg_char"), role("variable.parameter"));
+        assert_eq!(style(2, ".string"), role("type"));
+        assert_eq!(style(2, "\"\\msg\""), role("string"));
+        assert_eq!(style(4, "PUTC"), role("function.macro"));
+        assert_eq!(style(4, "'F'"), role("string"));
+        assert_eq!(style(5, "ldr"), role("keyword"));
+        assert_eq!(style(5, "0xffff"), role("number"));
+        assert_eq!(style(6, "1"), role("number"));
+        assert_eq!(style(6, "|"), role("operator"));
+        assert_eq!(style(6, "<<"), role("operator"));
+        assert!(!protected.is_empty());
+    }
+
+    /// 中文注释、未闭合块注释与未闭合字符串不 panic，所有 span 都落在
+    /// UTF-8 字符边界内，后续普通行仍正常高亮。
+    #[test]
+    fn arm_assembly_handles_utf8_comments_and_unterminated_constructs() {
+        let src = "// 中文注释 TODO 后续\nldr r0, #1\n/* 未闭合 块注释\n继续";
+        let p = SyntaxPalette::BASE16;
+        let ls = compute_line_starts(src.as_bytes());
+        let mut reg = LangRegistry::new();
+        let (h, protected) =
+            highlight_text_with_palette(&mut reg, LangKind::ArmAsm, src.as_bytes(), &ls, &p);
+        let lines: Vec<&str> = src.lines().collect();
+        assert_eq!(h.len(), lines.len());
+        for (row, spans) in h.iter().enumerate() {
+            let line = lines[row];
+            for sp in spans {
+                assert!(
+                    line.is_char_boundary(sp.range().start)
+                        && line.is_char_boundary(sp.range().end),
+                    "行 {row} span 不在 UTF-8 字符边界: {:?} / {line:?}",
+                    sp.range()
+                );
+                assert!(sp.range().end <= line.len(), "行 {row} span 越界");
+            }
+        }
+        assert!(!protected.is_empty());
+        let todo = span_at(&h[0], lines[0], "TODO").expect("TODO span");
+        assert_ne!(todo.style, palette_style_for_name(&p, "comment"));
+        let role = |name: &str| palette_style_for_name(&p, name);
+        assert_eq!(style_of(&h, src, "ldr"), Some(role("keyword")));
+        assert_eq!(style_of(&h, src, "r0"), Some(role("variable.builtin")));
+        assert_eq!(style_of(&h, src, "1"), Some(role("number")));
+    }
+
+    /// ARM 汇编颜色由主题调色板驱动（主题切换后按新 palette 重算）。
+    #[test]
+    fn arm_assembly_colors_follow_syntax_palette() {
+        let src = ".syntax unified\nReset_Handler:\n    ldr r0, #1\n";
+        let ls = compute_line_starts(src.as_bytes());
+        let mut reg = LangRegistry::new();
+        let mut colors = Vec::new();
+        for p in [SyntaxPalette::BASE16, SyntaxPalette::LOCH] {
+            let h =
+                highlight_text_with_palette(&mut reg, LangKind::ArmAsm, src.as_bytes(), &ls, &p).0;
+            colors.push((
+                style_of(&h, src, ".syntax"),
+                style_of(&h, src, "ldr"),
+                style_of(&h, src, "r0"),
+            ));
+        }
+        assert_ne!(colors[0], colors[1]);
+        assert_ne!(colors[1].0, colors[1].1);
+        assert_ne!(colors[1].1, colors[1].2);
     }
 
     /// #197, #1226: bundled grammars (XML, Lua, Java, Ruby, C#, SQL, Make,

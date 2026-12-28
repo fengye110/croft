@@ -36,6 +36,7 @@ fn debug_stop_clears_panel_skips_post_tasks_and_ended_session_retains_console() 
         indent: 0,
         kind: crate::widgets::run_debug::DebugRowKind::Header {
             title: "CALL STACK".into(),
+            open: true,
         },
     }];
     app.debug_stop();
@@ -191,12 +192,12 @@ fn breakpoint_lane_click_toggles_and_drag_does_not_select() {
     // Click toggles set, then remove, without moving the caret.
     click_and_release(&mut app, lane, row);
     assert_eq!(app.editor.breakpoint_lines(&f), vec![3u32]);
-    assert_eq!(app.status, "Breakpoint set at line 3");
+    assert_eq!(app.status, "Breakpoint set at prog.py:3");
     assert_eq!(app.editor.cursor_row, 0, "the caret stays on line 1");
     app.editor_click.clear();
     click_and_release(&mut app, lane, row);
     assert!(app.editor.breakpoint_lines(&f).is_empty());
-    assert_eq!(app.status, "Breakpoint removed from line 3");
+    assert_eq!(app.status, "Breakpoint removed from prog.py:3");
     assert_eq!(app.editor.cursor_row, 0);
 
     // Drag starting in the breakpoint lane toggles without moving caret or selecting.
@@ -290,6 +291,7 @@ fn breakpoint_condition_logpoint_and_hit_count_prompts() {
     ));
     type_and_enter(&mut app, "x > 1");
     assert!(app.prompt.is_none());
+    assert_eq!(app.status, "Conditional breakpoint at prog.py:3");
     assert_eq!(app.editor.breakpoint_lines(&f), vec![3u32]);
 
     // 2. Logpoint on line 4 via popup prompt (with no condition).
@@ -300,6 +302,7 @@ fn breakpoint_condition_logpoint_and_hit_count_prompts() {
     ));
     type_and_enter(&mut app, "x is {x}");
     assert!(app.prompt.is_none());
+    assert_eq!(app.status, "Logpoint at prog.py:4");
     assert_eq!(app.editor.breakpoint_lines(&f), vec![3u32, 4u32]);
 
     let lines = app.editor.breakpoints.get(&f).cloned().unwrap();
@@ -310,6 +313,12 @@ fn breakpoint_condition_logpoint_and_hit_count_prompts() {
     assert_eq!(logp.log_message.as_deref(), Some("x is {x}"));
     assert_eq!(logp.condition, None);
 
+    // 清空条件/日志消息后保留普通断点，状态同样带文件名:行号。
+    app.commit_breakpoint_condition(f.clone(), 3, "");
+    assert_eq!(app.status, "Plain breakpoint at prog.py:3");
+    app.commit_logpoint(f.clone(), 4, "");
+    assert_eq!(app.status, "Plain breakpoint at prog.py:4");
+
     // 3. Hit count breakpoint on line 2 via command palette, then blank clears it.
     app.editor.cursor_row = 1;
     app.run_command(crate::widgets::command_palette::Command::DebugAddHitCountBreakpoint);
@@ -318,6 +327,7 @@ fn breakpoint_condition_logpoint_and_hit_count_prompts() {
         Some(PromptKind::HitCondition { line: 2, .. })
     ));
     app.commit_hit_condition(f.clone(), 2, " 5 ");
+    assert_eq!(app.status, "Breakpoint at prog.py:2 pauses on hit 5");
     let lines = app.editor.breakpoints.get(&f).cloned().unwrap();
     assert!(lines.contains(&2));
     let specs = app.editor.source_breakpoints(&f, &lines);
@@ -331,6 +341,7 @@ fn breakpoint_condition_logpoint_and_hit_count_prompts() {
         Some("5")
     );
     app.commit_hit_condition(f.clone(), 2, "");
+    assert_eq!(app.status, "Plain breakpoint at prog.py:2");
     let specs = app.editor.source_breakpoints(&f, &lines);
     assert_eq!(
         specs.iter().find(|s| s.line == 2).unwrap().hit_condition,
@@ -1412,14 +1423,17 @@ fn two_workspaces_with_launch_configs() -> (tempfile::TempDir, PathBuf, PathBuf)
 
 /// #2902: `refresh_run_debug` syncs the config row, and switching workspaces
 /// forgets any picked configuration or compound and immediately recounts
-/// entries when Run and Debug is already shown.
+/// entries when Run and Debug is already shown; without an explicit pick the
+/// new workspace's first `.croft/launch.json` configuration is selected.
 #[test]
 fn workspace_switch_clears_picked_debug_target_and_recounts_entries() {
     let (_tmp, a, b) = two_workspaces_with_launch_configs();
 
-    // 1. Picked launch configuration is synced and forgotten on switch.
+    // 1. Picked launch configuration is synced and forgotten on switch, then
+    //    the target workspace's own `.croft` default is selected on refresh.
     let mut app = App::new(a.clone()).unwrap();
     app.selected_debug_config = Some(String::from("Run API"));
+    app.debug_target_explicit = true;
     app.refresh_run_debug();
     assert_eq!(app.run_debug.config_count, 2);
     assert_eq!(app.run_debug.selected_config.as_deref(), Some("Run API"));
@@ -1427,26 +1441,32 @@ fn workspace_switch_clears_picked_debug_target_and_recounts_entries() {
     assert_eq!(app.selected_debug_config, None);
     assert_eq!(app.run_debug.selected_config, None, "before any refresh");
     app.refresh_run_debug();
-    assert_eq!(app.run_debug.selected_config, None);
+    assert_eq!(app.selected_debug_config.as_deref(), Some("Serve"));
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Serve"));
     assert_eq!(app.run_debug.config_count, 1);
 
     // 2. Picked compound is forgotten on switch too.
     let mut app = App::new(a.clone()).unwrap();
     app.selected_debug_compound = Some(String::from("Stack"));
+    app.debug_target_explicit = true;
     app.refresh_run_debug();
     assert_eq!(app.run_debug.selected_config.as_deref(), Some("Stack"));
     app.change_workspace_root(b.clone());
     app.refresh_run_debug();
     assert_eq!(app.selected_debug_compound, None);
-    assert_eq!(app.run_debug.selected_config, None);
+    assert_eq!(app.selected_debug_config.as_deref(), Some("Serve"));
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Serve"));
 
-    // 3. Switching while Run and Debug is shown immediately updates the count.
+    // 3. Switching while Run and Debug is shown immediately updates the count
+    //    and selects the new workspace's `.croft` configuration.
     let mut app = App::new(a).unwrap();
     app.set_sidebar_view(SidebarView::RunDebug);
     assert_eq!(app.run_debug.config_count, 2);
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Run API"));
     app.change_workspace_root(b);
     assert_eq!(app.run_debug.config_count, 1);
-    assert_eq!(app.run_debug.selected_config, None);
+    assert_eq!(app.selected_debug_config.as_deref(), Some("Serve"));
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Serve"));
 }
 
 /// Compound launch reports only sessions that actually started (never
@@ -2297,6 +2317,14 @@ fn add_debug_configuration_wizard_writes_launch_and_attach_entries() {
     assert!(app.input_prompt.is_none(), "the draft is complete");
     assert!(app.status.contains("Added \"Serve\""), "{}", app.status);
     assert_eq!(app.selected_debug_config.as_deref(), Some("Serve"));
+    assert!(
+        app.run_debug
+            .config_entries
+            .iter()
+            .any(|e| e.name == "Serve" && e.selected),
+        "新配置立即出现在空状态内嵌列表并高亮: {:?}",
+        app.run_debug.config_entries
+    );
     let cfgs = crate::dap::configs::discover_configs(tmp.path());
     assert_eq!(cfgs.len(), 1);
     assert_eq!(cfgs[0].source, ".croft/launch.json");
@@ -2812,11 +2840,10 @@ fn raised_exceptions_toggle_adapts_to_adapter_filters_before_and_after_init() {
     app.debug_stop();
 }
 
-/// #1421: expensive scopes start collapsed and toggle open/closed on click,
-/// cheap scopes stay open without chevrons, and two expensive scopes sharing a
-/// name toggle independently by index.
+/// #1421：expensive scope 默认收起、点击展开/收起；普通 scope 默认展开、
+/// 点击折叠/展开；同名的两个 scope 按 index 独立切换。
 #[test]
-fn expensive_scopes_toggle_independently_while_cheap_scopes_stay_open() {
+fn expensive_and_ordinary_scopes_toggle_independently_on_click() {
     // initialize and launch use 1 and 2, then the stop asks for the stack
     // and threads. Only the scopes response to that frame's request (5)
     // belongs in the panel.
@@ -2856,7 +2883,7 @@ fn expensive_scopes_toggle_independently_while_cheap_scopes_stay_open() {
     assert_eq!(
         scope_rows(&app),
         vec![
-            (String::from("Local: work"), None),
+            (String::from("Local: work"), Some(true)),
             (String::from("Global"), Some(false)),
         ]
     );
@@ -2870,7 +2897,7 @@ fn expensive_scopes_toggle_independently_while_cheap_scopes_stay_open() {
     assert_eq!(
         scope_rows(&app),
         vec![
-            (String::from("Local: work"), None),
+            (String::from("Local: work"), Some(true)),
             (String::from("Global"), Some(true)),
         ]
     );
@@ -2891,7 +2918,31 @@ fn expensive_scopes_toggle_independently_while_cheap_scopes_stay_open() {
         .position(|r| matches!(&r.kind, DebugRowKind::Scope { name, .. } if name == "Local: work"))
         .unwrap();
     app.debug_panel_click(local);
-    assert_eq!(scope_rows(&app)[0], (String::from("Local: work"), None));
+    assert_eq!(
+        scope_rows(&app)[0],
+        (String::from("Local: work"), Some(false))
+    );
+    assert!(
+        app.debug
+            .sessions
+            .focused()
+            .unwrap()
+            .closed_scopes
+            .contains(&(String::from("Local: work"), 0))
+    );
+    app.debug_panel_click(local);
+    assert_eq!(
+        scope_rows(&app)[0],
+        (String::from("Local: work"), Some(true))
+    );
+    assert!(
+        app.debug
+            .sessions
+            .focused()
+            .unwrap()
+            .closed_scopes
+            .is_empty()
+    );
     app.debug_stop();
 
     // 2. Two expensive scopes sharing a name open separately by index.
@@ -2924,6 +2975,173 @@ fn expensive_scopes_toggle_independently_while_cheap_scopes_stay_open() {
         .unwrap();
     app.debug_panel_click(second);
     assert_eq!(opens(&app), [Some(false), Some(true)]);
+    app.debug_stop();
+}
+
+/// 侧栏所有区段标题（CALL STACK/VARIABLES/WATCH/CONSOLE RESULTS/BREAKPOINTS）
+/// 和普通 scope 都支持点击折叠/展开；折叠状态跨 refresh 保持且各段独立；
+/// 键盘 Left/Right 也能折叠/展开普通 scope。
+#[test]
+fn debug_sections_and_ordinary_scopes_collapse_and_reopen() {
+    use crate::widgets::run_debug::DebugRowKind;
+    const STACK: &str = r#"{"seq":2,"type":"response","request_seq":3,"success":true,"command":"stackTrace","body":{"stackFrames":[{"id":7,"name":"work"}]}}"#;
+    const SCOPES: &str = r#"{"seq":3,"type":"response","request_seq":5,"success":true,"command":"scopes","body":{"scopes":[{"name":"Local: work","variablesReference":10,"expensive":false},{"name":"Global","variablesReference":20,"expensive":true}]}}"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.sidebar_view = SidebarView::RunDebug;
+    app.show_tree = true;
+    app.focus_pane(Pane::Tree);
+    app.debug
+        .sessions
+        .push("Node", stub_emitting(&[STOPPED_EVENT, STACK, SCOPES]));
+    poll_until(&mut app, |a| {
+        a.debug
+            .sessions
+            .focused()
+            .is_some_and(|s| s.scopes.len() == 2)
+    });
+    app.watch_exprs = vec![String::from("counter")];
+    app.watch_vals
+        .insert(String::from("counter"), (String::from("1"), true));
+    app.debug
+        .repl_results
+        .push(crate::app::debugger::ReplResult {
+            expression: String::from("counter + 1"),
+            value: String::from("2"),
+            variables_ref: 0,
+            expanded: false,
+        });
+    let bp = tmp.path().join("s.py");
+    std::fs::write(&bp, "a = 1\nb = 2\n").unwrap();
+    app.editor
+        .breakpoints
+        .entry(bp.clone())
+        .or_default()
+        .insert(1);
+    app.refresh_debug_panel();
+    app.sync_breakpoint_list();
+    app.refresh_debug_panel();
+
+    let header_open = |app: &App, title: &str| -> Option<bool> {
+        app.run_debug.debug_rows.iter().find_map(|r| match &r.kind {
+            DebugRowKind::Header { title: t, open } if t == title => Some(*open),
+            _ => None,
+        })
+    };
+    let scope_open = |app: &App, name: &str| -> Option<bool> {
+        app.run_debug.debug_rows.iter().find_map(|r| match &r.kind {
+            DebugRowKind::Scope { name: n, open, .. } if n == name => *open,
+            _ => None,
+        })
+    };
+    let header_idx = |app: &App, title: &str| -> usize {
+        app.run_debug
+            .debug_rows
+            .iter()
+            .position(|r| matches!(&r.kind, DebugRowKind::Header { title: t, .. } if t == title))
+            .unwrap_or_else(|| panic!("missing {title} header"))
+    };
+    let has = |app: &App, pred: fn(&DebugRowKind) -> bool| -> bool {
+        app.run_debug.debug_rows.iter().any(|r| pred(&r.kind))
+    };
+    assert_eq!(header_open(&app, "CALL STACK"), Some(true));
+    assert_eq!(header_open(&app, "VARIABLES"), Some(true));
+    assert_eq!(header_open(&app, "WATCH"), Some(true));
+    assert_eq!(header_open(&app, "CONSOLE RESULTS"), Some(true));
+    assert_eq!(header_open(&app, "BREAKPOINTS"), Some(true));
+    assert_eq!(scope_open(&app, "Local: work"), Some(true));
+    assert_eq!(scope_open(&app, "Global"), Some(false));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::Frame { .. })));
+    assert!(has(
+        &app,
+        |k| matches!(k, DebugRowKind::Watch { expression, .. } if expression.as_str() == "counter")
+    ));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::WatchAdd)));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::ReplResult { .. })));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::Breakpoint { .. })));
+
+    // 鼠标真实点击 CALL STACK 标题：帧行隐藏，VARIABLES 等其它段保持展开。
+    draw(&mut app, 120, 40);
+    let call = header_idx(&app, "CALL STACK");
+    let y = (0..40)
+        .find(|&y| app.run_debug.debug_row_at(y) == Some(call))
+        .expect("CALL STACK header is drawn");
+    let x = app.run_debug.last_area.x + 3;
+    left_click(&mut app, x, y);
+    assert_eq!(header_open(&app, "CALL STACK"), Some(false));
+    assert!(!has(&app, |k| matches!(k, DebugRowKind::Frame { .. })));
+    assert_eq!(header_open(&app, "VARIABLES"), Some(true));
+    app.refresh_debug_panel();
+    assert_eq!(header_open(&app, "CALL STACK"), Some(false));
+    app.debug_panel_click(header_idx(&app, "CALL STACK"));
+    assert_eq!(header_open(&app, "CALL STACK"), Some(true));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::Frame { .. })));
+
+    // VARIABLES 折叠：scope 行隐藏，状态与 CALL STACK 独立。
+    app.debug_panel_click(header_idx(&app, "VARIABLES"));
+    assert_eq!(header_open(&app, "VARIABLES"), Some(false));
+    assert!(!has(&app, |k| matches!(k, DebugRowKind::Scope { .. })));
+    assert_eq!(header_open(&app, "WATCH"), Some(true));
+    app.debug_panel_click(header_idx(&app, "CALL STACK"));
+    assert_eq!(header_open(&app, "CALL STACK"), Some(false));
+    assert_eq!(header_open(&app, "VARIABLES"), Some(false));
+    app.debug_panel_click(header_idx(&app, "CALL STACK"));
+    app.debug_panel_click(header_idx(&app, "VARIABLES"));
+    assert_eq!(header_open(&app, "VARIABLES"), Some(true));
+    assert_eq!(scope_open(&app, "Local: work"), Some(true));
+
+    // WATCH 折叠：watch 行和 Add Expression 一起隐藏。
+    app.debug_panel_click(header_idx(&app, "WATCH"));
+    assert_eq!(header_open(&app, "WATCH"), Some(false));
+    assert!(!has(&app, |k| matches!(
+        k,
+        DebugRowKind::Watch { .. } | DebugRowKind::WatchAdd
+    )));
+    app.debug_panel_click(header_idx(&app, "WATCH"));
+    assert_eq!(header_open(&app, "WATCH"), Some(true));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::WatchAdd)));
+
+    // CONSOLE RESULTS 折叠：REPL 结果行隐藏。
+    app.debug_panel_click(header_idx(&app, "CONSOLE RESULTS"));
+    assert_eq!(header_open(&app, "CONSOLE RESULTS"), Some(false));
+    assert!(!has(&app, |k| matches!(k, DebugRowKind::ReplResult { .. })));
+    app.debug_panel_click(header_idx(&app, "CONSOLE RESULTS"));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::ReplResult { .. })));
+
+    // BREAKPOINTS 折叠：断点行隐藏；列表变化后 sync_breakpoint_list 仍保持折叠。
+    app.debug_panel_click(header_idx(&app, "BREAKPOINTS"));
+    assert_eq!(header_open(&app, "BREAKPOINTS"), Some(false));
+    assert!(!has(&app, |k| matches!(k, DebugRowKind::Breakpoint { .. })));
+    app.editor.breakpoints.get_mut(&bp).unwrap().insert(2);
+    app.sync_breakpoint_list();
+    assert_eq!(header_open(&app, "BREAKPOINTS"), Some(false));
+    assert!(!has(&app, |k| matches!(k, DebugRowKind::Breakpoint { .. })));
+    app.debug_panel_click(header_idx(&app, "BREAKPOINTS"));
+    assert_eq!(header_open(&app, "BREAKPOINTS"), Some(true));
+    assert!(has(&app, |k| matches!(k, DebugRowKind::Breakpoint { .. })));
+
+    // 普通 scope 的键盘折叠：Left 收起、Right 展开。
+    press_in_run_debug(&mut app, KeyCode::Tab);
+    let mut on_local = false;
+    for _ in 0..20 {
+        let at = app
+            .run_debug
+            .row_cursor
+            .and_then(|i| app.run_debug.debug_rows.get(i))
+            .is_some_and(
+                |r| matches!(&r.kind, DebugRowKind::Scope { name, .. } if name == "Local: work"),
+            );
+        if at {
+            on_local = true;
+            break;
+        }
+        press_in_run_debug(&mut app, KeyCode::Down);
+    }
+    assert!(on_local, "键盘光标应能走到 Local scope 行");
+    press_in_run_debug(&mut app, KeyCode::Left);
+    assert_eq!(scope_open(&app, "Local: work"), Some(false));
+    press_in_run_debug(&mut app, KeyCode::Right);
+    assert_eq!(scope_open(&app, "Local: work"), Some(true));
     app.debug_stop();
 }
 
@@ -3036,6 +3254,329 @@ fn app_paused_with_a_payload(dir: &Path, clipboard: bool) -> Option<App> {
         },
     );
     Some(app)
+}
+
+/// 一个暂停在 main 的替身适配器：Locals 便宜，Globals / Statics 为
+/// expensive，供 Add Watch Expression 补全验证异步加载昂贵作用域。
+fn watch_completion_adapter(dir: &Path) -> crate::dap::session::DapSession {
+    let script = r#"
+import json, sys
+seq = [1000]
+def read():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+def send(msg):
+    seq[0] += 1
+    msg["seq"] = seq[0]
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+def reply(req, body=None):
+    send({"type": "response", "request_seq": req["seq"], "success": True,
+          "command": req["command"], "body": body or {}})
+while True:
+    req = read()
+    if req is None:
+        break
+    c = req["command"]
+    a = req.get("arguments") or {}
+    if c == "initialize":
+        reply(req, {"supportsCompletionsRequest": False})
+        send({"type": "event", "event": "initialized"})
+    elif c == "configurationDone":
+        reply(req)
+        send({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}})
+    elif c == "threads":
+        reply(req, {"threads": [{"id": 1, "name": "MainThread"}]})
+    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 11, "name": "main",
+                                     "source": {"path": "/w/s.py"}, "line": 6}]})
+    elif c == "scopes":
+        reply(req, {"scopes": [
+            {"name": "Locals", "variablesReference": 5, "expensive": False},
+            {"name": "Globals / Statics", "variablesReference": 6, "expensive": True}]})
+    elif c == "variables":
+        ref = a.get("variablesReference")
+        if ref == 5:
+            variables = [{"name": "payload", "value": "1", "type": "int",
+                          "variablesReference": 0, "evaluateName": "payload"}]
+        elif ref == 6:
+            variables = [
+                {"name": "counter", "value": "0x00000007", "type": "unsigned",
+                 "variablesReference": 0, "evaluateName": "counter"},
+                {"name": "selected", "value": "Channel *", "type": "Channel *",
+                 "variablesReference": 7, "evaluateName": "selected"},
+                {"name": "box", "value": "Box {…}", "type": "Box",
+                 "variablesReference": 9, "evaluateName": "box"},
+            ]
+        elif ref == 7:
+            variables = [{"name": "*", "value": "Channel {…}", "type": "Channel",
+                          "variablesReference": 8, "evaluateName": "(*selected)"}]
+        elif ref == 8:
+            variables = [
+                {"name": "status", "value": "0x1", "type": "unsigned",
+                 "variablesReference": 0, "evaluateName": "(*selected).status"},
+                {"name": "head", "value": "0x0007", "type": "unsigned short",
+                 "variablesReference": 0, "evaluateName": "(*selected).head"},
+            ]
+        elif ref == 9:
+            variables = [{"name": "bytes", "value": "[4]", "type": "unsigned char[4]",
+                          "variablesReference": 0, "evaluateName": "box.bytes"}]
+        else:
+            variables = []
+        reply(req, {"variables": variables})
+    elif c == "evaluate":
+        result = "0x00000007" if a.get("expression") == "counter" else "OK"
+        reply(req, {"result": result, "variablesReference": 0})
+    elif c == "disconnect":
+        reply(req)
+        break
+    else:
+        reply(req)
+"#;
+    let path = dir.join("watch_completion_dap.py");
+    std::fs::write(&path, script).unwrap();
+    crate::dap::session::DapSession::launch_with(
+        "python3",
+        &[path.display().to_string()],
+        dir,
+        serde_json::json!({"type": "request", "command": "launch", "arguments": {}}),
+        std::collections::BTreeMap::new(),
+    )
+    .expect("python3 spawns")
+}
+
+#[test]
+fn add_watch_prompt_completes_locals_and_async_globals_with_keyboard_and_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    if !has_python3() {
+        return;
+    }
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.debug
+        .sessions
+        .push("WatchComp", watch_completion_adapter(tmp.path()));
+    poll_until(&mut app, |a| {
+        a.debug
+            .sessions
+            .focused()
+            .is_some_and(|s| s.lookup_local("payload").is_some())
+    });
+    {
+        let session = app.debug.sessions.focused().unwrap();
+        assert!(session.scope_open(0), "Locals 默认展开");
+        assert!(!session.scope_open(1), "Globals / Statics 默认折叠");
+        assert!(
+            !session.variables.contains_key(&6),
+            "折叠的昂贵作用域未请求"
+        );
+    }
+
+    app.open_add_watch_prompt();
+    assert!(app.input_prompt.is_some());
+    poll_until(&mut app, |a| {
+        a.debug
+            .sessions
+            .focused()
+            .is_some_and(|s| s.variables.contains_key(&6))
+    });
+    // 打开弹窗不应改变侧栏展开状态，也不能把昂贵作用域标成打开。
+    {
+        let session = app.debug.sessions.focused().unwrap();
+        assert!(!session.scope_open(1));
+        assert!(
+            !session
+                .open_expensive_scopes
+                .contains(&(String::from("Globals / Statics"), 0))
+        );
+    }
+    for c in "cou".chars() {
+        app.handle_input_prompt_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert!(
+        app.input_prompt
+            .as_ref()
+            .is_some_and(|p| p.completions_visible()),
+        "输入 cou 应显示异步加载的 counter 候选"
+    );
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    {
+        let prompt = app
+            .input_prompt
+            .as_ref()
+            .expect("Tab 接受只收候选，不关弹窗");
+        assert_eq!(prompt.value, "counter");
+        assert!(!prompt.completions_visible());
+    }
+    app.handle_input_prompt_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    assert_eq!(app.watch_exprs, vec!["counter"]);
+    assert!(app.status.contains("Watching counter"));
+
+    // 空输入 Tab 列出全部候选；方向键、Ctrl+J/K 与翻页键保持列表；
+    // Esc 先收起再关闭。
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(app.input_prompt.as_ref().unwrap().completions_visible());
+    for (code, mods) in [
+        (KeyCode::Down, KeyModifiers::NONE),
+        (KeyCode::Up, KeyModifiers::NONE),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        (KeyCode::Char('k'), KeyModifiers::CONTROL),
+        (KeyCode::BackTab, KeyModifiers::NONE),
+        (KeyCode::PageDown, KeyModifiers::NONE),
+        (KeyCode::PageUp, KeyModifiers::NONE),
+    ] {
+        app.handle_input_prompt_key(key(code, mods));
+        assert!(app.input_prompt.as_ref().unwrap().completions_visible());
+    }
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.input_prompt.as_ref().unwrap().completions_visible());
+    assert!(app.input_prompt.is_some(), "第一次 Esc 只收起候选");
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none(), "第二次 Esc 关闭弹窗");
+
+    // Ctrl+J 下移、Ctrl+K 上移：空输入列表第一项为 Locals 的 payload，
+    // Ctrl+J 选中 counter，Ctrl+K 回到 payload。
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_input_prompt_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL));
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input_prompt.as_ref().unwrap().value, "counter");
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_input_prompt_key(key(KeyCode::Char('j'), KeyModifiers::CONTROL));
+    app.handle_input_prompt_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input_prompt.as_ref().unwrap().value, "payload");
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+
+    // Ctrl+Space 在空输入时打开候选。
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+    assert!(app.input_prompt.as_ref().unwrap().completions_visible());
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_input_prompt_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+
+    // 完整输入候选同名变量后 Enter 一步提交，不卡在“接受补全”阶段。
+    app.open_add_watch_prompt();
+    for c in "payload".chars() {
+        app.handle_input_prompt_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert!(app.input_prompt.as_ref().unwrap().completions_visible());
+    app.handle_input_prompt_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    assert_eq!(app.watch_exprs, vec!["counter", "payload"]);
+    assert!(app.status.contains("Watching payload"));
+
+    // 带运算符表达式的数字片段不触发候选，Enter 直接提交。
+    app.open_add_watch_prompt();
+    for c in "counter + 1".chars() {
+        app.handle_input_prompt_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert!(!app.input_prompt.as_ref().unwrap().completions_visible());
+    app.handle_input_prompt_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    assert_eq!(app.watch_exprs, vec!["counter", "payload", "counter + 1"]);
+
+    // 运行阶段刷新会清空候选；其他用途的输入弹窗不接受 Add Watch 候选。
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(app.input_prompt.as_ref().unwrap().completions_visible());
+    app.debug.sessions.focused_mut().unwrap().phase = crate::dap::session::SessionPhase::Running;
+    app.refresh_add_watch_completions();
+    assert!(!app.input_prompt.as_ref().unwrap().completions_visible());
+    app.debug.sessions.focused_mut().unwrap().phase = crate::dap::session::SessionPhase::Stopped;
+    app.refresh_add_watch_completions();
+    assert!(
+        app.input_prompt.as_mut().unwrap().open_completions(),
+        "回到 Stopped 后候选应恢复"
+    );
+    app.close_input_prompt();
+    app.input_prompt = Some(crate::widgets::input_prompt::InputPrompt::new(
+        crate::widgets::input_prompt::InputPurpose::CreateTag,
+        "Tag",
+        "name",
+    ));
+    app.refresh_add_watch_completions();
+    assert!(!app.input_prompt.as_ref().unwrap().completions_visible());
+    app.close_input_prompt();
+
+    // 结构体成员补全：输入 selected-> 按需请求 selected 的子项与解引用
+    // 子项，过滤到 selected->head 后 Tab 接受、Enter 提交。
+    app.open_add_watch_prompt();
+    for c in "selected->".chars() {
+        app.handle_input_prompt_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    poll_until(&mut app, |a| {
+        a.debug
+            .sessions
+            .focused()
+            .is_some_and(|s| s.variables.contains_key(&8))
+    });
+    app.refresh_add_watch_completions();
+    assert!(
+        app.input_prompt
+            .as_ref()
+            .is_some_and(|p| p.completions_visible()),
+        "输入 selected-> 后应异步加载并显示成员候选"
+    );
+    app.handle_input_prompt_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert!(
+        app.input_prompt
+            .as_ref()
+            .is_some_and(|p| p.completions_visible())
+    );
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(
+        app.input_prompt.as_ref().unwrap().value,
+        "selected->head",
+        "Tab 应接受 selected->head 成员候选"
+    );
+    app.handle_input_prompt_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    assert!(app.watch_exprs.contains(&"selected->head".to_string()));
+    assert!(app.status.contains("Watching selected->head"));
+
+    // 结构体值：Ctrl+V 剪贴板粘贴 box. 同样按需加载子项并补全 box.bytes。
+    app.clipboard_reader = || Some(String::from("box."));
+    app.open_add_watch_prompt();
+    app.handle_input_prompt_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    poll_until(&mut app, |a| {
+        a.debug
+            .sessions
+            .focused()
+            .is_some_and(|s| s.variables.contains_key(&9))
+    });
+    app.refresh_add_watch_completions();
+    assert!(
+        app.input_prompt
+            .as_ref()
+            .is_some_and(|p| p.completions_visible()),
+        "Ctrl+V 粘贴 box. 后应异步加载并显示 box.bytes 候选"
+    );
+    app.handle_input_prompt_key(key(KeyCode::Char('b'), KeyModifiers::NONE));
+    app.handle_input_prompt_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input_prompt.as_ref().unwrap().value, "box.bytes");
+    app.handle_input_prompt_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.input_prompt.is_none());
+    assert!(app.watch_exprs.contains(&"box.bytes".to_string()));
+    assert!(app.status.contains("Watching box.bytes"));
+
+    app.debug_stop();
 }
 
 /// The index of the debug-panel row named `name`: a variable, a watch
@@ -3906,7 +4447,12 @@ fn debug_row_menus_copy_value_expression_watch_and_call_stack() {
         .collect();
     assert_eq!(
         watch_labels,
-        ["Copy Value", "Copy Expression", "Remove Expression"]
+        [
+            "Copy Value",
+            "Copy Expression",
+            "Edit Expression",
+            "Remove Expression"
+        ]
     );
     crate::clipboard::test_clip::mock_write("before");
     run_debug_menu_entry(&mut app, watch_idx, "Copy Expression");
@@ -3928,6 +4474,62 @@ fn debug_row_menus_copy_value_expression_watch_and_call_stack() {
         copied.as_deref(),
         Some("main (/w/s.py:6)\n<module> (/w/s.py:9)")
     );
+}
+
+#[test]
+fn watch_row_edit_expression_replaces_in_place_and_rejects_duplicates() {
+    use crate::widgets::input_prompt::InputPurpose;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.add_watch_expression(String::from("first"));
+    app.add_watch_expression(String::from("second"));
+    app.watch_vals
+        .insert(String::from("first"), (String::from("1"), true));
+    app.watch_expanded.insert(String::from("first"));
+    app.watch_refs.insert(String::from("first"), 7);
+
+    // 右键 Edit Expression 打开预填并全选的编辑弹窗。
+    app.open_edit_watch_prompt(0);
+    let prompt = app.input_prompt.as_ref().expect("edit watch prompt");
+    assert!(matches!(
+        prompt.purpose,
+        InputPurpose::EditWatch { index: 0 }
+    ));
+    assert_eq!(prompt.title, "Edit Watch Expression");
+    assert_eq!(prompt.value, "first");
+    assert!(prompt.selected);
+
+    // 提交替换：保持顺序，清理旧表达式的值、展开与引用缓存。
+    app.input_prompt.as_mut().unwrap().value = String::from("renamed");
+    app.submit_input_prompt();
+    assert!(app.input_prompt.is_none());
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
+    assert_eq!(app.status, "Watching renamed");
+    assert!(!app.watch_vals.contains_key("first"));
+    assert!(!app.watch_expanded.contains("first"));
+    assert!(!app.watch_refs.contains_key("first"));
+
+    // 与其他 WATCH 重复、空白、同值、越界索引的分支。
+    app.edit_watch_expression(0, String::from("second"));
+    assert_eq!(app.status, "Already watching second");
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
+
+    app.edit_watch_expression(0, String::from("   "));
+    assert_eq!(app.status, "Enter an expression to watch");
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
+
+    app.edit_watch_expression(0, String::from(" renamed "));
+    assert_eq!(app.status, "Watching renamed");
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
+
+    app.edit_watch_expression(9, String::from("x"));
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
+
+    // 编辑弹窗取消（无提交）不修改列表。
+    app.open_edit_watch_prompt(1);
+    app.close_input_prompt();
+    assert_eq!(app.watch_exprs, ["renamed", "second"]);
 }
 
 /// #1546 negative: an adapter without `supportsClipboardContext` copies the
@@ -3955,6 +4557,7 @@ fn debug_row_menus_without_clipboard_support_or_evaluate_name() {
             indent: 0,
             kind: DebugRowKind::Header {
                 title: String::from("VARIABLES"),
+                open: true,
             },
         },
         DebugRow {
@@ -4555,7 +5158,13 @@ fn breakpoints_list_orders_jumps_removes_and_handles_burst_clicks() {
         app.editor.breakpoints[&a].contains(&1),
         "only that one goes"
     );
-    assert!(!app.editor.breakpoint_conditions[&a].contains_key(&3));
+    assert!(
+        app.editor
+            .breakpoint_conditions
+            .get(&a)
+            .is_none_or(|m| !m.contains_key(&3)),
+        "删除带条件的断点应清掉条件并移除空外层条目"
+    );
     assert_eq!(app.run_debug.breakpoints.len(), 2, "the list follows");
 
     // Two `✕` clicks in one burst remove the two drawn rows, not a shifted row.
@@ -6434,6 +7043,7 @@ fn app_with_debug_rows(root: &Path) -> App {
             0,
             DebugRowKind::Header {
                 title: "CALL STACK".into(),
+                open: true,
             },
         ),
         row(
@@ -6449,6 +7059,7 @@ fn app_with_debug_rows(root: &Path) -> App {
             0,
             DebugRowKind::Header {
                 title: "VARIABLES".into(),
+                open: true,
             },
         ),
         row(
@@ -6465,6 +7076,7 @@ fn app_with_debug_rows(root: &Path) -> App {
             0,
             DebugRowKind::Header {
                 title: "WATCH".into(),
+                open: true,
             },
         ),
         row(
@@ -6486,6 +7098,7 @@ fn app_with_debug_rows(root: &Path) -> App {
             0,
             DebugRowKind::Header {
                 title: "BREAKPOINTS".into(),
+                open: true,
             },
         ),
         row(
@@ -6494,6 +7107,7 @@ fn app_with_debug_rows(root: &Path) -> App {
                 index: 0,
                 path: root.join("s.py"),
                 line: 2,
+                function: None,
             },
         ),
     ];
@@ -6968,6 +7582,289 @@ fn compound_members_waiting_for_debugger_setup_handle_skips_and_stop_all() {
     );
 }
 
+/// Run and Debug 空状态直接把配置与 compound 列为内嵌条目：顺序/标签与
+/// 配置选择器一致（跳过 hidden），鼠标点击条目即选中并走配置启动路径
+/// （不打开选择器、不启动活动文件终端）；显式选 active file 后清除高亮。
+#[test]
+fn run_debug_sidebar_lists_config_entries_and_clicking_starts_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".croft")).unwrap();
+    std::fs::write(
+        tmp.path().join(".croft/launch.json"),
+        r#"{"configurations":[
+            {"name":"N20 Cortex-M3","type":"java","request":"launch"},
+            {"name":"Hidden","type":"java","request":"launch",
+             "presentation":{"hidden":true}},
+            {"name":"Second","type":"java","request":"launch"}
+        ],
+        "compounds":[{"name":"Pair","configurations":["N20 Cortex-M3","Second"]}]}"#,
+    )
+    .unwrap();
+    let note = tmp.path().join("notes.txt");
+    std::fs::write(&note, "text\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&note).unwrap();
+    app.set_sidebar_view(SidebarView::RunDebug);
+    assert_eq!(app.selected_debug_config.as_deref(), Some("N20 Cortex-M3"));
+    let entries: Vec<(String, String, bool)> = app
+        .run_debug
+        .config_entries
+        .iter()
+        .map(|e| (e.id.clone(), e.label.clone(), e.selected))
+        .collect();
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    assert_eq!(entries[0].0, "0");
+    assert_eq!(entries[0].1, "N20 Cortex-M3 — java · .croft/launch.json");
+    assert!(entries[0].2);
+    assert_eq!(entries[1].0, "2");
+    assert!(entries[1].1.starts_with("Second — java"), "{entries:?}");
+    assert!(!entries[1].2);
+    assert_eq!(entries[2].0, "compound:0");
+    assert!(
+        entries[2].1.starts_with("Pair — compound of"),
+        "{entries:?}"
+    );
+    assert!(!entries[2].2);
+    // 与选择器列表（去掉 active/add 两行）同 id、同顺序。
+    app.open_debug_config_picker();
+    let picker_ids: Vec<String> = app
+        .list_picker
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .filter(|r| r.id != "active" && r.id != "add")
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(picker_ids, ["0", "2", "compound:0"]);
+    app.list_picker = None;
+
+    // 渲染后鼠标点击 “Second” 内嵌条目：选中并走配置启动（java 不支持报错），
+    // 不启动终端、不打开选择器，主按钮与列表高亮随之更新。
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let area = app.run_debug.last_area;
+    let y = (area.y..area.y + area.height)
+        .find(|&y| app.run_debug.config_entry_at(area.x + 2, y).as_deref() == Some("2"))
+        .expect("Second 条目应绘制成可点击行");
+    let x = area.x + 2;
+    let before_terms = app.terminals.len();
+    left_click(&mut app, x, y);
+    assert!(app.list_picker.is_none(), "点击内嵌条目不应打开配置选择器");
+    assert_eq!(app.selected_debug_config.as_deref(), Some("Second"));
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Second"));
+    assert!(!app.run_debug.config_entries[0].selected);
+    assert!(app.run_debug.config_entries[1].selected);
+    assert!(!app.run_debug.config_entries[2].selected);
+    assert_eq!(app.run_debug.button_label(), "Debug Second");
+    assert!(app.run_debug.feedback_is_error);
+    assert!(
+        app.status.contains("unsupported type \"java\""),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.terminals.len(), before_terms);
+
+    // 显式切回 active file：内嵌列表保留全部条目但取消选中高亮。
+    app.open_debug_config_picker();
+    app.list_picker.as_mut().unwrap().selected = 0;
+    app.confirm_list_picker();
+    assert_eq!(app.run_debug.selected_config, None);
+    assert_eq!(app.run_debug.config_entries.len(), 3);
+    assert!(app.run_debug.config_entries.iter().all(|e| !e.selected));
+}
+
+/// 默认调试目标：未显式选择时自动选中本工作区 `.croft/launch.json` 的第一个
+/// 可见配置（跳过 hidden，不自动选 `.vscode/launch.json`）；F5 没有先打开
+/// Run and Debug 面板时也使用它；显式选回 active file 后不再自动选配置。
+#[test]
+fn default_debug_config_auto_selects_croft_first_and_respects_explicit_active_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".croft")).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".vscode")).unwrap();
+    std::fs::write(
+        tmp.path().join(".croft/launch.json"),
+        r#"{"configurations":[
+            {"name":"Hidden First","type":"java","request":"launch",
+             "presentation":{"hidden":true}},
+            {"name":"N20 Cortex-M3","type":"java","request":"launch"},
+            {"name":"Second","type":"java","request":"launch"}
+        ]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join(".vscode/launch.json"),
+        r#"{"configurations":[{"name":"VS Code First","type":"java","request":"launch"}]}"#,
+    )
+    .unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.refresh_run_debug();
+    assert_eq!(app.selected_debug_config.as_deref(), Some("N20 Cortex-M3"));
+    assert_eq!(
+        app.run_debug.selected_config.as_deref(),
+        Some("N20 Cortex-M3")
+    );
+    assert_eq!(app.run_debug.button_label(), "Debug N20 Cortex-M3");
+    assert_eq!(app.run_debug.config_count, 3);
+
+    // 显式选回 active file 后保持活动文件目标，不自动选回配置。
+    app.open_debug_config_picker();
+    app.list_picker.as_mut().unwrap().selected = 0;
+    app.confirm_list_picker();
+    assert_eq!(app.selected_debug_config, None);
+    assert_eq!(app.run_debug.selected_config, None);
+    assert!(app.debug_target_explicit);
+    app.refresh_run_debug();
+    assert_eq!(app.selected_debug_config, None);
+    assert_eq!(app.run_debug.selected_config, None);
+
+    // 没打开 Run and Debug 面板时 F5 也自动选默认配置。
+    let fresh = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(fresh.path().join(".croft")).unwrap();
+    std::fs::write(
+        fresh.path().join(".croft/launch.json"),
+        r#"{"configurations":[{"name":"N20 Cortex-M3","type":"java","request":"launch"}]}"#,
+    )
+    .unwrap();
+    let note = fresh.path().join("notes.txt");
+    std::fs::write(&note, "text\n").unwrap();
+    let mut f5 = App::new(fresh.path().to_path_buf()).unwrap();
+    f5.editor.open_pinned(&note).unwrap();
+    f5.debug_start_or_continue();
+    assert_eq!(f5.selected_debug_config.as_deref(), Some("N20 Cortex-M3"));
+    assert!(
+        f5.status.contains("unsupported type \"java\""),
+        "{}",
+        f5.status
+    );
+
+    // 只有 `.vscode/launch.json` 时不自动选配置。
+    let vscode = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(vscode.path().join(".vscode")).unwrap();
+    std::fs::write(
+        vscode.path().join(".vscode/launch.json"),
+        r#"{"configurations":[{"name":"VS Code First","type":"java","request":"launch"}]}"#,
+    )
+    .unwrap();
+    let mut vs = App::new(vscode.path().to_path_buf()).unwrap();
+    vs.refresh_run_debug();
+    assert_eq!(vs.selected_debug_config, None);
+    assert_eq!(vs.run_debug.selected_config, None);
+}
+
+/// 选中的 launch.json 配置驱动 Run and Debug 主按钮：文案显示配置名，
+/// 点击/Enter 启动配置而不是运行活动脚本；compound 选择同样生效。
+/// 带 +x 权限位的 C 源码按 Debug 处理，不再显示 Run。
+#[test]
+fn selected_config_drives_primary_button_label_and_action() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".croft")).unwrap();
+    std::fs::write(
+        tmp.path().join(".croft/launch.json"),
+        r#"{"configurations":[
+            {"name":"N20 Cortex-M3","type":"java","request":"launch"}
+        ]}"#,
+    )
+    .unwrap();
+    let script = tmp.path().join("hello.py");
+    std::fs::write(&script, "print('hi')\n").unwrap();
+    let c_file = tmp.path().join("drv_systick.c");
+    std::fs::write(&c_file, "int main(void) { return 0; }\n").unwrap();
+    std::fs::set_permissions(&c_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&c_file).unwrap();
+    app.refresh_run_debug();
+    // 未显式选择时默认选中 `.croft/launch.json` 的第一个配置。
+    assert_eq!(
+        app.run_debug.selected_config.as_deref(),
+        Some("N20 Cortex-M3")
+    );
+    assert_eq!(app.run_debug.button_label(), "Debug N20 Cortex-M3");
+
+    // 显式切回 active file 后，带 +x 的 .c 源码走 C/C++ 调试适配器（Debug），
+    // 不是终端直接运行。
+    app.debug_target_explicit = true;
+    app.selected_debug_config = None;
+    app.selected_debug_compound = None;
+    app.refresh_run_debug();
+    assert!(app.run_debug.runnable);
+    assert!(app.run_debug.run_is_debug);
+    assert_eq!(app.run_debug.button_label(), "Debug drv_systick.c");
+
+    // 从配置选择器选中配置（类型不受支持，同步报告错误，不启动终端）。
+    let before_terms = app.terminals.len();
+    pick_debug_row(&mut app, "N20 Cortex-M3");
+    assert_eq!(app.selected_debug_config.as_deref(), Some("N20 Cortex-M3"));
+    assert_eq!(
+        app.run_debug.selected_config.as_deref(),
+        Some("N20 Cortex-M3")
+    );
+    assert!(app.run_debug.feedback_is_error);
+    assert!(
+        app.status.contains("unsupported type \"java\""),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.terminals.len(), before_terms);
+
+    // 活动文件换成 Python 脚本（本可 Run）：主按钮仍显示配置并启动配置。
+    app.editor.open_pinned(&script).unwrap();
+    app.refresh_run_debug();
+    assert_eq!(app.run_debug.button_label(), "Debug N20 Cortex-M3");
+    app.run_debug_button_action();
+    assert!(app.run_debug.feedback_is_error);
+    assert!(
+        app.status.contains("unsupported type \"java\""),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        app.terminals.len(),
+        before_terms,
+        "主按钮启动配置而不是在终端运行脚本"
+    );
+
+    // 取消选择（切回 active file）后按钮回到活动文件脚本的 Run 形态。
+    app.selected_debug_config = None;
+    app.selected_debug_compound = None;
+    app.refresh_run_debug();
+    assert_eq!(app.run_debug.button_label(), "Run hello.py");
+
+    // compound 选择同样驱动主按钮；不存在的 compound 走 compound 启动并回退。
+    let notes = tmp.path().join("notes.txt");
+    std::fs::write(&notes, "text\n").unwrap();
+    app.editor.open_pinned(&notes).unwrap();
+    app.selected_debug_compound = Some(String::from("Missing"));
+    app.refresh_run_debug();
+    assert_eq!(app.run_debug.button_label(), "Debug Missing");
+    app.run_debug_button_action();
+    assert_eq!(app.selected_debug_compound, None);
+    assert!(
+        app.status.starts_with("No debugger for .txt files"),
+        "compound 缺失后回退到调试活动文件而不是终端运行：{}",
+        app.status
+    );
+    assert_eq!(app.terminals.len(), before_terms);
+
+    // 无选中配置的 Python 脚本：主按钮仍走终端运行活动文件。
+    app.editor.open_pinned(&script).unwrap();
+    app.selected_debug_config = None;
+    app.selected_debug_compound = None;
+    app.refresh_run_debug();
+    assert_eq!(app.run_debug.button_label(), "Run hello.py");
+    app.run_debug_button_action();
+    assert_eq!(app.terminals.len(), before_terms + 1);
+    assert!(!app.run_debug.feedback_is_error);
+    assert!(
+        app.run_debug
+            .feedback
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+    );
+}
+
 /// #2943: Run and Debug opens from Cmd+Shift+D or the activity-bar icon,
 /// keeps its launch-config row clickable on non-runnable files, and refreshes
 /// runnability when opening or switching files while preserving feedback.
@@ -7008,10 +7905,30 @@ fn run_debug_sidebar_open_config_row_and_file_switch_refresh() {
     .unwrap();
     assert_eq!(app.sidebar_view, SidebarView::RunDebug);
 
-    // Non-runnable file still exposes a clickable launch config row.
+    // Without an explicit pick, the first `.croft/launch.json` configuration
+    // is selected by default, so the primary button targets it even on a
+    // non-runnable file.
     assert_eq!(app.run_debug.active_file.as_deref(), Some(readme.as_path()));
     assert!(!app.run_debug.runnable);
     assert_eq!(app.run_debug.config_count, 2);
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("API"));
+    term.draw(|f| app.render(f)).unwrap();
+    let screen = screen_text(&term);
+    assert!(screen.contains("Debug API"), "{screen}");
+    assert!(screen.contains("API ▾"), "{screen}");
+
+    // Picking "Debug active file" explicitly puts the panel back on the
+    // active file: the non-runnable file hides the button and the config row
+    // shows the count again.
+    let cfg = app.run_debug.last_config_area;
+    assert!(cfg.width > 0, "config row must record its clickable rect");
+    left_click(&mut app, cfg.x + 1, cfg.y);
+    assert!(
+        app.list_picker.is_some(),
+        "clicking the config row on a non-runnable file opens the debug config picker"
+    );
+    app.list_picker.as_mut().unwrap().selected = 0;
+    app.confirm_list_picker();
     term.draw(|f| app.render(f)).unwrap();
     let screen = screen_text(&term);
     assert!(
@@ -7022,14 +7939,6 @@ fn run_debug_sidebar_open_config_row_and_file_switch_refresh() {
         app.run_debug.last_button_area,
         ratatui::layout::Rect::default()
     );
-    let cfg = app.run_debug.last_config_area;
-    assert!(cfg.width > 0, "config row must record its clickable rect");
-    left_click(&mut app, cfg.x + 1, cfg.y);
-    assert!(
-        app.list_picker.is_some(),
-        "clicking the config row on a non-runnable file opens the debug config picker"
-    );
-    app.list_picker = None;
 
     // Opening a runnable file refreshes runnability while staying on the same
     // file preserves launch feedback.

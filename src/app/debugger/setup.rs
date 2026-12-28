@@ -183,16 +183,18 @@ impl App {
     /// A workspace switch's part for Run and Debug. A launch waiting for
     /// its debugger was asked for in the old workspace: a Debug Test there
     /// would run in this one (#2803). The configuration or compound F5
-    /// starts was picked from the old workspace's launch.json: Run and Debug
-    /// shows the new one's own entries, and F5 debugs the active file until
-    /// one of them is picked (#2902). Opening Run and Debug counts its
-    /// entries, so a switch made while it is shown counts the new
-    /// workspace's now, or the row keeps the old count until the view is
-    /// opened again.
+    /// starts was picked from the old workspace's launch.json: it is
+    /// forgotten together with an explicit active-file choice, so the new
+    /// workspace falls back to its own `.croft/launch.json` default
+    /// configuration, or to the active file when it has none (#2902).
+    /// Opening Run and Debug counts its entries, so a switch made while it
+    /// is shown counts the new workspace's now, or the row keeps the old
+    /// count until the view is opened again.
     pub(in crate::app) fn forget_workspace_launches(&mut self) {
         self.forget_parked_setup_launches();
         self.selected_debug_config = None;
         self.selected_debug_compound = None;
+        self.debug_target_explicit = false;
         self.run_debug.selected_config = None;
         if self.sidebar_view == SidebarView::RunDebug {
             self.refresh_run_debug();

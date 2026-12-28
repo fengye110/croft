@@ -106,6 +106,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// socket to a debug server (vscode-js-debug). Both share one decode/encode path;
 /// only the byte source differs, abstracted behind the boxed writer + reader.
 pub struct DapTransport {
+    grace: Duration,
     /// The adapter / debug-server process, when this transport owns one. A child
     /// TCP session connecting to an already-running server holds `None`.
     child: Option<Child>,
@@ -226,6 +227,9 @@ impl DapTransport {
             .context("spawning dap-reader thread")?;
 
         Ok(DapTransport {
+            grace: if args.first().is_some_and(|a| a == "debug-adapter") {
+                Duration::from_secs(10)
+            } else { DISCONNECT_GRACE },
             child: Some(child),
             writer: Mutex::new(Box::new(stdin)),
             seq: AtomicI64::new(0),
@@ -314,6 +318,7 @@ impl DapTransport {
             .spawn(move || reader_loop(reader, tx, &seen))
             .context("spawning dap-reader thread")?;
         Ok(DapTransport {
+            grace: DISCONNECT_GRACE,
             child,
             writer: Mutex::new(Box::new(writer)),
             seq: AtomicI64::new(0),
@@ -527,6 +532,7 @@ impl Drop for DapTransport {
         // Off the UI thread: Stop Debugging stays instant on screen.
         // The child rides in a shared slot so a failed spawn, which drops
         // the closure, still leaves it here to kill rather than orphan.
+        let grace = self.grace;
         let teardown = self.teardown.clone();
         let slot = Arc::new(Mutex::new(Some(child)));
         let moved = slot.clone();
@@ -534,7 +540,7 @@ impl Drop for DapTransport {
             .name("dap-teardown".into())
             .spawn(move || {
                 if let Some(child) = moved.lock().unwrap().take() {
-                    finish_teardown(child, &teardown, DISCONNECT_GRACE);
+                    finish_teardown(child, &teardown, grace);
                 }
             });
         match spawned {

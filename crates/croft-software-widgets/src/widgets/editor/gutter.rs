@@ -107,46 +107,62 @@ impl Editor {
         self.toggle_breakpoint_line(self.cursor_row + 1) // gutter + DAP are 1-based
     }
 
-    /// Toggle a breakpoint on an explicit 1-based `line` (rather than the
-    /// cursor). Drives the gutter right-click "Add / Remove Breakpoint" menu,
-    /// where the target line is the row the user clicked, not where the caret
-    /// happens to sit. Returns `(path, line, now_set)`, or `None` with no open
-    /// file.
+    /// 切换显式 1-based `line` 上的断点（而不是光标行）：行号槽右键菜单
+    /// 用点击行；返回 `(path, line, now_set)`，无打开文件时返回 `None`。
     pub fn toggle_breakpoint_line(&mut self, line: usize) -> Option<(PathBuf, usize, bool)> {
         let path = self.path.clone()?;
-        let set = self.breakpoints.entry(path.clone()).or_default();
-        let now_set = if set.remove(&line) {
-            // Removing a breakpoint removes the whole breakpoint: an
-            // orphaned condition or log message would silently re-attach to
-            // the next plain breakpoint set on this line (a resurrected
-            // logpoint never pauses at all).
-            if let Some(conds) = self.breakpoint_conditions.get_mut(&path) {
-                conds.remove(&line);
-                if conds.is_empty() {
-                    self.breakpoint_conditions.remove(&path);
-                }
-            }
-            if let Some(logs) = self.breakpoint_logs.get_mut(&path) {
-                logs.remove(&line);
-                if logs.is_empty() {
-                    self.breakpoint_logs.remove(&path);
-                }
-            }
-            if let Some(hits) = self.breakpoint_hit_conditions.get_mut(&path) {
-                hits.remove(&line);
-                if hits.is_empty() {
-                    self.breakpoint_hit_conditions.remove(&path);
-                }
-            }
+        let now_set = if self
+            .breakpoints
+            .get(&path)
+            .is_some_and(|set| set.contains(&line))
+        {
+            self.remove_breakpoint_line(&path, line);
             false
         } else {
-            set.insert(line);
+            self.breakpoints
+                .entry(path.clone())
+                .or_default()
+                .insert(line);
             true
         };
-        if set.is_empty() {
-            self.breakpoints.remove(&path);
-        }
         Some((path, line, now_set))
+    }
+
+    /// 删除 `path:line` 的断点及其条件、日志、命中次数和未验证标记，
+    /// 清掉变空的外层条目。移除断点必须同时清掉这些附属状态，否则条件或
+    /// 日志会挂到下次在同一条目新设的普通断点上，旧未验证标记也会让重设
+    /// 的断点继续显示为空心。
+    pub fn remove_breakpoint_line(&mut self, path: &Path, line: usize) {
+        if let Some(lines) = self.breakpoints.get_mut(path) {
+            lines.remove(&line);
+            if lines.is_empty() {
+                self.breakpoints.remove(path);
+            }
+        }
+        if let Some(conds) = self.breakpoint_conditions.get_mut(path) {
+            conds.remove(&line);
+            if conds.is_empty() {
+                self.breakpoint_conditions.remove(path);
+            }
+        }
+        if let Some(logs) = self.breakpoint_logs.get_mut(path) {
+            logs.remove(&line);
+            if logs.is_empty() {
+                self.breakpoint_logs.remove(path);
+            }
+        }
+        if let Some(hits) = self.breakpoint_hit_conditions.get_mut(path) {
+            hits.remove(&line);
+            if hits.is_empty() {
+                self.breakpoint_hit_conditions.remove(path);
+            }
+        }
+        if let Some(lines) = self.unverified_breakpoints.get_mut(path) {
+            lines.remove(&line);
+            if lines.is_empty() {
+                self.unverified_breakpoints.remove(path);
+            }
+        }
     }
 
     /// The 0-based buffer line under screen `(col, row)`, but ONLY when `col`

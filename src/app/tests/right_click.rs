@@ -276,6 +276,7 @@ fn the_debug_row_menus() {
             "the CALL STACK header",
             DebugRowKind::Header {
                 title: "CALL STACK".into(),
+                open: true,
             },
         ),
         (
@@ -555,6 +556,295 @@ fn the_editor_menus() {
     check("right-click-editor", &text, tmp.path());
 }
 
+/// 调试暂停时编辑器正文右键提供 “Add to Watch”（鼠标下的标识符或单行选区）
+/// 与当前行的 “Add Breakpoint”/“Remove Breakpoint”；非暂停状态不出现。
+#[test]
+fn editor_debug_menu_adds_watch_and_toggles_breakpoint() {
+    use crate::widgets::editor::EditorSelection;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("main.rs");
+    std::fs::write(&f, "fn main() {\n    let total = count + 1;\n}\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&f).unwrap();
+    app.focus_pane(Pane::Editor);
+    draw(&mut app, W, H);
+
+    let line = app.editor.lines[1].clone();
+    let count_start = line.find("count").unwrap();
+    let count_col = count_start + 2;
+    let digit_col = line.find('1').unwrap();
+    assert_eq!(line.as_bytes()[digit_col], b'1');
+    let x_count = app.editor.last_inner.x + app.editor.last_gutter_width + count_col as u16;
+    let x_digit = app.editor.last_inner.x + app.editor.last_gutter_width + digit_col as u16;
+    let y_line = app.editor.last_inner.y + 1;
+    let menu_action = |app: &App, label: &str| -> Option<MenuAction> {
+        app.context_menu
+            .as_ref()?
+            .items
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Item { label: l, action } if l.as_str() == label => Some(action.clone()),
+                _ => None,
+            })
+    };
+
+    // 非调试与运行中（未暂停）都不显示调试右键项。
+    for (active, paused) in [(false, false), (true, false)] {
+        app.run_debug.debug_active = active;
+        app.run_debug.debug_paused = paused;
+        app.context_menu = None;
+        right_click(&mut app, x_count, y_line);
+        assert!(
+            menu_action(&app, "Add to Watch").is_none(),
+            "active={active} paused={paused} 不应有 Add to Watch"
+        );
+        assert!(
+            menu_action(&app, "Add Breakpoint").is_none(),
+            "active={active} paused={paused} 不应有 Add Breakpoint"
+        );
+    }
+    app.run_debug.debug_active = true;
+    app.run_debug.debug_paused = true;
+
+    // 暂停时右键变量：同时出现 Add to Watch 和 Add Breakpoint。
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count".into()))
+    );
+    assert_eq!(
+        menu_action(&app, "Add Breakpoint"),
+        Some(MenuAction::ToggleBreakpointAt { line: 2 })
+    );
+
+    // 键盘入口（Shift+F10）打开同一组编辑器调试项。
+    app.context_menu = None;
+    app.editor.cursor_row = 1;
+    app.editor.cursor_col = count_col;
+    shift_f10(&mut app);
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count".into()))
+    );
+    assert_eq!(
+        menu_action(&app, "Add Breakpoint"),
+        Some(MenuAction::ToggleBreakpointAt { line: 2 })
+    );
+
+    // 执行 Add to Watch：表达式进入 WATCH。
+    let action = menu_action(&app, "Add to Watch").unwrap();
+    app.context_menu = None;
+    app.dispatch_menu_action(action, tmp.path().to_path_buf());
+    assert_eq!(app.watch_exprs, vec![String::from("count")]);
+    assert_eq!(app.status, "Watching count");
+    // 无活动会话时 refresh_debug_panel 会把调试状态复位，重新置为暂停。
+    app.run_debug.debug_active = true;
+    app.run_debug.debug_paused = true;
+
+    // 执行 Add Breakpoint：第 2 行设断点，再次右键变成 Remove Breakpoint。
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    let action = menu_action(&app, "Add Breakpoint").expect("未设断点时显示 Add Breakpoint");
+    assert_eq!(action, MenuAction::ToggleBreakpointAt { line: 2 });
+    app.context_menu = None;
+    app.dispatch_menu_action(action, tmp.path().to_path_buf());
+    assert!(
+        app.editor
+            .breakpoints
+            .get(&f)
+            .is_some_and(|lines| lines.contains(&2))
+    );
+    assert_eq!(app.status, "Breakpoint set at main.rs:2");
+
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    assert!(menu_action(&app, "Add Breakpoint").is_none());
+    let action = menu_action(&app, "Remove Breakpoint").expect("已设断点后显示 Remove Breakpoint");
+    assert_eq!(action, MenuAction::ToggleBreakpointAt { line: 2 });
+    app.context_menu = None;
+    app.dispatch_menu_action(action, tmp.path().to_path_buf());
+    assert!(
+        !app.editor
+            .breakpoints
+            .get(&f)
+            .is_some_and(|lines| lines.contains(&2))
+    );
+    assert_eq!(app.status, "Breakpoint removed from main.rs:2");
+
+    // 纯数字不是变量：没有 Add to Watch，但当前行断点项仍在。
+    app.context_menu = None;
+    right_click(&mut app, x_digit, y_line);
+    assert!(menu_action(&app, "Add to Watch").is_none(), "数字不是变量");
+    assert_eq!(
+        menu_action(&app, "Add Breakpoint"),
+        Some(MenuAction::ToggleBreakpointAt { line: 2 })
+    );
+
+    // 单行选区优先作为 watch 表达式（即使右键落在数字上）。
+    app.editor.selection = Some(EditorSelection {
+        anchor: (1, count_start),
+        head: (1, count_start + "count + 1".len()),
+    });
+    app.context_menu = None;
+    right_click(&mut app, x_digit, y_line);
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count + 1".into())),
+        "单行选区应优先于鼠标下的词"
+    );
+
+    // 只含空白的单行选区回退到鼠标下的标识符。
+    app.editor.selection = Some(EditorSelection {
+        anchor: (1, 0),
+        head: (1, 4),
+    });
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count".into()))
+    );
+
+    // 跨行选区同样回退到鼠标下的标识符。
+    app.editor.selection = Some(EditorSelection {
+        anchor: (0, 0),
+        head: (1, count_start + 5),
+    });
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count".into()))
+    );
+    app.editor.selection = None;
+
+    // 无文件路径的文本视图没有断点项，但仍可 watch 鼠标下的标识符。
+    app.editor.path = None;
+    app.context_menu = None;
+    right_click(&mut app, x_count, y_line);
+    assert!(
+        menu_action(&app, "Add Breakpoint").is_none(),
+        "无文件路径时不提供断点项"
+    );
+    assert_eq!(
+        menu_action(&app, "Add to Watch"),
+        Some(MenuAction::AddDebugWatch("count".into()))
+    );
+    app.context_menu = None;
+}
+
+/// 鼠标下的 watch 表达式解析：标识符、成员/下标访问链与边界。
+#[test]
+fn editor_watch_path_parses_member_chains() {
+    use crate::app::right_click::watch_path_in_line;
+    let at = |line: &str, needle: &str, offset: usize| {
+        let col = line.find(needle).expect("needle 在行内") + offset;
+        watch_path_in_line(line, col)
+    };
+
+    // 普通标识符与运算符边界。
+    assert_eq!(
+        at("let x = count + 1;", "count", 2).as_deref(),
+        Some("count")
+    );
+    // 紧邻右侧的空格仍回退到该链。
+    assert_eq!(
+        at("let x = count + 1;", "count", 5).as_deref(),
+        Some("count")
+    );
+    assert_eq!(at("let x = count + 1;", "1", 0), None, "数字不是变量");
+    assert_eq!(at("let x = count + 1;", "+", 0), None);
+    assert_eq!(at("let x = 1.5;", "1", 0), None, "浮点字面量不是变量");
+
+    // `.`、`->`、`[i]` 及其组合：点击链的哪一处都返回完整表达式。
+    for (line, needle, offset, expected) in [
+        ("let v = payload.bytes;", "payload", 0, "payload.bytes"),
+        ("let v = payload.bytes;", "bytes", 2, "payload.bytes"),
+        ("let v = payload.bytes;", ".", 0, "payload.bytes"),
+        ("let v = port->head;", "port", 1, "port->head"),
+        ("let v = port->head;", "->", 1, "port->head"),
+        ("let v = port->head;", "head", 1, "port->head"),
+        (
+            "let v = channels[1].head;",
+            "channels",
+            2,
+            "channels[1].head",
+        ),
+        ("let v = channels[1].head;", "1", 0, "channels[1].head"),
+        ("let v = g_ports[0].valid;", "valid", 2, "g_ports[0].valid"),
+        ("let v = arr[i + 1].field;", "field", 1, "arr[i + 1].field"),
+        ("let v = a . b -> c;", "c", 0, "a . b -> c"),
+        ("let v = p->next->field;", "field", 1, "p->next->field"),
+        ("let v = foo.bar + baz.qux;", "baz", 1, "baz.qux"),
+        ("let v = foo.bar + baz.qux;", "bar", 1, "foo.bar"),
+    ] {
+        assert_eq!(
+            at(line, needle, offset).as_deref(),
+            Some(expected),
+            "line={line:?} needle={needle:?}"
+        );
+    }
+
+    // 数组声明里的维度不属于访问链：右键 g_ports[2]（哪怕点在 [2] 上也一样）
+    // 应只加入变量名 g_ports。
+    for (line, needle, offset, expected) in [
+        (
+            "struct lane_port g_ports[2] = {0};",
+            "g_ports",
+            2,
+            "g_ports",
+        ),
+        ("struct lane_port g_ports[2] = {0};", "[2]", 1, "g_ports"),
+        ("static const char *names[4];", "names", 2, "names"),
+        ("int m[2][3];", "m", 0, "m"),
+        ("void f(int arr[10])", "arr", 1, "arr"),
+        ("lane_port *g_ports[2];", "g_ports", 2, "g_ports"),
+        ("    lane_port *g_ports[2];", "g_ports", 2, "g_ports"),
+        ("int x; lane_port *g2[2];", "g2", 1, "g2"),
+        ("void f(const char *arr[10])", "arr", 1, "arr"),
+    ] {
+        assert_eq!(
+            at(line, needle, offset).as_deref(),
+            Some(expected),
+            "数组声明 line={line:?} needle={needle:?}"
+        );
+    }
+    // 真正的下标访问仍保留下标；括号/标签里的表达式不会因为没有类型词
+    // 就走进 typedef 指针数组声明的语句开头分支。参数中的无类型词
+    // typedef 指针数组保守地保持访问链（与函数调用实参 `foo(x & b[0])`
+    // 纯文本无法区分）。
+    for (line, needle, offset, expected) in [
+        ("arr[0] = value;", "arr", 1, "arr[0]"),
+        ("return arr[0];", "arr", 1, "arr[0]"),
+        ("int x = arr[0];", "arr", 1, "arr[0]"),
+        ("let v = a * b[0];", "b", 1, "b[0]"),
+        ("if (x * b[0]) {", "b", 1, "b[0]"),
+        ("foo(x & b[0]);", "b", 1, "b[0]"),
+        ("if (ready && buf[0])", "buf", 1, "buf[0]"),
+        ("default: arr[2] = 0;", "arr", 1, "arr[2]"),
+        ("label: arr[2] = 0;", "arr", 1, "arr[2]"),
+        ("void f(lane_port *arr[10])", "arr", 1, "arr[10]"),
+    ] {
+        assert_eq!(
+            at(line, needle, offset).as_deref(),
+            Some(expected),
+            "下标访问 line={line:?} needle={needle:?}"
+        );
+    }
+
+    // 未闭合下标、运算符、孤立箭头与空白不产生表达式。
+    assert_eq!(
+        watch_path_in_line("let v = arr[0;", 8),
+        Some(String::from("arr"))
+    );
+    assert_eq!(watch_path_in_line("let v = arr[0;", 11), None);
+    assert_eq!(watch_path_in_line("let v = a + b;", 10), None);
+    assert_eq!(watch_path_in_line("let v = a + b;", 11), None);
+    assert_eq!(watch_path_in_line("let v = a->;", 10), None);
+}
+
 /// #2739: golden ledgers for editor-area right-click menus (editor body,
 /// gutter, tab strip, and minimap).
 #[test]
@@ -832,6 +1122,7 @@ fn shift_f10_in_sidebar_views_matches_right_click_or_stays_closed() {
         app.run_debug.debug_rows = vec![
             row(DebugRowKind::Header {
                 title: "CALL STACK".into(),
+                open: true,
             }),
             row(DebugRowKind::Frame {
                 id: 11,
@@ -841,6 +1132,7 @@ fn shift_f10_in_sidebar_views_matches_right_click_or_stays_closed() {
             }),
             row(DebugRowKind::Header {
                 title: "VARIABLES".into(),
+                open: true,
             }),
             row(DebugRowKind::Variable {
                 parent_ref: 1,

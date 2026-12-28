@@ -1432,6 +1432,51 @@ fn removing_a_breakpoint_drops_its_hit_condition() {
 }
 
 #[test]
+fn removing_a_breakpoint_clears_unverified_mark_and_empty_maps() {
+    let mut e = Editor::new();
+    let p = PathBuf::from("/x/a.py");
+    e.path = Some(p.clone());
+    e.lines = vec!["a".into(), "b".into()];
+    e.toggle_breakpoint_line(1);
+    e.unverified_breakpoints
+        .entry(p.clone())
+        .or_default()
+        .insert(1);
+    e.breakpoint_logs
+        .entry(p.clone())
+        .or_default()
+        .insert(1, String::from("log"));
+    e.breakpoint_conditions
+        .entry(p.clone())
+        .or_default()
+        .insert(1, String::from("x"));
+    e.breakpoint_hit_conditions
+        .entry(p.clone())
+        .or_default()
+        .insert(1, String::from("2"));
+
+    e.remove_breakpoint_line(&p, 1);
+    assert!(!e.breakpoints.contains_key(&p));
+    assert!(!e.breakpoint_conditions.contains_key(&p));
+    assert!(!e.breakpoint_logs.contains_key(&p));
+    assert!(!e.breakpoint_hit_conditions.contains_key(&p));
+    assert!(
+        !e.unverified_breakpoints.contains_key(&p),
+        "删除断点应清掉未验证标记，重设后才不会继续显示空心"
+    );
+
+    // F9 切换删除走同一清理路径。
+    e.toggle_breakpoint_line(1);
+    e.unverified_breakpoints
+        .entry(p.clone())
+        .or_default()
+        .insert(1);
+    e.toggle_breakpoint_line(1);
+    assert!(!e.unverified_breakpoints.contains_key(&p));
+    assert!(!e.breakpoints.contains_key(&p));
+}
+
+#[test]
 fn toggle_breakpoint_line_targets_an_explicit_line_not_the_cursor() {
     let mut e = Editor::new();
     e.path = Some(PathBuf::from("/x/a.py"));
@@ -10520,6 +10565,50 @@ fn repository_and_component_files_open_with_language_and_comments() {
     e.open(&plain).unwrap();
     assert_eq!(e.language_label(), "Plain Text");
     assert!(!e.toggle_line_comment());
+}
+
+/// ARM 汇编（`.s`/`.S`）打开后识别为 ARM Assembly，内置词法高亮给
+/// 指令/寄存器/立即数等着色，并支持 `//` 行注释与 `/* */` 块注释切换。
+#[test]
+fn arm_assembly_files_open_with_language_highlights_and_comments() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["startup_gcc.S", "boot.s"] {
+        let path = tmp.path().join(name);
+        std::fs::write(
+            &path,
+            ".syntax unified\nReset_Handler:\n    ldr r0, =0x20000000\n    mov r1, #13\n",
+        )
+        .unwrap();
+        let mut e = Editor::new();
+        e.open(&path).unwrap();
+        assert_eq!(e.language_label(), "ARM Assembly", "{name}");
+        assert!(
+            e.cached_syntax_tree().is_none(),
+            "{name}: 无 tree-sitter 树"
+        );
+        assert!(!e.highlights[1].is_empty(), "{name}: 标签行应着色");
+        assert!(!e.highlights[2].is_empty(), "{name}");
+        let colors: std::collections::HashSet<_> = e.highlights[2]
+            .iter()
+            .filter_map(|sp| sp.style.fg)
+            .collect();
+        assert!(
+            colors.len() >= 3,
+            "{name}: 指令/寄存器/立即数应有不同颜色，实际 {colors:?}"
+        );
+
+        e.cursor_row = 0;
+        assert!(
+            e.toggle_line_comment() && e.lines[0] == "// .syntax unified",
+            "{name}: 行注释应使用 //"
+        );
+        assert!(e.toggle_line_comment() && e.lines[0] == ".syntax unified");
+        assert!(
+            e.toggle_block_comment() && e.lines[0] == "/* .syntax unified */",
+            "{name}: 块注释应使用 /* */"
+        );
+        assert!(e.toggle_block_comment() && e.lines[0] == ".syntax unified");
+    }
 }
 
 /// #1532: stylesheet dialects (SCSS/Less/Sass/CSS) report their own labels,

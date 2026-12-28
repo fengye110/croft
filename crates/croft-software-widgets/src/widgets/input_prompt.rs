@@ -226,6 +226,11 @@ pub enum InputPurpose {
     /// Add a debugger watch expression (#112): submitting appends it to the
     /// App's watch list and re-evaluates at the current stop.
     AddWatch,
+    /// Edit an existing watch expression by index: submitting replaces the
+    /// expression in place and re-evaluates it at the current stop.
+    EditWatch {
+        index: usize,
+    },
     /// Set a paused debugger variable's value via DAP `setVariable` /
     /// `setExpression` (#976).
     SetDebugVariable(crate::dap::session::VariableTarget),
@@ -332,7 +337,23 @@ pub struct InputPrompt {
     /// theme's render (which draws no caret of its own); `None` on a boxed
     /// theme, whose caret is a painted block, and for a confirm.
     pub last_caret: Option<(u16, u16)>,
+    /// 当前输入可用的完整候选（例如 Add Watch Expression 的变量表达式）。
+    /// 为空时输入框不显示任何补全，其他用途的弹窗保持原样。
+    completions: Vec<String>,
+    /// 当前前缀过滤后的候选。
+    completion_matches: Vec<String>,
+    completion_selected: usize,
+    completion_first: usize,
+    /// 最近一次绘制候选列表的区域，用于鼠标点击选中。
+    completion_area: Rect,
+    /// 候选列表当前是否展开。
+    completion_open: bool,
+    /// Esc 收起候选后，在下一次输入前不再自动弹出。
+    completion_dismissed: bool,
 }
+
+/// 输入框补全列表最多同时展示的行数，超出部分随选择滚动。
+const COMPLETION_ROWS: usize = 6;
 
 impl InputPrompt {
     pub fn new(
@@ -353,6 +374,13 @@ impl InputPrompt {
             selected: false,
             confirm: false,
             last_caret: None,
+            completions: Vec::new(),
+            completion_matches: Vec::new(),
+            completion_selected: 0,
+            completion_first: 0,
+            completion_area: Rect::default(),
+            completion_open: false,
+            completion_dismissed: false,
         }
     }
 
@@ -395,13 +423,217 @@ impl InputPrompt {
         self.value = value.into();
         self.cursor = self.value.chars().count();
         self.selected = !self.value.is_empty();
+        self.recompute_completions(true);
         self
+    }
+
+    /// 设置输入补全候选（例如 Add Watch Expression 的变量表达式）。
+    /// 候选为空时弹窗不显示补全列表，保持原有交互。
+    pub fn with_completions(mut self, items: Vec<String>) -> Self {
+        self.set_completions(items);
+        self
+    }
+
+    /// 替换完整候选集。异步到达的变量作用域补全也走这里：列表原本展开
+    /// 时立即换成新候选，否则按当前输入重新过滤；不会重新打开被 Esc
+    /// 收起的列表。
+    pub fn set_completions(&mut self, items: Vec<String>) {
+        self.completions = items;
+        self.recompute_completions(true);
+    }
+
+    /// 当前是否有可见的补全列表。
+    pub fn completions_visible(&self) -> bool {
+        self.completion_open && !self.completion_matches.is_empty()
+    }
+
+    /// 打开当前输入对应的候选列表。空输入显示全部候选，供 Tab / Ctrl+Space
+    /// 手动触发；没有可用候选或前缀不适合补全时返回 false。
+    pub fn open_completions(&mut self) -> bool {
+        if self.completions.is_empty() {
+            return false;
+        }
+        let (_, prefix) = self.completion_prefix();
+        if !prefix.is_empty() && !completion_prefix_allowed(&prefix) {
+            return false;
+        }
+        self.completion_dismissed = false;
+        self.completion_open = true;
+        self.recompute_completions(true);
+        self.completions_visible()
+    }
+
+    /// Esc 收起候选列表，输入框仍打开；下一次输入会恢复自动候选。
+    pub fn dismiss_completions(&mut self) {
+        self.completion_dismissed = true;
+        self.clear_completion_list();
+    }
+
+    /// 向下移动候选项，到末尾后回到第一项。
+    pub fn select_next_completion(&mut self) {
+        if self.completions_visible() {
+            let n = self.completion_matches.len();
+            self.completion_selected = (self.completion_selected + 1) % n;
+        }
+    }
+
+    /// 向上移动候选项，到开头后回到最后一项。
+    pub fn select_prev_completion(&mut self) {
+        if self.completions_visible() {
+            let n = self.completion_matches.len();
+            self.completion_selected = (self.completion_selected + n - 1) % n;
+        }
+    }
+
+    /// 按可见列表的一页移动候选项选择。
+    pub fn page_completions(&mut self, down: bool) {
+        if self.completions_visible() {
+            let page = self.completion_area.height.max(1) as usize;
+            let n = self.completion_matches.len();
+            self.completion_selected = if down {
+                (self.completion_selected + page).min(n - 1)
+            } else {
+                self.completion_selected.saturating_sub(page)
+            };
+        }
+    }
+
+    /// 用当前选中的候选替换光标前的表达式前缀。成功时收起列表并返回
+    /// true；没有可见候选时返回 false。
+    pub fn accept_completion(&mut self) -> bool {
+        if !self.completions_visible() {
+            return false;
+        }
+        let Some(chosen) = self
+            .completion_matches
+            .get(self.completion_selected)
+            .cloned()
+        else {
+            return false;
+        };
+        let (start_char, _) = self.completion_prefix();
+        let start = self.byte_offset(start_char);
+        let end = self.byte_offset(self.cursor.min(self.char_count()));
+        if start > end || end > self.value.len() {
+            return false;
+        }
+        self.selected = false;
+        self.value.replace_range(start..end, &chosen);
+        self.cursor = start_char + chosen.chars().count();
+        self.completion_dismissed = false;
+        self.clear_completion_list();
+        true
+    }
+
+    /// 点击候选行时选中并接受该项；点在列表外返回 false。
+    pub fn click_completion(&mut self, col: u16, row: u16) -> bool {
+        if !self.completions_visible() || !self.completion_area.contains((col, row).into()) {
+            return false;
+        }
+        let index = self.completion_first + usize::from(row.saturating_sub(self.completion_area.y));
+        if index >= self.completion_matches.len() {
+            return false;
+        }
+        self.completion_selected = index;
+        self.accept_completion()
+    }
+
+    /// 光标前当前可被候选替换的表达式片段（例如 `port->`、`arr[1].`），
+    /// 供输入框所有者判断需要按路径加载哪些补全数据。
+    pub fn completion_prefix_text(&self) -> String {
+        self.completion_prefix().1
+    }
+
+    /// 光标前可被候选替换的表达式片段，以及它的起始字符下标。
+    fn completion_prefix(&self) -> (usize, String) {
+        let chars: Vec<char> = self.value.chars().collect();
+        let end = self.cursor.min(chars.len());
+        let mut start = end;
+        while start > 0 {
+            let c = chars[start - 1];
+            if c == '>' && start >= 2 && chars[start - 2] == '-' {
+                start -= 2;
+                continue;
+            }
+            if c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '[' | ']' | '(' | ')' | '*') {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        (start, chars[start..end].iter().collect())
+    }
+
+    /// 输入或光标变化后重新过滤候选。`allow_empty` 为 true 时，已经由
+    /// Tab 打开的空前缀列表在光标移动或候选更新后保持展开。
+    fn recompute_completions(&mut self, allow_empty: bool) {
+        if self.completions.is_empty() {
+            self.clear_completion_list();
+            return;
+        }
+        let previous = self
+            .completion_matches
+            .get(self.completion_selected)
+            .cloned();
+        let was_open = self.completion_open;
+        let (_, prefix) = self.completion_prefix();
+        let empty = prefix.is_empty();
+        let matches = if empty {
+            if allow_empty && was_open && !self.completion_dismissed {
+                self.completions.clone()
+            } else {
+                Vec::new()
+            }
+        } else if completion_prefix_allowed(&prefix) {
+            filter_completions(&self.completions, &prefix)
+        } else {
+            Vec::new()
+        };
+        self.completion_matches = matches;
+        if self.completion_matches.is_empty() {
+            self.completion_open = false;
+            self.completion_selected = 0;
+            self.completion_first = 0;
+            self.completion_area = Rect::default();
+            return;
+        }
+        self.completion_open = if empty {
+            allow_empty && was_open && !self.completion_dismissed
+        } else {
+            !self.completion_dismissed
+        };
+        self.completion_selected = previous
+            .and_then(|label| self.completion_matches.iter().position(|m| m == &label))
+            .unwrap_or(0);
+        self.completion_first = self
+            .completion_first
+            .min(self.completion_matches.len().saturating_sub(1));
+    }
+
+    /// 文本内容改动：重新允许自动候选并按新前缀过滤。
+    fn value_edited(&mut self) {
+        self.completion_dismissed = false;
+        self.recompute_completions(false);
+    }
+
+    /// 仅光标移动或选区变化：按新位置过滤，不恢复被 Esc 收起的列表。
+    fn caret_moved(&mut self) {
+        self.recompute_completions(true);
+    }
+
+    fn clear_completion_list(&mut self) {
+        self.completion_open = false;
+        self.completion_matches.clear();
+        self.completion_selected = 0;
+        self.completion_first = 0;
+        self.completion_area = Rect::default();
     }
 
     /// Select the whole value (Ctrl+A), caret at its end.
     pub fn select_all(&mut self) {
         self.cursor = self.char_count();
         self.selected = !self.value.is_empty();
+        self.caret_moved();
     }
 
     /// Drop a selected value, for the key about to replace or delete it.
@@ -418,20 +650,24 @@ impl InputPrompt {
     /// Delete from the start of the value to the caret (Ctrl+U).
     pub fn clear_to_start(&mut self) {
         if self.take_selection() {
+            self.value_edited();
             return;
         }
         let at = self.byte_offset(self.cursor);
         self.value.replace_range(..at, "");
         self.cursor = 0;
+        self.value_edited();
     }
 
     /// Delete from the caret to the end of the value (Ctrl+K).
     pub fn clear_to_end(&mut self) {
         if self.take_selection() {
+            self.value_edited();
             return;
         }
         let at = self.byte_offset(self.cursor);
         self.value.truncate(at);
+        self.value_edited();
     }
 
     /// Delete the word before the caret (Ctrl+W, Alt/Ctrl+Backspace): the
@@ -439,6 +675,7 @@ impl InputPrompt {
     /// separator, so `/a/b/c.txt` goes to `/a/b/`.
     pub fn delete_word_back(&mut self) {
         if self.take_selection() {
+            self.value_edited();
             return;
         }
         let chars: Vec<char> = self.value.chars().collect();
@@ -453,6 +690,7 @@ impl InputPrompt {
         let (from, to) = (self.byte_offset(start), self.byte_offset(self.cursor));
         self.value.replace_range(from..to, "");
         self.cursor = start;
+        self.value_edited();
     }
 
     fn char_count(&self) -> usize {
@@ -476,6 +714,7 @@ impl InputPrompt {
         let at = self.byte_offset(self.cursor);
         self.value.insert(at, c);
         self.cursor += 1;
+        self.value_edited();
     }
 
     /// Insert `text` at the caret in one step (a paste): any selection goes,
@@ -494,23 +733,34 @@ impl InputPrompt {
         let at = self.byte_offset(self.cursor);
         self.value.insert_str(at, &text);
         self.cursor += text.chars().count();
+        self.value_edited();
     }
 
     pub fn pop_char(&mut self) {
-        if self.take_selection() || self.cursor == 0 {
+        if self.take_selection() {
+            self.value_edited();
+            return;
+        }
+        if self.cursor == 0 {
             return;
         }
         let at = self.byte_offset(self.cursor - 1);
         self.value.remove(at);
         self.cursor -= 1;
+        self.value_edited();
     }
 
     pub fn delete_char(&mut self) {
-        if self.take_selection() || self.cursor >= self.char_count() {
+        if self.take_selection() {
+            self.value_edited();
+            return;
+        }
+        if self.cursor >= self.char_count() {
             return;
         }
         let at = self.byte_offset(self.cursor);
         self.value.remove(at);
+        self.value_edited();
     }
 
     /// Left on a selected value goes to its start, as in a text field.
@@ -519,6 +769,7 @@ impl InputPrompt {
             true => 0,
             false => self.cursor.saturating_sub(1),
         };
+        self.caret_moved();
     }
 
     /// Right on a selected value goes to its end.
@@ -527,16 +778,19 @@ impl InputPrompt {
             true => self.char_count(),
             false => (self.cursor + 1).min(self.char_count()),
         };
+        self.caret_moved();
     }
 
     pub fn move_cursor_home(&mut self) {
         self.selected = false;
         self.cursor = 0;
+        self.caret_moved();
     }
 
     pub fn move_cursor_end(&mut self) {
         self.selected = false;
         self.cursor = self.char_count();
+        self.caret_moved();
     }
 
     /// The trimmed submitted value, or `None` when blank (Enter on an empty
@@ -577,12 +831,93 @@ pub fn field_scroll(value: &str, cursor: usize, width: usize) -> (usize, bool) {
     (skip, true)
 }
 
+/// 当前输入片段是否值得显示候选：数字开头的普通片段（如 `counter + 1`
+/// 里的 `1`）不是变量路径，不能拿候选把它替换掉。
+fn completion_prefix_allowed(prefix: &str) -> bool {
+    let Some(first) = prefix.chars().next() else {
+        return false;
+    };
+    matches!(first, '(' | '*' | '[') || first.is_alphabetic() || matches!(first, '_' | '$')
+}
+
+fn completion_segments_match(candidate: &str, prefix: &str) -> bool {
+    candidate
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .any(|segment| !segment.is_empty() && segment.starts_with(prefix))
+}
+
+/// 先保留完整前缀匹配，再补上标识符段匹配：输入 `head` 也能找到
+/// `channels[1].head`，而精确前缀候选排在前面。
+fn filter_completions(all: &[String], prefix: &str) -> Vec<String> {
+    if prefix.is_empty() {
+        return all.to_vec();
+    }
+    let mut out = Vec::new();
+    for candidate in all {
+        if candidate.starts_with(prefix) {
+            out.push(candidate.clone());
+        }
+    }
+    for candidate in all {
+        if !candidate.starts_with(prefix) && completion_segments_match(candidate, prefix) {
+            out.push(candidate.clone());
+        }
+    }
+    out.truncate(512);
+    out
+}
+
+fn draw_completion_rows(
+    prompt: &mut InputPrompt,
+    area: Rect,
+    buf: &mut Buffer,
+    normal: Style,
+    selected: Style,
+) {
+    prompt.completion_area = Rect::default();
+    let total = prompt.completion_matches.len();
+    if total == 0 || area.width < 2 || area.height == 0 {
+        return;
+    }
+    let rows = (area.height as usize).min(total).min(COMPLETION_ROWS);
+    if rows == 0 {
+        return;
+    }
+    let max_first = total.saturating_sub(rows);
+    prompt.completion_first = prompt
+        .completion_selected
+        .saturating_sub(rows / 2)
+        .min(max_first);
+    for dy in 0..rows {
+        let index = prompt.completion_first + dy;
+        let y = area.y + dy as u16;
+        let style = if index == prompt.completion_selected {
+            selected
+        } else {
+            normal
+        };
+        buf.set_style(Rect::new(area.x, y, area.width, 1), style);
+        let line = format!(
+            "{}{}",
+            if index == prompt.completion_selected {
+                "› "
+            } else {
+                "  "
+            },
+            prompt.completion_matches[index]
+        );
+        buf.set_stringn(area.x, y, &line, usize::from(area.width), style);
+    }
+    prompt.completion_area = Rect::new(area.x, area.y, area.width, rows as u16);
+}
+
 pub fn render_input_prompt(
     prompt: &mut InputPrompt,
     screen: Rect,
     buf: &mut Buffer,
     theme: crate::theme::Theme,
 ) {
+    prompt.completion_area = Rect::default();
     if let Some(t) = crate::theme::tones(theme) {
         render_prompt_card(prompt, screen, buf, theme, t);
         return;
@@ -592,7 +927,16 @@ pub fn render_input_prompt(
         .clamp(30, 90)
         .min(screen.width);
     // A confirm is the title and one line of keys: it has no field.
-    let height: u16 = if prompt.confirm { 3 } else { 5 };
+    let list_rows = if prompt.completions_visible() {
+        prompt.completion_matches.len().min(COMPLETION_ROWS)
+    } else {
+        0
+    };
+    let height: u16 = if prompt.confirm {
+        3
+    } else {
+        5 + list_rows as u16
+    };
     let rect = Rect {
         x: screen.x + (screen.width.saturating_sub(width)) / 2,
         y: screen.y + (screen.height.saturating_sub(height)) / 3,
@@ -695,7 +1039,28 @@ pub fn render_input_prompt(
         );
     }
 
-    if inner.height >= 3 {
+    if list_rows > 0 && inner.height >= 3 {
+        let label = format!(
+            "COMPLETIONS  {}/{} · Tab/Enter complete · Esc dismiss",
+            prompt.completion_selected + 1,
+            prompt.completion_matches.len()
+        );
+        buf.set_stringn(
+            inner.x,
+            inner.y + 2,
+            &label,
+            inner.width as usize,
+            Style::default().fg(theme.ui(Color::Rgb(0x7a, 0x82, 0x90))),
+        );
+        let rows = list_rows.min(inner.height.saturating_sub(3) as usize);
+        let area = Rect::new(inner.x, inner.y + 3, inner.width, rows as u16);
+        let normal = Style::default().fg(theme.ui(Color::Rgb(0xec, 0xef, 0xf4)));
+        let selected = Style::default()
+            .fg(theme.ui(Color::Rgb(0xff, 0xff, 0xff)))
+            .bg(theme.ui(Color::Rgb(0x26, 0x4f, 0x78)))
+            .add_modifier(Modifier::BOLD);
+        draw_completion_rows(prompt, area, buf, normal, selected);
+    } else if inner.height >= 3 {
         buf.set_stringn(
             inner.x,
             inner.y + 2,
@@ -721,11 +1086,21 @@ fn render_prompt_card(
     theme: crate::theme::Theme,
     t: crate::theme::Tones,
 ) {
+    prompt.completion_area = Rect::default();
     let width = (screen.width.saturating_mul(6) / 10)
         .clamp(30, 90)
         .min(screen.width);
+    let list_rows = if prompt.completions_visible() {
+        prompt.completion_matches.len().min(COMPLETION_ROWS)
+    } else {
+        0
+    };
     // Edge, question, field, footer, edge; a confirm has no field.
-    let height: u16 = if prompt.confirm { 4 } else { 5 };
+    let height: u16 = if prompt.confirm {
+        4
+    } else {
+        5 + list_rows as u16
+    };
     let rect = Rect {
         x: screen.x + (screen.width.saturating_sub(width)) / 2,
         y: screen.y + (screen.height.saturating_sub(height)) / 3,
@@ -759,14 +1134,21 @@ fn render_prompt_card(
     if let Some(fy) = footer {
         let key = Style::default().fg(t.text());
         let word = Style::default().fg(t.muted());
-        let hint = match prompt.hint.as_deref() {
-            Some(h) => Line::from(Span::styled(h, word)),
-            None => Line::from(vec![
-                Span::styled("\u{21b5}", key),
-                Span::styled(" confirm   ", word),
-                Span::styled("esc", key),
-                Span::styled(" cancel", word),
-            ]),
+        let hint = if prompt.completions_visible() {
+            Line::from(Span::styled(
+                "↑↓/Ctrl+J/K choose · Tab/Enter accept · Esc dismiss",
+                word,
+            ))
+        } else {
+            match prompt.hint.as_deref() {
+                Some(h) => Line::from(Span::styled(h, word)),
+                None => Line::from(vec![
+                    Span::styled("\u{21b5}", key),
+                    Span::styled(" confirm   ", word),
+                    Span::styled("esc", key),
+                    Span::styled(" cancel", word),
+                ]),
+            }
         };
         buf.set_line(x0, fy, &hint, end - x0);
     }
@@ -798,30 +1180,44 @@ fn render_prompt_card(
                 .add_modifier(Modifier::ITALIC),
         );
         prompt.last_caret = Some((tx, field_y));
-        return;
-    }
-    let shown = if prompt.masked {
-        "\u{2022}".repeat(prompt.value.chars().count())
     } else {
-        prompt.value.clone()
-    };
-    let cursor = prompt.cursor.min(shown.chars().count());
-    let (skip, lead) = field_scroll(&shown, cursor, tw);
-    let mut x = tx;
-    if lead {
-        buf.set_string(x, field_y, "\u{2026}", Style::default().fg(t.faint()));
-        x += 1;
+        let shown = if prompt.masked {
+            "\u{2022}".repeat(prompt.value.chars().count())
+        } else {
+            prompt.value.clone()
+        };
+        let cursor = prompt.cursor.min(shown.chars().count());
+        let (skip, lead) = field_scroll(&shown, cursor, tw);
+        let mut x = tx;
+        if lead {
+            buf.set_string(x, field_y, "\u{2026}", Style::default().fg(t.faint()));
+            x += 1;
+        }
+        let mut value_style = Style::default().fg(t.text());
+        if prompt.selected {
+            value_style = value_style.bg(t.band_on(well));
+        }
+        let visible: String = shown.chars().skip(skip).collect();
+        let before: String = shown.chars().skip(skip).take(cursor - skip).collect();
+        let limit = usize::from((tx + u16::try_from(tw).unwrap_or(0)).saturating_sub(x));
+        buf.set_stringn(x, field_y, &visible, limit, value_style);
+        let caret = x + u16::try_from(before.width()).unwrap_or(u16::MAX);
+        prompt.last_caret = Some((caret.min(end - 1), field_y));
     }
-    let mut value_style = Style::default().fg(t.text());
-    if prompt.selected {
-        value_style = value_style.bg(t.band_on(well));
+    if prompt.completions_visible() && rect.height >= 6 {
+        let list_y = field_y + 1;
+        let list_bottom = footer.unwrap_or_else(|| rect.bottom().saturating_sub(1));
+        let rows = list_bottom.saturating_sub(list_y).min(list_rows as u16);
+        if rows > 0 {
+            let area = Rect::new(x0, list_y, end - x0, rows);
+            let normal = Style::default().fg(t.text()).bg(t.raised());
+            let selected = Style::default()
+                .fg(t.strong())
+                .bg(t.band())
+                .add_modifier(Modifier::BOLD);
+            draw_completion_rows(prompt, area, buf, normal, selected);
+        }
     }
-    let visible: String = shown.chars().skip(skip).collect();
-    let before: String = shown.chars().skip(skip).take(cursor - skip).collect();
-    let limit = usize::from((tx + u16::try_from(tw).unwrap_or(0)).saturating_sub(x));
-    buf.set_stringn(x, field_y, &visible, limit, value_style);
-    let caret = x + u16::try_from(before.width()).unwrap_or(u16::MAX);
-    prompt.last_caret = Some((caret.min(end - 1), field_y));
 }
 
 #[cfg(test)]
@@ -1099,5 +1495,132 @@ mod tests {
         assert!(line(&buf, r, r.y + 2).contains(" name"));
         assert!(buf[(r.x + 3, r.y + 2)].modifier.contains(Modifier::ITALIC));
         assert_eq!(empty.last_caret, Some((r.x + 3, r.y + 2)));
+    }
+
+    #[test]
+    fn watch_completion_filters_prefix_and_identifier_segments() {
+        let mut p = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![
+                String::from("x"),
+                String::from("counter"),
+                String::from("channels[1].head"),
+                String::from("channels[0].head"),
+            ]);
+        assert!(!p.completions_visible(), "空输入不自动弹出候选");
+        assert!(p.open_completions());
+        assert_eq!(
+            p.completion_matches,
+            vec!["x", "counter", "channels[1].head", "channels[0].head"]
+        );
+        p.push_str("cou");
+        assert!(p.completions_visible());
+        assert_eq!(p.completion_matches, vec!["counter"]);
+        assert!(p.accept_completion());
+        assert_eq!(p.value, "counter");
+        assert!(!p.completions_visible());
+
+        // 完整前缀排在标识符段匹配之前：输入 head 也能找到 channels[1].head。
+        let mut q = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![
+                String::from("channels[1].head"),
+                String::from("head_count"),
+                String::from("counter"),
+            ]);
+        q.push_str("head");
+        assert_eq!(q.completion_matches, vec!["head_count", "channels[1].head"]);
+
+        // 输入到成员路径时只保留该路径下的成员。
+        let mut r = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![
+                String::from("channels[1].head"),
+                String::from("channels[1].tail"),
+                String::from("channels[0].head"),
+            ]);
+        r.push_str("channels[1].");
+        assert_eq!(
+            r.completion_matches,
+            vec!["channels[1].head", "channels[1].tail"]
+        );
+
+        // 空格/运算符后的数字片段不是变量路径，不能拿候选替换 `counter + 1`。
+        let mut s = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![String::from("counter"), String::from("x")]);
+        s.push_str("counter + 1");
+        assert!(!s.completions_visible());
+        assert!(!s.open_completions());
+    }
+
+    #[test]
+    fn watch_completion_selection_escape_click_and_async_update() {
+        let mut p = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![String::from("x"), String::from("counter")]);
+        assert!(p.open_completions());
+        p.select_next_completion();
+        assert_eq!(p.completion_selected, 1);
+        p.select_prev_completion();
+        assert_eq!(p.completion_selected, 0);
+        p.select_prev_completion();
+        assert_eq!(p.completion_selected, 1, "向上从首项绕到末项");
+        p.page_completions(true);
+        assert_eq!(p.completion_selected, 1);
+        p.page_completions(false);
+        assert_eq!(p.completion_selected, 0);
+        p.dismiss_completions();
+        assert!(!p.completions_visible());
+        p.push_char('x');
+        assert!(p.completions_visible(), "继续输入恢复候选");
+        assert_eq!(p.completion_matches, vec!["x"]);
+
+        // 只替换光标前的表达式片段，保留前面的运算符。
+        let mut q = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![String::from("channels")]);
+        q.push_str("a + ch");
+        assert!(q.completions_visible());
+        assert!(q.accept_completion());
+        assert_eq!(q.value, "a + channels");
+
+        // boxed 主题：渲染两行候选并支持鼠标点击第二项。
+        let mut r = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![String::from("x"), String::from("counter")]);
+        r.open_completions();
+        let screen = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(screen);
+        render_input_prompt(&mut r, screen, &mut buf, crate::theme::Theme::BLACK);
+        let area = r.completion_area;
+        assert!(area.height >= 2, "boxed 主题应画出两行候选: {area:?}");
+        assert!(r.click_completion(area.x + 3, area.y + 1));
+        assert_eq!(r.value, "counter");
+        assert!(!r.completions_visible());
+
+        // 异步候选到达时：当前前缀匹配后自动弹出；被 Esc 收起后刷新不重弹。
+        let mut s = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression");
+        s.push_str("cou");
+        assert!(!s.completions_visible());
+        s.set_completions(vec![String::from("x"), String::from("counter")]);
+        assert!(s.completions_visible());
+        assert_eq!(s.completion_matches, vec!["counter"]);
+        s.dismiss_completions();
+        s.set_completions(vec![
+            String::from("x"),
+            String::from("counter"),
+            String::from("counter2"),
+        ]);
+        assert!(!s.completions_visible(), "Esc 收起后后台刷新不能重弹");
+        s.push_str("n");
+        assert!(s.completions_visible());
+        assert_eq!(s.completion_matches, vec!["counter", "counter2"]);
+
+        // Loch surfaces 主题：候选在字段与 footer 之间，并提示按键。
+        let mut t = InputPrompt::new(InputPurpose::AddWatch, "Add Watch Expression", "expression")
+            .with_completions(vec![String::from("x"), String::from("counter")]);
+        t.open_completions();
+        let buf = loch_prompt(&mut t);
+        let area = t.completion_area;
+        let r = t.last_rect;
+        assert!(area.height >= 2, "Loch 主题应画出两行候选: {area:?}");
+        assert!(line(&buf, r, area.y).contains("x"));
+        assert!(line(&buf, r, area.y + 1).contains("counter"));
+        let footer = line(&buf, r, r.bottom() - 2);
+        assert!(footer.contains("choose"), "{footer:?}");
     }
 }

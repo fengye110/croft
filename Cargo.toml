@@ -37,6 +37,7 @@ path = "src/main.rs"
 [workspace]
 resolver = "3"
 members = [
+    "crates/croft-cortex-m3-debug",
     ".",
     "crates/croft-software-ts-pack",
     "crates/croft-software-core",
@@ -292,7 +293,12 @@ tree-sitter-containerfile = "0.9"
 tree-sitter-cpp = "0.23.4"
 tree-sitter-c = "0.24.2"
 
+[features]
+default = ["cortex-m3-debug"]
+cortex-m3-debug = ["dep:croft-cortex-m3-debug"]
+
 [dependencies]
+croft-cortex-m3-debug = { path = "crates/croft-cortex-m3-debug", version = "0.2.0", optional = true }
 croft-software-ts-pack = { workspace = true }
 croft-software-core = { workspace = true }
 croft-software-formats = { workspace = true }

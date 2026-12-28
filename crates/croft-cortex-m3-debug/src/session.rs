@@ -1,0 +1,1205 @@
+mod breakpoints;
+pub(crate) mod ehabi;
+mod expr;
+mod frames;
+mod svd;
+mod values;
+mod views;
+use super::*;
+use base64::Engine;
+use gimli::{CfaRule, Register, RegisterRule, UnwindSection};
+use image::Image;
+use rsp::{Client, Regs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
+
+pub fn number(s: &str) -> Result<u32> {
+    // 允许 Rust/Verilog 风格的数字分隔：0x2000_0000、1_000。
+    let s = s.replace('_', "");
+    if let Some(x) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Ok(u32::from_str_radix(x, 16)?)
+    } else {
+        Ok(s.parse()?)
+    }
+}
+fn field<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    a[k].as_str().with_context(|| format!("missing string {k}"))
+}
+fn address(a: &Value, key: &str) -> Result<u32> {
+    Ok((i64::from(number(field(a, key)?)?))
+        .checked_add(a["offset"].as_i64().unwrap_or(0))
+        .context("offset overflow")?
+        .try_into()?)
+}
+/// 解析内存长度。除整数和 `0x` 十六进制外，支持不区分大小写的二进制单位后缀：
+/// `256k`、`256K`、`256KB`、`1M`、`1MB`、`1G`、`1GB`（1K = 1024 字节）。
+fn length(s: &str) -> Result<u32> {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return number(&format!("0x{hex}"));
+    }
+    let lower = s.to_ascii_lowercase();
+    let (digits, mul) = if let Some(v) = lower.strip_suffix("kb") {
+        (v, 1024u32)
+    } else if let Some(v) = lower.strip_suffix('k') {
+        (v, 1024)
+    } else if let Some(v) = lower.strip_suffix("mb") {
+        (v, 1024 * 1024)
+    } else if let Some(v) = lower.strip_suffix('m') {
+        (v, 1024 * 1024)
+    } else if let Some(v) = lower.strip_suffix("gb") {
+        (v, 1024 * 1024 * 1024)
+    } else if let Some(v) = lower.strip_suffix('g') {
+        (v, 1024 * 1024 * 1024)
+    } else if let Some(v) = lower.strip_suffix('b') {
+        (v, 1)
+    } else {
+        (lower.as_str(), 1)
+    };
+    let n = number(digits.trim())?;
+    n.checked_mul(mul).context("memory length overflow")
+}
+struct Region {
+    start: u32,
+    end: u64,
+    ram: bool,
+    exec: bool,
+}
+const DEFAULT_MEMORY_END: u64 = 0x2800_0000 + 0x0010_0000;
+
+fn default_regions() -> Vec<Region> {
+    vec![Region {
+        start: 0,
+        end: DEFAULT_MEMORY_END,
+        ram: true,
+        exec: true,
+    }]
+}
+fn regions(a: &Value) -> Result<Vec<Region>> {
+    let mut out = vec![];
+    for r in a.as_array().context("expected memoryRegions array")? {
+        let start = number(field(r, "start")?)?;
+        let n = length(field(r, "length")?)?;
+        let end = start as u64 + n as u64;
+        ensure!(n != 0 && end <= 1 << 32, "invalid memory range");
+        let kind = field(r, "kind")?;
+        ensure!(
+            matches!(kind, "deny" | "mmio" | "flash" | "ram"),
+            "unknown region"
+        );
+        if matches!(kind, "deny" | "mmio") {
+            out.push(Region {
+                start,
+                end,
+                ram: false,
+                exec: false,
+            });
+            continue;
+        }
+        out.push(Region {
+            start,
+            end,
+            ram: kind == "ram",
+            exec: r["executable"] == true || kind == "flash",
+        });
+    }
+    out.sort_by_key(|r| r.start);
+    ensure!(
+        out.windows(2).all(|w| w[0].end <= w[1].start as u64),
+        "overlapping regions"
+    );
+    Ok(out)
+}
+fn load_image(c: &mut Client, img: &Image, map: &[Region], logs: &mut Vec<String>) -> Result<()> {
+    ensure!(!img.load.is_empty(), "ELF has no loadable segments");
+    for segment in &img.load {
+        let end = segment.addr as u64 + segment.size;
+        ensure!(
+            map.iter()
+                .any(|r| r.ram && r.start <= segment.addr && end <= r.end),
+            "load segment {:#x}..{:#x} is outside RAM memoryRegions",
+            segment.addr,
+            end
+        );
+    }
+    let total_data: usize = img.load.iter().map(|s| s.data.len()).sum();
+    logs.push(format!(
+        "[load] writing {} segment(s), {} bytes into target RAM",
+        img.load.len(),
+        total_data
+    ));
+    for segment in &img.load {
+        if segment.data.is_empty() {
+            logs.push(format!(
+                "[load] segment {:#010x}..{:#010x} has no file data; skipped",
+                segment.addr,
+                segment.addr as u64 + segment.size
+            ));
+            continue;
+        }
+        let end = segment.addr as u64 + segment.data.len() as u64;
+        logs.push(format!(
+            "[load] writing {:#010x}..{:#010x} ({} bytes)",
+            segment.addr,
+            end,
+            segment.data.len()
+        ));
+        c.write_mem(segment.addr, &segment.data)
+            .with_context(|| format!("load segment {:#x}..{:#x}", segment.addr, end))?;
+    }
+    // 大固件逐块回读会把加载时间翻倍；每个段校验首尾即可确认地址与传输。
+    for segment in &img.load {
+        let data = &segment.data;
+        if data.is_empty() {
+            continue;
+        }
+        let n = data.len().min(16);
+        ensure!(
+            c.mem(segment.addr, n)? == data[..n],
+            "load readback mismatch at {:#x}",
+            segment.addr
+        );
+        if data.len() > n {
+            let tail = segment
+                .addr
+                .checked_add((data.len() - n) as u32)
+                .context("load tail address overflow")?;
+            ensure!(
+                c.mem(tail, n)? == data[data.len() - n..],
+                "load readback mismatch at {:#x}",
+                tail
+            );
+        }
+    }
+    logs.push(format!(
+        "[load] readback verified ({} segment(s), {} bytes)",
+        img.load.iter().filter(|s| !s.data.is_empty()).count(),
+        total_data
+    ));
+    if let Some(sp) = img.initial_sp {
+        ensure!(
+            sp % 4 == 0
+                && map
+                    .iter()
+                    .any(|r| r.ram && r.start <= sp && sp as u64 <= r.end),
+            "initial SP {sp:#010x} is outside RAM memoryRegions"
+        );
+        c.write_reg("sp", sp)?;
+        logs.push(format!("[load] set SP = {sp:#010x}"));
+    } else {
+        logs.push(String::from(
+            "[load] no initial SP in ELF vector table; SP unchanged",
+        ));
+    }
+    // 加载完成后停在 ELF 入口；这里只写寄存器，不发送继续或单步。
+    let pc = img.entry & !1;
+    c.write_reg("pc", pc)?;
+    logs.push(format!(
+        "[load] set PC = {pc:#010x} (ELF entry {:#010x})",
+        img.entry
+    ));
+    Ok(())
+}
+// A bounded run plan. Each intermediate stop is checked before another step.
+struct Plan {
+    start: u32,
+    until: Option<u32>,
+    over: bool,
+    left: u32,
+    end: Instant,
+}
+pub struct Session {
+    svd: String,
+    on_fault: bool,
+    rules: BTreeMap<String, Vec<breakpoints::Rule>>,
+    serial: u32,
+    deferred: BTreeMap<String, (String, Value)>,
+    pub events: Vec<(&'static str, Value)>,
+    pub hit_ids: Vec<u32>,
+    auto_hits: u32,
+    blocked: bool,
+    suspended: Option<(u32, u8, bool)>,
+    temp: Option<(u32, u8)>,
+    expected_sp: Option<u32>,
+    frames: Vec<(u32, Regs)>,
+    stack_end: String,
+    previous: Regs,
+    max_frames: u32,
+    /// 可展开变量：子项数据及其从根变量开始的表达式路径（供 `evaluateName`）。
+    children: BTreeMap<u32, (values::Item, Option<String>)>,
+    next_ref: u32,
+    bp_type: u8,
+    monitor: bool,
+    plan: Option<Plan>,
+    step_end: Option<Instant>,
+    write_ram: bool,
+    write_regs: bool,
+    watch: BTreeSet<(u8, u32, u32)>,
+    max_steps: u32,
+
+    pub c: Client,
+    img: Image,
+    map: Vec<Region>,
+    regs: Regs,
+    epoch: u32,
+    owners: BTreeMap<String, BTreeSet<(u32, u8)>>,
+    installed: BTreeSet<(u32, u8)>,
+    pub running: bool,
+    resume_on_config_done: bool,
+    step: bool,
+    interrupt_at: Option<Instant>,
+    deadline: Option<Instant>,
+    pause_ms: u64,
+    close_only: bool,
+}
+pub fn writes_enabled() -> bool {
+    // 默认允许写目标 RAM；仅显式 CROFT_M3_ALLOW_WRITES=0 时禁用。
+    std::env::var("CROFT_M3_ALLOW_WRITES").as_deref() != Ok("0")
+}
+impl Session {
+    fn invalidate(&mut self) -> Result<()> {
+        self.frames.clear();
+        self.children.clear();
+        self.epoch = self
+            .epoch
+            .checked_add(1024)
+            .filter(|n| *n < (1 << 29) - 1024)
+            .context("handle limit")?;
+        Ok(())
+    }
+    fn safe_ram(&self, p: u32, n: usize) -> bool {
+        n > 0
+            && n <= 256
+            && p as u64 + n as u64 <= 0xe0000000
+            && self
+                .map
+                .iter()
+                .any(|r| r.ram && !r.exec && r.start <= p && p as u64 + n as u64 <= r.end)
+    }
+    fn watch_id(&self, name: &str) -> Result<(u32, u32)> {
+        let &[(p, n)] = self
+            .img
+            .data
+            .get(name)
+            .context("expected ELF data symbol")?
+            .as_slice()
+        else {
+            bail!("ambiguous data symbol")
+        };
+        ensure!(
+            matches!(n, 1 | 2 | 4) && p % n as u32 == 0 && self.safe_ram(p, n as usize),
+            "need aligned 1/2/4 byte RAM object"
+        );
+        Ok((p, n as u32))
+    }
+    fn watches(&mut self, a: &Value) -> Result<Value> {
+        let mut keep = BTreeSet::new();
+        let mut out = vec![];
+        for b in a["breakpoints"].as_array().context("breakpoints")? {
+            let res = (|| -> Result<()> {
+                ensure!(
+                    b["condition"].is_null() && b["hitCondition"].is_null(),
+                    "conditions unsupported"
+                );
+                let (p, n) = self.watch_id(field(b, "dataId")?)?;
+                let t = match b["accessType"].as_str().unwrap_or("write") {
+                    "write" => 2,
+                    "read" => 3,
+                    "readWrite" => 4,
+                    _ => bail!("invalid watch type"),
+                };
+                if !self.watch.contains(&(t, p, n)) {
+                    self.c.ok(&format!("Z{t},{p:x},{n:x}"))?;
+                    self.watch.insert((t, p, n));
+                }
+                keep.insert((t, p, n));
+                Ok(())
+            })();
+            out.push(match res {
+                Ok(()) => json!({"verified":true}),
+                Err(e) => json!({"verified":false,"message":e.to_string()}),
+            });
+        }
+        for &(t, p, n) in self.watch.difference(&keep) {
+            self.c.ok(&format!("z{t},{p:x},{n:x}"))?;
+        }
+        self.watch = keep;
+        Ok(json!({"breakpoints":out}))
+    }
+    fn release_temp(&mut self) -> Result<()> {
+        if let Some((addr, k)) = self.temp {
+            self.c.ok(&format!("z1,{addr:x},{k}"))?;
+            self.temp = None
+        }
+        Ok(())
+    }
+    // RSP servers can immediately trap again when resuming on a live breakpoint.
+    // Remove exactly our point for one instruction, then put it back before resuming.
+    fn resume(&mut self, step: bool) -> Result<()> {
+        let pc = self.pc();
+        if let Some(&(addr, kind)) = self.installed.iter().find(|v| v.0 == pc) {
+            self.c.ok(&format!("z{},{addr:x},{kind}", self.bp_type))?;
+            self.suspended = Some((addr, kind, !step));
+            self.step_end
+                .get_or_insert(Instant::now() + Duration::from_secs(5));
+            self.c.run(true)
+        } else {
+            self.c.run(step)
+        }
+    }
+    fn start_plan(&mut self, cmd: &str) -> Result<()> {
+        self.expected_sp = None;
+        let mut target = self.plan.as_ref().and_then(|p| p.until);
+        if cmd == "stepOut" {
+            self.expected_sp = self.frames.get(1).and_then(|(_, r)| r.get("sp").copied());
+            ensure!(
+                self.expected_sp.is_some() && self.regs["xpsr"] & 511 == 0,
+                "no trusted caller frame"
+            );
+        }
+        if cmd == "next" && self.regs["xpsr"] & 511 == 0 {
+            let pc = self.pc();
+            let bytes = self.instruction(pc)?;
+            let first = u16::from_le_bytes([bytes[0], bytes[1]]);
+            let call = first & 0xff87 == 0x4780
+                || (bytes.len() == 4 && first & 0xf800 == 0xf000 && bytes[3] & 0xd0 == 0xd0);
+            if call && self.regs["xpsr"] & 0x0600fc00 == 0 {
+                target = pc.checked_add(bytes.len() as u32);
+                self.expected_sp = self.regs.get("sp").copied();
+                if let Some(plan) = self.plan.as_mut() {
+                    plan.until = target
+                }
+            }
+        }
+        if let Some(addr) = target
+            && self.expected_sp.is_some()
+            && addr != self.pc()
+            && !self.installed.iter().any(|p| p.0 == addr)
+        {
+            let kind = if self.instruction(addr)?.len() == 4 {
+                3
+            } else {
+                2
+            };
+            match self.c.ok(&format!("Z1,{addr:x},{kind}")) {
+                Ok(()) => {
+                    self.temp = Some((addr, kind));
+                    return self.resume(false);
+                }
+                Err(e) if self.c.lost => return Err(e),
+                Err(_) => self
+                    .notice("temporary hardware breakpoint unavailable, using bounded single-step"),
+            }
+        }
+        self.resume(self.step)
+    }
+    fn plan(&mut self, cmd: &str, args: &Value) -> Result<Option<Plan>> {
+        if cmd == "continue" || cmd == "stepIn" && args["granularity"] == "instruction" {
+            return Ok(None);
+        }
+        let start = self.pc();
+        let mut until = None;
+        if cmd == "stepOut" {
+            let stack = self.stack()?;
+            until = Some(number(field(
+                &stack["stackFrames"][1],
+                "instructionPointerReference",
+            )?)?);
+        } else if self.img.line(start).is_none() {
+            return Ok(None);
+        }
+        self.instruction(start)?;
+        Ok(Some(Plan {
+            start,
+            until,
+            over: cmd == "next",
+            left: self.max_steps,
+            end: Instant::now() + Duration::from_secs(5),
+        }))
+    }
+    fn keep_stepping(&mut self, stop: &str) -> bool {
+        let pc = self.pc();
+        let Some(plan) = self.plan.as_mut() else {
+            return false;
+        };
+        if self.deadline.is_some()
+            || self.regs["xpsr"] & 511 != 0
+            || self.installed.iter().any(|v| v.0 == pc)
+            || !self.img.code.contains_key(&pc)
+            || !matches!(stop.get(..3), Some("T05" | "S05"))
+            || stop.contains("watch:")
+            || stop.contains("break:")
+            || Instant::now() >= plan.end
+            || plan.left <= 1
+            || plan.start == pc
+        {
+            return false;
+        }
+        plan.left -= 1;
+        if let Some(goal) = plan.until {
+            return pc != goal
+                || self
+                    .expected_sp
+                    .is_some_and(|sp| self.regs.get("sp") != Some(&sp));
+        }
+        let in_callee = plan.over
+            && self.img.function(pc) != self.img.function(plan.start)
+            && self.regs.get("lr").is_some_and(|lr| {
+                self.img.function((lr & !1).saturating_sub(1)) == self.img.function(plan.start)
+            });
+        in_callee || self.img.line(pc) == self.img.line(plan.start)
+    }
+
+    pub fn attach(a: &Value, logs: &mut Vec<String>) -> Result<Self> {
+        let load_on_attach = match a.get("loadOnAttach") {
+            None => true,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => bail!("loadOnAttach must be a boolean"),
+        };
+        let stop_at_entry = match a.get("stopAtEntry") {
+            None => true,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => bail!("stopAtEntry must be a boolean"),
+        };
+        if load_on_attach {
+            ensure!(
+                writes_enabled(),
+                "loadOnAttach requires target writes; CROFT_M3_ALLOW_WRITES=0 disables them"
+            );
+            ensure!(
+                a["allowMemoryWrite"] != false,
+                "loadOnAttach requires allowMemoryWrite"
+            );
+        }
+        for (k, v) in a.as_object().context("invalid attach")? {
+            match k.as_str() {
+                "allowMonitor" if v == true => (),
+                "breakpointMode"
+                    if v == "softwareRam"
+                        && a["allowSoftwareBreakpoints"] == true
+                        && writes_enabled() => {}
+                "allowSoftwareBreakpoints" | "allowMemoryWrite" | "allowRegisterWrite"
+                    if v == true && writes_enabled() => {}
+                "allowSoftwareBreakpoints" | "allowMemoryWrite" | "allowRegisterWrite"
+                    if v == true =>
+                {
+                    bail!("{k} requires target writes; CROFT_M3_ALLOW_WRITES=0 disables them")
+                }
+                "breakpointMode" if v == "softwareRam" => {
+                    ensure!(
+                        a["allowSoftwareBreakpoints"] == true,
+                        "softwareRam requires allowSoftwareBreakpoints"
+                    );
+                    bail!(
+                        "softwareRam requires target writes; CROFT_M3_ALLOW_WRITES=0 disables them"
+                    )
+                }
+                "svdFile"
+                | "loadOnAttach"
+                | "stopAtEntry"
+                | "maxFrames"
+                | "maxStepInstructions"
+                | "program"
+                | "target"
+                | "sourceFileMap"
+                | "memoryRegions"
+                | "registerProfile"
+                | "connectTimeoutMs"
+                | "requestTimeoutMs"
+                | "pauseTimeoutMs"
+                | "type"
+                | "name"
+                | "request" => (),
+                "allowSoftwareBreakpoints"
+                | "allowMemoryWrite"
+                | "allowRegisterWrite"
+                | "allowMonitor"
+                    if v == false => {}
+                "breakpointMode" if v == "hardware" => (),
+                "faultRead" if v == "onDemand" || v == "onFault" => (),
+                "detachMode" if v == "protocol" || v == "closeOnly" => (),
+                _ => bail!("unsupported attach option {k}"),
+            }
+        }
+        let svd = if let Some(path) = a["svdFile"].as_str() {
+            let meta = std::fs::metadata(path)?;
+            ensure!(meta.is_file() && meta.len() <= 16 << 20, "invalid SVD");
+            let text = std::fs::read_to_string(path)?;
+            svd::inspect(&text, None, None)?;
+            text
+        } else {
+            String::new()
+        };
+        let program = field(a, "program")?;
+        logs.push(format!("[elf] loading {program}"));
+        let img = Image::load(program, &a["sourceFileMap"]).map_err(|e| {
+            logs.push(format!("[elf] load failed: {e:#}"));
+            e
+        })?;
+        logs.push(format!(
+            "[elf] entry={:#010x} initial_sp={} segments={} ({} bytes)",
+            img.entry,
+            img.initial_sp
+                .map(|sp| format!("{sp:#010x}"))
+                .unwrap_or_else(|| String::from("none")),
+            img.load.len(),
+            img.load.iter().map(|s| s.size).sum::<u64>(),
+        ));
+        logs.push(format!(
+            "[elf] segments: {}",
+            img.load
+                .iter()
+                .map(|s| format!(
+                    "{:#010x}..{:#010x} ({} bytes)",
+                    s.addr,
+                    s.addr as u64 + s.size,
+                    s.size
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        let source_files = img
+            .lines
+            .values()
+            .filter_map(|v| v.as_ref().map(|(p, _)| p))
+            .collect::<BTreeSet<_>>()
+            .len();
+        let source_lines = img.lines.values().filter(|v| v.is_some()).count();
+        logs.push(format!(
+            "[elf] code={} instructions, functions={}, source={} files/{} lines, data_symbols={}, unwind_entries={}",
+            img.code.len(),
+            img.funcs.len(),
+            source_files,
+            source_lines,
+            img.data.len(),
+            img.ehabi.len()
+        ));
+        let map = if a["memoryRegions"].is_null() {
+            default_regions()
+        } else {
+            regions(&a["memoryRegions"])?
+        };
+        logs.push(format!(
+            "[m3] memory regions: {}",
+            map.iter()
+                .map(|r| format!(
+                    "{:#010x}..{:#010x} {}{}",
+                    r.start,
+                    r.end,
+                    if r.ram { "ram" } else { "rom/protected" },
+                    if r.exec { " exec" } else { "" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        let ms = |key: &str, default: u64| -> Result<u64> {
+            let n = a[key].as_u64().unwrap_or(default);
+            ensure!((100..=60000).contains(&n), "bad timeout");
+            Ok(n)
+        };
+        let pause_ms = ms("pauseTimeoutMs", 3000)?;
+        let target = field(a, "target")?;
+        let connect_ms = ms("connectTimeoutMs", 5000)?;
+        let request_ms = ms("requestTimeoutMs", 2000)?;
+        logs.push(format!(
+            "[gdb] connecting to {target} (timeout {connect_ms} ms)"
+        ));
+        let mut c = Client::connect(target, connect_ms, request_ms).map_err(|e| {
+            logs.push(format!("[gdb] connection to {target} failed: {e:#}"));
+            e
+        })?;
+        let peer = c.peer().to_string();
+        if peer == target.trim() {
+            logs.push(format!("[gdb] connected to {peer}"));
+        } else {
+            logs.push(format!("[gdb] connected to {peer} (target {target})"));
+        }
+        c.init(a["registerProfile"].as_str()).map_err(|e| {
+            logs.push(format!("[gdb] RSP initialization failed: {e:#}"));
+            e
+        })?;
+        logs.push(String::from(
+            "[gdb] RSP initialized (Cortex-M3 target verified)",
+        ));
+        if load_on_attach {
+            load_image(&mut c, &img, &map, logs).map_err(|e| {
+                logs.push(format!("[load] failed: {e:#}"));
+                e
+            })?;
+        } else {
+            logs.push(String::from(
+                "[load] loadOnAttach=false: skipping ELF load and PC/SP setup",
+            ));
+        }
+        let regs = c.regs().map_err(|e| {
+            logs.push(format!("[m3] register read failed: {e:#}"));
+            e
+        })?;
+        logs.push(format!(
+            "[m3] target halted: PC={:#010x} SP={:#010x} xPSR={:#010x}",
+            regs.get("pc").copied().unwrap_or(0),
+            regs.get("sp").copied().unwrap_or(0),
+            regs.get("xpsr").copied().unwrap_or(0)
+        ));
+        if load_on_attach {
+            let pc = *regs.get("pc").context("missing pc")?;
+            if (pc & !1) != (img.entry & !1) {
+                logs.push(format!(
+                    "[m3] PC mismatch: target PC={pc:#010x}, ELF entry={:#010x}",
+                    img.entry & !1
+                ));
+                bail!(
+                    "target PC {pc:#010x} differs from ELF entry {:#010x} after load",
+                    img.entry & !1
+                );
+            }
+            if let Some(sp) = img.initial_sp
+                && regs.get("sp") != Some(&sp)
+            {
+                logs.push(format!(
+                    "[m3] SP mismatch: target SP={:#010x}, ELF initial SP={sp:#010x}",
+                    regs.get("sp").copied().unwrap_or(0)
+                ));
+                bail!(
+                    "target SP {:#010x} differs from ELF initial SP {sp:#010x} after load",
+                    regs.get("sp").copied().unwrap_or(0)
+                );
+            }
+        }
+        Ok(Self {
+            plan: None,
+            step_end: None,
+            watch: BTreeSet::new(),
+            rules: BTreeMap::new(),
+            serial: 0,
+            deferred: BTreeMap::new(),
+            events: vec![],
+            hit_ids: vec![],
+            auto_hits: 0,
+            blocked: false,
+            suspended: None,
+            temp: None,
+            expected_sp: None,
+            frames: vec![],
+            previous: Regs::new(),
+            stack_end: String::new(),
+            svd,
+            on_fault: a["faultRead"] == "onFault",
+            max_frames: a["maxFrames"].as_u64().unwrap_or(64).clamp(1, 256) as u32,
+            children: BTreeMap::new(),
+            next_ref: 1 << 29,
+            bp_type: if a["breakpointMode"] == "softwareRam" {
+                0
+            } else {
+                1
+            },
+            monitor: a["allowMonitor"] == true,
+            write_ram: a["allowMemoryWrite"] != false && writes_enabled(),
+            write_regs: a["allowRegisterWrite"] == true,
+            max_steps: a["maxStepInstructions"]
+                .as_u64()
+                .unwrap_or(4096)
+                .clamp(1, 65536) as u32,
+            c,
+            img,
+            map,
+            regs,
+            epoch: 100,
+            owners: BTreeMap::new(),
+            installed: BTreeSet::new(),
+            running: false,
+            resume_on_config_done: load_on_attach && !stop_at_entry,
+            step: false,
+            interrupt_at: None,
+            deadline: None,
+            pause_ms,
+            close_only: a["detachMode"] == "closeOnly",
+        })
+    }
+    /// `stopAtEntry: false`：加载完成且客户端 configurationDone 后从入口继续运行。
+    pub fn start_after_configuration_done(&mut self) -> Result<bool> {
+        if !self.resume_on_config_done {
+            return Ok(false);
+        }
+        self.resume_on_config_done = false;
+        self.handle("continue", &json!({}))?;
+        Ok(true)
+    }
+    fn read(&mut self, a: u32, n: usize, code: bool, stack: bool) -> Result<Vec<u8>> {
+        ensure!(
+            n > 0
+                && n <= 4096
+                && (a as u64 + n as u64) <= 0xe0000000
+                && self.map.iter().any(|r| r.start <= a
+                    && a as u64 + n as u64 <= r.end
+                    && (r.ram || r.exec)
+                    && (!code || r.exec)
+                    && (!stack || r.ram)),
+            "memory denied {a:#x}, check memoryRegions"
+        );
+        self.c.mem(a, n)
+    }
+    fn pc(&self) -> u32 {
+        self.regs["pc"] & !1
+    }
+    fn instruction(&mut self, a: u32) -> Result<Vec<u8>> {
+        let b = self
+            .img
+            .code
+            .get(&a)
+            .context("not an ELF instruction boundary")?
+            .clone();
+        ensure!(
+            self.read(a, b.len(), true, false)? == b,
+            "ELF mismatch at {a:#x}"
+        );
+        Ok(b)
+    }
+    fn prune(&mut self) -> Result<()> {
+        for (p, k) in self.installed.clone() {
+            if !self.owners.values().any(|s| s.contains(&(p, k))) {
+                self.c
+                    .ok(&format!("z{},{p:x},{k}", self.bp_type))
+                    .with_context(|| format!("breakpoint may remain at {p:#x}"))?;
+                self.installed.remove(&(p, k));
+            }
+        }
+        Ok(())
+    }
+    fn disasm(&mut self, a: u32, offset: i64, count: usize) -> Result<Value> {
+        ensure!(
+            (1..=256).contains(&count) && offset.unsigned_abs() <= 4096,
+            "instruction range"
+        );
+        let mut pc = a;
+        for _ in 0..offset.unsigned_abs() {
+            pc = if offset < 0 {
+                let (&p, b) = self
+                    .img
+                    .code
+                    .range(..pc)
+                    .next_back()
+                    .context("before code")?;
+                ensure!(p.checked_add(b.len() as u32) == Some(pc), "code gap");
+                p
+            } else {
+                pc.checked_add(self.img.code.get(&pc).context("boundary")?.len() as u32)
+                    .context("overflow")?
+            }
+        }
+        let mut v = vec![];
+        for _ in 0..count {
+            let Some(b) = self.img.code.get(&pc).cloned() else {
+                v.push(json!({"address":format!("{pc:#010x}"),"instruction":"<unavailable>","presentationHint":"invalid"}));
+                continue;
+            };
+            let bytes = self.read(pc, b.len(), true, false)?;
+            ensure!(bytes == b, "target differs from ELF at {pc:#x}");
+            let mut i = json!({"address":format!("{pc:#010x}"),"instructionBytes":hex::encode(&bytes),"instruction":image::dis(&bytes)});
+            if let Some((path, line)) = self.img.line(pc) {
+                i["location"] = json!({"path":path});
+                i["line"] = json!(line)
+            }
+            v.push(i);
+            pc = pc.checked_add(b.len() as u32).context("overflow")?;
+        }
+        Ok(json!({"instructions":v}))
+    }
+    fn stack_word(&mut self, a: u32) -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            self.read(a, 4, false, true)?.try_into().unwrap(),
+        ))
+    }
+    fn fault(&mut self) -> Result<String> {
+        let ipsr = self.regs["xpsr"] & 511;
+        ensure!((3..=6).contains(&ipsr), "not in Fault handler");
+        let c = self.c.word(0xe000ed28)?;
+        let h = self.c.word(0xe000ed2c)?;
+        let mut s = format!("IPSR={ipsr} CFSR={c:#010x} HFSR={h:#010x}");
+        for (bit, name) in [
+            (0, "IACCVIOL"),
+            (1, "DACCVIOL"),
+            (3, "MUNSTKERR"),
+            (4, "MSTKERR"),
+            (8, "IBUSERR"),
+            (9, "PRECISERR"),
+            (10, "IMPRECISERR (PC may be unrelated)"),
+            (11, "UNSTKERR"),
+            (12, "STKERR"),
+            (16, "UNDEFINSTR"),
+            (17, "INVSTATE"),
+            (18, "INVPC"),
+            (19, "NOCP"),
+            (24, "UNALIGNED"),
+            (25, "DIVBYZERO"),
+        ] {
+            if c & (1 << bit) != 0 {
+                s.push(' ');
+                s.push_str(name)
+            }
+        }
+        if h & 0x40000000 != 0 {
+            s.push_str(" FORCED")
+        }
+        for (bit, k, a) in [(15, "BFAR", 0xe000ed38), (7, "MMFAR", 0xe000ed34)] {
+            if c & (1 << bit) != 0 {
+                s += &format!(" {k}={:#010x}", self.c.word(a)?)
+            }
+        }
+        if h & 2 != 0 {
+            s.push_str(" VECTTBL");
+        }
+        if h & (1 << 31) != 0 {
+            s.push_str(" DEBUGEVT");
+        }
+        if c & 0x1818 == 0
+            && self.regs.get("lr") == Some(&0xfffffffd)
+            && let Some(&psp) = self.regs.get("psp")
+            && psp % 4 == 0
+            && let Ok(b) = self.read(psp, 32, false, true)
+        {
+            let pc = u32::from_le_bytes(b[24..28].try_into()?);
+            let x = u32::from_le_bytes(b[28..].try_into()?);
+            if x & 0x010001ff == 0x01000000 {
+                s += &format!(
+                    " candidate only: PSP frame PC={pc:#010x} prior SP={:#010x}",
+                    psp + 32 + ((x >> 9) & 1) * 4
+                )
+            }
+        }
+        Ok(s)
+    }
+    fn evaluate(&mut self, expr: &str, repl: bool) -> Result<String> {
+        let s = expr.trim();
+        if s == "monitor version" && repl && self.monitor {
+            return self.c.version();
+        }
+        if s == "fault" && repl {
+            return self.fault();
+        }
+        if let Some(v) = self.regs.get(s.trim_start_matches('$')) {
+            return Ok(format!("{v:#010x}"));
+        }
+        if s == "disasm" && repl {
+            let mut pc = self.pc();
+            let mut out = String::new();
+            for _ in 0..12 {
+                if !self.img.code.contains_key(&pc) {
+                    break;
+                }
+                let b = self.instruction(pc)?;
+                out += &format!("{pc:#010x}  {}  {}\n", hex::encode(&b), image::dis(&b));
+                pc += b.len() as u32
+            }
+            return Ok(out);
+        }
+        if let Some(rest) = s.strip_prefix("x ")
+            && repl
+        {
+            let mut it = rest.split_whitespace();
+            let a = number(it.next().context("address")?)?;
+            let n = it.next().unwrap_or("16").parse()?;
+            return Ok(hex::encode(self.read(a, n, false, false)?));
+        }
+        bail!("unsupported console command")
+    }
+    pub fn handle(&mut self, cmd: &str, a: &Value) -> Result<Value> {
+        if cmd == "threads" {
+            return Ok(json!({"threads":[{"id":1,"name":"Cortex-M3"}]}));
+        }
+        if cmd == "pause" {
+            ensure!(self.running, "already stopped");
+            if self.deadline.is_none() {
+                // Let an in-flight breakpoint step complete before sending Ctrl-C.
+                // Two stop replies would desynchronize the next register request.
+                if self.suspended.is_some() {
+                    self.interrupt_at =
+                        Some(Instant::now() + Duration::from_millis((self.pause_ms / 2).min(150)));
+                } else {
+                    self.c.interrupt()?;
+                }
+                self.deadline = Some(Instant::now() + Duration::from_millis(self.pause_ms));
+            }
+            return Ok(json!({}));
+        }
+        if self.running
+            && matches!(
+                cmd,
+                "setBreakpoints" | "setInstructionBreakpoints" | "setFunctionBreakpoints"
+            )
+        {
+            return self.queue_bp(cmd, a);
+        }
+        ensure!(!self.running, "target running, pause first");
+        match cmd {
+            "setFunctionBreakpoints" | "setBreakpoints" | "setInstructionBreakpoints" => {
+                self.replace(a, cmd)
+            }
+            "setExceptionBreakpoints" if a["filters"].as_array().is_none_or(Vec::is_empty) => {
+                Ok(json!({}))
+            }
+            "writeMemory" => {
+                ensure!(self.write_ram, "memory writes disabled");
+                let p = address(a, "memoryReference")?;
+                let b = base64::engine::general_purpose::STANDARD.decode(field(a, "data")?)?;
+                ensure!(
+                    self.safe_ram(p, b.len()) && b.len() <= 64,
+                    "only 1..64 bytes of non-executable RAM"
+                );
+                self.c
+                    .ok(&format!("M{p:x},{:x}:{}", b.len(), hex::encode(&b)))?;
+                self.invalidate()?;
+                ensure!(self.c.mem(p, b.len())? == b, "RAM readback mismatch");
+                Ok(json!({"bytesWritten":b.len()}))
+            }
+            "setVariable" => {
+                ensure!(
+                    self.write_regs && a["variablesReference"] == self.epoch,
+                    "register writes disabled or stale"
+                );
+                let k = field(a, "name")?;
+                // Registers 面板的值含 `0x... (dec, bin)` 显示后缀；写回时
+                // 取第一个数值 token，用户直接确认预填值或输入纯数值都可。
+                let raw = field(a, "value")?;
+                let v = number(
+                    raw.split_whitespace()
+                        .next()
+                        .context("missing register value")?,
+                )?;
+                ensure!((0..13).any(|i| format!("r{i}") == k), "only r0-r12");
+                self.c.write_reg(k, v)?;
+                self.invalidate()?;
+                self.regs = self.c.regs().inspect_err(|_| self.c.lost = true)?;
+                ensure!(self.regs.get(k) == Some(&v), "register readback mismatch");
+                Ok(json!({"value":format!("{v:#010x}"),"variablesReference":0}))
+            }
+            "dataBreakpointInfo" => {
+                let name = field(a, "name")?;
+                self.watch_id(name)?;
+                Ok(
+                    json!({"dataId":name,"description":name,"accessTypes":["write","read","readWrite"],"canPersist":false}),
+                )
+            }
+            "setDataBreakpoints" => self.watches(a),
+            "continue" | "stepIn" | "next" | "stepOut" => {
+                ensure!(self.regs["xpsr"] & 0x1000000 != 0, "invalid Thumb state");
+                ensure!(!self.blocked, "reconnect after breakpoint restore failure");
+                self.prune()?;
+                self.step = cmd != "continue";
+                self.plan = self.plan(cmd, a)?;
+                self.step_end = self.step.then(|| Instant::now() + Duration::from_secs(5));
+                self.auto_hits = 0;
+                self.hit_ids.clear();
+                self.release_temp()?;
+                self.start_plan(cmd)?;
+                self.running = true;
+                Ok(json!({"allThreadsContinued":true}))
+            }
+            "stackTrace" => self.stack_page(a),
+            "scopes" => self.scopes(a),
+            "variables" => self.variables(a),
+            "evaluate" => self.evaluate_value(a),
+            "exceptionInfo" => Ok(
+                json!({"exceptionId":format!("IPSR {}",self.regs["xpsr"]&511),"description":self.fault()?,"breakMode":"always"}),
+            ),
+            "disassemble" => self.disasm(
+                address(a, "memoryReference")?,
+                a["instructionOffset"].as_i64().unwrap_or(0),
+                a["instructionCount"].as_u64().context("count")? as usize,
+            ),
+            "readMemory" => {
+                let p = address(a, "memoryReference")?;
+                let b = self.read(
+                    p,
+                    a["count"].as_u64().context("count")? as usize,
+                    false,
+                    false,
+                )?;
+                Ok(
+                    json!({"address":format!("{p:#010x}"),"data":base64::engine::general_purpose::STANDARD.encode(b)}),
+                )
+            }
+            _ => bail!("unsupported request {cmd}"),
+        }
+    }
+    pub fn poll(&mut self) -> Result<Option<&'static str>> {
+        if !self.running {
+            return Ok(None);
+        }
+        let Some(stop) = self.c.poll()? else {
+            if self.interrupt_at.is_some_and(|d| Instant::now() >= d) {
+                self.interrupt_at = None;
+                self.c.interrupt()?;
+            }
+            if self.step_end.is_some_and(|t| Instant::now() >= t) && self.deadline.is_none() {
+                self.handle("pause", &Value::Null)?;
+            }
+            ensure!(
+                self.deadline.is_none_or(|d| Instant::now() < d),
+                "pause timeout"
+            );
+            return Ok(None);
+        };
+        ensure!(
+            rsp::stopped(&stop),
+            "target exited or unexpected stop: {stop}"
+        );
+        self.interrupt_at = None;
+        self.running = false;
+        self.invalidate()?;
+        self.previous = self.regs.clone();
+        self.regs = self.c.regs()?;
+        let transient = self.temp;
+        let mut resume_after = false;
+        if let Some((addr, kind, go)) = self.suspended.take() {
+            if let Err(e) = self.c.ok(&format!("Z{},{addr:x},{kind}", self.bp_type)) {
+                self.installed.remove(&(addr, kind));
+                self.release_temp()?;
+                self.notice(&format!(
+                    "breakpoint restore failed at {addr:#x}: {e}. Reconnect before continuing"
+                ));
+                self.blocked = true;
+                return Ok(Some("pause"));
+            }
+            resume_after = go;
+        }
+        self.hit_ids.clear();
+        let pc = self.pc();
+        let breakpoint = self.installed.iter().any(|x| x.0 == pc);
+        let safe = self.deadline.is_none()
+            && self.regs["xpsr"] & 511 == 0
+            && !stop.contains("watch:")
+            && matches!(stop.get(..3), Some("S05" | "T05"));
+        if resume_after
+            && safe
+            && !breakpoint
+            && transient.is_none_or(|v| v.0 != pc)
+            && self.deferred.is_empty()
+            && !stop.contains("break:")
+        {
+            if !self.step {
+                self.step_end = None
+            }
+            self.c.run(false)?;
+            self.running = true;
+            return Ok(None);
+        }
+        self.release_temp()?;
+        if breakpoint && safe {
+            match self.hit() {
+                Ok(false) if !self.step && self.auto_hits < 4096 && self.deferred.is_empty() => {
+                    self.auto_hits += 1;
+                    self.resume(false)?;
+                    self.running = true;
+                    return Ok(None);
+                }
+                Err(e) => self.notice(&format!("condition failed, staying stopped: {e}")),
+                _ => (),
+            }
+        }
+        let queued = !self.deferred.is_empty();
+        self.flush_bp();
+        if !queued
+            && transient.is_none()
+            && !breakpoint
+            && self.keep_stepping(&stop)
+            && self.instruction(self.pc()).is_ok()
+        {
+            self.c.run(true)?;
+            self.running = true;
+            return Ok(None);
+        }
+        if let Some((goal, _)) = transient
+            && pc == goal
+            && self
+                .expected_sp
+                .is_some_and(|sp| self.regs.get("sp") != Some(&sp))
+        {
+            self.notice("return address hit in another frame, check recursion");
+        }
+        if self
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.left <= 1 || p.end <= Instant::now())
+        {
+            self.notice("step budget reached");
+        }
+        if self.on_fault && (3..=6).contains(&(self.regs["xpsr"] & 511)) {
+            let text = self
+                .fault()
+                .unwrap_or_else(|e| format!("Fault diagnostics unavailable {e}"));
+            self.notice(&text);
+        }
+        self.plan = None;
+        self.step_end = None;
+        let paused = self.deadline.take().is_some();
+        Ok(Some(if (3..=6).contains(&(self.regs["xpsr"] & 511)) {
+            "exception"
+        } else if breakpoint {
+            "breakpoint"
+        } else if stop.contains("watch:") {
+            "data breakpoint"
+        } else if paused {
+            "pause"
+        } else if self.step {
+            "step"
+        } else {
+            "breakpoint"
+        }))
+    }
+    pub fn close(&mut self) -> Result<()> {
+        if self.running {
+            self.handle("pause", &Value::Null)?;
+            while self.poll()?.is_none() {}
+        }
+        self.release_temp()?;
+        self.watches(&json!({"breakpoints":[]}))?;
+        self.owners.clear();
+        self.prune()?;
+        if !self.close_only {
+            self.c.ok("D")?
+        }
+        Ok(())
+    }
+}
+#[test]
+fn ranges() {
+    assert!(regions(&json!([{"kind":"ram","start":"0xfffffffe","length":"4"}])).is_err());
+}
+
+#[test]
+fn memory_length_units_and_default_regions() {
+    for value in [
+        "256k", "256K", "256KB", "256kB", "256Kb", "256 KB", "262144",
+    ] {
+        assert_eq!(length(value).unwrap(), 256 * 1024, "{value}");
+    }
+    assert_eq!(length("0x40000").unwrap(), 256 * 1024);
+    assert_eq!(length("0X40000").unwrap(), 256 * 1024);
+    assert_eq!(length("0x0004_0000").unwrap(), 256 * 1024);
+    assert_eq!(length("1_024KB").unwrap(), 1024 * 1024);
+    assert_eq!(length("1M").unwrap(), 1024 * 1024);
+    assert_eq!(length("1MB").unwrap(), 1024 * 1024);
+    assert_eq!(length("1G").unwrap(), 1024 * 1024 * 1024);
+    assert_eq!(number("0x2000_0000").unwrap(), 0x2000_0000);
+    assert_eq!(number("0X2000_0000").unwrap(), 0x2000_0000);
+    assert_eq!(number("1_000").unwrap(), 1000);
+    let parsed = regions(&json!([
+        {"kind": "ram", "start": "0x2000_0000", "length": "508KB"}
+    ]))
+    .unwrap();
+    assert_eq!(parsed[0].start, 0x2000_0000);
+    assert_eq!(parsed[0].end, 0x2000_0000u64 + 508 * 1024);
+    for bad in ["", "K", "12XB", "4G", "-1K"] {
+        assert!(length(bad).is_err(), "{bad}");
+    }
+
+    let default = default_regions();
+    assert_eq!(default.len(), 1);
+    assert_eq!(default[0].start, 0);
+    assert_eq!(default[0].end, 0x2800_0000u64 + (1 << 20));
+    assert_eq!(default[0].end, 0x2810_0000);
+    assert!(default[0].ram && default[0].exec);
+}

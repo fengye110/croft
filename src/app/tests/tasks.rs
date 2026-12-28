@@ -285,6 +285,17 @@ fn run_spec_for_interpreters_executables_and_python_venvs() {
     assert_eq!(spec.program, bin.to_string_lossy());
     assert!(spec.args.is_empty());
 
+    // Source extensions with a debug adapter are not executables even when
+    // their permission bits carry +x (N20's drv_systick.c): the panel must
+    // route them to Debug instead of running the .c file in a terminal.
+    let c_src = tmp.path().join("drv_systick.c");
+    std::fs::write(&c_src, b"int main(void) { return 0; }\n").unwrap();
+    std::fs::set_permissions(&c_src, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        App::run_spec_for(&c_src, tmp.path()).is_none(),
+        "C source with +x must be debugged, not run as a binary"
+    );
+
     for non_runnable in ["notes.txt", "config"] {
         let f = tmp.path().join(non_runnable);
         std::fs::write(&f, b"[core]\n").unwrap();
@@ -1138,6 +1149,8 @@ fn debug_pre_and_post_launch_tasks_and_stale_selection() {
     )
     .unwrap();
     let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.refresh_run_debug();
+    assert_eq!(app.run_debug.selected_config.as_deref(), Some("Built"));
     app.open_debug_config_picker();
     app.list_picker.as_mut().unwrap().selected = 1;
     app.confirm_list_picker();
@@ -1151,6 +1164,12 @@ fn debug_pre_and_post_launch_tasks_and_stale_selection() {
     app.selected_debug_config = Some(String::from("Deleted"));
     app.start_selected_debug();
     assert_eq!(app.selected_debug_config, None, "stale selection cleared");
+    assert_eq!(app.run_debug.selected_config, None);
+    assert!(
+        app.run_debug.config_entries.iter().all(|e| !e.selected),
+        "失效配置被清掉后内嵌列表不能再高亮旧配置: {:?}",
+        app.run_debug.config_entries
+    );
 
     // Stopping with no running session does not trigger postDebugTask.
     let (_tmp, mut app) = app_with_cleanup_task();

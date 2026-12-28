@@ -4520,6 +4520,7 @@ fn the_tree_breakpoint_section_follows_changes_without_duplicating() {
         indent: 0,
         kind: DebugRowKind::Header {
             title: String::from("CALL STACK"),
+            open: true,
         },
     }];
     app.sync_breakpoint_list();
@@ -4529,7 +4530,7 @@ fn the_tree_breakpoint_section_follows_changes_without_duplicating() {
                 .debug_rows
                 .iter()
                 .filter(
-                    |r| matches!(&r.kind, DebugRowKind::Header { title } if title == "BREAKPOINTS"),
+                    |r| matches!(&r.kind, DebugRowKind::Header { title, .. } if title == "BREAKPOINTS"),
                 )
                 .count(),
             app.run_debug
@@ -4545,7 +4546,7 @@ fn the_tree_breakpoint_section_follows_changes_without_duplicating() {
     assert_eq!(count(&app), (1, 4), "one header, one more row");
     assert!(matches!(
         &app.run_debug.debug_rows[0].kind,
-        DebugRowKind::Header { title } if title == "CALL STACK"
+        DebugRowKind::Header { title, .. } if title == "CALL STACK"
     ));
 }
 

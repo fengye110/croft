@@ -32,6 +32,7 @@ mod input;
 mod key_ledger;
 mod keybindings;
 mod keyboard_routes;
+mod launch_breakpoints;
 mod layout;
 mod lsp;
 mod menus;

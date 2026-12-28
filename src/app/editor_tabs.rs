@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// 跨标签汇总的断点状态，见 [`EditorTabs::breakpoint_snapshot`]。
+#[derive(Clone, Default)]
+pub(super) struct BreakpointState {
+    pub lines: std::collections::HashMap<PathBuf, std::collections::BTreeSet<usize>>,
+    pub conditions: std::collections::HashMap<PathBuf, std::collections::HashMap<usize, String>>,
+    pub logs: std::collections::HashMap<PathBuf, std::collections::HashMap<usize, String>>,
+    pub hits: std::collections::HashMap<PathBuf, std::collections::HashMap<usize, String>>,
+    pub unverified: std::collections::HashMap<PathBuf, std::collections::BTreeSet<usize>>,
+}
+
+impl BreakpointState {
+    /// `path` 的断点列表，用于构造 DAP `SourceBreakpoint`。
+    pub(super) fn source_breakpoints(
+        &self,
+        path: &Path,
+        lines: &std::collections::BTreeSet<usize>,
+    ) -> Vec<crate::dap::session::SourceBreakpoint> {
+        let conds = self.conditions.get(path);
+        let logs = self.logs.get(path);
+        let hits = self.hits.get(path);
+        lines
+            .iter()
+            .map(|&l| crate::dap::session::SourceBreakpoint {
+                line: l as u32,
+                condition: conds.and_then(|c| c.get(&l)).cloned(),
+                log_message: logs.and_then(|m| m.get(&l)).cloned(),
+                hit_condition: hits.and_then(|h| h.get(&l)).cloned(),
+            })
+            .collect()
+    }
+}
+
 /// Build the right-click context-menu items for an editor tab strip
 /// click on tab `idx`. `tab_count` is the total number of open tabs;
 /// used to gate "Close Others" / "Close to the Right" so they don't
@@ -354,6 +386,9 @@ impl App {
         self.hover.popup = None;
         self.hover.diagnostic = None;
         self.editor.open_preview(path)?;
+        // 跳到新文件时，新标签页的断点字段是空的；立刻补齐全局断点，
+        // 让 gutter 与 BREAKPOINTS 列表在切换后的第一帧就一致。
+        self.settle_breakpoint_state();
         self.sync_symbol_views();
         self.sync_open_file_poll_mtime();
         self.place_caret_at(row, col);
@@ -1458,6 +1493,147 @@ impl App {
         self.sync_open_file_poll_mtime();
         self.focus_pane(Pane::Editor);
         self.status = format!("Opened {name} as its own tab");
+    }
+
+    /// 汇总所有编辑组、所有标签的断点相关状态。每个文件只取一个权威
+    /// 副本：优先仍在显示该文件的标签（编辑导致行号重映射时它随文本更新），
+    /// 否则取第一个仍持有该文件断点的标签；同一顺序里聚焦标签排在前面。
+    /// 不对同一文件的多个副本做并集：多标签打开同一文件时，某个副本重映射
+    /// 了断点行号后，并集会让旧、新行号同时进入列表并下发给 DAP。
+    pub(super) fn breakpoint_snapshot(&self) -> BreakpointState {
+        let editors: Vec<&Editor> = self.editors_in_bookmark_order().collect();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for ed in &editors {
+            for path in ed
+                .breakpoints
+                .keys()
+                .chain(ed.breakpoint_conditions.keys())
+                .chain(ed.breakpoint_logs.keys())
+                .chain(ed.breakpoint_hit_conditions.keys())
+                .chain(ed.unverified_breakpoints.keys())
+            {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+        }
+        let has_state = |ed: &Editor, path: &Path| {
+            ed.breakpoints.contains_key(path)
+                || ed.breakpoint_conditions.contains_key(path)
+                || ed.breakpoint_logs.contains_key(path)
+                || ed.breakpoint_hit_conditions.contains_key(path)
+                || ed.unverified_breakpoints.contains_key(path)
+        };
+        let mut state = BreakpointState::default();
+        for path in paths {
+            let Some(source) = editors
+                .iter()
+                .copied()
+                .find(|ed| ed.path.as_deref() == Some(path.as_path()) && has_state(ed, &path))
+                .or_else(|| editors.iter().copied().find(|ed| has_state(ed, &path)))
+            else {
+                continue;
+            };
+            if let Some(lines) = source.breakpoints.get(&path) {
+                state.lines.insert(path.clone(), lines.clone());
+            }
+            if let Some(conds) = source.breakpoint_conditions.get(&path) {
+                state.conditions.insert(path.clone(), conds.clone());
+            }
+            if let Some(logs) = source.breakpoint_logs.get(&path) {
+                state.logs.insert(path.clone(), logs.clone());
+            }
+            if let Some(hits) = source.breakpoint_hit_conditions.get(&path) {
+                state.hits.insert(path.clone(), hits.clone());
+            }
+            if let Some(lines) = source.unverified_breakpoints.get(&path) {
+                state.unverified.insert(path.clone(), lines.clone());
+            }
+        }
+        state
+    }
+
+    /// 把权威快照写进当前活动标签（写操作前调用，避免刚切换/新建的标签
+    /// 缺少其它文件的断点，也把同一文件在显示它的标签里重映射后的行号带
+    /// 进来）。与 [`Self::broadcast_breakpoint_state_from_active`] 成对使用：
+    /// 先合并，再修改，再广播，删除才不会在其它标签的旧副本里复活。
+    pub(super) fn merge_breakpoint_state_into_active(&mut self) {
+        let state = self.breakpoint_snapshot();
+        self.editor.breakpoints = state.lines;
+        self.editor.breakpoint_conditions = state.conditions;
+        self.editor.breakpoint_logs = state.logs;
+        self.editor.breakpoint_hit_conditions = state.hits;
+        self.editor.unverified_breakpoints = state.unverified;
+    }
+
+    /// 把当前活动标签的断点状态原样写给每个编辑组、每个标签。断点写操作
+    /// 完成后调用，使切到其它文件后仍保留全部断点，且各标签的副本一致。
+    pub(super) fn broadcast_breakpoint_state_from_active(&mut self) {
+        let lines = self.editor.breakpoints.clone();
+        let conditions = self.editor.breakpoint_conditions.clone();
+        let logs = self.editor.breakpoint_logs.clone();
+        let hits = self.editor.breakpoint_hit_conditions.clone();
+        let unverified = self.editor.unverified_breakpoints.clone();
+        for ed in self
+            .editor_layout
+            .all_groups_mut(&mut self.editor)
+            .flat_map(|g| g.editors.iter_mut())
+        {
+            ed.breakpoints = lines.clone();
+            ed.breakpoint_conditions = conditions.clone();
+            ed.breakpoint_logs = logs.clone();
+            ed.breakpoint_hit_conditions = hits.clone();
+            ed.unverified_breakpoints = unverified.clone();
+        }
+    }
+
+    /// 只同步未验证断点标记（适配器全量回报后调用）。聚焦标签的集合是
+    /// 权威副本，直接覆盖所有标签，不做合并。
+    pub(super) fn broadcast_unverified_breakpoints_from_active(&mut self) {
+        let unverified = self.editor.unverified_breakpoints.clone();
+        for ed in self
+            .editor_layout
+            .all_groups_mut(&mut self.editor)
+            .flat_map(|g| g.editors.iter_mut())
+        {
+            ed.unverified_breakpoints = unverified.clone();
+        }
+    }
+
+    /// 每帧及打开/右键断点入口调用：以 [`Self::breakpoint_snapshot`] 的
+    /// 权威副本同步所有标签。用于 (1) 新打开的标签继承全局断点与未验证
+    /// 标记；(2) 同一文件在多个标签打开时，编辑造成行号重映射后把新行号
+    /// 写回其它副本。返回是否发生改动。
+    pub(super) fn settle_breakpoint_state(&mut self) -> bool {
+        let state = self.breakpoint_snapshot();
+        let mut changed = false;
+        for ed in self
+            .editor_layout
+            .all_groups_mut(&mut self.editor)
+            .flat_map(|g| g.editors.iter_mut())
+        {
+            if ed.breakpoints != state.lines {
+                ed.breakpoints = state.lines.clone();
+                changed = true;
+            }
+            if ed.breakpoint_conditions != state.conditions {
+                ed.breakpoint_conditions = state.conditions.clone();
+                changed = true;
+            }
+            if ed.breakpoint_logs != state.logs {
+                ed.breakpoint_logs = state.logs.clone();
+                changed = true;
+            }
+            if ed.breakpoint_hit_conditions != state.hits {
+                ed.breakpoint_hit_conditions = state.hits.clone();
+                changed = true;
+            }
+            if ed.unverified_breakpoints != state.unverified {
+                ed.unverified_breakpoints = state.unverified.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Every tab of every editor group: the focused tab first, then the

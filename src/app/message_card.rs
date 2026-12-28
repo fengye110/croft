@@ -30,7 +30,12 @@ impl App {
         let shown = rows.len().min(room);
         card.view.set((shown, rows.len()));
         let start = card.scroll.min(rows.len().saturating_sub(shown));
-        let accent = self.theme.ui(Color::Rgb(0xd0, 0x30, 0x30));
+        let m3 = card.title.starts_with("Cortex-M3  /m3 ");
+        let accent = self.theme.ui(if m3 {
+            Color::Cyan
+        } else {
+            Color::Rgb(0xd0, 0x30, 0x30)
+        });
         let title_fg = Color::White;
         let title = format!(" {} ", card.title);
         let spec = ConfirmFrame {
@@ -47,7 +52,16 @@ impl App {
                 .add_modifier(Modifier::BOLD);
             let mut lines: Vec<Line> = rows[start..start + shown]
                 .iter()
-                .map(|r| Line::from(Span::styled(r.clone(), text)))
+                .map(|r| {
+                    let style = if m3 && r.starts_with("=>") {
+                        text.fg(Color::Green).add_modifier(Modifier::BOLD)
+                    } else if m3 && r.starts_with("M3 |") {
+                        text.fg(Color::Cyan)
+                    } else {
+                        text
+                    };
+                    Line::from(Span::styled(r.clone(), style))
+                })
                 .collect();
             lines.push(Line::from(""));
             let mut keys = vec![
@@ -56,6 +70,11 @@ impl App {
                 Span::styled("[C]", key),
                 Span::raw("opy"),
             ];
+            if m3 {
+                keys.push(Span::raw(
+                    "   [R] refresh   [1] asm  [2] stack  [3] regs  [4] fault",
+                ));
+            }
             if rows.len() > shown {
                 keys.push(Span::raw(format!(
                     "   ↑↓ scroll  {}–{}/{}",
@@ -74,6 +93,22 @@ impl App {
         let Some(card) = self.message_card.as_mut() else {
             return;
         };
+        if let Some(command) = card.title.strip_prefix("Cortex-M3  /m3 ") {
+            let next = match key.code {
+                KeyCode::Char('r' | 'R') => Some(command),
+                KeyCode::Char('1') => Some("asm"),
+                KeyCode::Char('2') => Some("mem sp 128"),
+                KeyCode::Char('3') => Some("regs"),
+                KeyCode::Char('4') => Some("fault"),
+                _ => None,
+            };
+            if let Some(next) = next {
+                if let Some(session) = self.debug.sessions.focused_mut() {
+                    session.evaluate(&format!("/m3 {next}"), "repl");
+                }
+                return;
+            }
+        }
         let page = card.view.get().0.max(1) as isize;
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ' | 'q') => self.message_card = None,

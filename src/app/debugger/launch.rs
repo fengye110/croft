@@ -140,6 +140,9 @@ impl App {
     }
 
     pub(in crate::app) fn start_selected_debug_now(&mut self) {
+        // F5/restart 即使没先打开 Run and Debug 面板，也使用 `.croft/launch.json`
+        // 的默认配置，与面板主按钮显示的目标一致。
+        self.ensure_default_debug_config();
         if let Some(name) = self.selected_debug_compound.clone() {
             let root = self.active_workspace_root();
             self.debug.compounds = crate::dap::configs::discover_compounds(&root);
@@ -154,7 +157,7 @@ impl App {
                 return;
             }
             self.selected_debug_compound = None;
-            self.run_debug.selected_config = None;
+            self.sync_run_debug_selection_highlight();
             self.status =
                 format!("Debug compound \"{name}\" no longer exists — debugging the active file");
             self.start_debug_session();
@@ -170,7 +173,7 @@ impl App {
             // The selection outlived its config (file edited/deleted): fall
             // back to zero-config and say so rather than failing silently.
             self.selected_debug_config = None;
-            self.run_debug.selected_config = None;
+            self.sync_run_debug_selection_highlight();
             self.status = format!(
                 "Debug configuration \"{name}\" no longer exists — debugging the active file"
             );
@@ -322,6 +325,7 @@ impl App {
             }
             return;
         }
+        let (launch_bp_warnings, launch_bp_notes) = self.apply_launch_breakpoints(&rc);
         let breakpoints = self.collect_editor_breakpoints();
         let cwd = rc
             .cwd
@@ -332,6 +336,29 @@ impl App {
         // Python launch, or a browser run headless (#1410).
         let mut launch_note = None;
         let result = match rc.kind {
+            AdapterKind::CortexM3 => {
+                #[cfg(not(feature="cortex-m3-debug"))]
+                {
+                    self.debug_error("Rebuild Croft with --features cortex-m3-debug".to_string());
+                    return;
+                }
+                #[cfg(feature="cortex-m3-debug")]
+                {
+                    let Ok(path) = std::env::current_exe() else {
+                        self.debug_error("Cannot find current executable".to_string());
+                        return;
+                    };
+                    let Some(exe) = path.to_str() else {
+                        self.debug_error("Non UTF-8 executable path".to_string());
+                        return;
+                    };
+                    let mut args = rc.extra.clone();
+                    args.insert("program".into(),serde_json::json!(rc.program));
+                    crate::dap::session::DapSession::launch_with(
+                        exe,&["debug-adapter".into(),"cortex-m3".into(),"--stdio".into()],&cwd,
+                        serde_json::json!({"type":"request","command":"attach","arguments":args}),breakpoints)
+                }
+            }
             AdapterKind::Debugpy => {
                 if rc.request == RequestKind::Launch && rc.program.is_none() && rc.module.is_none()
                 {
@@ -565,6 +592,12 @@ impl App {
                         "config \"{name}\" runs under lldb-dap, which ignores its {}",
                         rc.ignored_keys.join(", ")
                     ));
+                }
+                for note in launch_bp_notes {
+                    self.debug_console_push(format!("config \"{name}\": {note}"));
+                }
+                for warning in launch_bp_warnings {
+                    self.debug_console_push(format!("config \"{name}\": {warning}"));
                 }
             }
             Err(e) => self.debug_error(format!("Failed to start debugger: {e}")),

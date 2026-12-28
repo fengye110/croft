@@ -254,6 +254,10 @@ pub struct DapSession {
     /// a name open separately. They stay open, and are fetched, at every
     /// later stop, as in VS Code; the others stay collapsed and cost nothing.
     pub open_expensive_scopes: std::collections::BTreeSet<(String, usize)>,
+    /// Ordinary scopes the user clicked closed, keyed like
+    /// [`Self::open_expensive_scopes`]. They start open and stay closed
+    /// across later stops until clicked open again.
+    pub closed_scopes: std::collections::BTreeSet<(String, usize)>,
     /// Variables keyed by `variablesReference`: the entry for a scope's ref holds
     /// that scope's members; expanding a variable adds its ref's children here.
     pub variables: BTreeMap<i64, Vec<Variable>>,
@@ -313,6 +317,9 @@ pub struct DapSession {
     pub capabilities: Value,
     /// Function breakpoints (#611), sent on `initialized` and on change.
     pub function_breakpoints: Vec<String>,
+    /// 在途的 `setFunctionBreakpoints` 请求：请求 seq -> 该次请求的函数名列表。
+    /// 响应里 `verified:false` 或请求被拒时据此点名提示，不再静默失败。
+    pending_function_breakpoints: std::collections::HashMap<i64, Vec<String>>,
     /// Run to Cursor's temporary breakpoint (#611): sent alongside the
     /// file's own set, and withdrawn at the next stop, whatever caused it.
     run_to: Option<(PathBuf, u32)>,

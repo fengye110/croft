@@ -262,6 +262,7 @@ impl App {
         self.debug.revealed_stop = None;
         self.clear_all_stop_lines();
         self.editor.unverified_breakpoints.clear();
+        self.broadcast_unverified_breakpoints_from_active();
         // The breakpoint croft set at the failing assertion goes with the
         // session that asked for it (#373).
         self.disarm_failure_breakpoint();

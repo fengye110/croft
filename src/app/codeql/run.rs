@@ -252,6 +252,7 @@ impl App {
             self.status = String::from("Open a .ql query to debug it");
             return;
         };
+        self.settle_breakpoint_state();
         let lines: Vec<usize> = self
             .editor
             .breakpoints

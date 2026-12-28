@@ -187,6 +187,9 @@ impl App {
                 .filter(|c| !c.is_control())
                 .collect();
             prompt.push_str(&flat);
+        }
+        if self.input_prompt.is_some() {
+            self.refresh_add_watch_completions();
             return true;
         }
         if let Some(palette) = self.command_palette.as_mut() {

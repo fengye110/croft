@@ -4,35 +4,49 @@
 
 use super::*;
 
+/// 断点日志里的 `文件名:行号` 标签，和 BREAKPOINTS 列表、移除断点时的
+/// 提示保持一致；无文件名时退回完整路径。
+pub(super) fn breakpoint_where(path: &std::path::Path, line: usize) -> String {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    format!("{file}:{line}")
+}
+
 impl App {
     /// The editor's breakpoints in launch shape, shared by every session
-    /// starter (zero-config and launch.json alike).
+    /// starter (zero-config and launch.json alike). 断点是全局的：汇总所有
+    /// 标签页，而不是只看当前活动标签，避免切到别的文件后启动时丢断点。
     pub(in crate::app) fn collect_editor_breakpoints(
         &self,
     ) -> std::collections::BTreeMap<PathBuf, Vec<crate::dap::session::SourceBreakpoint>> {
-        self.editor
-            .breakpoints
+        let state = self.breakpoint_snapshot();
+        state
+            .lines
             .iter()
-            .map(|(p, lines)| (p.clone(), self.editor.source_breakpoints(p, lines)))
+            .map(|(p, lines)| (p.clone(), state.source_breakpoints(p, lines)))
             .collect()
     }
 
-    /// F9: toggle a breakpoint on the cursor line, pushing it live if a session
-    /// is running.
+    /// F9：切换光标行的断点；有会话在跑时立即同步。
     pub fn debug_toggle_breakpoint(&mut self) {
         self.debug_toggle_breakpoint_line(self.editor.cursor_row + 1);
     }
 
-    /// Toggle a breakpoint on an explicit 1-based `line`, then push the file's
-    /// breakpoints to a live session. Shared by F9 (cursor line) and the gutter
-    /// right-click menu (clicked line).
+    /// 在显式的 1-based `line` 上切换断点，并把该文件的断点推送给运行中的
+    /// 会话；F9（光标行）与行号槽右键菜单（点击行）共用。
     pub(in crate::app) fn debug_toggle_breakpoint_line(&mut self, line: usize) {
+        // 先并入其它标签的断点：刚切过来的标签可能只持有自己的文件，
+        // 直接切换会把全局断点表缩成一个文件。
+        self.merge_breakpoint_state_into_active();
         match self.editor.toggle_breakpoint_line(line) {
-            Some((_, line, now_set)) => {
+            Some((path, line, now_set)) => {
+                let at = breakpoint_where(&path, line);
                 self.status = if now_set {
-                    format!("Breakpoint set at line {line}")
+                    format!("Breakpoint set at {at}")
                 } else {
-                    format!("Breakpoint removed from line {line}")
+                    format!("Breakpoint removed from {at}")
                 };
             }
             None => {
@@ -40,6 +54,9 @@ impl App {
                 return;
             }
         }
+        // 修改后广播给所有标签页，切到别的文件时 BREAKPOINTS 与 gutter 仍
+        // 保留这份断点；删除也必须覆盖旧副本，不能合并。
+        self.broadcast_breakpoint_state_from_active();
         if let Some(path) = self.editor.path.clone() {
             let specs = self
                 .editor
@@ -47,10 +64,9 @@ impl App {
                 .get(&path)
                 .map(|lines| self.editor.source_breakpoints(&path, lines))
                 .unwrap_or_default();
-            // Every session, not the focused one (#310): breakpoints are
-            // global editor state, handed to every session at launch, so a
-            // breakpoint set mid-run in a shared file must bind in all of
-            // them or it binds in the server and not the client.
+            // 推给所有会话，不只聚焦会话（#310）：断点是全局编辑器状态，
+            // 启动时交给每个会话，运行中在共享文件设的断点也必须在所有
+            // 会话里生效。
             for session in self.debug.sessions.iter_mut() {
                 session.update_breakpoints(&path, &specs);
             }
@@ -73,6 +89,7 @@ impl App {
             self.status = String::from("Open a file to set a conditional breakpoint");
             return;
         };
+        self.merge_breakpoint_state_into_active();
         let existing = self
             .editor
             .breakpoint_conditions
@@ -106,25 +123,28 @@ impl App {
         line: usize,
         expr: &str,
     ) {
+        self.merge_breakpoint_state_into_active();
         self.editor
             .breakpoints
             .entry(path.clone())
             .or_default()
             .insert(line);
         let cond = expr.trim();
+        let at = breakpoint_where(&path, line);
         if cond.is_empty() {
             if let Some(c) = self.editor.breakpoint_conditions.get_mut(&path) {
                 c.remove(&line);
             }
-            self.status = format!("Plain breakpoint at line {line}");
+            self.status = format!("Plain breakpoint at {at}");
         } else {
             self.editor
                 .breakpoint_conditions
                 .entry(path.clone())
                 .or_default()
                 .insert(line, cond.to_string());
-            self.status = format!("Conditional breakpoint at line {line}");
+            self.status = format!("Conditional breakpoint at {at}");
         }
+        self.broadcast_breakpoint_state_from_active();
         let specs = self
             .editor
             .breakpoints
@@ -162,6 +182,7 @@ impl App {
             self.status = String::from("Open a file to set a hit count breakpoint");
             return;
         };
+        self.merge_breakpoint_state_into_active();
         let line = self.editor.cursor_row + 1;
         let existing = self
             .editor
@@ -181,25 +202,28 @@ impl App {
     /// the count (or clear it when blank), and push the file's set to every
     /// session.
     pub(in crate::app) fn commit_hit_condition(&mut self, path: PathBuf, line: usize, hits: &str) {
+        self.merge_breakpoint_state_into_active();
         self.editor
             .breakpoints
             .entry(path.clone())
             .or_default()
             .insert(line);
         let hits = hits.trim();
+        let at = breakpoint_where(&path, line);
         if hits.is_empty() {
             if let Some(h) = self.editor.breakpoint_hit_conditions.get_mut(&path) {
                 h.remove(&line);
             }
-            self.status = format!("Plain breakpoint at line {line}");
+            self.status = format!("Plain breakpoint at {at}");
         } else {
             self.editor
                 .breakpoint_hit_conditions
                 .entry(path.clone())
                 .or_default()
                 .insert(line, hits.to_string());
-            self.status = format!("Breakpoint at line {line} pauses on hit {hits}");
+            self.status = format!("Breakpoint at {at} pauses on hit {hits}");
         }
+        self.broadcast_breakpoint_state_from_active();
         let specs = self
             .editor
             .breakpoints
@@ -229,6 +253,15 @@ impl App {
         self.status = format!("Function breakpoint: {name}");
     }
 
+    /// 移除单个函数断点（BREAKPOINTS 行末尾的 `✕` 或 Delete）。
+    pub(in crate::app) fn remove_function_breakpoint(&mut self, name: &str) {
+        if let Some(pos) = self.function_breakpoints.iter().position(|n| n == name) {
+            self.function_breakpoints.remove(pos);
+            self.push_function_breakpoints();
+            self.status = format!("Function breakpoint removed: {name}");
+        }
+    }
+
     /// Debug: Remove All Function Breakpoints (#611).
     pub fn debug_clear_function_breakpoints(&mut self) {
         self.function_breakpoints.clear();
@@ -249,6 +282,7 @@ impl App {
         if refused && !names.is_empty() {
             self.status = String::from("This debugger does not support function breakpoints");
         }
+        self.sync_breakpoint_list();
     }
 
     /// Debug: Break When Value Changes (#611): prompt for a variable of the
@@ -313,6 +347,7 @@ impl App {
             self.status = String::from("Open a file to set a logpoint");
             return;
         };
+        self.merge_breakpoint_state_into_active();
         let existing = self
             .editor
             .breakpoint_logs
@@ -341,25 +376,28 @@ impl App {
     /// attach the typed message (or clear it when blank), and push the file's
     /// breakpoints to a live session.
     pub(in crate::app) fn commit_logpoint(&mut self, path: PathBuf, line: usize, message: &str) {
+        self.merge_breakpoint_state_into_active();
         self.editor
             .breakpoints
             .entry(path.clone())
             .or_default()
             .insert(line);
         let msg = message.trim();
+        let at = breakpoint_where(&path, line);
         if msg.is_empty() {
             if let Some(m) = self.editor.breakpoint_logs.get_mut(&path) {
                 m.remove(&line);
             }
-            self.status = format!("Plain breakpoint at line {line}");
+            self.status = format!("Plain breakpoint at {at}");
         } else {
             self.editor
                 .breakpoint_logs
                 .entry(path.clone())
                 .or_default()
                 .insert(line, msg.to_string());
-            self.status = format!("Logpoint at line {line}");
+            self.status = format!("Logpoint at {at}");
         }
+        self.broadcast_breakpoint_state_from_active();
         let specs = self
             .editor
             .breakpoints
@@ -395,16 +433,16 @@ impl App {
         });
     }
 
-    /// Send `path`'s current breakpoints to every debug session.
+    /// 把 `path` 当前的断点发给每个调试会话。
     pub(in crate::app) fn resend_breakpoints(&mut self, path: &Path) {
         if self.debug.sessions.is_empty() {
             return;
         }
-        let specs = self
-            .editor
-            .breakpoints
+        let state = self.breakpoint_snapshot();
+        let specs = state
+            .lines
             .get(path)
-            .map(|lines| self.editor.source_breakpoints(path, lines))
+            .map(|lines| state.source_breakpoints(path, lines))
             .unwrap_or_default();
         for session in self.debug.sessions.iter_mut() {
             session.update_breakpoints(path, &specs);

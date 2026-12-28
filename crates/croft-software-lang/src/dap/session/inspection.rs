@@ -386,28 +386,54 @@ impl DapSession {
         Some((scope.name.clone(), nth))
     }
 
-    /// Whether the variables of the scope at `index` are shown: always,
-    /// unless it is an expensive one the user has not opened (#1421).
+    /// Whether the variables of the scope at `index` are shown: ordinary
+    /// scopes start open and can be clicked closed; expensive scopes start
+    /// closed and open only after a click (#1421).
     pub fn scope_open(&self, index: usize) -> bool {
         match self.scopes.get(index) {
             Some(scope) if scope.expensive => self
                 .scope_key(index)
                 .is_some_and(|k| self.open_expensive_scopes.contains(&k)),
-            Some(_) => true,
+            Some(_) => !self
+                .scope_key(index)
+                .is_some_and(|k| self.closed_scopes.contains(&k)),
             None => false,
+        }
+    }
+
+    /// Open or close the scope at `index`, fetching its variables when it
+    /// opens. Ordinary scopes start open; expensive ones start closed.
+    pub fn toggle_scope(&mut self, index: usize) {
+        let Some(expensive) = self.scopes.get(index).map(|scope| scope.expensive) else {
+            return;
+        };
+        let Some(key) = self.scope_key(index) else {
+            return;
+        };
+        let variables_ref = self.scopes[index].variables_ref;
+        let now_open = if expensive {
+            if self.open_expensive_scopes.remove(&key) {
+                false
+            } else {
+                self.open_expensive_scopes.insert(key);
+                true
+            }
+        } else if self.closed_scopes.remove(&key) {
+            true
+        } else {
+            self.closed_scopes.insert(key);
+            false
+        };
+        if now_open {
+            self.expand_variable(variables_ref);
         }
     }
 
     /// Open or close the expensive scope at `index` (#1421), fetching its
     /// variables when it opens.
     pub fn toggle_expensive_scope(&mut self, index: usize) {
-        let Some(key) = self.scope_key(index) else {
-            return;
-        };
-        if !self.open_expensive_scopes.remove(&key) {
-            self.open_expensive_scopes.insert(key);
-            let r = self.scopes[index].variables_ref;
-            self.expand_variable(r);
+        if self.scopes.get(index).is_some_and(|scope| scope.expensive) {
+            self.toggle_scope(index);
         }
     }
 

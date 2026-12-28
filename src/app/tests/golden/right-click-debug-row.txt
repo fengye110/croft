@@ -26,5 +26,6 @@ opens at (7, 6), Panel, keyed, row 0 lit
 New File goes in <ws>
   Copy Value  =>  CopyDebugValue { expression: Some("len(items)"), value: "3" }
   Copy Expression  =>  CopyDebugExpression("len(items)")
+  Edit Expression  =>  EditDebugWatch(0)
   Remove Expression  =>  RemoveDebugWatch(0)
 keys: Tree

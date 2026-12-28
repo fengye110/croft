@@ -7,6 +7,7 @@ use super::*;
 /// breakpoint, or nothing when there are none.
 pub(in crate::app) fn breakpoint_section_rows(
     items: &[crate::widgets::run_debug::BreakpointItem],
+    open: bool,
 ) -> Vec<crate::widgets::run_debug::DebugRow> {
     use crate::widgets::run_debug::{DebugRow, DebugRowKind};
     if items.is_empty() {
@@ -16,14 +17,19 @@ pub(in crate::app) fn breakpoint_section_rows(
         indent: 0,
         kind: DebugRowKind::Header {
             title: String::from("BREAKPOINTS"),
+            open,
         },
     }];
+    if !open {
+        return rows;
+    }
     rows.extend(items.iter().enumerate().map(|(index, item)| DebugRow {
         indent: 1,
         kind: DebugRowKind::Breakpoint {
             index,
             path: item.path.clone(),
             line: item.line,
+            function: item.function.clone(),
         },
     }));
     rows
@@ -35,7 +41,10 @@ impl App {
     pub(in crate::app) fn breakpoint_items(
         &self,
     ) -> Vec<crate::widgets::run_debug::BreakpointItem> {
-        let mut paths: Vec<&PathBuf> = self.editor.breakpoints.keys().collect();
+        // 断点是全局的：汇总所有标签页，不能只看当前活动标签，
+        // 否则调试器跳到别的文件后列表会丢掉原文件的断点。
+        let state = self.breakpoint_snapshot();
+        let mut paths: Vec<&PathBuf> = state.lines.keys().collect();
         paths.sort();
         let mut items = Vec::new();
         for path in paths {
@@ -43,17 +52,9 @@ impl App {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            for &line in &self.editor.breakpoints[path] {
-                let condition = self
-                    .editor
-                    .breakpoint_conditions
-                    .get(path)
-                    .and_then(|m| m.get(&line));
-                let log = self
-                    .editor
-                    .breakpoint_logs
-                    .get(path)
-                    .and_then(|m| m.get(&line));
+            for &line in &state.lines[path] {
+                let condition = state.conditions.get(path).and_then(|m| m.get(&line));
+                let log = state.logs.get(path).and_then(|m| m.get(&line));
                 let detail = match (log, condition) {
                     (Some(msg), _) => Some(format!("log {msg}")),
                     (None, Some(cond)) => Some(format!("if {cond}")),
@@ -64,8 +65,20 @@ impl App {
                     line,
                     label: format!("{name}:{line}"),
                     detail,
+                    function: None,
                 });
             }
+        }
+        // 函数断点（含 `launch.json` 的 `"breakpoints"` 配置）同样列在
+        // BREAKPOINTS 中，避免用户在列表里看不到而以为没生效或被删。
+        for name in &self.function_breakpoints {
+            items.push(crate::widgets::run_debug::BreakpointItem {
+                path: PathBuf::new(),
+                line: 0,
+                label: name.clone(),
+                detail: None,
+                function: Some(name.clone()),
+            });
         }
         items
     }
@@ -78,14 +91,17 @@ impl App {
         if items == self.run_debug.breakpoints {
             return;
         }
-        let section = breakpoint_section_rows(&items);
+        let section = breakpoint_section_rows(
+            &items,
+            !self.debug.collapsed_sections.contains("BREAKPOINTS"),
+        );
         self.run_debug.breakpoints = items;
         if self.run_debug.debug_active {
             // Through `replace_rows`, so the keyboard's row stays on its own
             // breakpoint when one above it goes (#2748).
             let mut rows = self.run_debug.debug_rows.clone();
             if let Some(pos) = rows.iter().position(
-                |r| matches!(&r.kind, DebugRowKind::Header { title } if title == "BREAKPOINTS"),
+                |r| matches!(&r.kind, DebugRowKind::Header { title, .. } if title == "BREAKPOINTS"),
             ) {
                 rows.truncate(pos);
             }
@@ -100,6 +116,15 @@ impl App {
         let Some(bp) = self.run_debug.breakpoints.get(index).cloned() else {
             return;
         };
+        if let Some(name) = &bp.function {
+            if remove {
+                self.remove_function_breakpoint(name);
+            } else {
+                self.open_function_breakpoint(name);
+            }
+            self.sync_breakpoint_list();
+            return;
+        }
         if remove {
             self.remove_breakpoint_at(&bp.path, bp.line);
         } else if let Err(e) = self.open_at(&bp.path, bp.line.saturating_sub(1), 0) {
@@ -112,18 +137,11 @@ impl App {
     /// log message, and push the file's breakpoints to every live session so
     /// it stops binding mid-run too, as F9 does.
     pub(in crate::app) fn remove_breakpoint_at(&mut self, path: &Path, line: usize) {
-        if let Some(lines) = self.editor.breakpoints.get_mut(path) {
-            lines.remove(&line);
-            if lines.is_empty() {
-                self.editor.breakpoints.remove(path);
-            }
-        }
-        if let Some(m) = self.editor.breakpoint_conditions.get_mut(path) {
-            m.remove(&line);
-        }
-        if let Some(m) = self.editor.breakpoint_logs.get_mut(path) {
-            m.remove(&line);
-        }
+        // 列表里可能删除的是其它标签持有断点的文件；先并入所有标签的
+        // 断点状态，删除后再广播，切到任何标签都不会看到已删断点。
+        self.merge_breakpoint_state_into_active();
+        self.editor.remove_breakpoint_line(path, line);
+        self.broadcast_breakpoint_state_from_active();
         let specs = self
             .editor
             .breakpoints
@@ -135,10 +153,8 @@ impl App {
             session.update_breakpoints(&owned, &specs);
         }
         self.status = format!(
-            "Breakpoint removed from {}:{line}",
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
+            "Breakpoint removed from {}",
+            super::breakpoints::breakpoint_where(path, line)
         );
     }
 }

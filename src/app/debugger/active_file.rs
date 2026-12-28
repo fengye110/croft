@@ -69,7 +69,14 @@ impl App {
             _ => {
                 // No known script runner. If the file is itself an executable
                 // (a compiled binary, usually extensionless), run it directly.
-                if crate::proc::find::runnable(file) {
+                // Source extensions that have a debug adapter (C/C++/Rust/Go…)
+                // are NOT executables even when their permission bits carry
+                // +x (common in vendor trees such as N20): running `drv.c`
+                // directly in a terminal is wrong; let the panel route them
+                // to "Debug <file>" instead.
+                if crate::dap::registry::adapter_for_extension(&ext).is_none()
+                    && crate::proc::find::runnable(file)
+                {
                     return Some(RunSpec {
                         program: file_str,
                         args: vec![],
@@ -110,6 +117,7 @@ impl App {
             .unwrap_or("")
             .to_ascii_lowercase();
         match crate::dap::registry::adapter_for_extension(&ext) {
+            Some(AdapterKind::CortexM3) => self.debug_error("Choose an explicit cortex-m3 attach config".to_string()),
             Some(AdapterKind::Debugpy) => self.start_python_debug_session(&path),
             Some(AdapterKind::LldbDap) => self.start_lldb_debug_session(&path),
             Some(AdapterKind::JsDebug) => self.start_js_debug_session(&path),

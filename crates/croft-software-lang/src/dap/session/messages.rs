@@ -355,6 +355,57 @@ impl DapSession {
                         out.push(DapEvent::BreakpointsUpdated);
                     }
                 }
+                // 函数断点没有源码行，`breakpoint_reports` 不处理它；
+                // 适配器拒绝或标记 `verified:false` 时在这里点名输出到
+                // Debug Console，避免用户只看到"断点没生效"。
+                Some("setFunctionBreakpoints") if self.js_server.is_none() => {
+                    let req_seq = msg.get("request_seq").and_then(Value::as_i64);
+                    if let Some(names) =
+                        req_seq.and_then(|s| self.pending_function_breakpoints.remove(&s))
+                    {
+                        let ok = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
+                        if !ok {
+                            let why = msg
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("adapter rejected the request");
+                            for name in names {
+                                out.push(DapEvent::Output {
+                                    category: String::from("console"),
+                                    text: format!(
+                                        "Function breakpoint {name} could not be set: {why}\n"
+                                    ),
+                                });
+                            }
+                        } else if let Some(replies) =
+                            msg.pointer("/body/breakpoints").and_then(Value::as_array)
+                        {
+                            for (name, reply) in names.iter().zip(replies) {
+                                let verified = reply
+                                    .get("verified")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true);
+                                if !verified {
+                                    let why = reply
+                                        .get("message")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("function missing or ambiguous");
+                                    // Cortex-M3 适配器在目标运行中收到函数断点时会
+                                    // 排队，等下次停机再绑定（`queue_bp` 返回
+                                    // `binding on next halt`）；这不是绑定失败。
+                                    if why != "binding on next halt" {
+                                        out.push(DapEvent::Output {
+                                            category: String::from("console"),
+                                            text: format!(
+                                                "Function breakpoint {name} could not be bound: {why}\n"
+                                            ),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             return;

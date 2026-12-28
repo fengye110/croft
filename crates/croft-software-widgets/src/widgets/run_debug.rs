@@ -307,7 +307,8 @@ pub const RUN_DEBUG_ICON_CELLS_H: u16 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugRowKind {
     /// A section header ("CALL STACK", "VARIABLES") drawn as a filled bar.
-    Header { title: String },
+    /// `open` draws the chevron and says whether its rows are shown.
+    Header { title: String, open: bool },
     /// A call-stack frame; `name` is the function, `location` is `file:line`.
     Frame {
         id: i64,
@@ -379,11 +380,13 @@ pub enum DebugRowKind {
     /// A breakpoint (#250): `index` into [`RunDebugPanel::breakpoints`].
     /// Clicking the row jumps to it; the `✕` removes it. `path` and `line`
     /// (1-based) say which breakpoint it is, so the keyboard's row follows
-    /// it when one above it goes (#2748).
+    /// it when one above it goes (#2748). Function breakpoints have no
+    /// source line and carry their `function` name instead.
     Breakpoint {
         index: usize,
         path: PathBuf,
         line: usize,
+        function: Option<String>,
     },
 }
 
@@ -399,10 +402,24 @@ pub struct BreakpointItem {
     /// `if <condition>` or `log <message>` for a conditional breakpoint or a
     /// logpoint; `None` for a plain one.
     pub detail: Option<String>,
+    /// 函数断点的名称（`setFunctionBreakpoints` 下发）；`None` 为源码行断点。
+    pub function: Option<String>,
 }
 
-/// What names a breakpoint for a click: its file and 1-based line.
-type BreakpointKey = (PathBuf, usize);
+/// 点击断点行时用来识别它的键：源码行断点为文件路径与 1-based 行号，
+/// 函数断点为函数名。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BreakpointKey {
+    Source(PathBuf, usize),
+    Function(String),
+}
+
+fn breakpoint_key(item: &BreakpointItem) -> BreakpointKey {
+    match &item.function {
+        Some(name) => BreakpointKey::Function(name.clone()),
+        None => BreakpointKey::Source(item.path.clone(), item.line),
+    }
+}
 
 /// One rendered line of the paused-state debug tree. The app builds these from
 /// the session; the panel renders them and maps clicks back to them.
@@ -426,13 +443,13 @@ enum RowKey<'a> {
     Watch(&'a str),
     ReplResult(&'a str, i64),
     WatchAdd,
-    Breakpoint(&'a std::path::Path, usize),
+    Breakpoint(&'a std::path::Path, usize, Option<&'a str>),
 }
 
 fn row_key(row: &DebugRow) -> RowKey<'_> {
     use DebugRowKind as K;
     match &row.kind {
-        K::Header { title } => RowKey::Header(title),
+        K::Header { title, .. } => RowKey::Header(title),
         K::Frame { id, .. } => RowKey::Frame(*id),
         K::Thread { id, .. } => RowKey::Thread(*id),
         K::Scope { name, index, .. } => RowKey::Scope(name, *index),
@@ -448,7 +465,12 @@ fn row_key(row: &DebugRow) -> RowKey<'_> {
             ..
         } => RowKey::ReplResult(expression, *reference),
         K::WatchAdd => RowKey::WatchAdd,
-        K::Breakpoint { path, line, .. } => RowKey::Breakpoint(path, *line),
+        K::Breakpoint {
+            path,
+            line,
+            function,
+            ..
+        } => RowKey::Breakpoint(path, *line, function.as_deref()),
     }
 }
 
@@ -522,26 +544,48 @@ fn find_chain(
     found
 }
 
+/// Run and Debug 空状态直接列出的一个可见配置/compound 条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugConfigEntry {
+    /// 与配置选择器一致的行 id（`"0"`、`"compound:0"`）。
+    pub id: String,
+    /// 名称（如 `N20 Cortex-M3`），用于匹配当前选中目标。
+    pub name: String,
+    /// 选择器同款标签（`<name> — <type> · <source>` 或 compound 标签）。
+    pub label: String,
+    /// 当前是否是主按钮/F5 指向的目标。
+    pub selected: bool,
+}
+
 pub struct RunDebugPanel {
     pub active_file: Option<PathBuf>,
     /// Whether the active file is something croft can run or debug. When false
     /// (e.g. an extensionless `.git/config`) the empty state shows a "can't run
     /// this file" note instead of an actionable button. Set by the app.
     pub runnable: bool,
-    /// Whether the button's action is debug (compiled source: build + lldb)
-    /// rather than run-in-terminal (scripts / executables). Drives both the
-    /// button verb ("Debug" vs "Run") and the click dispatch. Set by the app.
+    /// Whether the active-file fallback is debug (compiled source: build +
+    /// lldb) rather than run-in-terminal (scripts / executables). A selected
+    /// launch.json configuration takes precedence over the active file; this
+    /// only drives the button verb ("Debug" vs "Run") when none is selected.
+    /// Set by the app.
     pub run_is_debug: bool,
     pub last_area: Rect,
     pub last_button_area: Rect,
     /// How many launch.json configurations the workspace declares (#250) and
-    /// which one F5 starts (`None` = zero-config active file). Set by the
-    /// app's `refresh_run_debug` sync; drives the config row under the button.
+    /// which one F5 and the primary button start (`None` = zero-config active
+    /// file). Set by the app's `refresh_run_debug` sync; drives the config row
+    /// under the button and, when selected, replaces the active-file button
+    /// label/action with that configuration.
     pub config_count: usize,
     pub selected_config: Option<String>,
     /// Hit area of the config row painted this frame; clicking it opens the
     /// Debug Configuration picker. Default when no row was painted.
     pub last_config_area: Rect,
+    /// 空状态直接列出的可见配置/compound（与配置选择器同过滤、同排序）。
+    /// Set by the app's `refresh_run_debug_metadata` sync.
+    pub config_entries: Vec<DebugConfigEntry>,
+    /// 本帧内嵌配置列表每行的 `(y, 行 id)`，供点击命中。
+    config_entry_rows: Vec<(u16, String)>,
     /// When a debug session is paused, the app fills these rows (call stack +
     /// variables) and sets `debug_active`; the panel then renders the tree
     /// instead of the empty-state Run button.
@@ -627,6 +671,8 @@ impl RunDebugPanel {
             config_count: 0,
             selected_config: None,
             last_config_area: Rect::default(),
+            config_entries: Vec::new(),
+            config_entry_rows: Vec::new(),
             debug_active: false,
             watch_remove_rects: Vec::new(),
             breakpoints: Vec::new(),
@@ -728,9 +774,9 @@ impl RunDebugPanel {
     /// (#2753), and whether it landed on the remove `✕`. `None` once that
     /// breakpoint is gone.
     pub fn breakpoint_at(&self, x: u16, y: u16) -> Option<(usize, bool)> {
-        let now = |at: usize, (path, line): &BreakpointKey| {
-            follow(at, &(path, *line), self.breakpoints.len(), |i, &(p, l)| {
-                self.breakpoints[i].path == *p && self.breakpoints[i].line == l
+        let now = |at: usize, key: &BreakpointKey| {
+            follow(at, key, self.breakpoints.len(), |i, key| {
+                breakpoint_key(&self.breakpoints[i]) == *key
             })
         };
         if let Some((_, _, at, key)) = self
@@ -790,7 +836,7 @@ impl RunDebugPanel {
                     .add_modifier(Modifier::ITALIC),
             );
         }
-        let key = (bp.path.clone(), bp.line);
+        let key = breakpoint_key(&bp);
         self.breakpoint_row_rects.push((y, index, key.clone()));
         if right > x0 + 2 {
             let rx = right - 2;
@@ -1023,6 +1069,18 @@ impl RunDebugPanel {
             && y < r.y + r.height
     }
 
+    /// 点击空状态内嵌配置列表的一行时，返回该行的选择器 id。
+    pub fn config_entry_at(&self, x: u16, y: u16) -> Option<String> {
+        let area = self.last_area;
+        if area.width == 0 || x < area.x || x >= area.x + area.width {
+            return None;
+        }
+        self.config_entry_rows
+            .iter()
+            .find(|(row_y, _)| *row_y == y)
+            .map(|(_, id)| id.clone())
+    }
+
     /// The config row's text: the selected configuration's name, or an
     /// invitation when configs exist but none is selected.
     fn config_row_label(&self) -> Option<String> {
@@ -1175,8 +1233,9 @@ impl RunDebugPanel {
             let right = right - u16::from(bar.is_some());
             let row_y = y + shown as u16;
             match &row.kind {
-                DebugRowKind::Header { title } => {
-                    // Filled bar across the full width, title in teal.
+                DebugRowKind::Header { title, open } => {
+                    // Filled bar across the full width, title in teal; the
+                    // chevron lets a click collapse or reopen the section.
                     buf.set_style(
                         Rect {
                             x: inner.x,
@@ -1186,7 +1245,8 @@ impl RunDebugPanel {
                         },
                         Style::default().bg(cx.theme.ui(DBG_BAR_BG)),
                     );
-                    let t: String = title
+                    let text = format!("{} {title}", if *open { "\u{25be}" } else { "\u{25b8}" });
+                    let t: String = text
                         .chars()
                         .take(inner.width.saturating_sub(2) as usize)
                         .collect();
@@ -1657,6 +1717,11 @@ impl RunDebugPanel {
     }
 
     pub fn button_label(&self) -> String {
+        // 选中的 launch.json 配置（或 compound）优先于活动文件：主按钮显示
+        // 配置名，点击启动该配置；未选择时才按活动文件显示 Debug/Run。
+        if let Some(name) = self.selected_config.as_ref() {
+            return format!("Debug {name}");
+        }
         match self.active_file.as_ref().and_then(|p| p.file_name()) {
             Some(name) => {
                 // Compiled source builds + launches the debugger; scripts and
@@ -1702,6 +1767,7 @@ impl RunDebugPanel {
         self.last_area = area;
         self.last_button_area = Rect::default();
         self.last_config_area = Rect::default();
+        self.config_entry_rows.clear();
         self.last_icon_cell = None;
         self.last_debug_rows_shown = 0;
         self.repl.area = Rect::default();
@@ -1726,7 +1792,8 @@ impl RunDebugPanel {
         const GAP_AFTER_BODY: u16 = 2;
         const BUTTON_H: u16 = 3;
 
-        let show_button = self.active_file.is_none() || self.runnable;
+        let show_button =
+            self.active_file.is_none() || self.runnable || self.selected_config.is_some();
         let action_h = if show_button {
             BUTTON_H
         } else {
@@ -1734,13 +1801,21 @@ impl RunDebugPanel {
         };
         let icon_w = RUN_DEBUG_ICON_CELLS_W.min(inner.width);
         let icon_h_full = RUN_DEBUG_ICON_CELLS_H;
+        // 内嵌配置列表也参与居中布局的高度估算，避免大段顶部留白把列表
+        // 挤到面板底部之外；实际绘制仍按剩余空间截断。
+        let config_list_h = if self.config_entries.is_empty() {
+            0
+        } else {
+            1 + (self.config_entries.len() as u16).min(6)
+        };
         let cluster_full = icon_h_full
             + GAP_AFTER_ICON
             + TITLE_H
             + GAP_AFTER_TITLE
             + BODY_MAX_H
             + GAP_AFTER_BODY
-            + action_h;
+            + action_h
+            + config_list_h;
 
         // If the panel is too short for the full cluster, drop the icon
         // first (it's decorative) before sacrificing the body or button.
@@ -1750,7 +1825,7 @@ impl RunDebugPanel {
             (
                 0,
                 0,
-                TITLE_H + GAP_AFTER_TITLE + BODY_MAX_H + GAP_AFTER_BODY + action_h,
+                TITLE_H + GAP_AFTER_TITLE + BODY_MAX_H + GAP_AFTER_BODY + action_h + config_list_h,
             )
         };
 
@@ -1816,14 +1891,22 @@ impl RunDebugPanel {
         if y >= inner.y + inner.height {
             return;
         }
-        let body_text = match self.active_file.as_ref() {
-            Some(_) if self.runnable => {
-                "Press the button below to run the active file in a new terminal."
+        let body_text = if self.selected_config.is_some() {
+            "Press the button below to debug the selected configuration."
+        } else {
+            match self.active_file.as_ref() {
+                Some(_) if self.runnable => {
+                    if self.run_is_debug {
+                        "Press the button below to debug the active file."
+                    } else {
+                        "Press the button below to run the active file in a new terminal."
+                    }
+                }
+                Some(_) => {
+                    "This file can't be run or debugged. Open a Python, Rust, C/C++, or script file."
+                }
+                None => "Open a file that can be run or debugged, then press the button below.",
             }
-            Some(_) => {
-                "This file can't be run or debugged. Open a Python, Rust, C/C++, or script file."
-            }
-            None => "Open a file that can be run or debugged, then press the button below.",
         };
         let body_h = BODY_MAX_H.min(inner.y + inner.height - y);
         let body_x_pad = (inner.width / 12).clamp(1, 4);
@@ -1920,6 +2003,43 @@ impl RunDebugPanel {
                 }
                 buf.set_stringn(inner.x + 1, next_y, &row, room, style);
                 next_y = next_y.saturating_add(1);
+            }
+        }
+        // 直接列出可见的 launch.json 配置与 compound，不必先点击配置行打开
+        // 选择器；点击某一行即选中并启动它。给 BREAKPOINTS 和保留的
+        // DEBUG CONSOLE 留出空间，放不下的条目仍可从上方配置行打开选择器。
+        if !self.config_entries.is_empty() && next_y < inner.y + inner.height {
+            let bottom = inner.y + inner.height;
+            let mut reserved: u16 = 0;
+            if !self.breakpoints.is_empty() {
+                reserved = reserved.saturating_add(2 + self.breakpoints.len().min(5) as u16);
+            }
+            if show_ended_console {
+                reserved = reserved.saturating_add(2 + self.console_tail.len().min(5) as u16);
+            }
+            let available = bottom.saturating_sub(next_y).saturating_sub(reserved);
+            let gap = u16::from(available > 1);
+            let max_rows = available.saturating_sub(gap) as usize;
+            let shown = self.config_entries.len().min(max_rows);
+            if shown > 0 {
+                next_y = next_y.saturating_add(gap);
+                let max_w = inner.width.saturating_sub(2) as usize;
+                let list_x = inner.x + 1;
+                for entry in self.config_entries.iter().take(shown) {
+                    let marker = if entry.selected { "▸ " } else { "  " };
+                    let text = format!("{marker}{}", entry.label);
+                    let clipped: String = text.chars().take(max_w).collect();
+                    let style = if entry.selected {
+                        Style::default()
+                            .fg(cx.theme.ui(DBG_ACCENT))
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::Rgb(BODY_FG_RGB.0, BODY_FG_RGB.1, BODY_FG_RGB.2))
+                    };
+                    buf.set_string(list_x, next_y, &clipped, style);
+                    self.config_entry_rows.push((next_y, entry.id.clone()));
+                    next_y = next_y.saturating_add(1);
+                }
             }
         }
         // BREAKPOINTS (#250): listed at rest too, so they can be found and
@@ -2033,6 +2153,54 @@ mod tests {
         out
     }
 
+    /// 区段标题按 `open` 绘制展开/收起箭头，正文仍按行显示。
+    #[test]
+    fn section_headers_draw_open_and_closed_chevrons() {
+        let mut panel = RunDebugPanel::new();
+        panel.debug_active = true;
+        panel.debug_status = String::from("Paused (breakpoint)");
+        panel.debug_rows = vec![
+            DebugRow {
+                indent: 0,
+                kind: DebugRowKind::Header {
+                    title: "CALL STACK".into(),
+                    open: true,
+                },
+            },
+            DebugRow {
+                indent: 1,
+                kind: DebugRowKind::Frame {
+                    id: 1,
+                    selected: false,
+                    name: "main".into(),
+                    location: "fw.c:2".into(),
+                },
+            },
+            DebugRow {
+                indent: 0,
+                kind: DebugRowKind::Header {
+                    title: "VARIABLES".into(),
+                    open: false,
+                },
+            },
+            DebugRow {
+                indent: 0,
+                kind: DebugRowKind::Header {
+                    title: "WATCH".into(),
+                    open: true,
+                },
+            },
+        ];
+        let area = Rect::new(0, 0, 40, 12);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("▾ CALL STACK"), "{dump}");
+        assert!(dump.contains("▾ WATCH"), "{dump}");
+        assert!(dump.contains("▸ VARIABLES"), "{dump}");
+        assert!(dump.contains("main fw.c:2"), "{dump}");
+    }
+
     /// #2748: `replace_rows` keeps `row_cursor` on its thread, frame, or
     /// breakpoint when rows shift above it, and hands keys back to the prompt
     /// (`None`) when the row disappears or the previous cursor was out of bounds.
@@ -2055,6 +2223,7 @@ mod tests {
                 0,
                 DebugRowKind::Header {
                     title: String::from(title),
+                    open: true,
                 },
             )
         };
@@ -2100,6 +2269,7 @@ mod tests {
                         index,
                         path: PathBuf::from("/w/s.py"),
                         line,
+                        function: None,
                     },
                 )
             }));
@@ -2143,6 +2313,7 @@ mod tests {
                     indent: 0,
                     kind: DebugRowKind::Header {
                         title: String::from("VARIABLES"),
+                        open: true,
                     },
                 },
                 DebugRow {
@@ -2163,6 +2334,7 @@ mod tests {
                     indent: 0,
                     kind: DebugRowKind::Header {
                         title: String::from("VARIABLES"),
+                        open: true,
                     },
                 },
                 variable(2, "first", 7),
@@ -2222,6 +2394,7 @@ mod tests {
             indent: 0,
             kind: DebugRowKind::Header {
                 title: String::from("VARIABLES"),
+                open: true,
             },
         };
         let var = |name: String| DebugRow {
@@ -2405,6 +2578,7 @@ mod tests {
             indent: 0,
             kind: DebugRowKind::Header {
                 title: "CALL STACK".into(),
+                open: true,
             },
         }];
         let mut buf = Buffer::empty(area);
@@ -2503,6 +2677,7 @@ mod tests {
                 indent: 0,
                 kind: DebugRowKind::Header {
                     title: "CALL STACK".into(),
+                    open: true,
                 },
             },
             DebugRow {
@@ -2518,6 +2693,7 @@ mod tests {
                 indent: 0,
                 kind: DebugRowKind::Header {
                     title: "VARIABLES".into(),
+                    open: true,
                 },
             },
             DebugRow {
@@ -2587,12 +2763,14 @@ mod tests {
                 line: 3,
                 label: "a.rs:3".into(),
                 detail: None,
+                function: None,
             },
             BreakpointItem {
                 path: PathBuf::from("/w/b.rs"),
                 line: 9,
                 label: "b.rs:9".into(),
                 detail: Some("if x > 1".into()),
+                function: None,
             },
         ];
         let area = Rect::new(0, 0, 44, 30);
@@ -2609,6 +2787,47 @@ mod tests {
         let (ry, rx, ridx, _) = panel.breakpoint_remove_rects[0].clone();
         assert_eq!(panel.breakpoint_at(rx, ry), Some((ridx, true)), "the ✕");
         assert_eq!(panel.breakpoint_at(3, y + 10), None);
+    }
+
+    /// 函数断点没有源码行：列表里同样显示，点击/删除映射到函数名而不是
+    /// 空 path/0 行；删掉前面的源码断点后，旧行的 key 跟随到新索引。
+    #[test]
+    fn function_breakpoint_row_maps_to_its_index_after_earlier_removal() {
+        let mut panel = RunDebugPanel::new();
+        panel.breakpoints = vec![
+            BreakpointItem {
+                path: PathBuf::from("/w/a.rs"),
+                line: 3,
+                label: "a.rs:3".into(),
+                detail: None,
+                function: None,
+            },
+            BreakpointItem {
+                path: PathBuf::new(),
+                line: 0,
+                label: "rt_hw_board_init".into(),
+                detail: None,
+                function: Some("rt_hw_board_init".into()),
+            },
+        ];
+        let area = Rect::new(0, 0, 50, 30);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("rt_hw_board_init"), "{dump}");
+        let (y, idx, _) = panel.breakpoint_row_rects[1].clone();
+        assert_eq!(idx, 1);
+        assert_eq!(panel.breakpoint_at(4, y), Some((1, false)));
+        let (ry, rx, _, _) = panel.breakpoint_remove_rects[1].clone();
+        assert_eq!(panel.breakpoint_at(rx, ry), Some((1, true)));
+
+        panel.breakpoints.remove(0);
+        assert_eq!(
+            panel.breakpoint_at(4, y),
+            Some((0, false)),
+            "函数断点按函数名跟随到新索引"
+        );
+        assert_eq!(panel.breakpoint_at(rx, ry), Some((0, true)));
     }
 
     /// #113 / #2753: WATCH renders changed, unavailable, pending, and add rows,
@@ -2643,6 +2862,7 @@ mod tests {
                 indent: 0,
                 kind: DebugRowKind::Header {
                     title: "WATCH".into(),
+                    open: true,
                 },
             },
             watch(0, "t", "9.99", true, true, false),
@@ -2726,6 +2946,14 @@ mod tests {
         );
         panel.selected_config = Some(String::from("Run API"));
         assert_eq!(panel.config_row_label().as_deref(), Some("⚙ Run API ▾"));
+        // 选中的配置优先于活动文件：即使没有活动文件/活动文件是脚本，
+        // 主按钮也显示配置并走 Debug 动词。
+        assert_eq!(panel.button_label(), "Debug Run API");
+        panel.set_active_file(Some(PathBuf::from("/work/script.py")));
+        panel.run_is_debug = false;
+        assert_eq!(panel.button_label(), "Debug Run API");
+        panel.selected_config = None;
+        assert_eq!(panel.button_label(), "Run script.py");
 
         panel.last_button_area = Rect::new(10, 5, 12, 3);
         assert!(panel.click_button(10, 5));
@@ -2807,6 +3035,128 @@ mod tests {
         assert!(cfg.width > 0 && cfg.height == 1);
         assert!(panel.click_config(cfg.x, cfg.y));
         assert!(buffer_to_string(&buf).contains("2 debug entries"));
+    }
+
+    /// 选中配置时即使当前文件不可运行，主按钮仍显示配置名并可点击，
+    /// 说明文案改为提示启动所选配置而不是“此文件不能运行”。
+    #[test]
+    fn selected_config_keeps_button_visible_for_non_runnable_file() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut panel = RunDebugPanel::new();
+        panel.set_active_file(Some(PathBuf::from("/repo/README.md")));
+        panel.runnable = false;
+        panel.config_count = 1;
+        panel.selected_config = Some(String::from("N20 Cortex-M3"));
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.button_label(), "Debug N20 Cortex-M3");
+        assert!(panel.last_button_area.height >= 3);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("Debug N20 Cortex-M3"), "{dump}");
+        assert!(dump.contains("selected configuration"), "{dump}");
+        assert!(!dump.contains("can't be run"), "{dump}");
+
+        // 取消配置选择后：可运行的源码文件按 run_is_debug 显示 Debug 说明。
+        panel.selected_config = None;
+        panel.runnable = true;
+        panel.run_is_debug = true;
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.button_label(), "Debug README.md");
+        assert!(buffer_to_string(&buf).contains("debug the active file"));
+    }
+
+    /// 空状态直接列出可见配置条目：选中项带 ▸ 标记，点击任一行通过
+    /// `config_entry_at` 返回对应选择器的行 id。
+    #[test]
+    fn empty_state_lists_config_entries_and_maps_clicks() {
+        let area = Rect::new(0, 0, 60, 24);
+        let mut panel = RunDebugPanel::new();
+        panel.set_active_file(Some(PathBuf::from("/work/main.c")));
+        panel.runnable = true;
+        panel.run_is_debug = true;
+        panel.config_count = 2;
+        panel.selected_config = Some(String::from("N20 Cortex-M3"));
+        panel.config_entries = vec![
+            DebugConfigEntry {
+                id: String::from("0"),
+                name: String::from("N20 Cortex-M3"),
+                label: String::from("N20 Cortex-M3 — cortex-m3 · .croft/launch.json"),
+                selected: true,
+            },
+            DebugConfigEntry {
+                id: String::from("1"),
+                name: String::from("Other"),
+                label: String::from("Other — cppdbg · .vscode/launch.json"),
+                selected: false,
+            },
+        ];
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("▸ N20 Cortex-M3 — cortex-m3"), "{dump}");
+        assert!(dump.contains("Other — cppdbg"), "{dump}");
+        let rows: Vec<(u16, String)> = (area.y..area.y + area.height)
+            .filter_map(|y| panel.config_entry_at(area.x + 1, y).map(|id| (y, id)))
+            .collect();
+        assert_eq!(rows.len(), 2, "{dump}");
+        assert_eq!(rows[0].1, "0");
+        assert_eq!(rows[1].1, "1");
+        assert!(rows[1].0 > rows[0].0);
+        let (y, _) = rows[0];
+        assert_eq!(panel.config_entry_at(area.x + area.width, y), None);
+        let empty_y = (area.y..area.y + area.height)
+            .find(|y| rows.iter().all(|(ry, _)| ry != y))
+            .unwrap();
+        assert_eq!(panel.config_entry_at(area.x + 1, empty_y), None);
+    }
+
+    /// 内嵌配置列表给 BREAKPOINTS 和保留的 DEBUG CONSOLE 留出空间：
+    /// 条目很多时只占剩余行，断点与上次会话输出仍然可见。
+    #[test]
+    fn config_entries_keep_space_for_breakpoints_and_console() {
+        let entries = |n: usize| -> Vec<DebugConfigEntry> {
+            (0..n)
+                .map(|i| DebugConfigEntry {
+                    id: i.to_string(),
+                    name: format!("Config {i}"),
+                    label: format!("Config {i} — python · .croft/launch.json"),
+                    selected: i == 0,
+                })
+                .collect()
+        };
+
+        let area = Rect::new(0, 0, 60, 20);
+        let mut panel = RunDebugPanel::new();
+        panel.breakpoints = vec![BreakpointItem {
+            path: PathBuf::from("/w/a.c"),
+            line: 3,
+            label: String::from("a.c:3"),
+            detail: None,
+            function: None,
+        }];
+        panel.config_entries = entries(12);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("BREAKPOINTS"), "{dump}");
+        assert!(dump.contains("a.c:3"), "{dump}");
+        let drawn = (area.y..area.y + area.height)
+            .filter(|&y| panel.config_entry_at(area.x + 1, y).is_some())
+            .count();
+        assert!(drawn > 0 && drawn < 12, "drawn={drawn}\n{dump}");
+
+        let area = Rect::new(0, 0, 60, 24);
+        let mut panel = RunDebugPanel::new();
+        panel.session_ended = true;
+        panel.console_tail = vec![AnsiLine::plain("finished output")];
+        panel.config_entries = entries(2);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("DEBUG CONSOLE"), "{dump}");
+        assert!(dump.contains("finished output"), "{dump}");
+        assert!(dump.contains("Config 0"), "{dump}");
     }
 
     /// Primary button chrome: boxed themes draw rounded `╭╮╰╯` corners, while

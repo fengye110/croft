@@ -91,6 +91,7 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::CopyDebugValue { .. }
         | MenuAction::CopyDebugExpression(_)
         | MenuAction::AddDebugWatch(_)
+        | MenuAction::EditDebugWatch(_)
         | MenuAction::RemoveDebugWatch(_)
         | MenuAction::CopyCallStack => None,
         MenuAction::OpenSymbolTab { .. } => Some("⌘K ⇧V"),
@@ -2016,6 +2017,10 @@ impl App {
             }
             MenuAction::SetDebugVariable { target, value } => {
                 self.open_set_debug_variable_prompt(target, value);
+            }
+            MenuAction::EditDebugWatch(index) => {
+                self.open_edit_watch_prompt(index);
+                self.refresh_debug_panel();
             }
             MenuAction::RemoveDebugWatch(index) => {
                 self.remove_watch_expression(index);

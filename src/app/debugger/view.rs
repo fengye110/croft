@@ -311,13 +311,18 @@ impl App {
 
     /// Update `run_debug`'s active file, runnability, and `launch.json` config
     /// summary without clearing `feedback`.
-    fn refresh_run_debug_metadata(&mut self) {
+    pub(in crate::app) fn refresh_run_debug_metadata(&mut self) {
+        // 未显式选择过调试目标时，先自动选中 `.croft/launch.json` 的第一个
+        // 配置，使主按钮与配置行直接指向该工作区的默认配置。
+        self.ensure_default_debug_config();
         let path = self.editor.path.clone();
         // Decide the button: scripts and executables are "Run" (terminal);
         // compiled source (no script runner, but a debug adapter) is "Debug"
         // (build + lldb). Files that are neither (e.g. `.git/config`) get no
         // button. run_spec_for already covers executables (the +x bit), so a
-        // compiled binary is "Run" — run it directly.
+        // compiled binary is "Run" — run it directly. Source extensions that
+        // have a debug adapter skip the +x executable check, so a vendor .c
+        // file marked executable still debugs instead of running in a terminal.
         let (runnable, is_debug) = match path.as_deref() {
             Some(p) => {
                 let ext = p
@@ -357,21 +362,32 @@ impl App {
         // only entry is hidden advertises "1 debug entry" over a picker that
         // offers nothing. Same filter as `open_debug_config_picker`.
         let root = self.active_workspace_root();
-        // The same filter the picker applies, so the badge and the picker
-        // cannot disagree: a `presentation.hidden` entry of EITHER kind is
-        // absent from both (#318).
-        self.run_debug.config_count = crate::dap::configs::discover_configs(&root)
-            .iter()
-            .filter(|c| !c.hidden())
-            .count()
-            + crate::dap::configs::discover_compounds(&root)
-                .iter()
-                .filter(|c| !c.hidden())
-                .count();
-        self.run_debug.selected_config = self
+        let configs = crate::dap::configs::discover_configs(&root);
+        let compounds = crate::dap::configs::discover_compounds(&root);
+        // The same filter the picker applies, so the badge, embedded list and
+        // picker cannot disagree: a `presentation.hidden` entry of EITHER kind
+        // is absent from all three (#318).
+        self.run_debug.config_count = configs.iter().filter(|c| !c.hidden()).count()
+            + compounds.iter().filter(|c| !c.hidden()).count();
+        let selected = self
             .selected_debug_compound
             .clone()
             .or_else(|| self.selected_debug_config.clone());
+        self.run_debug.selected_config = selected.clone();
+        // 空状态直接列出与选择器一致的可见条目；点击条目复用选择器的
+        // “选中并启动”逻辑，不必先打开配置选择器。
+        self.run_debug.config_entries = Self::visible_debug_config_rows(&configs, &compounds)
+            .into_iter()
+            .map(|(row, name)| crate::widgets::run_debug::DebugConfigEntry {
+                id: row.id,
+                label: row.label,
+                selected: selected.as_deref() == Some(name.as_str()),
+                name,
+            })
+            .collect();
+        // 内嵌条目点击按 id 索引配置/compound，保留本次刷新看到的列表。
+        self.debug.configs = configs;
+        self.debug.compounds = compounds;
     }
 
     /// Rebuild the Run & Debug panel's paused-state tree from the session, or
@@ -428,156 +444,135 @@ impl App {
                 .feedback
                 .clone()
                 .unwrap_or_else(|| String::from("Running"));
+            let breakpoints_open = !self.debug.collapsed_sections.contains("BREAKPOINTS");
             return (
                 true,
                 status,
-                breakpoint_section_rows(&self.breakpoint_items()),
+                breakpoint_section_rows(&self.breakpoint_items(), breakpoints_open),
             );
         }
+        let collapsed = &self.debug.collapsed_sections;
         let mut rows = Vec::new();
+        let call_open = !collapsed.contains("CALL STACK");
         rows.push(DebugRow {
             indent: 0,
             kind: DebugRowKind::Header {
                 title: String::from("CALL STACK"),
+                open: call_open,
             },
         });
-        // With more than one thread (goroutines, under delve), each gets a
-        // row and the selected one's frames sit under it, as in VS Code
-        // (#264). A single thread keeps the plain frame list.
-        let threaded = session.threads.len() > 1;
-        let mut frames_at = rows.len();
-        if threaded {
-            for (id, name) in &session.threads {
-                let selected = session.stopped_thread == Some(*id);
-                rows.push(DebugRow {
-                    indent: 1,
-                    kind: DebugRowKind::Thread {
-                        id: *id,
-                        name: name.clone(),
-                        selected,
-                    },
-                });
-                if selected {
-                    frames_at = rows.len();
+        if call_open {
+            // With more than one thread (goroutines, under delve), each gets a
+            // row and the selected one's frames sit under it, as in VS Code
+            // (#264). A single thread keeps the plain frame list.
+            let threaded = session.threads.len() > 1;
+            let mut frames_at = rows.len();
+            if threaded {
+                for (id, name) in &session.threads {
+                    let selected = session.stopped_thread == Some(*id);
+                    rows.push(DebugRow {
+                        indent: 1,
+                        kind: DebugRowKind::Thread {
+                            id: *id,
+                            name: name.clone(),
+                            selected,
+                        },
+                    });
+                    if selected {
+                        frames_at = rows.len();
+                    }
                 }
             }
+            let mut frame_rows = Vec::new();
+            for f in &session.stack_frames {
+                let loc = f
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                frame_rows.push(DebugRow {
+                    indent: if threaded { 2 } else { 1 },
+                    kind: DebugRowKind::Frame {
+                        id: f.id,
+                        selected: Some(f.id) == session.selected_frame,
+                        name: f.name.clone(),
+                        location: format!("{loc}:{}", f.line),
+                    },
+                });
+            }
+            rows.splice(frames_at..frames_at, frame_rows);
         }
-        let mut frame_rows = Vec::new();
-        for f in &session.stack_frames {
-            let loc = f
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            frame_rows.push(DebugRow {
-                indent: if threaded { 2 } else { 1 },
-                kind: DebugRowKind::Frame {
-                    id: f.id,
-                    selected: Some(f.id) == session.selected_frame,
-                    name: f.name.clone(),
-                    location: format!("{loc}:{}", f.line),
-                },
-            });
-        }
-        rows.splice(frames_at..frames_at, frame_rows);
+        let vars_open = !collapsed.contains("VARIABLES");
         rows.push(DebugRow {
             indent: 0,
             kind: DebugRowKind::Header {
                 title: String::from("VARIABLES"),
+                open: vars_open,
             },
         });
-        for (index, scope) in session.scopes.iter().enumerate() {
-            let open = session.scope_open(index);
-            rows.push(DebugRow {
-                indent: 1,
-                kind: DebugRowKind::Scope {
-                    name: scope.name.clone(),
-                    index,
-                    open: scope.expensive.then_some(open),
-                },
-            });
-            if !open {
-                continue;
-            }
-            push_variable_rows(
-                &mut rows,
-                session,
-                &self.debug.expanded,
-                scope.variables_ref,
-                &mut Vec::new(),
-                2,
-            );
-        }
-        rows.push(DebugRow {
-            indent: 0,
-            kind: DebugRowKind::Header {
-                title: String::from("WATCH"),
-            },
-        });
-        for (widx, expr) in self.watch_exprs.iter().enumerate() {
-            let (value, available, pending) = match self.watch_vals.get(expr) {
-                Some((v, ok)) => (v.clone(), *ok, false),
-                None => (String::new(), true, true),
-            };
-            let changed = available
-                && !pending
-                && self.watch_prev.get(expr).is_some_and(|prev| prev != &value);
-            let reference = if available && !pending {
-                self.watch_refs.get(expr).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            let expandable = reference > 0;
-            let expanded = expandable && self.watch_expanded.contains(expr);
-            rows.push(DebugRow {
-                indent: 1,
-                kind: DebugRowKind::Watch {
-                    index: widx,
-                    expression: expr.clone(),
-                    value,
-                    available,
-                    changed,
-                    pending,
-                    reference,
-                    expandable,
-                    expanded,
-                },
-            });
-            if expanded {
+        if vars_open {
+            for (index, scope) in session.scopes.iter().enumerate() {
+                let open = session.scope_open(index);
+                rows.push(DebugRow {
+                    indent: 1,
+                    kind: DebugRowKind::Scope {
+                        name: scope.name.clone(),
+                        index,
+                        open: Some(open),
+                    },
+                });
+                if !open {
+                    continue;
+                }
                 push_variable_rows(
                     &mut rows,
                     session,
                     &self.debug.expanded,
-                    reference,
+                    scope.variables_ref,
                     &mut Vec::new(),
                     2,
                 );
             }
         }
+        let watch_open = !collapsed.contains("WATCH");
         rows.push(DebugRow {
-            indent: 1,
-            kind: DebugRowKind::WatchAdd,
+            indent: 0,
+            kind: DebugRowKind::Header {
+                title: String::from("WATCH"),
+                open: watch_open,
+            },
         });
-        if !self.debug.repl_results.is_empty() {
-            rows.push(DebugRow {
-                indent: 0,
-                kind: DebugRowKind::Header {
-                    title: String::from("CONSOLE RESULTS"),
-                },
-            });
-            for res in &self.debug.repl_results {
-                let expanded = res.expanded;
+        if watch_open {
+            for (widx, expr) in self.watch_exprs.iter().enumerate() {
+                let (value, available, pending) = match self.watch_vals.get(expr) {
+                    Some((v, ok)) => (v.clone(), *ok, false),
+                    None => (String::new(), true, true),
+                };
+                let changed = available
+                    && !pending
+                    && self.watch_prev.get(expr).is_some_and(|prev| prev != &value);
+                let reference = if available && !pending {
+                    self.watch_refs.get(expr).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let expandable = reference > 0;
+                let expanded = expandable && self.watch_expanded.contains(expr);
                 rows.push(DebugRow {
                     indent: 1,
-                    kind: DebugRowKind::ReplResult {
-                        reference: res.variables_ref,
+                    kind: DebugRowKind::Watch {
+                        index: widx,
+                        expression: expr.clone(),
+                        value,
+                        available,
+                        changed,
+                        pending,
+                        reference,
+                        expandable,
                         expanded,
-                        expression: res.expression.clone(),
-                        value: res.value.clone(),
                     },
                 });
-                let reference = res.variables_ref;
                 if expanded {
                     push_variable_rows(
                         &mut rows,
@@ -589,9 +584,51 @@ impl App {
                     );
                 }
             }
+            rows.push(DebugRow {
+                indent: 1,
+                kind: DebugRowKind::WatchAdd,
+            });
+        }
+        if !self.debug.repl_results.is_empty() {
+            let results_open = !collapsed.contains("CONSOLE RESULTS");
+            rows.push(DebugRow {
+                indent: 0,
+                kind: DebugRowKind::Header {
+                    title: String::from("CONSOLE RESULTS"),
+                    open: results_open,
+                },
+            });
+            if results_open {
+                for res in &self.debug.repl_results {
+                    let expanded = res.expanded;
+                    rows.push(DebugRow {
+                        indent: 1,
+                        kind: DebugRowKind::ReplResult {
+                            reference: res.variables_ref,
+                            expanded,
+                            expression: res.expression.clone(),
+                            value: res.value.clone(),
+                        },
+                    });
+                    let reference = res.variables_ref;
+                    if expanded {
+                        push_variable_rows(
+                            &mut rows,
+                            session,
+                            &self.debug.expanded,
+                            reference,
+                            &mut Vec::new(),
+                            2,
+                        );
+                    }
+                }
+            }
         }
         // Last, so `sync_breakpoint_list` can swap it without a rebuild.
-        rows.extend(breakpoint_section_rows(&self.breakpoint_items()));
+        rows.extend(breakpoint_section_rows(
+            &self.breakpoint_items(),
+            !collapsed.contains("BREAKPOINTS"),
+        ));
         let status = self
             .run_debug
             .feedback
@@ -608,6 +645,11 @@ impl App {
             return;
         };
         match row.kind.clone() {
+            DebugRowKind::Header { title, .. } => {
+                if !self.debug.collapsed_sections.remove(&title) {
+                    self.debug.collapsed_sections.insert(title);
+                }
+            }
             DebugRowKind::Thread { id, .. } => {
                 if self
                     .debug
@@ -699,14 +741,11 @@ impl App {
             DebugRowKind::WatchAdd => {
                 self.open_add_watch_prompt();
             }
-            // An expensive scope opens (and is fetched) on click (#1421).
-            DebugRowKind::Scope {
-                index,
-                open: Some(_),
-                ..
-            } => {
+            // A scope toggles open/closed on click; an expensive scope is
+            // fetched when it opens (#1421).
+            DebugRowKind::Scope { index, .. } => {
                 if let Some(session) = self.debug.sessions.focused_mut() {
-                    session.toggle_expensive_scope(index);
+                    session.toggle_scope(index);
                 }
             }
             _ => {}
@@ -779,6 +818,10 @@ impl App {
                 (
                     String::from("Copy Expression"),
                     MenuAction::CopyDebugExpression(expression.clone()),
+                ),
+                (
+                    String::from("Edit Expression"),
+                    MenuAction::EditDebugWatch(*index),
                 ),
                 (
                     String::from("Remove Expression"),
@@ -891,10 +934,15 @@ impl App {
         );
     }
 
-    /// The Run/Debug panel button action: debug compiled source (build + lldb),
-    /// or run scripts/executables in a terminal — matching the button's verb.
+    /// The Run/Debug panel button action: start the selected launch.json
+    /// configuration/compound when one is picked, otherwise debug compiled
+    /// source (build + lldb) or run scripts/executables in a terminal —
+    /// matching the button's verb and label.
     pub(in crate::app) fn run_debug_button_action(&mut self) {
-        if self.run_debug.run_is_debug {
+        if self.selected_debug_config.is_some()
+            || self.selected_debug_compound.is_some()
+            || self.run_debug.run_is_debug
+        {
             self.debug_start_or_continue();
         } else {
             self.run_active_file();
