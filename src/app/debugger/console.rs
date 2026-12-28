@@ -131,6 +131,32 @@ impl App {
         self.debug_console_append(line);
     }
 
+    /// GDB 适配器发来的已发送命令日志（category `gdb`）：只写入 OUTPUT 的
+    /// "Debug Console" 通道，不进入左侧调试控制台，避免内部 MI 命令刷屏；
+    /// 后台成员（compound）的行带成员名前缀。
+    pub(in crate::app) fn debug_gdb_log_push(
+        &mut self,
+        index: Option<usize>,
+        text: &str,
+        tagged: bool,
+    ) {
+        let prefix = tagged
+            .then(|| index.and_then(|i| self.debug.sessions.names().into_iter().nth(i)))
+            .flatten()
+            .map(|name| format!("[{name}] "));
+        for line in text.lines() {
+            let line = match &prefix {
+                Some(prefix) => format!("{prefix}{line}"),
+                None => line.to_string(),
+            };
+            crate::output::push(
+                crate::output::CHANNEL_DEBUG_CONSOLE,
+                crate::output::OutputLevel::Info,
+                &line,
+            );
+        }
+    }
+
     /// Append a line to the debug console without mirroring it, capping the
     /// backlog and counting the lines the cap drops off its front.
     pub(in crate::app) fn debug_console_append(&mut self, line: crate::ansi_text::AnsiLine) {

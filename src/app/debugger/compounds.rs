@@ -676,6 +676,9 @@ impl App {
         let mut keep = Vec::new();
         for ev in events.drain(..) {
             match ev {
+                DapEvent::Output { category, text } if category == "gdb" => {
+                    self.debug_gdb_log_push(Some(old), &text, false);
+                }
                 DapEvent::Output { category, text }
                     if crate::dap::session::output_is_user_visible(&category) =>
                 {

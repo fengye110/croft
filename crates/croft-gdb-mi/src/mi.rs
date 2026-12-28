@@ -16,6 +16,48 @@ pub fn quote(s: &str) -> Result<String> {
     );
     Ok(serde_json::to_string(s)?)
 }
+
+/// 展示给用户的已发送命令文本：把常用 MI 操作还原成等价的 GDB CLI 形式，
+/// 内部查询保留原 MI 命令；`-interpreter-exec ... console` 直接展示其内的
+/// CLI 命令，便于在 OUTPUT 中阅读与搜索。
+pub fn display_command(command: &str) -> String {
+    if let Some(rest) = command.strip_prefix("-interpreter-exec ") {
+        let payload = rest.strip_prefix("console ").or_else(|| {
+            rest.find(" console ")
+                .map(|i| &rest[i + " console ".len()..])
+        });
+        if let Some(payload) = payload
+            && let Ok(text) = serde_json::from_str::<String>(payload.trim())
+        {
+            return text;
+        }
+    }
+    let (head, tail) = command.split_once(' ').unwrap_or((command, ""));
+    let mapped = match head {
+        "-target-select" => Some(format!("target {tail}")),
+        "-target-download" => Some(String::from("load")),
+        "-target-attach" => Some(format!("attach {tail}")),
+        "-target-detach" => Some(String::from("detach")),
+        "-file-exec-and-symbols" => Some(format!("file {tail}")),
+        "-exec-run" if tail.starts_with("--start") => Some(String::from("start")),
+        "-exec-run" => Some(format!("run {tail}").trim_end().to_owned()),
+        "-exec-continue" => Some(String::from("continue")),
+        "-exec-interrupt" => Some(String::from("interrupt")),
+        "-exec-step-instruction" => Some(String::from("stepi")),
+        "-exec-next-instruction" => Some(String::from("nexti")),
+        "-exec-step" => Some(String::from("step")),
+        "-exec-next" => Some(String::from("next")),
+        "-exec-finish" => Some(String::from("finish")),
+        "-break-insert" if tail.is_empty() => Some(String::from("break")),
+        "-break-insert" => Some(format!("break {tail}")),
+        "-break-delete" if tail.is_empty() => Some(String::from("delete")),
+        "-break-delete" => Some(format!("delete {tail}")),
+        "-gdb-set" => Some(format!("set {tail}").trim_end().to_owned()),
+        "-gdb-exit" => Some(String::from("quit")),
+        _ => None,
+    };
+    mapped.unwrap_or_else(|| command.to_string())
+}
 struct Parser<'a>(&'a [u8]);
 impl Parser<'_> {
     fn pop(&mut self) -> Result<u8> {
@@ -209,6 +251,16 @@ impl Mi {
         self.lost = true;
         self.token += 1;
         let prefix = format!("{}^", self.token);
+        // 所有发往 GDB 的命令先记成 output 事件（category "gdb"），由前端显示
+        // 在 OUTPUT 的调试通道中；置于发送前，保证顺序在命令自己的输出之前。
+        self.queue.push_back(Record(
+            "output".into(),
+            json!({
+                "category": "gdb",
+                "output": format!("[gdb] {}\n", display_command(command)),
+            }),
+        ));
+        ensure!(self.queue.len() < 8192, "MI event backlog");
         let w = self.child.stdin.as_mut().unwrap();
         writeln!(w, "{}{command}", self.token)?;
         w.flush()?;
@@ -259,4 +311,38 @@ fn nested() {
     assert_eq!(v["stack"][1]["level"], "1");
     assert!(parse("done,a=[").is_err());
     assert!(quote("x\n-exec-run").is_err());
+}
+
+#[test]
+fn display_command_maps_mi_commands_for_output() {
+    assert_eq!(
+        display_command("-target-select remote 127.0.0.1:3333"),
+        "target remote 127.0.0.1:3333"
+    );
+    assert_eq!(display_command("-target-download"), "load");
+    assert_eq!(
+        display_command("-interpreter-exec console \"set $pc = 0x20000009\""),
+        "set $pc = 0x20000009"
+    );
+    assert_eq!(
+        display_command("-interpreter-exec --thread 1 --frame 0 console \"p/x a\""),
+        "p/x a"
+    );
+    assert_eq!(
+        display_command("-break-insert --source \"main.c\" --line 8"),
+        "break --source \"main.c\" --line 8"
+    );
+    assert_eq!(display_command("-exec-continue --thread 1"), "continue");
+    assert_eq!(
+        display_command("-stack-list-frames --thread 1 0 127"),
+        "-stack-list-frames --thread 1 0 127"
+    );
+    assert_eq!(
+        display_command("-gdb-set pagination off"),
+        "set pagination off"
+    );
+    assert_eq!(
+        display_command("-file-exec-and-symbols \"/tmp/a.elf\""),
+        "file \"/tmp/a.elf\""
+    );
 }

@@ -55,6 +55,8 @@ impl App {
         let mut background_ended: Vec<usize> = Vec::new();
         // (session index, category, text) of each background output event.
         let mut background_output: Vec<(usize, String, String)> = Vec::new();
+        // (session index, text) of each background GDB command log line.
+        let mut background_gdb: Vec<(usize, String)> = Vec::new();
         // By index, not name: a compound can list one configuration twice,
         // so two members can share a name.
         let mut background_stopped: Option<usize> = None;
@@ -74,6 +76,9 @@ impl App {
                         if background_ended.last() != Some(&index) {
                             background_ended.push(index);
                         }
+                    }
+                    DapEvent::Output { category, text } if category == "gdb" => {
+                        background_gdb.push((index, text));
                     }
                     DapEvent::Output { category, text }
                         if crate::dap::session::output_is_user_visible(&category) =>
@@ -96,6 +101,9 @@ impl App {
         }
         for (index, category, text) in background_output {
             self.debug_console_push_output(index, &category, &text, true);
+        }
+        for (index, text) in background_gdb {
+            self.debug_gdb_log_push(Some(index), &text, true);
         }
         // Highest index first, so removing one does not move the next.
         let mut ended_names = Vec::new();
@@ -164,6 +172,10 @@ impl App {
                 // Route program output to the debug console (a line per
                 // newline, #932), but drop debugpy's own `telemetry` banner
                 // (the `ptvsd` / `debugpy` noise).
+                DapEvent::Output { category, text } if category == "gdb" => {
+                    self.debug_gdb_log_push(Some(focused), &text, false);
+                    changed = true;
+                }
                 DapEvent::Output { category, text }
                     if crate::dap::session::output_is_user_visible(&category) =>
                 {

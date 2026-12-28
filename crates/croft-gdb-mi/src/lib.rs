@@ -76,6 +76,228 @@ fn num(v: &Value) -> Result<u64> {
 fn items(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+
+/// 直接输入的常见 GDB CLI 命令名（含常用缩写）。未列出的命令可用
+/// `/gdb <命令>` 或 `-exec <命令>` 显式执行；普通表达式仍走表达式求值。
+const GDB_COMMAND_WORDS: &[&str] = &[
+    "add-symbol-file",
+    "advance",
+    "append",
+    "apropos",
+    "attach",
+    "awatch",
+    "b",
+    "backtrace",
+    "break",
+    "bt",
+    "c",
+    "call",
+    "catch",
+    "cd",
+    "checkpoint",
+    "clear",
+    "commands",
+    "compare-sections",
+    "complete",
+    "condition",
+    "cont",
+    "continue",
+    "core-file",
+    "d",
+    "delete",
+    "detach",
+    "dir",
+    "directory",
+    "disas",
+    "disassemble",
+    "display",
+    "down",
+    "dump",
+    "enable",
+    "end",
+    "environment",
+    "eval",
+    "examine",
+    "f",
+    "file",
+    "fin",
+    "finish",
+    "focus",
+    "frame",
+    "generate-core-file",
+    "h",
+    "handle",
+    "hbreak",
+    "help",
+    "i",
+    "if",
+    "ignore",
+    "info",
+    "interrupt",
+    "j",
+    "jump",
+    "k",
+    "kill",
+    "l",
+    "layout",
+    "list",
+    "load",
+    "maint",
+    "maintenance",
+    "macro",
+    "macros",
+    "mo",
+    "monitor",
+    "n",
+    "next",
+    "nexti",
+    "ni",
+    "o",
+    "output",
+    "p",
+    "pi",
+    "print",
+    "printf",
+    "python",
+    "python-interactive",
+    "pwd",
+    "q",
+    "quit",
+    "r",
+    "rbreak",
+    "rc",
+    "record",
+    "restore",
+    "return",
+    "reverse-continue",
+    "reverse-finish",
+    "reverse-next",
+    "reverse-nexti",
+    "reverse-step",
+    "reverse-stepi",
+    "rn",
+    "rni",
+    "rs",
+    "rsi",
+    "run",
+    "s",
+    "select-frame",
+    "set",
+    "shell",
+    "show",
+    "si",
+    "signal",
+    "source",
+    "start",
+    "starti",
+    "step",
+    "stepi",
+    "symbol-file",
+    "target",
+    "tbreak",
+    "terminate",
+    "thbreak",
+    "thread",
+    "threads",
+    "tui",
+    "u",
+    "undisplay",
+    "unset",
+    "until",
+    "up",
+    "w",
+    "watch",
+    "where",
+    "while",
+    "winheight",
+    "x",
+];
+
+/// 无参数时也能明确识别为 GDB 命令的词（避免把单字母同名变量如 `x`、
+/// `i`、`f` 当成命令）。
+const GDB_BARE_COMMANDS: &[&str] = &[
+    "backtrace",
+    "bt",
+    "continue",
+    "detach",
+    "disas",
+    "disassemble",
+    "finish",
+    "help",
+    "info",
+    "kill",
+    "list",
+    "load",
+    "monitor",
+    "next",
+    "nexti",
+    "pwd",
+    "quit",
+    "return",
+    "run",
+    "shell",
+    "start",
+    "starti",
+    "step",
+    "stepi",
+    "where",
+];
+
+/// 与程序变量名高度冲突的单字母 GDB 命令缩写（`p`/`b` 例外，见下文）。
+const SINGLE_LETTER_GDB_COMMANDS: &[&str] = &[
+    "b", "c", "d", "f", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "w", "x",
+];
+
+/// 判断调试控制台输入是否按 GDB CLI 命令执行，并返回实际命令文本。
+/// 支持 `/gdb <命令>`、`-exec <命令>` 强制走 GDB，以及直接输入常见 GDB
+/// 命令（如 `p/x xx`、`b main`、`info registers`、`x/4i $pc`）；普通
+/// 表达式返回 `None`，继续走表达式求值。
+fn gdb_console_command(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    for prefix in ["/gdb", "-exec"] {
+        if let Some(rest) = input.strip_prefix(prefix)
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            let line = rest.trim();
+            return (!line.is_empty()).then(|| line.to_string());
+        }
+    }
+    looks_like_gdb_command(input).then(|| input.to_string())
+}
+
+fn looks_like_gdb_command(input: &str) -> bool {
+    let cut = input
+        .find(|c: char| c.is_whitespace() || c == '/')
+        .unwrap_or(input.len());
+    let base = &input[..cut];
+    if base.is_empty() || !GDB_COMMAND_WORDS.contains(&base) {
+        return false;
+    }
+    if input[cut..].starts_with('/') {
+        // `p/x`、`x/4i` 等带格式修饰的命令一定是 GDB 命令。
+        return true;
+    }
+    let rest = input[cut..].trim_start();
+    if rest.is_empty() {
+        return GDB_BARE_COMMANDS.contains(&base);
+    }
+    if rest.starts_with('=') {
+        // `x = 1`、`f = 2` 等赋值/比较表达式，不当作同名单字母命令。
+        return false;
+    }
+    if SINGLE_LETTER_GDB_COMMANDS.contains(&base)
+        && !matches!(base, "p" | "b")
+        && rest.starts_with(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?', '~'])
+    {
+        // `x + 1`、`n - 1` 等以变量名开头的表达式；`p`/`b` 明确按命令处理。
+        return false;
+    }
+    true
+}
+
 fn endpoint(s: &str) -> Result<()> {
     let (h, p) = s.rsplit_once(':').context("target must be host:port")?;
     ensure!(
@@ -683,27 +905,18 @@ impl Session {
                 let (t, f) = self.frame(&a["frameId"])?;
                 let e = strv(&a["expression"])?;
                 if a["context"] == "repl"
-                    && let Some(line) = e.strip_prefix("/gdb ")
+                    && let Some(line) = gdb_console_command(e)
                 {
-                    ensure!(
-                        matches!(
-                            line,
-                            "info registers"
-                                | "bt"
-                                | "info breakpoints"
-                                | "info threads"
-                                | "show version"
-                                | "info locals"
-                                | "info args"
-                                | "x/12i $pc"
-                        ),
-                        "unsupported console command"
-                    );
-                    self.g.cmd(&format!(
-                        "-interpreter-exec --thread {t} --frame {f} console {}",
-                        quote(line)?
-                    ))?;
-                    return Ok(json!({"result":"OK","variablesReference":0}));
+                    self.g
+                        .cmd_timeout(
+                            &format!(
+                                "-interpreter-exec --thread {t} --frame {f} console {}",
+                                quote(&line)?
+                            ),
+                            Duration::from_secs(60),
+                        )
+                        .with_context(|| format!("GDB command failed: {line}"))?;
+                    return Ok(json!({"result":"","variablesReference":0}));
                 }
                 self.var(e, t, f)
             }
@@ -1284,7 +1497,42 @@ done
     }
 
     #[test]
-    fn arm_attach_mock_runs_cpuid_breakpoints_whitelist_and_memory() {
+    fn gdb_console_command_detection() {
+        for (input, expected) in [
+            ("p/x a", Some("p/x a")),
+            ("p a", Some("p a")),
+            ("b main", Some("b main")),
+            ("info registers", Some("info registers")),
+            ("x/4i $pc", Some("x/4i $pc")),
+            ("set $pc = 0x20000009", Some("set $pc = 0x20000009")),
+            ("monitor reset", Some("monitor reset")),
+            ("load", Some("load")),
+            ("bt", Some("bt")),
+            ("disassemble", Some("disassemble")),
+            ("/gdb info all", Some("info all")),
+            ("-exec p/x a", Some("p/x a")),
+            ("  /gdb   bt  ", Some("bt")),
+            ("a + b", None),
+            ("counter", None),
+            ("$pc", None),
+            ("x", None),
+            ("i", None),
+            ("f", None),
+            ("x + 1", None),
+            ("n - 1", None),
+            ("f = 1", None),
+            ("x = 1", None),
+            ("/gdb", None),
+            ("/gdb ", None),
+            ("-exec", None),
+            ("-exec-continue", None),
+        ] {
+            assert_eq!(gdb_console_command(input).as_deref(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn arm_attach_mock_runs_cpuid_breakpoints_console_commands_and_memory() {
         let _guard = MOCK_LOCK.lock().unwrap();
         let dir = TempDir::new();
         let elf = write_arm_fw(
@@ -1413,42 +1661,49 @@ done
         let log_text = fs::read_to_string(&log).unwrap();
         assert!(!log_text.contains("-exec-run"), "{log_text}");
 
-        for allowed in [
-            "info registers",
-            "bt",
-            "info breakpoints",
-            "info threads",
-            "show version",
-            "info locals",
-            "info args",
-            "x/12i $pc",
-        ] {
-            let v = session
-                .request(
-                    "evaluate",
-                    &json!({"expression": format!("/gdb {allowed}"), "context": "repl"}),
-                )
-                .unwrap();
-            assert_eq!(v["result"], "OK", "{allowed}");
-        }
-        for rejected in [
+        // /gdb 不再限制白名单，直接输入的常见 GDB 指令也交给真实 GDB；
+        // 结果由 GDB 的 console 输出事件呈现，evaluate 本身返回空结果。
+        for command in [
+            "/gdb info registers",
+            "/gdb bt",
+            "/gdb info breakpoints",
+            "/gdb info threads",
+            "/gdb show version",
+            "/gdb info locals",
+            "/gdb info args",
+            "/gdb x/12i $pc",
             "/gdb info all",
             "/gdb monitor reset",
             "/gdb shell true",
             "/gdb load",
             "/gdb x/4i $pc",
+            "p/x a",
+            "b main",
+            "info threads",
+            "x/4i $pc",
+            "-exec p/x a",
         ] {
-            let err = session
+            let v = session
                 .request(
                     "evaluate",
-                    &json!({"expression": rejected, "context": "repl"}),
+                    &json!({"expression": command, "context": "repl"}),
                 )
-                .unwrap_err()
-                .to_string();
-            assert!(
-                err.contains("unsupported console command"),
-                "{rejected}: {err}"
-            );
+                .unwrap();
+            assert_eq!(v["result"], "", "{command}");
+        }
+        let log_text = fs::read_to_string(&log).unwrap();
+        for expected in [
+            "console \"info registers\"",
+            "console \"info all\"",
+            "console \"monitor reset\"",
+            "console \"shell true\"",
+            "console \"load\"",
+            "console \"x/4i $pc\"",
+            "console \"p/x a\"",
+            "console \"b main\"",
+            "console \"info threads\"",
+        ] {
+            assert!(log_text.contains(expected), "{expected}: {log_text}");
         }
 
         let mem = session
@@ -1665,6 +1920,26 @@ done
             "{:?}",
             session.g.queue
         );
+        let gdb_logs: Vec<&str> = session
+            .g
+            .queue
+            .iter()
+            .filter_map(|Record(k, v)| {
+                (k == "output" && v["category"] == "gdb")
+                    .then(|| v["output"].as_str())
+                    .flatten()
+            })
+            .collect();
+        for expected in [
+            "[gdb] target remote 127.0.0.1:3333\n",
+            "[gdb] load\n",
+            "[gdb] set $sp = 0x20008000\n",
+            "[gdb] set $pc = 0x20000009\n",
+            "[gdb] set print elements 100\n",
+            "[gdb] -data-read-memory-bytes 0xe000ed00 4\n",
+        ] {
+            assert!(gdb_logs.contains(&expected), "{expected}: {gdb_logs:?}");
+        }
         session.request("configurationDone", &json!({})).unwrap();
         assert!(session.initial);
         assert!(!session.running);

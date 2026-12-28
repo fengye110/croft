@@ -107,7 +107,10 @@ def run(kind, tmp):
         c.ask('next',threadId=t)
         c.wait('stopped')
         assert c.ask('evaluate',expression='counter')['result']=='1'
-        assert c.ask('evaluate',expression='/gdb info registers',context='repl')['result']=='OK'
+        assert c.ask('evaluate',expression='/gdb info registers',context='repl')['result']==''
+        # 直接输入 GDB 指令同样交给真实 GDB，普通表达式仍走表达式求值。
+        assert c.ask('evaluate',expression='p/x $pc',context='repl')['result']==''
+        assert c.ask('evaluate',expression='counter',context='repl')['result']=='1'
         c.ask('setBreakpoints',source={'path':str(src)},breakpoints=[])
         fbp=c.ask('setFunctionBreakpoints',breakpoints=[dict(name='tick',condition='counter == 1')])
         assert fbp['breakpoints'][0]['verified'],fbp
@@ -132,8 +135,9 @@ def run(kind, tmp):
                 p.wait(timeout=5)
 
 def local_extras(tmp):
-    """额外真实 GDB 覆盖：stopOnEntry=false、条件/命中次数断点、拒绝项、
-    stepIn/指令粒度 next/stepOut、白名单全部与内存/反汇编边界。"""
+    """额外真实 GDB 覆盖：stopOnEntry=false、条件/命中次数断点、日志断点与
+    命中次数拒绝、stepIn/指令粒度 next/stepOut、GDB 控制台指令（/gdb 与直接
+    输入）与内存/反汇编边界。"""
     src = ROOT/'native.c'
     program = tmp/'native extras'
     subprocess.run(['gcc','-g','-O0','-no-pie',str(src),'-o',str(program)],check=True)
@@ -195,13 +199,18 @@ def local_extras(tmp):
         frames = c.ask('stackTrace', threadId=t)['stackFrames']
         assert frames[0]['name'] == 'main', frames[0]
 
-        # /gdb 白名单全部允许，其余一律拒绝。
-        for allowed in ['info registers', 'bt', 'info breakpoints', 'info threads',
-                        'show version', 'info locals', 'info args', 'x/12i $pc']:
-            assert c.ask('evaluate', expression='/gdb ' + allowed, context='repl')['result'] == 'OK', allowed
-        for rejected in ['/gdb info all', '/gdb monitor reset', '/gdb shell true', '/gdb load']:
-            msg = c.ask_err('evaluate', expression=rejected, context='repl')
-            assert 'unsupported console command' in msg, (rejected, msg)
+        # /gdb 不再有白名单；常见 GDB 指令直接输入与 /gdb 前缀都交给真实 GDB。
+        for command in [
+            '/gdb info registers', '/gdb bt', '/gdb info breakpoints',
+            '/gdb info threads', '/gdb show version', '/gdb info locals',
+            '/gdb info args', '/gdb x/12i $pc', '/gdb x/4i $pc',
+            'p/x counter', 'info threads', 'x/2i $pc',
+        ]:
+            assert c.ask('evaluate', expression=command, context='repl')['result'] == '', command
+        msg = c.ask_err('evaluate', expression='/gdb monitor reset', context='repl')
+        assert 'not supported' in msg, msg
+        msg = c.ask_err('evaluate', expression='monitor reset', context='repl')
+        assert 'GDB command failed' in msg and 'not supported' in msg, msg
 
         # readMemory / disassemble 边界。
         addr = frames[0]['instructionPointerReference']

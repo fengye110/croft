@@ -11,11 +11,14 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
 2. `Ctrl+Shift+P` 打开命令面板，执行 `Debug: Select and Start Debugging`，
    选择 `Local GDB launch`（`type: "gdb"`、`stopOnEntry: true`、带空格参数、
    环境变量与 `cwd`）；停在 `main`，CALL STACK 显示 `main main.c:...`；
+   OUTPUT 的 Debug Console 通道显示 `[gdb] break ...` 等已发送命令；
 3. F5 先命中 `main` 的调用行断点；F11 单步进入 `add`（停在 `add` 断点处），
    Locals 显示 `a = 1 : int`、`b = 0 : int`；
-4. 在 Run and Debug 的调试控制台输入 `/gdb info registers`，输出寄存器列表；
-   输入表达式 `a + b` 求值得到 `1`；输入非白名单 `/gdb info all` 显示
-   `unsupported console command`；
+4. 在 Run and Debug 的调试控制台输入 `/gdb info registers` 输出寄存器列表；
+   直接输入 GDB 指令 `p/x a`（结果 `= 0x1`）、`b main`、`clear main`，并验证
+   表达式 `a + b` 仍求值为 `1`、`/gdb monitor reset` 交由真实 GDB 执行并显示
+   `GDB command failed`（不再受旧白名单限制）；OUTPUT 的 Debug Console 通道
+   显示 `[gdb] ...` 命令日志；
 5. 展开 Registers 验证寄存器变量 `rip = 0x...`；Shift+F11 单步跳出回到
    `main`；
 6. 程序退出前先输出一批 burst 行，再输出 summary 与最后一行
@@ -58,7 +61,9 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
    `arm-none-eabi-gdb` 完成 `-target-download`、设置初始 SP 与入口 PC；断言
    RSP 服务器收到 ELF 段写入且与 ELF 文件数据一致、SP 写入初始向量表值、
    PC 写入 ELF 入口（保留 Thumb 位），且没有继续运行请求；Croft 显示
-   `Paused` / `Reset_Handler` / `[load] ELF loaded, PC = ...`；
+   `Paused` / `Reset_Handler` / `[load] ELF loaded, PC = ...`，OUTPUT 的
+   Debug Console 通道显示 `[gdb] target remote`、`[gdb] load`、
+   `[gdb] set $pc = ...`；
 3. `ARM auto` 配置（`stopAtEntry: false`）：真实 GDB 在加载后自动发送继续
    请求（`vCont;c`/`c`），服务器延迟回停止以观察 Croft 进入 `Running` 状态，
    再停止回 `Paused`，随后 Shift+F5 detach；
@@ -358,19 +363,27 @@ def wait_gutter_mark(
     mark: str,
     label: str,
     *,
+    line_no: int | None = None,
     timeout: float = 6.0,
 ) -> str:
-    """等待编辑器中包含 source_text 的行出现 gutter 标记 mark。"""
+    """等待编辑器中出现 gutter 标记 mark。
+
+    默认按 source_text 子串匹配；给定 line_no 时按 `mark 行号` 匹配，避免
+    LSP inlay hints（如 `add(a: x, b: i)`）插入文本后子串失配。
+    """
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
         tui.pump(0.05)
         last = tui.screen_text()
         for line in last.splitlines():
-            if source_text in line and mark in line:
+            if line_no is not None:
+                if re.search(rf"{re.escape(mark)}\s+{line_no}\b", line):
+                    return last
+            elif source_text in line and mark in line:
                 return last
     raise AssertionError(
-        f"{label}：未在含 {source_text!r} 的行看到 {mark!r}\n{last}"
+        f"{label}：未在含 {source_text!r}（行 {line_no}）的行看到 {mark!r}\n{last}"
     )
 
 
@@ -545,6 +558,16 @@ def run_launch_scenario() -> None:
             assert f"● main.c:{call_line}" in screen, (
                 f"本机 GDB：BREAKPOINTS 未显示 main.c:{call_line}:\n{screen}"
             )
+            # F9 断点在启动时下发为 GDB break 命令，并记录到 OUTPUT 的
+            # Debug Console 通道。
+            open_output_channel(tui, "Debug Console")
+            wait_screen(
+                tui,
+                "[gdb] break ",
+                "本机 GDB：OUTPUT 未显示断点 GDB 命令",
+                timeout=6.0,
+            )
+            click_editor(tui)
 
             # 3) F5 先命中 main 调用行断点；F11 单步进入 add（停在 add 断点），
             #    检查调用栈与局部变量。
@@ -567,7 +590,8 @@ def run_launch_scenario() -> None:
             screen = tui.screen_text()
             assert "main main.c:" in screen, f"本机 GDB：调用栈缺少 main:\n{screen}"
 
-            # 4) 调试控制台：/gdb 白名单命令、表达式求值、白名单拒绝。
+            # 4) 调试控制台：/gdb 命令、直接输入 GDB 指令、表达式求值，
+            #    并确认发送的 GDB 命令记录到 OUTPUT 的 Debug Console 通道。
             tui.send(CTRL_SHIFT_D, settle=0.25)
             send_text(tui, "/gdb info registers", per_char=0.008)
             tui.send(ENTER, settle=0.4)
@@ -577,18 +601,56 @@ def run_launch_scenario() -> None:
                 "本机 GDB：/gdb info registers 未输出寄存器",
                 timeout=6.0,
             )
+            send_text(tui, "p/x a", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "= 0x1",
+                "本机 GDB：调试控制台直接输入 p/x a 未输出 GDB 求值结果",
+                timeout=6.0,
+            )
+            send_text(tui, "b main", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "main.c, line",
+                "本机 GDB：调试控制台直接输入 b main 未在 GDB 中设置断点",
+                timeout=6.0,
+            )
+            send_text(tui, "clear main", per_char=0.008)
+            tui.send(ENTER, settle=0.4)
+            wait_screen(
+                tui,
+                "Deleted breakpoint",
+                "本机 GDB：调试控制台直接输入 clear main 未删除 GDB 断点",
+                timeout=6.0,
+            )
             send_text(tui, "a + b", per_char=0.008)
             tui.send(ENTER, settle=0.4)
             wait_screen(tui, "❯ a + b", "本机 GDB：调试控制台未回显表达式")
             wait_repl_value(tui, "❯ a + b", "1")
-            send_text(tui, "/gdb info all", per_char=0.008)
+            send_text(tui, "/gdb monitor reset", per_char=0.008)
             tui.send(ENTER, settle=0.4)
             wait_screen(
                 tui,
-                "unsupported console command",
-                "本机 GDB：非白名单 /gdb 命令未被拒绝",
+                "GDB command failed",
+                "本机 GDB：/gdb 任意命令未交给真实 GDB 执行",
                 timeout=6.0,
             )
+            open_output_channel(tui, "Debug Console")
+            wait_screen(
+                tui,
+                "[gdb] ",
+                "本机 GDB：发送的 GDB 命令未写入 OUTPUT 的 Debug Console 通道",
+                timeout=6.0,
+            )
+            wait_screen(
+                tui,
+                "[gdb] monitor reset",
+                "本机 GDB：OUTPUT 未显示用户输入的 GDB 命令",
+                timeout=6.0,
+            )
+            tui.send(CTRL_SHIFT_D, settle=0.3)
 
             # 5) 展开 Registers；F10 单步回到 main。
             if "▸ Registers" in tui.screen_text():
@@ -658,6 +720,7 @@ def run_launch_scenario() -> None:
                 "x = add(x, i);",
                 "◆",
                 "本机 GDB：条件断点未显示条件菱形",
+                line_no=call_line,
             )
             set_hit_count_breakpoint(tui, hit_line, 2)
             wait_gutter_mark(
@@ -665,6 +728,7 @@ def run_launch_scenario() -> None:
                 "counter = x;",
                 "◆",
                 "本机 GDB：命中次数断点未显示条件菱形",
+                line_no=hit_line,
             )
             screen = tui.screen_text()
             assert f"● main.c:{call_line}" in screen, (
@@ -708,6 +772,7 @@ def run_launch_scenario() -> None:
                 "return 0;",
                 "○",
                 "本机 GDB：GDB 拒绝的日志断点未显示未验证空心圆",
+                line_no=return_line,
             )
 
             tui.send(SHIFT_F5, settle=0.4)
@@ -723,8 +788,8 @@ def run_launch_scenario() -> None:
             tui.close()
     print(
         "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/退出前突发输出/"
-        "断点/F10/F11/Shift+F11/求值/寄存器/白名单拒绝/移除断点/"
-        "条件断点/命中次数/x86_64-gdb/未验证日志断点/Shift+F5"
+        "断点/F10/F11/Shift+F11/求值/寄存器/直接输入 GDB 指令/OUTPUT 命令日志/"
+        "移除断点/条件断点/命中次数/x86_64-gdb/未验证日志断点/Shift+F5"
     )
 
 
@@ -1339,6 +1404,26 @@ def run_arm_load_scenario() -> None:
                 "ARM GDB：调试控制台未显示 ELF 加载与入口日志",
                 timeout=8.0,
             )
+            open_output_channel(tui, "Debug Console")
+            wait_screen(
+                tui,
+                "[gdb] set $pc = ",
+                "ARM GDB：OUTPUT 未显示设置入口 PC 的 GDB 命令",
+                timeout=6.0,
+            )
+            wait_screen(
+                tui,
+                "[gdb] load",
+                "ARM GDB：OUTPUT 未显示 load 命令",
+                timeout=6.0,
+            )
+            wait_screen(
+                tui,
+                "[gdb] target remote ",
+                "ARM GDB：OUTPUT 未显示 target remote 连接命令",
+                timeout=6.0,
+            )
+            click_editor(tui)
             regs = server.snapshot_regs()
             assert regs[13] == initial_sp, (
                 f"ARM GDB：SP 应为初始向量表值 {initial_sp:#x}，实际 {regs[13]:#x}"
@@ -1382,6 +1467,14 @@ def run_arm_load_scenario() -> None:
                 "ARM GDB：stopAtEntry=false 未进入运行状态",
                 timeout=20.0,
             )
+            # Running 由 DAP 的 configurationDone 响应驱动，真实 GDB 发往
+            # GDB Server 的继续包可能稍晚到达，轮询等待。
+            resume_deadline = time.monotonic() + 5.0
+            while (
+                time.monotonic() < resume_deadline
+                and server.snapshot_resume_count() < 1
+            ):
+                tui.pump(0.05)
             assert server.snapshot_resume_count() >= 1, (
                 "ARM GDB：stopAtEntry=false 下真实 GDB 未发送继续运行请求"
             )
@@ -1463,8 +1556,8 @@ def run_arm_load_scenario() -> None:
             server.close()
     print(
         "PASS GDB PTY 场景 C：ARM GDB load ELF 到 RAM/设置初始 SP+入口 PC/"
-        "stopAtEntry 停入口/stopAtEntry=false 自动继续并 Running/"
-        "loadOnAttach=false 只读附加/Shift+F5"
+        "OUTPUT 显示 target remote/load/set $pc/stopAtEntry 停入口/"
+        "stopAtEntry=false 自动继续并 Running/loadOnAttach=false 只读附加/Shift+F5"
     )
 
 

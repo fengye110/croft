@@ -4612,6 +4612,7 @@ fn background_member_output_tags_name_and_stop_focuses_exact_member() {
         "A",
         stub_emitting(&[
             r#"{"seq":1,"type":"event","event":"output","body":{"category":"stdout","output":"hello from A\n"}}"#,
+            r#"{"seq":2,"type":"event","event":"output","body":{"category":"gdb","output":"[gdb] bg-cmd\n"}}"#,
         ]),
     );
     app.debug.sessions.push("B", stub_member(false));
@@ -4621,6 +4622,7 @@ fn background_member_output_tags_name_and_stop_focuses_exact_member() {
             .console
             .iter()
             .any(|l| l.text.contains("hello from A"))
+            && mirrored("[A] [gdb] bg-cmd") > 0
     });
     assert!(
         app.debug
@@ -4629,6 +4631,10 @@ fn background_member_output_tags_name_and_stop_focuses_exact_member() {
             .any(|l| l.text == "[A] hello from A"),
         "console: {:?}",
         app.debug.console
+    );
+    assert!(
+        !app.debug.console.iter().any(|l| l.text.contains("[gdb]")),
+        "background GDB command log stays out of the debug console"
     );
     assert_eq!(
         app.debug.sessions.focused_name(),
@@ -4667,6 +4673,33 @@ fn background_member_output_tags_name_and_stop_focuses_exact_member() {
         app.debug.sessions.focused_index(),
         1,
         "the second A stopped"
+    );
+    app.debug_stop();
+}
+
+/// 聚焦切换时，旧聚焦成员本轮收到的 GDB 命令日志仍写入 OUTPUT，不丢失也不
+/// 进入调试控制台。
+#[test]
+fn refocusing_debug_member_preserves_gdb_command_log_in_output() {
+    use crate::dap::session::DapEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.debug.sessions.push("A", stub_member(false));
+    app.debug.sessions.push("B", stub_member(false));
+    app.debug.sessions.focus(1);
+    let mut events = vec![DapEvent::Output {
+        category: String::from("gdb"),
+        text: String::from("[gdb] refocus-cmd\n"),
+    }];
+    app.refocus_debug_session(0, &mut events);
+    assert_eq!(app.debug.sessions.focused_name(), Some("A"));
+    assert!(
+        mirrored("[gdb] refocus-cmd") > 0,
+        "old focused member's GDB command log must reach OUTPUT"
+    );
+    assert!(
+        !app.debug.console.iter().any(|l| l.text.contains("[gdb]")),
+        "GDB command log must stay out of the debug console"
     );
     app.debug_stop();
 }
@@ -6456,6 +6489,37 @@ fn mirrored(text: &str) -> usize {
         .iter()
         .filter(|l| l.text == text)
         .count()
+}
+
+/// GDB 适配器发来的命令日志（category `gdb`）只写入 OUTPUT 的 Debug
+/// Console 通道，不进入左侧调试控制台，避免内部 MI 查询刷屏。
+#[test]
+fn gdb_command_log_goes_to_output_channel_without_flooding_debug_console() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let events = [
+        r#"{"seq":1,"type":"event","event":"output","body":{"category":"gdb","output":"[gdb] target remote 127.0.0.1:3333\n"}}"#,
+        r#"{"seq":2,"type":"event","event":"output","body":{"category":"gdb","output":"[gdb] load\n"}}"#,
+    ];
+    app.debug.sessions.push("G", stub_emitting(&events));
+    crate::test_budget::await_spawned(
+        std::time::Duration::from_millis(500),
+        "the GDB command log to reach OUTPUT's Debug Console channel",
+        || {
+            app.poll_dap();
+            mirrored("[gdb] target remote 127.0.0.1:3333") > 0 && mirrored("[gdb] load") > 0
+        },
+    );
+    assert!(
+        !app.debug.console.iter().any(|l| l.text.contains("[gdb]")),
+        "GDB command log must stay out of the debug console: {:?}",
+        app.debug
+            .console
+            .iter()
+            .map(|l| &l.text)
+            .collect::<Vec<_>>()
+    );
+    app.debug_stop();
 }
 
 /// #867, #932: Debug Console mirrors whole stdout lines and REPL results once
