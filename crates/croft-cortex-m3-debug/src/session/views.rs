@@ -88,26 +88,28 @@ fn write_disasm_instruction(
     Ok(())
 }
 
+/// 函数结束地址（exclusive）：符号大小优先，其次下一个函数起点。
+fn function_end(img: &Image, start: u32, size: u64) -> u32 {
+    if size > 0 {
+        start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX))
+    } else {
+        img.funcs
+            .range(start.saturating_add(1)..)
+            .next()
+            .map(|(&next, _)| next)
+            .unwrap_or(u32::MAX)
+    }
+}
+
 /// 某个源文件对应的全部函数反汇编（只依赖 ELF 的 DWARF 行表与函数符号）：
 /// 输出函数标签、`@ 文件名:行号` 注释与 `地址:  机器码  指令` 行。
 /// 仅把源码行表匹配、且确实有代码字节的函数纳入结果；没有任何指令时
 /// 返回错误，避免打开空汇编标签并绕过调用方回退。
 fn source_disasm_text_for_image(img: &Image, path: &str) -> Result<String> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-    let function_end = |start: u32, size: u64| -> u32 {
-        if size > 0 {
-            start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX))
-        } else {
-            img.funcs
-                .range(start.saturating_add(1)..)
-                .next()
-                .map(|(&next, _)| next)
-                .unwrap_or(u32::MAX)
-        }
-    };
     let mut starts = BTreeSet::new();
     for (&start, (_, size)) in &img.funcs {
-        let end = function_end(start, *size);
+        let end = function_end(img, start, *size);
         if img.lines.range(start..end).any(|(_, v)| {
             v.as_ref()
                 .is_some_and(|(f, _)| f.as_path() == target.as_path())
@@ -124,7 +126,7 @@ fn source_disasm_text_for_image(img: &Image, path: &str) -> Result<String> {
             continue;
         }
         if let Some((&start, (_, size))) = img.funcs.range(..=pc).next_back() {
-            let end = function_end(start, *size);
+            let end = function_end(img, start, *size);
             if pc >= start && (pc < end || (end == start && pc == start)) {
                 starts.insert(start);
             }
@@ -140,7 +142,7 @@ fn source_disasm_text_for_image(img: &Image, path: &str) -> Result<String> {
             .get(&start)
             .cloned()
             .unwrap_or_else(|| (format!("{start:08x}"), 0));
-        let end = function_end(start, size);
+        let end = function_end(img, start, size);
         // DWARF 行表/函数符号存在但代码区无字节时跳过，不输出只有函数
         // 标签的空段落；最终一条指令都没有则返回错误。
         if img.code.range(start..end).next().is_none() {
@@ -174,16 +176,7 @@ fn source_disasm_text_for_image(img: &Image, path: &str) -> Result<String> {
 impl Session {
     /// 函数的结束地址（exclusive）：符号大小优先，其次下一个函数起点。
     fn function_end(&self, start: u32, size: u64) -> u32 {
-        if size > 0 {
-            start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX))
-        } else {
-            self.img
-                .funcs
-                .range(start.saturating_add(1)..)
-                .next()
-                .map(|(&next, _)| next)
-                .unwrap_or(u32::MAX)
-        }
+        function_end(&self.img, start, size)
     }
 
     /// 当前 ELF 中某个源文件对应的全部函数反汇编，输出稳定的 `.s` 文本：

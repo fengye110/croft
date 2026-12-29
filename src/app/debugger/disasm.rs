@@ -918,8 +918,10 @@ impl App {
 
     /// 调试停止/调用栈帧切换导致源码变化时：打开并切换目标 C 源码；若
     /// 编辑器打开了汇编视图，同时把汇编视图切到目标源码对应的汇编并定位
-    /// 停止 PC。`keep_disasm_active` 表示停止前活动视图是汇编，完成后保持
-    /// 目标汇编视图活动以继续按指令粒度单步。
+    /// 停止 PC。`keep_disasm_active` 只用于同步命中已打开标签的立即路径：
+    /// 原活动是汇编则保持目标汇编活动，便于继续按指令粒度 F10/F11；异步
+    /// 请求的响应由 [`Self::apply_stop_source_disasm`] 按到达时的活动视图
+    /// 决定最终焦点，不沿用发起时的焦点状态。
     pub(super) fn sync_stop_disasm_source(
         &mut self,
         source: &Path,
@@ -927,15 +929,22 @@ impl App {
         pc: Option<u32>,
         keep_disasm_active: bool,
     ) {
-        if self
-            .debug
-            .sessions
-            .focused()
-            .is_some_and(|session| !session.is_cortex_m3())
-        {
+        if !self.focused_is_cortex_m3() {
             self.reveal_debug_location(source, line);
             return;
         }
+        self.switch_stop_source_disasm(source, line, pc, keep_disasm_active);
+    }
+
+    /// [`Self::sync_stop_disasm_source`] 的 Cortex-M3 切换实现；拆分后单元
+    /// 测试可直接覆盖无会话下的立即标签切换路径。
+    fn switch_stop_source_disasm(
+        &mut self,
+        source: &Path,
+        line: usize,
+        pc: Option<u32>,
+        keep_disasm_active: bool,
+    ) {
         self.cancel_pending_disasm_jump();
         let was_asm = keep_disasm_active && self.active_is_disasm();
         let previous_asm = if was_asm {
@@ -980,7 +989,6 @@ impl App {
             .debug
             .sessions
             .focused_mut()
-            .filter(|session| session.is_cortex_m3())
             .and_then(|session| session.disassemble_source(source));
         if let Some(request_seq) = requested {
             self.debug.pending_stop_disasm = Some(PendingStopDisasm {
@@ -2215,7 +2223,7 @@ board_remap:
 
         // 停止跨源切换（原活动是汇编）：保留原汇编活动，只置目标汇编为
         // 右侧分屏活动标签；左侧源码分屏切到已有 other.c 标签并定位。
-        app.sync_stop_disasm_source(&other, 2, Some(0x0800_003e), true);
+        app.switch_stop_source_disasm(&other, 2, Some(0x0800_003e), true);
         assert_eq!(app.editor_layout.leaf_count(), 2, "保持左右双分屏");
         assert_eq!(
             app.editor.path,
