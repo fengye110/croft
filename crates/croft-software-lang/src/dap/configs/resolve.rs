@@ -302,11 +302,26 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     if pick_process {
         raw_obj.remove("processId");
     }
-    let raw = Value::Object(raw_obj);
-    let raw = directives::apply_value(&raw, &cfg.directive_answers)
+    // 配置 `env` 既传给被调试进程，也作为 `${key}`（优先于 shell 环境变量）
+    // 供配置内引用；env 值可以互相依赖并包含 `$()` 指令，统一在这里求值。
+    let raw_env = raw_launch_env(&raw_obj);
+    raw_obj.remove("env");
+    let evaluator = super::evaluate::ConfigEvaluator::new(&cfg.directive_answers, ctx, raw_env);
+    let env = evaluator
+        .env_map()
         .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
-    let raw = substitute_value(&raw, ctx).map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
-    let obj = raw.as_object().expect("substitution preserves the object");
+    let mut evaluated = evaluator
+        .eval_value(&Value::Object(raw_obj))
+        .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
+    let env_obj = env
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect::<Map<String, Value>>();
+    let obj = evaluated
+        .as_object_mut()
+        .expect("evaluation preserves the object");
+    obj.insert(String::from("env"), Value::Object(env_obj));
+    let obj = &*obj;
 
     let get_str = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_string);
     let mut env: BTreeMap<String, String> = BTreeMap::new();
@@ -419,6 +434,25 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
         workspace_folder: ctx.workspace_folder.clone(),
         ignored_keys: ignored_cppdbg_keys(cfg),
     })
+}
+
+/// 读取配置 `env` 对象的原始值（保持字符串原文，等待求值器展开指令与变量）；
+/// 非字符串标量按现有规则转成字符串。
+fn raw_launch_env(obj: &Map<String, Value>) -> BTreeMap<String, String> {
+    obj.get("env")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| {
+                    let value = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    (k.clone(), value)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Resolve a possibly-relative path against the workspace folder (VS Code

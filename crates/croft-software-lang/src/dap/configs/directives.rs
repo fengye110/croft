@@ -11,7 +11,6 @@
 //! 填回原来的位置。指令按原文去重：同一个表达式出现多次只问一次，答案会
 //! 替换到它出现的每一处。
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::*;
@@ -37,28 +36,54 @@ pub enum DirectiveKind {
         default: Option<String>,
         timeout: Option<Duration>,
     },
+    /// `$(readfile 路径 default="回退")`：启动解析配置时读取文件内容。
+    ReadFile {
+        path: String,
+        default: Option<String>,
+    },
+    /// `$(shell "命令" timeout=秒 default="回退")`：启动解析配置时执行
+    /// shell 命令并取 stdout。
+    Shell {
+        command: String,
+        timeout: Option<Duration>,
+        default: Option<String>,
+    },
 }
 
 impl Directive {
+    /// 是否需要进入统一输入页面询问用户；`readfile` / `shell` 在解析配置时
+    /// 自动求值，不询问用户。
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self.kind,
+            DirectiveKind::GetString { .. } | DirectiveKind::Choice { .. }
+        )
+    }
+
     pub fn prompt(&self) -> &str {
         match &self.kind {
             DirectiveKind::GetString { prompt, .. } | DirectiveKind::Choice { prompt, .. } => {
                 prompt
             }
+            DirectiveKind::ReadFile { path, .. } => path,
+            DirectiveKind::Shell { command, .. } => command,
         }
     }
 
     pub fn timeout(&self) -> Option<Duration> {
         match &self.kind {
-            DirectiveKind::GetString { timeout, .. } | DirectiveKind::Choice { timeout, .. } => {
-                *timeout
-            }
+            DirectiveKind::GetString { timeout, .. }
+            | DirectiveKind::Choice { timeout, .. }
+            | DirectiveKind::Shell { timeout, .. } => *timeout,
+            DirectiveKind::ReadFile { .. } => None,
         }
     }
 }
 
 impl DebugConfig {
-    /// 当前配置里所有尚未排除元字段的 `$(...)` 指令，按出现顺序去重。
+    /// 当前配置里需要向用户询问的 `$(getstring ...)` / `$(choice ...)` 指令，
+    /// 按出现顺序去重；同时校验配置里所有 `$(...)` 指令（包括自动求值的
+    /// `readfile` / `shell`）的语法。
     pub fn directives(&self) -> Result<Vec<Directive>, String> {
         let mut out = Vec::new();
         for (key, value) in &self.raw {
@@ -72,7 +97,9 @@ impl DebugConfig {
     }
 }
 
-/// 递归收集 `value` 里所有字符串中的指令；同一原文只保留首次出现。
+/// 递归收集 `value` 里所有需要用户输入的指令；同一原文只保留首次出现。
+/// 所有 `$(...)` 指令都会被解析，因此这里也会校验 `readfile` / `shell` 的
+/// 参数语法。
 pub fn collect_in_value(value: &Value, out: &mut Vec<Directive>) -> Result<(), String> {
     match value {
         Value::String(text) => collect_in_str(text, out),
@@ -92,41 +119,12 @@ pub fn collect_in_value(value: &Value, out: &mut Vec<Directive>) -> Result<(), S
     }
 }
 
-/// 递归把 `value` 里所有指令替换成 `answers` 中的答案。
-pub fn apply_value(value: &Value, answers: &BTreeMap<String, String>) -> Result<Value, String> {
-    Ok(match value {
-        Value::String(text) => Value::String(apply_in_str(text, answers)?),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| apply_value(item, answers))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, item)| Ok((key.clone(), apply_value(item, answers)?)))
-                .collect::<Result<Map<String, Value>, String>>()?,
-        ),
-        other => other.clone(),
-    })
-}
-
-fn collect_in_str(text: &str, out: &mut Vec<Directive>) -> Result<(), String> {
-    let mut rest = text;
-    while let Some(start) = rest.find("$(") {
-        let after = &rest[start + 2..];
-        let end = directive_end(after)?;
-        let raw = &rest[start..start + 2 + end + 1];
-        let directive = parse_directive(raw)?;
-        if !out.iter().any(|existing| existing.raw == directive.raw) {
-            out.push(directive);
-        }
-        rest = &rest[start + 2 + end + 1..];
-    }
-    Ok(())
-}
-
-fn apply_in_str(text: &str, answers: &BTreeMap<String, String>) -> Result<String, String> {
+/// 扫描 `text` 中每个 `$()` 指令并用 `replace` 的返回值替换，其余文本原样
+/// 保留。只解析原始文本里的指令，替换结果不会被再次扫描。
+pub(super) fn rewrite_str(
+    text: &str,
+    mut replace: impl FnMut(&Directive) -> Result<String, String>,
+) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("$(") {
@@ -134,14 +132,22 @@ fn apply_in_str(text: &str, answers: &BTreeMap<String, String>) -> Result<String
         let after = &rest[start + 2..];
         let end = directive_end(after)?;
         let raw = &rest[start..start + 2 + end + 1];
-        let answer = answers
-            .get(raw)
-            .ok_or_else(|| format!("{raw}: no answer for this input directive"))?;
-        out.push_str(answer);
+        let directive = parse_directive(raw)?;
+        out.push_str(&replace(&directive)?);
         rest = &rest[start + 2 + end + 1..];
     }
     out.push_str(rest);
     Ok(out)
+}
+
+fn collect_in_str(text: &str, out: &mut Vec<Directive>) -> Result<(), String> {
+    rewrite_str(text, |directive| {
+        if directive.is_input() && !out.iter().any(|existing| existing.raw == directive.raw) {
+            out.push(directive.clone());
+        }
+        Ok(String::new())
+    })
+    .map(|_| ())
 }
 
 /// 找到 `$(` 对应的 `)`（相对于开括号之后的字节位置），跳过引号内的内容。
@@ -233,6 +239,8 @@ fn parse_directive(raw: &str) -> Result<Directive, String> {
     let kind = match command.as_str() {
         "getstring" => parse_getstring(args)?,
         "choice" => parse_choice(args)?,
+        "readfile" => parse_readfile(args)?,
+        "shell" => parse_shell(args)?,
         other => return Err(format!("unknown input directive \"{other}\"")),
     };
     Ok(Directive {
@@ -305,6 +313,52 @@ fn parse_choice(args: &[String]) -> Result<DirectiveKind, String> {
     })
 }
 
+fn parse_readfile(args: &[String]) -> Result<DirectiveKind, String> {
+    let Some(path) = args.first() else {
+        return Err(String::from("readfile expects a path"));
+    };
+    if path.is_empty() {
+        return Err(String::from("readfile expects a path"));
+    }
+    let mut default = None;
+    for token in &args[1..] {
+        if let Some(value) = token.strip_prefix("default=") {
+            default = Some(value.to_string());
+        } else {
+            return Err(format!("readfile: unexpected argument \"{token}\""));
+        }
+    }
+    Ok(DirectiveKind::ReadFile {
+        path: path.clone(),
+        default,
+    })
+}
+
+fn parse_shell(args: &[String]) -> Result<DirectiveKind, String> {
+    let Some(command) = args.first() else {
+        return Err(String::from("shell expects a command"));
+    };
+    if command.is_empty() {
+        return Err(String::from("shell expects a command"));
+    }
+    let mut timeout = None;
+    let mut default = None;
+    for token in &args[1..] {
+        if let Some(value) = token.strip_prefix("timeout=") {
+            timeout = Some(parse_timeout(value)?);
+        } else if let Some(value) = token.strip_prefix("default=") {
+            default = Some(value.to_string());
+        } else {
+            return Err(format!("shell: unexpected argument \"{token}\""));
+        }
+    }
+    Ok(DirectiveKind::Shell {
+        command: command.clone(),
+        timeout,
+        default,
+    })
+}
+
 fn parse_timeout(value: &str) -> Result<Duration, String> {
     let secs: f64 = value
         .trim()
@@ -319,7 +373,8 @@ fn parse_timeout(value: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dap::configs::{parse_launch_json, resolve, SubstCtx};
+    use crate::dap::configs::{SubstCtx, parse_launch_json, resolve};
+    use std::collections::BTreeMap;
 
     fn config_with_args(args: &str) -> DebugConfig {
         let text = serde_json::json!({
@@ -367,9 +422,8 @@ mod tests {
             }
         );
 
-        let cfg = config_with_args(
-            r#"$(choice "mode" "opt1 | opt2 | opt3" timeout=2.5 default="opt2")"#,
-        );
+        let cfg =
+            config_with_args(r#"$(choice "mode" "opt1 | opt2 | opt3" timeout=2.5 default="opt2")"#);
         let directives = cfg.directives().unwrap();
         assert_eq!(
             directives[0].kind,
@@ -387,8 +441,9 @@ mod tests {
 
         // 字符串可以不加引号；有空格时必须用单/双引号。choice 剩余参数
         // 可以合成一个带竖线的字符串，也可以拆成多个参数。
-        let cfg =
-            config_with_args("$(getstring hello default=11 timeout=0) $(choice '选择模式' fast safe default=safe)");
+        let cfg = config_with_args(
+            "$(getstring hello default=11 timeout=0) $(choice '选择模式' fast safe default=safe)",
+        );
         let directives = cfg.directives().unwrap();
         assert_eq!(directives.len(), 2);
         assert_eq!(
@@ -412,9 +467,7 @@ mod tests {
         // 引号内的转义引号与空格保留。
         let mut out = Vec::new();
         collect_in_value(
-            &Value::String(String::from(
-                r#"$(getstring "say \"hi\"" default='a b')"#,
-            )),
+            &Value::String(String::from(r#"$(getstring "say \"hi\"" default='a b')"#)),
             &mut out,
         )
         .unwrap();
@@ -457,7 +510,9 @@ mod tests {
                 "args": [
                     "$(getstring \"a\" default=\"1\")",
                     "prefix $(getstring \"a\" default=\"1\") suffix",
-                    "$(choice \"m\" \"x | y\")"
+                    "$(choice \"m\" \"x | y\")",
+                    "$(readfile data/version.txt default=\"fb\")",
+                    "$(shell \"printf hi\" timeout=2 default=\"yy\")"
                 ],
                 "env": { "A": "$(getstring \"b\")" }
             }] }"#,
@@ -467,6 +522,84 @@ mod tests {
         let directives = cfg.directives().unwrap();
         let prompts: Vec<&str> = directives.iter().map(Directive::prompt).collect();
         assert_eq!(prompts, ["a", "m", "b"]);
+        assert!(
+            directives.iter().all(Directive::is_input),
+            "自动求值的 readfile/shell 不进入输入页面"
+        );
+    }
+
+    #[test]
+    fn parses_readfile_and_shell_directives_and_filters_them_from_input_forms() {
+        let mut out = Vec::new();
+        collect_in_value(
+            &Value::String(String::from(
+                r#"x $(readfile "data/version.txt" default="fb") y $(shell 'printf hi' timeout=2.5 default="yy") z $(getstring "ask")"#,
+            )),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].prompt(), "ask");
+
+        let text =
+            r#"$(readfile "data/version.txt") $(shell 'printf hi' timeout=2.5 default="yy")"#;
+        let mut kinds = Vec::new();
+        let rewritten = rewrite_str(text, |directive| {
+            kinds.push(directive.clone());
+            Ok(directive.raw.clone())
+        })
+        .unwrap();
+        assert_eq!(rewritten, text);
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(
+            kinds[0].kind,
+            DirectiveKind::ReadFile {
+                path: String::from("data/version.txt"),
+                default: None,
+            }
+        );
+        assert!(!kinds[0].is_input());
+        assert_eq!(kinds[0].prompt(), "data/version.txt");
+        assert_eq!(kinds[0].timeout(), None);
+        assert_eq!(
+            kinds[1].kind,
+            DirectiveKind::Shell {
+                command: String::from("printf hi"),
+                timeout: Some(Duration::from_secs_f64(2.5)),
+                default: Some(String::from("yy")),
+            }
+        );
+        assert!(!kinds[1].is_input());
+        assert_eq!(kinds[1].prompt(), "printf hi");
+        assert_eq!(kinds[1].timeout(), Some(Duration::from_secs_f64(2.5)));
+
+        // 无空白的裸参数可省略引号；自动指令同样不进入页面，但语法会被校验。
+        let cfg = config_with_args(
+            "$(readfile data/version.txt default=fb) $(shell printf timeout=0 default=no)",
+        );
+        assert!(cfg.directives().unwrap().is_empty());
+        let raw = cfg.raw["args"].as_str().unwrap();
+        let mut kinds = Vec::new();
+        rewrite_str(raw, |directive| {
+            kinds.push(directive.clone());
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!(
+            kinds[0].kind,
+            DirectiveKind::ReadFile {
+                path: String::from("data/version.txt"),
+                default: Some(String::from("fb")),
+            }
+        );
+        assert_eq!(
+            kinds[1].kind,
+            DirectiveKind::Shell {
+                command: String::from("printf"),
+                timeout: Some(Duration::ZERO),
+                default: Some(String::from("no")),
+            }
+        );
     }
 
     #[test]
@@ -480,8 +613,7 @@ mod tests {
                 "env": { "SERIAL": "$(getstring \"serial\" default=\"11\")" }
             }]
         });
-        let mut cfg =
-            parse_launch_json(&text.to_string(), ".croft/launch.json").remove(0);
+        let mut cfg = parse_launch_json(&text.to_string(), ".croft/launch.json").remove(0);
         let directives = cfg.directives().unwrap();
         assert_eq!(directives.len(), 2);
         cfg.directive_answers
@@ -503,11 +635,13 @@ mod tests {
         )
         .remove(0);
         let raw = cfg.directives().unwrap()[0].raw.clone();
-        cfg.directive_answers
-            .insert(raw, String::from("two words"));
+        cfg.directive_answers.insert(raw, String::from("two words"));
         let rc = resolve(&cfg, &ctx()).unwrap();
         assert_eq!(rc.args, ["two words"]);
-        assert_eq!(rc.env.get("P").map(String::as_str), Some("prefix two words suffix"));
+        assert_eq!(
+            rc.env.get("P").map(String::as_str),
+            Some("prefix two words suffix")
+        );
 
         // 指令答案先替换，随后仍会按原有 `${...}` 规则展开变量。
         let mut cfg = config_with_args(r#"$(getstring "dir" default="${workspaceFolder}")"#);
@@ -537,13 +671,28 @@ mod tests {
             (r#"$(getstring "x" timeout=-1)"#, "invalid timeout"),
             (r#"$(getstring "x" extra)"#, "unexpected argument"),
             (r#"$(choice "p")"#, "choice expects at least one option"),
-            (r#"$(choice "p" " |  | ")"#, "choice expects at least one option"),
             (
-                r#"$(choice "p" "a | b" default="c")"#,
-                "not one of",
+                r#"$(choice "p" " |  | ")"#,
+                "choice expects at least one option",
             ),
+            (r#"$(choice "p" "a | b" default="c")"#, "not one of"),
             (r#"$(getstring "x""#, "unclosed $( input directive"),
-            (r#"$(getstring "x" default="a)"#, "unclosed $( input directive"),
+            (
+                r#"$(getstring "x" default="a)"#,
+                "unclosed $( input directive",
+            ),
+            ("$(readfile)", "readfile expects a path"),
+            (r#"$(readfile "")"#, "readfile expects a path"),
+            (
+                r#"$(readfile "a" timeout=2)"#,
+                "readfile: unexpected argument",
+            ),
+            ("$(shell)", "shell expects a command"),
+            (r#"$(shell "")"#, "shell expects a command"),
+            (r#"$(shell "echo a" timeout=abc)"#, "invalid timeout"),
+            (r#"$(shell "echo a" timeout=-1)"#, "invalid timeout"),
+            (r#"$(shell "echo a" extra)"#, "shell: unexpected argument"),
+            (r#"$(shell echo a)"#, "shell: unexpected argument"),
         ] {
             let cfg = config_with_args(args);
             let err = cfg.directives().unwrap_err();

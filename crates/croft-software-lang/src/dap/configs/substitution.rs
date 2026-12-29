@@ -16,6 +16,10 @@ pub struct SubstCtx {
     pub folders: Vec<(String, PathBuf)>,
 }
 
+/// launch.json `env` 的按需查找回调：`Ok(Some(v))` 表示该键在配置的 env 中
+/// 已求值，`Ok(None)` 表示未定义、回退到 shell 环境变量。
+type EnvLookup<'a> = dyn Fn(&str) -> Result<Option<String>, String> + 'a;
+
 /// Expand the supported `${...}` variables in `input`. An unknown or
 /// unresolvable variable is a hard error naming it — VS Code launches with
 /// the literal text and the program fails obscurely; croft refuses loudly
@@ -24,6 +28,16 @@ pub struct SubstCtx {
 /// Environment variables follow bash's `${NAME}` / `${NAME:-default}` /
 /// `${NAME-default}` syntax along with croft's `${env:NAME}` spelling.
 pub fn substitute(input: &str, ctx: &SubstCtx) -> Result<String, String> {
+    substitute_with_env(input, ctx, &|_| Ok(None))
+}
+
+/// 同 [`substitute`]，但 `${...}` 引用环境变量时先查 `env_lookup`（launch.json
+/// 的 `env`，优先），未命中再查 shell 环境变量。
+pub(super) fn substitute_with_env(
+    input: &str,
+    ctx: &SubstCtx,
+    env_lookup: &EnvLookup<'_>,
+) -> Result<String, String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -35,7 +49,7 @@ pub fn substitute(input: &str, ctx: &SubstCtx) -> Result<String, String> {
             return Ok(out);
         };
         let var = &after[..end];
-        out.push_str(&expand_variable(var, ctx)?);
+        out.push_str(&expand_variable(var, ctx, env_lookup)?);
         rest = &after[end + 1..];
     }
     out.push_str(rest);
@@ -118,23 +132,45 @@ fn env_default(expr: &str) -> Option<(&str, bool, &str)> {
     None
 }
 
-fn expand_env(expr: &str, whole: &str, ctx: &SubstCtx) -> Result<String, String> {
+/// 查找环境变量：launch.json 的 `env` 优先，回退到 shell 环境变量。
+fn lookup_env(name: &str, env_lookup: &EnvLookup<'_>) -> Result<Option<String>, String> {
+    if let Some(value) = env_lookup(name)? {
+        return Ok(Some(value));
+    }
+    Ok(std::env::var(name).ok())
+}
+
+fn expand_env(
+    expr: &str,
+    whole: &str,
+    ctx: &SubstCtx,
+    env_lookup: &EnvLookup<'_>,
+) -> Result<String, String> {
+    // 先按完整名字查：launch.json 的 env 键名不限于合法 shell 变量名，
+    // `${env:any-key}` 也能取到；同时 launch env 优先于 shell 环境变量。
+    if let Some(value) = env_lookup(expr)? {
+        return Ok(value);
+    }
     if let Some((name, empty_is_unset, default)) = env_default(expr) {
-        let found = std::env::var(name)
-            .ok()
-            .filter(|value| !empty_is_unset || !value.is_empty());
+        let found =
+            lookup_env(name, env_lookup)?.filter(|value| !empty_is_unset || !value.is_empty());
         return match found {
             Some(value) => Ok(value),
-            None => substitute(default, ctx),
+            None => substitute_with_env(default, ctx, env_lookup),
         };
     }
     if !is_env_name(expr) {
         return Err(format!("${{{whole}}}: unsupported substitution variable"));
     }
-    std::env::var(expr).map_err(|_| format!("${{{whole}}}: environment variable not set"))
+    lookup_env(expr, env_lookup)?
+        .ok_or_else(|| format!("${{{whole}}}: environment variable not set"))
 }
 
-pub(super) fn expand_variable(var: &str, ctx: &SubstCtx) -> Result<String, String> {
+pub(super) fn expand_variable(
+    var: &str,
+    ctx: &SubstCtx,
+    env_lookup: &EnvLookup<'_>,
+) -> Result<String, String> {
     let file = || {
         ctx.file
             .as_deref()
@@ -177,7 +213,7 @@ pub(super) fn expand_variable(var: &str, ctx: &SubstCtx) -> Result<String, Strin
                     .ok_or_else(|| format!("${{{var}}}: no answer for this input"));
             }
             if let Some(expr) = var.strip_prefix("env:") {
-                return expand_env(expr, var, ctx);
+                return expand_env(expr, var, ctx, env_lookup);
             }
             // `${workspaceFolder:web}` (#1425): the root of the workspace
             // folder named `web`, as multi-root configurations write it.
@@ -186,29 +222,15 @@ pub(super) fn expand_variable(var: &str, ctx: &SubstCtx) -> Result<String, Strin
                     .map(|r| r.to_string_lossy().into_owned())
                     .ok_or_else(|| format!("${{{var}}}: no workspace folder is named \"{name}\""));
             }
+            // launch.json 的 `env` 键（任意键名）直接作为 `${key}` 引用，
+            // 优先于 bash 默认语法与 shell 环境变量。
+            if let Some(value) = env_lookup(var)? {
+                return Ok(value);
+            }
             if env_default(var).is_some() || is_env_name(var) {
-                return expand_env(var, var, ctx);
+                return expand_env(var, var, ctx, env_lookup);
             }
             Err(format!("${{{var}}}: unsupported substitution variable"))
         }
     }
-}
-
-/// Recursively expand `${...}` in every string of `v` (object values and
-/// array elements included), so passthrough fields get substitution too.
-pub(super) fn substitute_value(v: &Value, ctx: &SubstCtx) -> Result<Value, String> {
-    Ok(match v {
-        Value::String(s) => Value::String(substitute(s, ctx)?),
-        Value::Array(a) => Value::Array(
-            a.iter()
-                .map(|x| substitute_value(x, ctx))
-                .collect::<Result<_, _>>()?,
-        ),
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, x)| Ok((k.clone(), substitute_value(x, ctx)?)))
-                .collect::<Result<_, String>>()?,
-        ),
-        other => other.clone(),
-    })
 }

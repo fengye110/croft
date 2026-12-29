@@ -27,29 +27,31 @@ impl App {
         let now = Instant::now();
         let fields = directives
             .iter()
-            .map(|directive| match &directive.kind {
+            .filter_map(|directive| match &directive.kind {
                 DirectiveKind::GetString {
                     prompt,
                     default,
                     timeout,
-                } => InputFormField::text(
+                } => Some(InputFormField::text(
                     directive.raw.clone(),
                     prompt.clone(),
                     default.as_deref(),
                     *timeout,
-                ),
+                )),
                 DirectiveKind::Choice {
                     prompt,
                     options,
                     default,
                     timeout,
-                } => InputFormField::choice(
+                } => Some(InputFormField::choice(
                     directive.raw.clone(),
                     prompt.clone(),
                     options.clone(),
                     default.as_deref(),
                     *timeout,
-                ),
+                )),
+                // `readfile` / `shell` 在解析配置时自动求值，不进入询问页面。
+                DirectiveKind::ReadFile { .. } | DirectiveKind::Shell { .. } => None,
             })
             .collect();
         self.close_scm_menus();
@@ -194,9 +196,7 @@ impl App {
                 }
                 KeyCode::End => {
                     let last = match form.focused_field().map(|field| &field.value) {
-                        Some(FormValue::Choice { options, .. }) => {
-                            options.len().saturating_sub(1)
-                        }
+                        Some(FormValue::Choice { options, .. }) => options.len().saturating_sub(1),
                         _ => 0,
                     };
                     form.select_choice(last);
@@ -243,7 +243,9 @@ impl App {
     }
 
     pub(super) fn input_form_deadline(&self) -> Option<Instant> {
-        self.input_form.as_ref().and_then(|form| form.next_deadline())
+        self.input_form
+            .as_ref()
+            .and_then(|form| form.next_deadline())
     }
 
     pub(super) fn submit_input_form(&mut self) {

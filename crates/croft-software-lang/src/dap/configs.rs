@@ -26,6 +26,7 @@ mod debug_test;
 mod directives;
 mod discovery;
 mod env_files;
+mod evaluate;
 mod go;
 mod inputs;
 mod js;
@@ -93,7 +94,6 @@ use resolve::*;
 pub use substitution::SubstCtx;
 pub(crate) use substitution::is_bare_env_ref;
 pub use substitution::substitute;
-use substitution::*;
 
 /// launch/attach — the two DAP session-starting requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

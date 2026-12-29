@@ -1,0 +1,1 @@
+feature: launch.json 的 `env` 键值可在配置字符串中作为 `${键名}`（或 `${env:键名}`）引用，优先于 shell 环境变量，未定义时回退 shell；`env` 值支持互相引用并检测循环（同名自引用回退 shell 环境），`env` 中同样支持 `$(getstring)`/`$(choice)` 输入指令；新增自动求值、不进入输入页面的 `$(readfile 路径 default="回退")` 与 `$(shell "命令" timeout=秒 default="回退")` 指令（`readfile`/`shell` 均裁掉输出末尾换行，失败/超时使用 default，未写 default 报错，`shell` 未写 timeout 默认 10 秒）。

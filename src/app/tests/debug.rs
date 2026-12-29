@@ -9741,6 +9741,8 @@ fn launch_directives_workspace() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join(".vscode")).unwrap();
     std::fs::create_dir_all(tmp.path().join(".croft")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+    std::fs::write(tmp.path().join("data/version.txt"), "v1.2.3\n").unwrap();
     std::fs::write(
         tmp.path().join(".vscode/tasks.json"),
         r#"{ "version": "2.0.0", "tasks": [
@@ -9784,6 +9786,19 @@ fn launch_directives_workspace() -> tempfile::TempDir {
       "program": "${workspaceFolder}/app.py",
       "preLaunchTask": "build",
       "args": ["$(getstring \"serial\" default=\"11\")", "${input:who}"]
+    },
+    {
+      "name": "Directives env refs",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "preLaunchTask": "build",
+      "env": {
+        "V1": "xx",
+        "V2": "${V1} yy",
+        "V3": "$(getstring \"env prompt\" default=\"def\")"
+      },
+      "args": ["${V1}", "${V2}", "${V3}", "$(readfile data/version.txt default=\"fb\")"]
     },
     {
       "name": "Bad directive",
@@ -10186,4 +10201,35 @@ fn launch_directives_own_modal_a11y_and_caret() {
     assert_eq!(app.quick_input_caret(), None, "choice 字段没有文本 caret");
     let (_, body) = app.modal_a11y().expect("input form a11y");
     assert!(body.contains("Field 2 of 2: mode"), "{body}");
+}
+
+/// env 中的 getstring 也收集到统一页面；提交后 env 互相引用、launch env 变量
+/// 用于 args 以及 readfile 自动指令都进入 resolved 配置与程序环境。
+#[test]
+fn launch_directives_in_env_feed_config_variables_and_program_env() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives env refs");
+    let form = app.input_form.as_ref().expect("env 中指令打开统一页面");
+    assert_eq!(form.fields.len(), 1);
+    assert_eq!(form.fields[0].prompt, "env prompt");
+    assert!(app.pending_debug_launch.is_none());
+    for c in "hello".chars() {
+        app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none());
+    let pending = app
+        .pending_debug_launch
+        .as_ref()
+        .unwrap_or_else(|| panic!("env 配置停在 preLaunchTask: {}", app.status));
+    let PendingLaunchStep::Resolved(rc) = &pending.step else {
+        panic!("resolved config waits on task");
+    };
+    assert_eq!(rc.args, ["xx", "xx yy", "hello", "v1.2.3"]);
+    assert_eq!(rc.env.get("V1").map(String::as_str), Some("xx"));
+    assert_eq!(rc.env.get("V2").map(String::as_str), Some("xx yy"));
+    assert_eq!(rc.env.get("V3").map(String::as_str), Some("hello"));
 }
