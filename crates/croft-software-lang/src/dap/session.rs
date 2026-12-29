@@ -71,6 +71,28 @@ pub enum SessionPhase {
     Terminated,
 }
 
+/// 适配器主动报告的断点变更。GDB 调试控制台执行 `break` / `delete` /
+/// `watch` / `rwatch` / `awatch` 后，桥接层从 GDB/MI 的通知记录转换而来。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterBreakpointChange {
+    /// true 表示删除；false 表示新增。
+    pub deleted: bool,
+    /// 适配器侧断点号（GDB 断点编号）。
+    pub number: i64,
+    /// `watch` / `rwatch` / `awatch` 创建的 watchpoint。
+    pub watchpoint: bool,
+    /// 源码断点路径（与 `line` 一起表示源码断点）。
+    pub path: Option<PathBuf>,
+    /// 1-based 源码行号；非源码断点为 0。
+    pub line: usize,
+    /// 函数断点名（无源码位置时）。
+    pub function: Option<String>,
+    /// watchpoint 的监视表达式。
+    pub expression: Option<String>,
+    /// 删除后同一位置/表达式仍有其它断点，前端应保留对应条目。
+    pub still_present: bool,
+}
+
 /// A user-facing event distilled from a raw DAP message, for the app to act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DapEvent {
@@ -90,6 +112,9 @@ pub enum DapEvent {
     /// `setBreakpoints` response or a `breakpoint` event). The app refreshes the
     /// gutter so unverified breakpoints render hollow.
     BreakpointsUpdated,
+    /// 适配器主动报告的断点集合变更（GDB 调试控制台执行 break/delete/watch
+    /// 等命令时由 `croft/breakpoint` 事件送入）。
+    AdapterBreakpoint(AdapterBreakpointChange),
     /// The call stack, scopes, or variables changed (a `stackTrace`/`scopes`/
     /// `variables` response landed). The app refreshes the Call Stack / Variables
     /// panels.

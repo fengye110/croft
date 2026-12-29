@@ -55,6 +55,123 @@ pub(in crate::app) fn push_variable_rows(
 }
 
 impl App {
+    /// 编辑 DEBUG CONSOLE 的 REPL 输入行（底部控制台与侧栏 Run & Debug
+    /// 共用）：补全列表、历史、光标、输入与 Enter 提交。Esc、Tab 空输入和
+    /// 翻页由调用方按各自面板语义处理；返回 true 表示按键已消费。
+    fn handle_debug_repl_key(&mut self, key: KeyEvent) -> bool {
+        if self.run_debug.repl_completion_key(key.code) {
+            return true;
+        }
+        match key.code {
+            KeyCode::Tab => {
+                if !self.run_debug.repl_input.trim().is_empty()
+                    && let Some(session) = self.debug.sessions.focused_mut()
+                    && let Some(seq) = session
+                        .complete_repl(&self.run_debug.repl_input, self.run_debug.repl_caret())
+                {
+                    self.run_debug.await_repl_completions(seq);
+                    return true;
+                }
+                false
+            }
+            KeyCode::Up | KeyCode::Down => {
+                self.run_debug
+                    .recall_repl(&self.tree.root, key.code == KeyCode::Up);
+                true
+            }
+            KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
+                self.run_debug.move_repl_caret(|_, _| 0);
+                true
+            }
+            KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
+                self.run_debug
+                    .move_repl_caret(|t, _| crate::line_edit::char_len(t));
+                true
+            }
+            KeyCode::Enter => {
+                self.debug_repl_submit();
+                self.refresh_debug_panel();
+                true
+            }
+            KeyCode::Left => {
+                self.run_debug.move_repl_caret(|t, c| {
+                    crate::widgets::line_edit::caret_left(t, c, key_walks_by_word(key))
+                });
+                true
+            }
+            KeyCode::Right => {
+                self.run_debug.move_repl_caret(|t, c| {
+                    crate::widgets::line_edit::caret_right(t, c, key_walks_by_word(key))
+                });
+                true
+            }
+            KeyCode::Home => {
+                self.run_debug.move_repl_caret(|_, _| 0);
+                true
+            }
+            KeyCode::End => {
+                self.run_debug
+                    .move_repl_caret(|t, _| crate::line_edit::char_len(t));
+                true
+            }
+            KeyCode::Delete => {
+                self.run_debug.delete_repl(key_walks_by_word(key));
+                true
+            }
+            KeyCode::Backspace => {
+                self.run_debug.backspace_repl(key_walks_by_word(key));
+                true
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
+            {
+                self.run_debug.push_repl_char(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 底部面板 DEBUG CONSOLE 标签聚焦时的按键：REPL 输入/提交、选区复制、
+    /// 粘贴、补全与日志翻页；Esc 回到编辑器。
+    pub(in crate::app) fn handle_debug_console_key(&mut self, key: KeyEvent) {
+        // DEBUG CONSOLE 输出区有选区时，Ctrl+C / Cmd+C / Ctrl+Insert 复制
+        // 选中日志；没有选区时继续做 REPL 按键处理。
+        if is_editor_copy_key(key) && self.copy_run_debug_console_selection() {
+            return;
+        }
+        if is_clipboard_paste_key(key) {
+            if let Some(text) = self.clipboard_text() {
+                self.run_debug.insert_repl(&text);
+            } else {
+                self.status = "Clipboard is empty or unavailable".into();
+            }
+            return;
+        }
+        if self.handle_debug_repl_key(key) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.focus_pane(Pane::Editor),
+            KeyCode::PageUp => self
+                .run_debug
+                .scroll_console_by(-self.run_debug.console_page()),
+            KeyCode::PageDown => self
+                .run_debug
+                .scroll_console_by(self.run_debug.console_page()),
+            _ => {}
+        }
+    }
+
+    /// 显示底部面板的 DEBUG CONSOLE 标签但不改变键盘焦点（侧栏 Run & Debug
+    /// 直接输入调试命令时，让命令与输出立即出现在下方宽面板中）。
+    pub(in crate::app) fn show_debug_console_tab(&mut self) {
+        self.show_terminal = true;
+        self.bottom_panel_tab = BottomPanelTab::DebugConsole;
+    }
+
     pub(in crate::app) fn handle_run_debug_key(&mut self, key: KeyEvent) {
         // DEBUG CONSOLE 输出区有选区时，Ctrl+C / Cmd+C / Ctrl+Insert 复制
         // 选中日志；没有选区时保持原有的 REPL/树按键行为。
@@ -68,6 +185,7 @@ impl App {
             if is_clipboard_paste_key(key) {
                 if let Some(text) = self.clipboard_text() {
                     self.run_debug.insert_repl(&text);
+                    self.show_debug_console_tab();
                 } else {
                     self.status = "Clipboard is empty or unavailable".into();
                 }
@@ -77,55 +195,20 @@ impl App {
                 self.handle_debug_rows_key(key);
                 return;
             }
-            if self.run_debug.repl_completion_key(key.code) {
+            if self.handle_debug_repl_key(key) {
+                self.show_debug_console_tab();
                 return;
             }
             match key.code {
                 KeyCode::Tab => {
-                    if !self.run_debug.repl_input.trim().is_empty()
-                        && let Some(session) = self.debug.sessions.focused_mut()
-                        && let Some(seq) = session
-                            .complete_repl(&self.run_debug.repl_input, self.run_debug.repl_caret())
-                    {
-                        self.run_debug.await_repl_completions(seq);
-                    } else {
-                        self.run_debug.enter_rows(false);
-                    }
+                    self.run_debug.enter_rows(false);
                 }
-                KeyCode::Up | KeyCode::Down => self
-                    .run_debug
-                    .recall_repl(&self.tree.root, key.code == KeyCode::Up),
-                KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
-                    self.run_debug.move_repl_caret(|_, _| 0)
-                }
-                KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => self
-                    .run_debug
-                    .move_repl_caret(|t, _| crate::line_edit::char_len(t)),
                 KeyCode::BackTab => {
                     self.run_debug.enter_rows(true);
                 }
                 KeyCode::Esc => self.set_sidebar_view(SidebarView::Explorer),
-                KeyCode::Enter => {
-                    self.debug_repl_submit();
-                    self.refresh_debug_panel();
-                }
-                KeyCode::Left => self.run_debug.move_repl_caret(|t, c| {
-                    crate::widgets::line_edit::caret_left(t, c, key_walks_by_word(key))
-                }),
-                KeyCode::Right => self.run_debug.move_repl_caret(|t, c| {
-                    crate::widgets::line_edit::caret_right(t, c, key_walks_by_word(key))
-                }),
                 KeyCode::PageUp => self.run_debug.scroll_by(-self.run_debug.row_page()),
                 KeyCode::PageDown => self.run_debug.scroll_by(self.run_debug.row_page()),
-                KeyCode::Home => self.run_debug.move_repl_caret(|_, _| 0),
-                KeyCode::End => self
-                    .run_debug
-                    .move_repl_caret(|t, _| crate::widgets::line_edit::char_len(t)),
-                KeyCode::Delete => self.run_debug.delete_repl(key_walks_by_word(key)),
-                KeyCode::Backspace => self.run_debug.backspace_repl(key_walks_by_word(key)),
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.run_debug.push_repl_char(c);
-                }
                 _ => {}
             }
             return;
@@ -426,19 +509,19 @@ impl App {
             self.run_debug.debug_rows.clear();
             self.run_debug.debug_scroll = 0;
             self.run_debug.row_cursor = None;
-            self.run_debug.clear_repl();
-            self.run_debug.reset_console_view();
-            // Retain the just-ended session's console output until the next run;
-            // otherwise the idle Run panel shows nothing.
-            if self.run_debug.session_ended && !self.debug.console.is_empty() {
-                let n = self.debug.console.len();
-                let start = n.saturating_sub(CONSOLE_TAIL_LINES);
-                let base = self.debug.console_dropped.saturating_add(start);
-                let tail = self.debug.console[start..].to_vec();
-                self.run_debug.set_console_tail(tail, base);
-            } else {
-                self.run_debug.set_console_tail(Vec::new(), 0);
+            if was_active {
+                self.run_debug.clear_repl();
+                self.run_debug.reset_console_view();
+                self.run_debug.clear_console_selection();
             }
+            // The bottom DEBUG CONSOLE tab keeps the last session's output
+            // until the next run clears it (reveal_debug_view), and also shows
+            // REPL feedback typed with no live session.
+            let n = self.debug.console.len();
+            let start = n.saturating_sub(CONSOLE_TAIL_LINES);
+            let base = self.debug.console_dropped.saturating_add(start);
+            let tail = self.debug.console[start..].to_vec();
+            self.run_debug.set_console_tail(tail, base);
         }
     }
 
@@ -1068,6 +1151,10 @@ impl App {
         self.run_debug.clear_console_selection();
         self.show_tree = true;
         self.set_sidebar_view(SidebarView::RunDebug);
+        // 调试控制台在下方宽面板的 DEBUG CONSOLE 标签中展示；自动显示该
+        // 标签但不抢焦点，调用栈/变量树的键盘操作与旁侧输入调试指令都保留。
+        self.terminal_maximized = false;
+        self.show_debug_console_tab();
         self.focus_pane(Pane::Tree);
     }
 

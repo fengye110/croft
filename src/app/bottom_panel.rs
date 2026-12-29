@@ -1681,6 +1681,7 @@ impl App {
             match tab {
                 BottomPanelTab::Problems => self.panel_hits.problems_tab = rect,
                 BottomPanelTab::Output => self.panel_hits.output_tab = rect,
+                BottomPanelTab::DebugConsole => self.panel_hits.debug_console_tab = rect,
                 BottomPanelTab::Ports => self.panel_hits.ports_tab = rect,
                 BottomPanelTab::Captures => self.panel_hits.captures_tab = rect,
                 BottomPanelTab::Terminal => self.panel_hits.terminal_tab = rect,

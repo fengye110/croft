@@ -289,9 +289,11 @@ struct StatusHitAreas {
 /// holds an empty rect, so a button's position names its terminal.
 #[derive(Debug, Default, PartialEq)]
 struct PanelHitAreas {
-    /// The "PROBLEMS", "OUTPUT", "PORTS", "CAPTURES" and "TERMINAL" tabs.
+    /// The "PROBLEMS", "OUTPUT", "DEBUG CONSOLE", "PORTS", "CAPTURES" and
+    /// "TERMINAL" tabs.
     problems_tab: Rect,
     output_tab: Rect,
+    debug_console_tab: Rect,
     ports_tab: Rect,
     captures_tab: Rect,
     terminal_tab: Rect,
@@ -343,6 +345,7 @@ impl PanelHitAreas {
         let Self {
             problems_tab,
             output_tab,
+            debug_console_tab,
             ports_tab,
             captures_tab,
             terminal_tab,
@@ -361,6 +364,7 @@ impl PanelHitAreas {
         for area in [
             problems_tab,
             output_tab,
+            debug_console_tab,
             ports_tab,
             captures_tab,
             terminal_tab,
@@ -569,6 +573,7 @@ enum BottomPanelTab {
     Terminal,
     Problems,
     Output,
+    DebugConsole,
     Ports,
     Captures,
 }
@@ -577,9 +582,10 @@ impl BottomPanelTab {
     /// Every tab, in the strip's left-to-right order (VS Code's panel-group
     /// order). The strip paints from this list, so a tab cannot be
     /// clickable without being in it.
-    const ALL: [BottomPanelTab; 5] = [
+    const ALL: [BottomPanelTab; 6] = [
         BottomPanelTab::Problems,
         BottomPanelTab::Output,
+        BottomPanelTab::DebugConsole,
         BottomPanelTab::Terminal,
         BottomPanelTab::Ports,
         BottomPanelTab::Captures,
@@ -591,6 +597,7 @@ impl BottomPanelTab {
         match self {
             BottomPanelTab::Problems => "PROBLEMS",
             BottomPanelTab::Output => "OUTPUT",
+            BottomPanelTab::DebugConsole => "DEBUG CONSOLE",
             BottomPanelTab::Terminal => "TERMINAL",
             BottomPanelTab::Ports => "PORTS",
             BottomPanelTab::Captures => "CAPTURES",
@@ -606,6 +613,7 @@ impl BottomPanelTab {
             BottomPanelTab::Terminal => Command::FocusTerminal,
             BottomPanelTab::Problems => Command::ShowProblems,
             BottomPanelTab::Output => Command::ShowOutput,
+            BottomPanelTab::DebugConsole => Command::ShowDebugConsole,
             BottomPanelTab::Ports => Command::ShowPorts,
             BottomPanelTab::Captures => Command::ShowCaptures,
         }

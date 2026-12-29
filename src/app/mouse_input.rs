@@ -248,15 +248,9 @@ impl App {
         }
     }
 
-    /// Run & Debug 内的鼠标滚轮：指针在 DEBUG CONSOLE 输出区时滚动控制台，
-    /// 其余位置滚动调试树。控制台向上滚动后不再跟随新输出。
-    fn wheel_run_debug_at(&mut self, col: u16, row: u16, rows: isize) {
-        if self.run_debug.debug_active && rect_contains(self.run_debug.last_console_area, col, row)
-        {
-            self.run_debug.scroll_console_by(rows);
-        } else {
-            self.run_debug.scroll_by(rows);
-        }
+    /// Run & Debug 内的鼠标滚轮：滚动调试树（DEBUG CONSOLE 已移到下方宽面板）。
+    fn wheel_run_debug_at(&mut self, _col: u16, _row: u16, rows: isize) {
+        self.run_debug.scroll_by(rows);
     }
 
     /// Source Control 内的鼠标滚轮：指针在 COMMIT 消息框（工作区提交输入
@@ -491,16 +485,6 @@ impl App {
             SidebarView::RunDebug if self.run_debug.debug_active => {
                 if let Some(control) = self.run_debug.debug_control_painted_at(col, row) {
                     return Some(control.tooltip());
-                }
-                if rect_contains(self.run_debug.last_console_splitter, col, row) {
-                    return Some("Drag to resize");
-                }
-                if rect_contains(self.run_debug.last_console_label, col, row) {
-                    return Some(if self.run_debug.console_collapsed {
-                        "Expand Debug Console"
-                    } else {
-                        "Collapse Debug Console"
-                    });
                 }
             }
             SidebarView::Explorer => {
@@ -1664,6 +1648,12 @@ impl App {
                         return;
                     }
                 }
+                BottomPanelTab::DebugConsole => {
+                    if rect_contains(self.run_debug.last_console_screen_area, col, row) {
+                        self.focus_pane(Pane::Terminal);
+                        return;
+                    }
+                }
                 BottomPanelTab::Ports => {
                     if rect_contains(self.ports.last_area, col, row) {
                         self.focus_pane(Pane::Terminal);
@@ -2558,6 +2548,8 @@ impl App {
             && rect_contains(self.problems.last_area, m.column, m.row);
         let in_output = self.bottom_panel_tab == BottomPanelTab::Output
             && rect_contains(self.output.last_area, m.column, m.row);
+        let in_debug_console = self.bottom_panel_tab == BottomPanelTab::DebugConsole
+            && rect_contains(self.run_debug.last_console_screen_area, m.column, m.row);
         let in_tree_scrollbar = self.sidebar_view == SidebarView::Explorer
             && rect_contains(self.tree.last_scrollbar, m.column, m.row);
         let in_remote_scrollbar = self.sidebar_view == SidebarView::Remote
@@ -3043,6 +3035,10 @@ impl App {
                     self.set_bottom_panel_tab(BottomPanelTab::Output);
                     return;
                 }
+                if rect_contains(self.panel_hits.debug_console_tab, m.column, m.row) {
+                    self.set_bottom_panel_tab(BottomPanelTab::DebugConsole);
+                    return;
+                }
                 if rect_contains(self.panel_hits.terminal_tab, m.column, m.row) {
                     self.set_bottom_panel_tab(BottomPanelTab::Terminal);
                     return;
@@ -3074,6 +3070,29 @@ impl App {
                     }
                     if !self.output.click(m.column, m.row) {
                         self.focus_pane(Pane::Terminal);
+                    }
+                    return;
+                }
+                // A click in the DEBUG CONSOLE view accepts a completion, jumps
+                // its scrollbar, starts a log selection, or focuses the input.
+                if self.bottom_panel_tab == BottomPanelTab::DebugConsole
+                    && rect_contains(self.run_debug.last_console_screen_area, m.column, m.row)
+                {
+                    if self.run_debug.repl_completion_click(m.column, m.row) {
+                        self.focus_pane(Pane::Terminal);
+                        return;
+                    }
+                    self.focus_pane(Pane::Terminal);
+                    if rect_contains(self.run_debug.last_console_scrollbar, m.column, m.row) {
+                        self.run_debug.scroll_console_to_bar_y(m.row);
+                        self.gesture = Some(Gesture::Scrollbar(Bar::RunDebugConsole));
+                        return;
+                    }
+                    if self.run_debug.begin_console_selection(m.column, m.row) {
+                        return;
+                    }
+                    if self.run_debug.console_input_at(m.column, m.row) {
+                        self.run_debug.row_cursor = None;
                     }
                     return;
                 }
@@ -3556,35 +3575,10 @@ impl App {
                 if in_tree && self.sidebar_view == SidebarView::RunDebug {
                     self.focus_pane(Pane::Tree);
                     if self.run_debug.debug_active
-                        && self.run_debug.repl_completion_click(m.column, m.row)
-                    {
-                        return;
-                    }
-                    if self.run_debug.debug_active
-                        && rect_contains(self.run_debug.last_console_splitter, m.column, m.row)
-                    {
-                        let start_rows = self.run_debug.last_console_height;
-                        self.gesture = Some(Gesture::Splitter(SplitterDrag::RunDebugConsole {
-                            press_row: m.row,
-                            start_rows,
-                        }));
-                        return;
-                    }
-                    if self.run_debug.debug_active
-                        && rect_contains(self.run_debug.last_console_scrollbar, m.column, m.row)
-                    {
-                        self.run_debug.scroll_console_to_bar_y(m.row);
-                        self.gesture = Some(Gesture::Scrollbar(Bar::RunDebugConsole));
-                        return;
-                    }
-                    if self.run_debug.debug_active
                         && rect_contains(self.run_debug.last_scrollbar, m.column, m.row)
                     {
                         self.run_debug.scroll_to_bar_y(m.row);
                         self.gesture = Some(Gesture::Scrollbar(Bar::RunDebug));
-                        return;
-                    }
-                    if self.run_debug.begin_console_selection(m.column, m.row) {
                         return;
                     }
                     if let Some((index, remove)) = self.run_debug.breakpoint_at(m.column, m.row) {
@@ -3594,8 +3588,6 @@ impl App {
                     if self.run_debug.debug_active {
                         if let Some(control) = self.run_debug.debug_control_at(m.column, m.row) {
                             self.run_debug_control(control);
-                        } else if self.run_debug.console_label_at(m.column, m.row) {
-                            self.run_debug.toggle_console_collapsed();
                         } else if let Some(widx) =
                             self.run_debug
                                 .watch_remove_at(m.column, m.row, &self.watch_exprs)
@@ -3605,10 +3597,6 @@ impl App {
                         } else if let Some(idx) = self.run_debug.debug_row_at(m.row) {
                             self.run_debug.put_row_cursor(idx);
                             self.debug_panel_click(idx);
-                        } else if self.run_debug.prompt_at(m.column, m.row) {
-                            // The prompt takes the keys back (#2748), so
-                            // Backspace and Enter edit and run what is typed.
-                            self.run_debug.row_cursor = None;
                         }
                     } else if self.run_debug.click_button(m.column, m.row) {
                         self.run_debug_button_action();
@@ -4543,6 +4531,8 @@ impl App {
                     self.problems.scroll_down(3);
                 } else if in_output {
                     self.output.scroll_down(3);
+                } else if in_debug_console {
+                    self.run_debug.scroll_console_by(3);
                 } else if in_tree {
                     match self.sidebar_view {
                         SidebarView::Explorer => self.tree.scroll_down(3),
@@ -4617,6 +4607,8 @@ impl App {
                     self.problems.scroll_up(3);
                 } else if in_output {
                     self.output.scroll_up(3);
+                } else if in_debug_console {
+                    self.run_debug.scroll_console_by(-3);
                 } else if in_tree {
                     match self.sidebar_view {
                         SidebarView::Explorer => self.tree.scroll_up(3),

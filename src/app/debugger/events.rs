@@ -391,6 +391,10 @@ impl App {
                     self.run_debug.feedback = Some(format!("Paused (exception): {summary}"));
                     self.status = format!("Paused on exception: {summary}");
                 }
+                DapEvent::AdapterBreakpoint(change) => {
+                    self.apply_adapter_breakpoint_change(change);
+                    changed = true;
+                }
                 DapEvent::BreakpointsUpdated => {
                     // Mirror the adapter's unverified set into the editor so the
                     // gutter can hollow out inert breakpoints, and warn once if

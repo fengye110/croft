@@ -246,6 +246,52 @@ fn classify_event_and_output_visibility() {
             Some(DapEvent::Terminated),
         ),
         (
+            json!({"type": "event", "event": "croft/breakpoint", "body": {
+                "change": "created", "number": 7, "watchpoint": true,
+                "expression": "g", "stillPresent": false
+            }}),
+            Some(DapEvent::AdapterBreakpoint(
+                crate::dap::session::AdapterBreakpointChange {
+                    deleted: false,
+                    number: 7,
+                    watchpoint: true,
+                    path: None,
+                    line: 0,
+                    function: None,
+                    expression: Some(String::from("g")),
+                    still_present: false,
+                },
+            )),
+        ),
+        (
+            json!({"type": "event", "event": "croft/breakpoint", "body": {
+                "change": "deleted", "number": 8, "path": "/w/a.c", "line": 3,
+                "function": "foo", "stillPresent": true
+            }}),
+            Some(DapEvent::AdapterBreakpoint(
+                crate::dap::session::AdapterBreakpointChange {
+                    deleted: true,
+                    number: 8,
+                    watchpoint: false,
+                    path: Some(PathBuf::from("/w/a.c")),
+                    line: 3,
+                    function: Some(String::from("foo")),
+                    expression: None,
+                    still_present: true,
+                },
+            )),
+        ),
+        (
+            json!({"type": "event", "event": "croft/breakpoint",
+                   "body": {"change": "bogus", "number": 1}}),
+            None,
+        ),
+        (
+            json!({"type": "event", "event": "croft/breakpoint",
+                   "body": {"change": "created"}}),
+            None,
+        ),
+        (
             json!({"type": "event", "event": "output", "body": { "category": "stdout", "output": "hello\n" }}),
             Some(DapEvent::Output {
                 category: String::from("stdout"),
@@ -1267,6 +1313,50 @@ fn breakpoint_kinds_reach_the_adapter() {
         [(String::from("var:total"), String::from("total"))]
     );
     session.disconnect();
+}
+
+/// 前端删除控制台 watchpoint 时通过 `croft/deleteBreakpoints` 携带编号列表
+/// 发给当前适配器；空列表不发请求。
+#[test]
+fn croft_delete_breakpoints_request_carries_numbers_and_skips_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("requests.log");
+    let mut session = DapSession::launch_with(
+        "sh",
+        &[String::from("-c"), format!("cat > '{}'", log.display())],
+        tmp.path(),
+        json!({"type": "request", "command": "launch", "arguments": {}}),
+        BTreeMap::new(),
+    )
+    .expect("sh spawns");
+    session.delete_breakpoints(&[7, 8]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let wire = loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("croft/deleteBreakpoints") {
+            break text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no delete request: {text:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        wire.contains(r#""command":"croft/deleteBreakpoints""#),
+        "{wire}"
+    );
+    assert!(wire.contains(r#""numbers":[7,8]"#), "{wire}");
+
+    let before = wire.len();
+    session.delete_breakpoints(&[]);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default().len(),
+        before,
+        "empty numbers list must not send a request"
+    );
+    drop(session);
 }
 
 /// 适配器把函数断点标记为 `verified:false` 时，在 Debug Console 点名是哪

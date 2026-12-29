@@ -323,13 +323,70 @@ def remove_breakpoint(tui: vt.RealCroftPty, label: str) -> None:
     raise AssertionError(f"点击 ✕ 后 BREAKPOINTS 仍显示 {label}（等待超时）:\n{last}")
 
 
+def watch_region_text(tui: vt.RealCroftPty) -> str:
+    """侧栏 WATCH 区域文本（只取左侧面板，不含编辑器/底部面板）。"""
+    lines = tui.screen_text().splitlines()
+    out: list[str] = []
+    in_watch = False
+    for line in lines:
+        if "WATCH" in line and ("▾" in line or "▸" in line):
+            in_watch = True
+            out.append(line.split("▕")[0])
+            continue
+        if not in_watch:
+            continue
+        if any(title in line for title in ("BREAKPOINTS", "CONSOLE RESULTS", "CALL STACK")):
+            break
+        if "▕" not in line:
+            break
+        out.append(line.split("▕")[0])
+    return "\n".join(out)
+
+
+def remove_watch_row(tui: vt.RealCroftPty, needle: str) -> None:
+    """点击侧栏 WATCH 区域中含 `needle` 的行右侧 ✕，等待该行消失。"""
+    deadline = time.monotonic() + 8.0
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        lines = last.splitlines()
+        start = next(
+            (i for i, line in enumerate(lines) if "WATCH" in line and ("▾" in line or "▸" in line)),
+            None,
+        )
+        if start is None:
+            continue
+        hit = None
+        for idx in range(start + 1, len(lines)):
+            if "▕" not in lines[idx]:
+                break
+            left = lines[idx].split("▕")[0]
+            if needle in left:
+                close = left.rfind("✕")
+                if close >= 0:
+                    hit = (close + 1, idx + 1)
+                break
+        if hit is not None:
+            x, row = hit
+            tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=0.35)
+        if needle not in watch_region_text(tui):
+            # 行已消失（可能刚点击生效），再确认一次避免读到旧帧。
+            tui.pump(0.15)
+            if needle not in watch_region_text(tui):
+                return
+            continue
+        if hit is not None:
+            # 已点击但行仍在，等下一轮重试。
+            continue
+    raise AssertionError(f"点击 WATCH ✕ 后 {needle!r} 仍显示：\n{last}")
+
+
 def wait_repl_value(
     tui: vt.RealCroftPty, echo: str, value: str, *, timeout: float = 6.0
 ) -> str:
-    """等待调试控制台回显 `echo` 且紧随的下一行显示独立结果 `value`。"""
-    pattern = re.compile(
-        r"(?:▏|\|)\s*" + re.escape(value) + r"\s+[▕|]"
-    )
+    """等待底部调试控制台回显 `echo` 且紧随的下一行显示独立结果 `value`。"""
+    result = re.compile(r"[=\s]*" + re.escape(value) + r"\s*")
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
@@ -337,10 +394,14 @@ def wait_repl_value(
         last = tui.screen_text()
         lines = last.splitlines()
         for idx, line in enumerate(lines):
-            if echo in line:
-                for nxt in lines[idx + 1 : idx + 3]:
-                    if pattern.search(nxt):
-                        return last
+            col = line.find(echo)
+            if col < 0:
+                continue
+            for nxt in lines[idx + 1 : idx + 3]:
+                if col < len(nxt) and result.fullmatch(nxt[col:].rstrip()):
+                    return last
+                if col >= len(nxt) and result.fullmatch(nxt.strip()):
+                    return last
     raise AssertionError(
         f"调试控制台未在 {echo!r} 后显示 {value!r}:\n{last}"
     )
@@ -1335,6 +1396,7 @@ def run_arm_load_scenario() -> None:
         (ws / "build").mkdir()
         (ws / "start.s").write_text(ARM_START_SOURCE)
         (ws / "link.ld").write_text(ARM_LINK_SCRIPT)
+        (ws / "watch_var.c").write_text("volatile int phy_need_reset = 0;\n")
         placeholder = ws / "placeholder.c"
         placeholder.write_text("int placeholder = 1;\n")
         elf = ws / "build/app.elf"
@@ -1349,6 +1411,7 @@ def run_arm_load_scenario() -> None:
                 "-T",
                 str(ws / "link.ld"),
                 str(ws / "start.s"),
+                str(ws / "watch_var.c"),
                 "-o",
                 str(elf),
             ],
@@ -1470,6 +1533,39 @@ def run_arm_load_scenario() -> None:
             assert server.snapshot_resume_count() == 0, (
                 "ARM GDB：stopAtEntry=true 下不应发送继续运行请求"
             )
+
+            # 真实 arm-none-eabi-gdb 的控制台 watch / awatch / watch -l：
+            # 创建后同步显示到 WATCH（`-location` 前缀不进入表达式），从
+            # WATCH 面板点击 ✕ 删除后 GDB 侧 `info watch` 为空。
+            tui.send(CTRL_SHIFT_D, settle=0.3)
+            for cmd in (
+                "awatch phy_need_reset",
+                "watch -l phy_need_reset",
+                "watch phy_need_reset",
+            ):
+                send_text(tui, cmd, per_char=0.006)
+                tui.send(ENTER, settle=0.5)
+                expected = "phy_need_reset = 0"
+                wait_screen(
+                    tui,
+                    expected,
+                    f"ARM GDB：{cmd} 未在 WATCH 显示 {expected}",
+                    timeout=10.0,
+                )
+                assert "-location" not in watch_region_text(tui), (
+                    f"ARM GDB：{cmd} 的 WATCH 行不应带 -location 前缀：\n"
+                    f"{watch_region_text(tui)}"
+                )
+                remove_watch_row(tui, "phy_need_reset")
+                send_text(tui, "/gdb info watch", per_char=0.006)
+                tui.send(ENTER, settle=0.5)
+                wait_screen(
+                    tui,
+                    "No watchpoints.",
+                    f"ARM GDB：删除 {cmd} 的 WATCH 行后 info watch 仍显示 watchpoint",
+                    timeout=10.0,
+                )
+
             tui.send(SHIFT_F5, settle=0.4)
             wait_screen(
                 tui,
@@ -1580,7 +1676,8 @@ def run_arm_load_scenario() -> None:
     print(
         "PASS GDB PTY 场景 C：ARM GDB load ELF 到 RAM/设置初始 SP+入口 PC/"
         "OUTPUT 显示 target remote/load/set $pc/stopAtEntry 停入口/"
-        "stopAtEntry=false 自动继续并 Running/loadOnAttach=false 只读附加/Shift+F5"
+        "stopAtEntry=false 自动继续并 Running/loadOnAttach=false 只读附加/"
+        "控制台 awatch/watch -l/watch 同步 WATCH 且删除后 info watch 为空/Shift+F5"
     )
 
 

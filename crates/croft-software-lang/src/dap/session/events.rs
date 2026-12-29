@@ -50,8 +50,54 @@ pub fn classify_event(msg: &Value) -> Option<DapEvent> {
                 .to_string(),
         }),
         "terminated" | "exited" => Some(DapEvent::Terminated),
+        "croft/breakpoint" => body
+            .and_then(parse_adapter_breakpoint_change)
+            .map(DapEvent::AdapterBreakpoint),
         _ => None,
     }
+}
+
+/// Parse the `croft/breakpoint` body emitted by the GDB MI bridge for CLI
+/// breakpoint/watchpoint changes (`break`, `delete`, `watch`, ...).
+fn parse_adapter_breakpoint_change(body: &Value) -> Option<AdapterBreakpointChange> {
+    let deleted = match body.get("change")?.as_str()? {
+        "created" => false,
+        "deleted" => true,
+        _ => return None,
+    };
+    let number = body.get("number")?.as_i64()?;
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let line = body.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let function = body
+        .get("function")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let expression = body
+        .get("expression")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    Some(AdapterBreakpointChange {
+        deleted,
+        number,
+        watchpoint: body
+            .get("watchpoint")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        path,
+        line,
+        function,
+        expression,
+        still_present: body
+            .get("stillPresent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 /// Whether a DAP `output` event of this `category` is user-facing program

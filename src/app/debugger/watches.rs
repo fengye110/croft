@@ -63,6 +63,37 @@ impl App {
             self.watch_expanded.remove(&expr);
             self.watch_prev.remove(&expr);
             self.status = format!("Stopped watching {expr}");
+            // WATCH 面板删除表达式时同步删除控制台创建的 GDB watchpoint，
+            // 否则 `info watch` 中仍会留下已被删除的 watch。
+            self.delete_console_watchpoints(&[expr.as_str()]);
+        }
+    }
+
+    /// 把 WATCH 面板中删除/编辑的表达式同步回 GDB：删除控制台 `watch` /
+    /// `rwatch` / `awatch` 创建的对应 watchpoint，保留其它表达式。
+    /// `exprs` 为空表示清空全部控制台 watchpoint。
+    pub(in crate::app) fn delete_console_watchpoints(&mut self, exprs: &[&str]) {
+        let mut numbers = Vec::new();
+        if exprs.is_empty() {
+            numbers.extend(self.debug.console_watchpoints.keys().copied());
+            self.debug.console_watchpoints.clear();
+        } else {
+            let mut keep = std::collections::HashMap::new();
+            for (number, watched) in self.debug.console_watchpoints.drain() {
+                if exprs.iter().any(|e| e.trim() == watched.trim()) {
+                    numbers.push(number);
+                } else {
+                    keep.insert(number, watched);
+                }
+            }
+            self.debug.console_watchpoints = keep;
+        }
+        numbers.sort_unstable();
+        if numbers.is_empty() {
+            return;
+        }
+        if let Some(session) = self.debug.sessions.focused_mut() {
+            session.delete_breakpoints(&numbers);
         }
     }
 
@@ -90,6 +121,9 @@ impl App {
             self.status = format!("Already watching {expr}");
             return;
         }
+        // 旧表达式若对应控制台创建的 GDB watchpoint，替换前先同步删除，
+        // 避免 `info watch` 中残留被编辑掉的表达式。
+        self.delete_console_watchpoints(&[old.as_str()]);
         self.watch_exprs[idx] = expr.clone();
         self.watch_vals.remove(&old);
         self.watch_refs.remove(&old);
@@ -233,6 +267,8 @@ impl App {
         self.watch_expanded.clear();
         self.watch_prev.clear();
         self.watch_baseline_pending = false;
+        // 控制台 watchpoint 的 GDB 断点号只属于当前会话。
+        self.debug.console_watchpoints.clear();
         self.clear_debug_handles();
     }
 

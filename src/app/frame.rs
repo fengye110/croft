@@ -1371,6 +1371,10 @@ impl App {
                 area
             };
             self.paint_panel_tabs(frame, strip);
+            // Every bottom-panel view starts the frame with no hit areas; only
+            // the active tab's draw fills them back in. The DEBUG CONSOLE's
+            // areas live on `run_debug`, so clear them here too.
+            self.run_debug.clear_console_hit_areas();
             // The panel's views draw with this frame's pointer, so the row
             // under the mouse lights up on every move and goes dark when the
             // pointer leaves (#2068), and with the panel's focus.
@@ -1499,6 +1503,7 @@ impl App {
                         let tabs_end = [
                             self.panel_hits.problems_tab,
                             self.panel_hits.output_tab,
+                            self.panel_hits.debug_console_tab,
                             self.panel_hits.terminal_tab,
                             self.panel_hits.ports_tab,
                             self.panel_hits.captures_tab,
@@ -1692,6 +1697,7 @@ impl App {
             self.output.last_area = Rect::default();
             self.ports.last_area = Rect::default();
             self.captures.last_area = Rect::default();
+            self.run_debug.clear_console_hit_areas();
         }
 
         if let Some(s) = self.theme.surfaces() {
@@ -2932,6 +2938,12 @@ impl App {
                 self.output.draw(panel_cx, content, frame.buffer_mut());
                 self.paint_panel_view_top(frame, content);
             }
+            BottomPanelTab::DebugConsole => {
+                self.hide_terminal_panes();
+                self.run_debug
+                    .draw_console(panel_cx, content, frame.buffer_mut());
+                self.paint_panel_view_top(frame, content);
+            }
             BottomPanelTab::Ports => {
                 self.hide_terminal_panes();
                 self.ports.draw(panel_cx, content, frame.buffer_mut());
@@ -3742,6 +3754,10 @@ impl App {
                     None => tr("Output"),
                 },
                 None,
+            ),
+            BottomPanelTab::DebugConsole => (
+                tr("Debug Console"),
+                self.run_debug.console_tail.last().map(|l| l.text.clone()),
             ),
             BottomPanelTab::Ports => {
                 let n = self.ports.len();

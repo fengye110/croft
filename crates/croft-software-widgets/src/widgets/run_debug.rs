@@ -40,11 +40,6 @@ const DBG_CURSOR_BG: Color = Color::Rgb(0x26, 0x4f, 0x78);
 const DBG_FIELD_BG: Color = Color::Rgb(0x0d, 0x11, 0x17); // REPL input field fill
 const DBG_PLACEHOLDER: Color = Color::Rgb(0x4b, 0x55, 0x63); // ghost hint text
 
-/// DEBUG CONSOLE 输出区未拖拽时的最大显示行数（内容少时按实际行数收缩）。
-const CONSOLE_DEFAULT_MAX_H: u16 = 6;
-/// DEBUG CONSOLE 输出区的最小高度（至少保留一行输出）。
-const CONSOLE_MIN_H: u16 = 1;
-
 /// One button of the debug toolbar (#1545): VS Code's debug toolbar,
 /// docked at the top of the Run and Debug panel while a session is live,
 /// so a session can be driven by mouse when the F-keys never arrive.
@@ -843,25 +838,16 @@ pub struct RunDebugPanel {
     /// scope or a watch's remove button in the same burst may have moved it.
     replaced_debug_rows: Option<Vec<DebugRow>>,
     /// Tail of the debug console (program output + REPL echoes/results), set by
-    /// the app each refresh; rendered below the variables tree.
+    /// the app each refresh; rendered by the bottom panel's DEBUG CONSOLE tab.
     pub console_tail: Vec<crate::ansi_text::AnsiLine>,
-    /// 用户拖拽分隔条后的 DEBUG CONSOLE 输出区高度；`None` 时按内容自动增长
-    /// （最多 [`CONSOLE_DEFAULT_MAX_H`] 行）。
-    pub console_height: Option<u16>,
-    /// 点击 "DEBUG CONSOLE" 标题折叠/展开输出区（标题与输入框保留）。
-    pub console_collapsed: bool,
     /// 输出区滚动偏移（从换行后第一行算起的行数）与是否跟随最新输出。
     console_scroll: usize,
     console_follow: bool,
-    /// 本帧控制台输出区、它的滚动条与可拖拽分隔条的屏幕命中区。
+    /// 本帧底部 DEBUG CONSOLE 的整块内容区（输入行 + 输出区）、输出区与
+    /// 滚动条的屏幕命中区。
+    pub last_console_screen_area: Rect,
     pub last_console_area: Rect,
     pub last_console_scrollbar: Rect,
-    pub last_console_splitter: Rect,
-    /// 本帧 "DEBUG CONSOLE" 标题行，点击折叠/展开。
-    pub last_console_label: Rect,
-    /// 本帧控制台输出区实际高度与该面板下可拖到的最大高度。
-    pub last_console_height: u16,
-    pub last_console_max_height: u16,
     /// 本帧换行后的总行数与可见行数，供滚动条拖动使用。
     last_console_total_rows: usize,
     last_console_view_h: u16,
@@ -931,16 +917,11 @@ impl RunDebugPanel {
             last_scrollbar: Rect::default(),
             replaced_debug_rows: None,
             console_tail: Vec::new(),
-            console_height: None,
-            console_collapsed: false,
             console_scroll: 0,
             console_follow: true,
+            last_console_screen_area: Rect::default(),
             last_console_area: Rect::default(),
             last_console_scrollbar: Rect::default(),
-            last_console_splitter: Rect::default(),
-            last_console_label: Rect::default(),
-            last_console_height: 0,
-            last_console_max_height: 0,
             last_console_total_rows: 0,
             last_console_view_h: 0,
             last_console_max_scroll: 0,
@@ -1172,9 +1153,15 @@ impl RunDebugPanel {
         row.is_some()
     }
 
-    /// Whether a click at `(x, y)` landed on the `❯` prompt (#2748).
-    pub fn prompt_at(&self, x: u16, y: u16) -> bool {
-        self.debug_active && crate::widgets::hover::contains(self.last_prompt_area, Some((x, y)))
+    /// Whether a click at `(x, y)` landed on the bottom console's `❯` input row.
+    pub fn console_input_at(&self, x: u16, y: u16) -> bool {
+        self.last_prompt_area.width > 0
+            && crate::widgets::hover::contains(self.last_prompt_area, Some((x, y)))
+    }
+
+    /// 控制台一页可滚动的行数（至少 1 行）。
+    pub fn console_page(&self) -> isize {
+        self.last_console_view_h.max(1) as isize
     }
 
     /// Put the row cursor on row `idx`, a row a click landed on, when the
@@ -1689,30 +1676,219 @@ impl RunDebugPanel {
         }
     }
 
-    /// 切换 DEBUG CONSOLE 输出区的折叠状态（输入框与标题保留）。
-    pub fn toggle_console_collapsed(&mut self) {
-        self.console_collapsed = !self.console_collapsed;
-        self.hint_revision = self.hint_revision.wrapping_add(1);
+    /// 清空底部 DEBUG CONSOLE 本帧的交互命中区；面板隐藏或切到其他标签时
+    /// 由帧绘制调用，避免旧命中区继续吞掉鼠标与右键。
+    pub fn clear_console_hit_areas(&mut self) {
+        self.last_console_screen_area = Rect::default();
+        self.last_console_area = Rect::default();
+        self.last_console_scrollbar = Rect::default();
+        self.last_prompt_area = Rect::default();
+        self.last_console_content_w = 0;
+        self.last_console_total_rows = 0;
+        self.last_console_view_h = 0;
+        self.last_console_max_scroll = 0;
+        self.console_visual_rows.clear();
+        self.repl.area = Rect::default();
     }
 
-    /// 点击是否落在 "DEBUG CONSOLE" 标题行上（折叠/展开）。
-    pub fn console_label_at(&self, x: u16, y: u16) -> bool {
-        self.debug_active && crate::widgets::hover::contains(self.last_console_label, Some((x, y)))
-    }
+    /// 在底部宽面板中绘制 DEBUG CONSOLE：首行是 REPL 输入框，其余区域是
+    /// 自动换行、可滚动、可拖选的日志输出区。调用方需先确认当前显示该标签。
+    pub fn draw_console(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
+        self.clear_console_hit_areas();
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        self.last_console_screen_area = area;
+        buf.set_style(area, Style::default().bg(cx.theme.editor_bg()));
+        let right = area.x + area.width;
+        // Croft Loch paints a pane-top hairline on the first row of `area`
+        // after this draw; leave it clear and start the input row below it.
+        let field_y = area.y.saturating_add(1);
+        if field_y >= area.y + area.height {
+            return;
+        }
+        let output_y0 = field_y.saturating_add(1);
+        // Leave the last content row clear for the status-bar seam painted
+        // over it after the frame, so log words keep their spaces readable.
+        let console_h = area.height.saturating_sub(3);
+        let base_w = area.width.saturating_sub(2);
+        // Completion choices temporarily take the log area.
+        let choices = self.repl.items.len().min(6).min(console_h as usize);
+        let (console_w, console_counts, console_total, wide_total): (
+            u16,
+            Vec<usize>,
+            usize,
+            usize,
+        ) = if choices > 0 || console_h == 0 || base_w == 0 {
+            (base_w, Vec::new(), 0, 0)
+        } else {
+            let narrow_w = base_w.saturating_sub(1);
+            let (wide_counts, narrow_counts) =
+                self.console_line_counts_pair(base_w as usize, narrow_w as usize);
+            let wide_total: usize = wide_counts.iter().sum();
+            if base_w > 1 && wide_total > console_h as usize {
+                let narrow_total = narrow_counts.iter().sum();
+                (narrow_w, narrow_counts, narrow_total, wide_total)
+            } else {
+                (base_w, wide_counts, wide_total, wide_total)
+            }
+        };
+        let show_console_bar =
+            console_h > 0 && choices == 0 && base_w > 1 && wide_total > console_h as usize;
+        let console_max_scroll = if console_h > 0 && choices == 0 {
+            console_total.saturating_sub(console_h as usize)
+        } else {
+            0
+        };
+        if console_h > 0 && choices == 0 {
+            if self.console_follow {
+                self.console_scroll = console_max_scroll;
+            } else {
+                self.console_scroll = self.console_scroll.min(console_max_scroll);
+            }
+        }
+        let visible = if console_h > 0 && choices == 0 {
+            (console_h as usize).min(console_total.saturating_sub(self.console_scroll))
+        } else {
+            0
+        };
+        let console_visual = if visible > 0 {
+            self.console_visual_window(
+                console_w as usize,
+                &console_counts,
+                self.console_scroll,
+                visible,
+            )
+        } else {
+            Vec::new()
+        };
+        let console_selection = self.ordered_console_selection();
+        let selection_bg = cx.theme.selection();
+        for (i, vrow) in console_visual.iter().enumerate() {
+            let style = if vrow.echo {
+                Style::default().fg(cx.theme.ui(DBG_ACCENT))
+            } else {
+                Style::default().fg(cx.theme.ui(DBG_LOC))
+            };
+            let row_y = output_y0 + i as u16;
+            put_console_row(cx, buf, area.x + 1, row_y, &vrow.row, console_w, style);
+            paint_console_selection(
+                buf,
+                area.x + 1,
+                row_y,
+                console_w,
+                vrow,
+                console_selection,
+                selection_bg,
+            );
+        }
+        if console_h > 0 && choices == 0 {
+            self.last_console_area = Rect::new(area.x, output_y0, area.width, console_h);
+            self.last_console_content_w = console_w;
+            self.last_console_total_rows = console_total;
+            self.last_console_view_h = console_h;
+            self.last_console_max_scroll = console_max_scroll;
+            if show_console_bar
+                && let Some(bar) = scrollbar::vertical_metrics(
+                    Rect::new(right.saturating_sub(1), output_y0, 1, console_h),
+                    console_total,
+                    console_h as usize,
+                    self.console_scroll,
+                )
+            {
+                self.last_console_scrollbar = bar.area;
+                scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
+            }
+        }
+        self.console_visual_rows = console_visual;
+        if choices > 0 {
+            self.render_repl_completions(
+                cx,
+                buf,
+                Rect::new(area.x, output_y0, area.width, choices as u16),
+            );
+        }
 
-    /// 拖动分隔条：指针相对按下点每上移一行，输出区高度增加一行。
-    pub fn drag_console_height(&mut self, start_rows: u16, press_row: u16, row: u16) {
-        let max = self.last_console_max_height.max(CONSOLE_MIN_H);
-        let delta = i32::from(press_row) - i32::from(row);
-        let raw = i32::from(start_rows) + delta;
-        let h = raw.clamp(i32::from(CONSOLE_MIN_H), i32::from(max)) as u16;
-        self.console_height = Some(h);
+        // 输入框：首行全宽填充，提示符与文本（或占位提示），聚焦时显示块光标。
+        self.last_prompt_area = Rect::new(area.x, field_y, area.width, 1);
+        buf.set_style(
+            Rect {
+                x: area.x,
+                y: field_y,
+                width: area.width,
+                height: 1,
+            },
+            Style::default().bg(cx.theme.ui(DBG_FIELD_BG)),
+        );
+        let bg = Some(cx.theme.ui(DBG_FIELD_BG));
+        let caret_end = put_clipped(
+            buf,
+            area.x + 1,
+            field_y,
+            right,
+            "❯ ",
+            with_bg(
+                Style::default()
+                    .fg(cx.theme.ui(DBG_ACCENT))
+                    .add_modifier(Modifier::BOLD),
+                bg,
+            ),
+        );
+        let caret = if cx.focused {
+            Style::default().bg(cx.theme.ui(DBG_ACCENT))
+        } else {
+            with_bg(Style::default(), bg)
+        };
+        if self.repl_input.is_empty() {
+            let after_cursor = put_clipped(buf, caret_end, field_y, right, " ", caret);
+            put_clipped(
+                buf,
+                after_cursor,
+                field_y,
+                right,
+                "Evaluate expression",
+                with_bg(
+                    Style::default()
+                        .fg(cx.theme.ui(DBG_PLACEHOLDER))
+                        .add_modifier(Modifier::ITALIC),
+                    bg,
+                ),
+            );
+        } else {
+            let avail = usize::from(right.saturating_sub(caret_end));
+            if avail > 0 {
+                let caret_idx = self.repl_caret();
+                let display = self.repl_display();
+                let win = crate::widgets::line_edit::window(&display, caret_idx, avail);
+                let shown = crate::widgets::line_edit::visible_slice(&display, win);
+                put_clipped(
+                    buf,
+                    caret_end,
+                    field_y,
+                    right,
+                    shown,
+                    with_bg(Style::default().fg(cx.theme.ui(DBG_NAME)), bg),
+                );
+                let cx_col = caret_end.saturating_add(win.caret_cell as u16);
+                if cx_col < right {
+                    if caret_idx >= crate::widgets::line_edit::char_len(&self.repl_input) {
+                        put_clipped(buf, cx_col, field_y, right, " ", caret);
+                    } else if cx.focused {
+                        buf[(cx_col, field_y)].set_style(
+                            Style::default()
+                                .fg(cx.theme.ui(Color::Black))
+                                .bg(cx.theme.ui(DBG_ACCENT)),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Render the paused-state tree (Variant A / Darcula): a status pill, the
-    /// call-stack + variables tree with type-coloured values, then the console
-    /// and a REPL bar pinned to the bottom. Records `last_debug_row_y0` /
-    /// `last_debug_rows_shown` for click mapping.
+    /// call-stack + variables tree with type-coloured values. The console and
+    /// REPL live in the bottom panel's DEBUG CONSOLE tab instead. Records
+    /// `last_debug_row_y0` / `last_debug_rows_shown` for click mapping.
     fn render_debug_tree(&mut self, cx: &ViewCx, inner: Rect, buf: &mut Buffer) {
         self.watch_remove_rects.clear();
         self.breakpoint_row_rects.clear();
@@ -1770,88 +1946,10 @@ impl RunDebugPanel {
             return;
         }
 
-        // Reserve the bottom for the DEBUG CONSOLE area: from the panel bottom
-        // up it is the output area, the REPL input field, the "DEBUG CONSOLE"
-        // title, and the draggable splitter above the title. 标题与输入框位于
-        // 输出区上方，拖拽分隔条调高输出区时它们随之上移，日志从输出区顶部
-        // 开始向下排列（内容少时空白留在底部），不再在标题上方留下空白。
-        // Lines wrap to the panel's width rather than clip at its edge (#867).
+        // The debug tree owns the whole sidebar now: the console and REPL
+        // moved to the bottom panel's wide DEBUG CONSOLE tab.
         let bottom = inner.y + inner.height;
-        let input_h: u16 = 2;
-        // 控制台与输入区之外至少给调试树留 1 行；显示分隔条时也占这 2 行预算
-        // 中的 1 行，因此默认 6 行高度与原来一致。
-        let console_avail = bottom.saturating_sub(y).saturating_sub(input_h + 2);
-        let base_w = inner.width.saturating_sub(2);
-        // Completion choices temporarily take the console rows. They never
-        // cover debug controls or become click targets in the tree.
-        let choices = self.repl.items.len().min(6).min(console_avail as usize);
-        // 先按宽/窄两种内容宽度一次扫描计数（都不构造行文本），再按是否
-        // 溢出决定是否预留最右 1 列给滚动条，避免对超长单行重复扫描。
-        let narrow_w = if base_w > 1 { base_w - 1 } else { base_w };
-        let (wide_counts, narrow_counts) = if choices > 0 || self.console_collapsed {
-            (Vec::new(), Vec::new())
-        } else {
-            self.console_line_counts_pair(base_w as usize, narrow_w as usize)
-        };
-        let wide_total: usize = wide_counts.iter().sum();
-        let narrow_total: usize = narrow_counts.iter().sum();
-        let console_h = if choices > 0 {
-            choices as u16
-        } else if wide_total == 0 || console_avail == 0 {
-            0
-        } else {
-            match self.console_height {
-                Some(h) => h.clamp(CONSOLE_MIN_H, console_avail),
-                None => (wide_total.min(CONSOLE_DEFAULT_MAX_H as usize) as u16).min(console_avail),
-            }
-        };
-        let show_console_bar = console_h > 0 && base_w > 1 && wide_total > console_h as usize;
-        let (console_w, console_counts, console_total): (u16, Vec<usize>, usize) =
-            if show_console_bar {
-                // 预留最右 1 列给滚动条，使用更窄宽度下的换行行数。
-                (narrow_w, narrow_counts, narrow_total)
-            } else {
-                (base_w, wide_counts, wide_total)
-            };
-        let console_shown = choices == 0 && console_h > 0;
-        let console_max_scroll = if console_shown {
-            console_total.saturating_sub(console_h as usize)
-        } else {
-            0
-        };
-        if console_shown {
-            if self.console_follow {
-                self.console_scroll = console_max_scroll;
-            } else {
-                self.console_scroll = self.console_scroll.min(console_max_scroll);
-            }
-        }
-        let console_visible =
-            (console_h as usize).min(console_total.saturating_sub(self.console_scroll));
-        // 只物化当前视口内的换行行；超长单行的其余行不生成字符串。
-        let console_visual = if console_shown {
-            self.console_visual_window(
-                console_w as usize,
-                &console_counts,
-                self.console_scroll,
-                console_visible,
-            )
-        } else {
-            Vec::new()
-        };
-        // 输出区贴住面板底部；标题、输入框紧跟输出区上方（标题 -> 输入 -> 输出）。
-        let output_y0 = bottom.saturating_sub(console_h);
-        let field_y = output_y0.saturating_sub(1);
-        let label_y = field_y.saturating_sub(1);
-        let show_splitter = choices == 0 && console_h > 0;
-        let rows_bottom = if show_splitter {
-            label_y.saturating_sub(1)
-        } else {
-            label_y
-        };
-        let rows_area_h = rows_bottom.saturating_sub(y) as usize;
-        self.last_console_height = console_h;
-        self.last_console_max_height = console_avail;
+        let rows_area_h = bottom.saturating_sub(y) as usize;
         // A resize, arriving console output or a collapsed subtree can
         // change the last page without any navigation (#962).
         self.last_debug_row_y0 = y;
@@ -2232,196 +2330,6 @@ impl RunDebugPanel {
             self.last_scrollbar = bar.area;
             scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
         }
-
-        if show_splitter {
-            // 调试树与 DEBUG CONSOLE 标题之间的分隔条：拖动调整输出区高度。
-            let splitter = Rect {
-                x: inner.x,
-                y: rows_bottom,
-                width: inner.width,
-                height: 1,
-            };
-            let hovered = crate::widgets::hover::contains(splitter, cx.pointer);
-            let style = Style::default().fg(if hovered {
-                cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
-            } else {
-                cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
-            });
-            for x in inner.x..inner.x + inner.width {
-                buf.set_string(x, rows_bottom, "─", style);
-            }
-            self.last_console_splitter = splitter;
-        }
-
-        // 控制台输出区：固定高度的滚动窗口，位于输入行下方，从顶部向下排列。
-        let console_selection = self.ordered_console_selection();
-        let selection_bg = cx.theme.selection();
-        if choices == 0 && console_h > 0 {
-            for (i, vrow) in console_visual.iter().enumerate() {
-                let style = if vrow.echo {
-                    Style::default().fg(cx.theme.ui(DBG_ACCENT))
-                } else {
-                    Style::default().fg(cx.theme.ui(DBG_LOC))
-                };
-                let row_y = output_y0 + i as u16;
-                put_console_row(cx, buf, inner.x + 1, row_y, &vrow.row, console_w, style);
-                paint_console_selection(
-                    buf,
-                    inner.x + 1,
-                    row_y,
-                    console_w,
-                    vrow,
-                    console_selection,
-                    selection_bg,
-                );
-            }
-            self.last_console_area = Rect::new(inner.x, output_y0, inner.width, console_h);
-            self.last_console_content_w = console_w;
-            self.last_console_total_rows = console_total;
-            self.last_console_view_h = console_h;
-            self.last_console_max_scroll = console_max_scroll;
-            if show_console_bar
-                && let Some(bar) = scrollbar::vertical_metrics(
-                    Rect::new(right - 1, output_y0, 1, console_h),
-                    console_total,
-                    console_h as usize,
-                    self.console_scroll,
-                )
-            {
-                self.last_console_scrollbar = bar.area;
-                scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
-            }
-        }
-        self.console_visual_rows = console_visual;
-
-        // 标题行与输入行位于输出区上方；折叠/无输出时输出区为 0 行，
-        // 它们落在面板底部两行。
-        self.last_prompt_area = Rect {
-            x: inner.x,
-            y: field_y,
-            width: inner.width,
-            height: 1,
-        };
-        self.last_console_label = Rect {
-            x: inner.x,
-            y: label_y,
-            width: inner.width,
-            height: 1,
-        };
-
-        let label = if choices > 0 {
-            self.render_repl_completions(
-                cx,
-                buf,
-                Rect::new(inner.x, output_y0, inner.width, console_h),
-            );
-            format!(
-                "COMPLETIONS  {}/{}",
-                self.repl.selected + 1,
-                self.repl.items.len()
-            )
-        } else {
-            format!(
-                "{} DEBUG CONSOLE",
-                if self.console_collapsed {
-                    "\u{25b8}"
-                } else {
-                    "\u{25be}"
-                }
-            )
-        };
-        // "DEBUG CONSOLE" label above the field.
-        put_clipped(
-            buf,
-            inner.x + 1,
-            label_y,
-            right,
-            &label,
-            Style::default()
-                .fg(cx.theme.ui(DBG_LOC))
-                .add_modifier(Modifier::BOLD),
-        );
-
-        // The input field: a subtle full-width fill makes it read as a text box.
-        // A teal caret, then the input (or a dim-italic placeholder when empty),
-        // with a teal block cursor marking the insertion point.
-        buf.set_style(
-            Rect {
-                x: inner.x,
-                y: field_y,
-                width: inner.width,
-                height: 1,
-            },
-            Style::default().bg(cx.theme.ui(DBG_FIELD_BG)),
-        );
-        let bg = Some(cx.theme.ui(DBG_FIELD_BG));
-        let caret_end = put_clipped(
-            buf,
-            inner.x + 1,
-            field_y,
-            right,
-            "❯ ",
-            with_bg(
-                Style::default()
-                    .fg(cx.theme.ui(DBG_ACCENT))
-                    .add_modifier(Modifier::BOLD),
-                bg,
-            ),
-        );
-        // The block cursor marks the insertion point while the prompt has
-        // the keys; while a row has them (#2748) the field shows none.
-        let caret = if self.row_cursor.is_none() {
-            Style::default().bg(cx.theme.ui(DBG_ACCENT))
-        } else {
-            with_bg(Style::default(), bg)
-        };
-        if self.repl_input.is_empty() {
-            // Block cursor at the insertion point, then the ghost placeholder.
-            let after_cursor = put_clipped(buf, caret_end, field_y, right, " ", caret);
-            put_clipped(
-                buf,
-                after_cursor,
-                field_y,
-                right,
-                "Evaluate expression",
-                with_bg(
-                    Style::default()
-                        .fg(cx.theme.ui(DBG_PLACEHOLDER))
-                        .add_modifier(Modifier::ITALIC),
-                    bg,
-                ),
-            );
-        } else {
-            let avail = usize::from(right.saturating_sub(caret_end));
-            if avail > 0 {
-                let caret_idx = self.repl_caret();
-                // Keep pasted line breaks and tabs in the adapter input. Each
-                // is shown by one visible character on the single prompt row.
-                let display = self.repl_display();
-                let win = crate::widgets::line_edit::window(&display, caret_idx, avail);
-                let shown = crate::widgets::line_edit::visible_slice(&display, win);
-                put_clipped(
-                    buf,
-                    caret_end,
-                    field_y,
-                    right,
-                    shown,
-                    with_bg(Style::default().fg(cx.theme.ui(DBG_NAME)), bg),
-                );
-                let cx_col = caret_end.saturating_add(win.caret_cell as u16);
-                if cx_col < right {
-                    if caret_idx >= crate::widgets::line_edit::char_len(&self.repl_input) {
-                        put_clipped(buf, cx_col, field_y, right, " ", caret);
-                    } else if self.row_cursor.is_none() {
-                        buf[(cx_col, field_y)].set_style(
-                            Style::default()
-                                .fg(cx.theme.ui(Color::Black))
-                                .bg(cx.theme.ui(DBG_ACCENT)),
-                        );
-                    }
-                }
-            }
-        }
     }
 
     pub fn button_label(&self) -> String {
@@ -2478,19 +2386,7 @@ impl RunDebugPanel {
         self.config_entry_rows.clear();
         self.last_icon_cell = None;
         self.last_debug_rows_shown = 0;
-        self.repl.area = Rect::default();
         self.last_scrollbar = Rect::default();
-        self.last_console_area = Rect::default();
-        self.last_console_scrollbar = Rect::default();
-        self.last_console_splitter = Rect::default();
-        self.last_console_label = Rect::default();
-        self.last_console_height = 0;
-        self.last_console_max_height = 0;
-        self.last_console_total_rows = 0;
-        self.last_console_view_h = 0;
-        self.last_console_max_scroll = 0;
-        self.last_console_content_w = 0;
-        self.console_visual_rows.clear();
         if inner.height == 0 || inner.width == 0 {
             return;
         }
@@ -2548,14 +2444,10 @@ impl RunDebugPanel {
             )
         };
 
-        // After a session ends with output, anchor the cluster to the top so the
-        // retained console (rendered below the button) gets the lower region;
-        // otherwise centre it like the resting state.
-        let show_ended_console = self.session_ended && !self.console_tail.is_empty();
         self.breakpoint_row_rects.clear();
         self.breakpoint_remove_rects.clear();
         self.debug_control_rects.clear();
-        let top_pad = if show_ended_console || !self.breakpoints.is_empty() {
+        let top_pad = if !self.breakpoints.is_empty() {
             0
         } else if inner.height > cluster {
             (inner.height - cluster) / 2
@@ -2733,9 +2625,6 @@ impl RunDebugPanel {
             if !self.breakpoints.is_empty() {
                 reserved = reserved.saturating_add(2 + self.breakpoints.len().min(5) as u16);
             }
-            if show_ended_console {
-                reserved = reserved.saturating_add(2 + self.console_tail.len().min(5) as u16);
-            }
             let available = bottom.saturating_sub(next_y).saturating_sub(reserved);
             let gap = u16::from(available > 1);
             let max_rows = available.saturating_sub(gap) as usize;
@@ -2783,59 +2672,6 @@ impl RunDebugPanel {
                 next_y = next_y.saturating_add(1);
             }
         }
-        // Retained console from the just-ended session: program output / errors
-        // stay readable after the run instead of being wiped to the Run button.
-        if show_ended_console && next_y + 1 < inner.y + inner.height {
-            next_y = next_y.saturating_add(1);
-            buf.set_string(
-                inner.x + 1,
-                next_y,
-                "DEBUG CONSOLE",
-                Style::default()
-                    .fg(Color::Rgb(TITLE_FG_RGB.0, TITLE_FG_RGB.1, TITLE_FG_RGB.2))
-                    .add_modifier(Modifier::BOLD),
-            );
-            next_y = next_y.saturating_add(1);
-            let bottom = inner.y + inner.height;
-            let avail = bottom.saturating_sub(next_y) as usize;
-            let max_w = inner.width.saturating_sub(2) as usize;
-            let line_style = Style::default().fg(cx.theme.ui(Color::Rgb(0x9d, 0xa5, 0xb4)));
-            let (counts, _) = self.console_line_counts_pair(max_w, max_w);
-            let total: usize = counts.iter().sum();
-            let start = total.saturating_sub(avail);
-            let visual = self.console_visual_window(max_w, &counts, start, avail);
-            let selection = self.ordered_console_selection();
-            let selection_bg = cx.theme.selection();
-            let area_y = next_y;
-            for vrow in &visual {
-                put_console_row(
-                    cx,
-                    buf,
-                    inner.x + 1,
-                    next_y,
-                    &vrow.row,
-                    max_w as u16,
-                    line_style,
-                );
-                paint_console_selection(
-                    buf,
-                    inner.x + 1,
-                    next_y,
-                    max_w as u16,
-                    vrow,
-                    selection,
-                    selection_bg,
-                );
-                next_y = next_y.saturating_add(1);
-            }
-            if !visual.is_empty() {
-                self.last_console_area =
-                    Rect::new(inner.x, area_y, inner.width, visual.len() as u16);
-                self.last_console_content_w = max_w as u16;
-            }
-            self.console_visual_rows = visual;
-        }
-        let _ = next_y;
     }
 }
 
@@ -3320,35 +3156,35 @@ mod tests {
     fn debug_console_materializes_only_the_visible_window_of_a_huge_line() {
         let huge = "a".repeat(2_000_000) + "THE END";
         let mut panel = RunDebugPanel::new();
-        panel.debug_active = true;
-        panel.debug_status = String::from("Paused");
         panel.console_tail = plain_lines([String::from("before"), huge.clone()]);
 
-        let area = Rect::new(0, 0, 40, 24);
+        // 底部宽面板：首行 hairline，输入行在第 2 行，输出区占其余行并留出
+        // 最后一行给状态栏上方分隔线。
+        let area = Rect::new(0, 0, 40, 12);
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 6);
-        // 内容宽度 = 内宽 38 - 2 边距 - 1 滚动条 = 35 列；before 占 1 行。
-        let line_rows = huge.chars().count().div_ceil(35);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_area, Rect::new(0, 2, 40, 9));
+        assert_eq!(panel.last_console_scrollbar, Rect::new(39, 2, 1, 9));
+        // 内宽 38，有滚动条时让出右侧 1 列 = 37 列；before 占 1 行。
+        let line_rows = huge.chars().count().div_ceil(37);
         assert_eq!(panel.last_console_total_rows, 1 + line_rows);
         let dump = buffer_to_string(&buf);
-        assert!(dump.contains("THE E"), "{dump}");
-        assert!(dump.contains("ND"), "{dump}");
-        assert_eq!(panel.last_console_area.height, 6);
+        assert!(dump.contains("THE END"), "{dump}");
+        assert_eq!(panel.last_console_area.height, 9);
 
         // 窗口在中间/顶部时也只取对应切片。
-        let counts = panel.console_line_counts_pair(35, 35).0;
+        let counts = panel.console_line_counts_pair(38, 37).1;
         assert_eq!(counts, vec![1, line_rows]);
-        let mid = panel.console_window_rows(35, &counts, 1000, 3);
+        let mid = panel.console_window_rows(37, &counts, 1000, 3);
         assert_eq!(mid.len(), 3);
         assert!(
             mid.iter()
-                .all(|(row, echo)| !echo && row_text(row) == "a".repeat(35))
+                .all(|(row, echo)| !echo && row_text(row) == "a".repeat(37))
         );
-        let top = panel.console_window_rows(35, &counts, 0, 2);
+        let top = panel.console_window_rows(37, &counts, 0, 2);
         assert_eq!(row_text(&top[0].0), "before");
-        assert_eq!(row_text(&top[1].0), "a".repeat(35));
-        let tail = panel.console_window_rows(35, &counts, 1 + line_rows - 2, 2);
+        assert_eq!(row_text(&top[1].0), "a".repeat(37));
+        let tail = panel.console_window_rows(37, &counts, 1 + line_rows - 2, 2);
         assert_eq!(tail.len(), 2);
         let joined: String = tail.iter().map(|(row, _)| row_text(row)).collect();
         assert!(joined.ends_with("THE END"), "{joined:?}");
@@ -3389,8 +3225,10 @@ mod tests {
             xs.map(|x| buf[(x, y)].symbol()).collect()
         };
         let area = Rect::new(0, 0, 40, 24);
+        let cx = ViewCx::default();
 
-        // Empty REPL shows placeholder; populated REPL + bottom-anchored console.
+        // Empty REPL shows placeholder in the bottom console; the sidebar tree
+        // no longer renders the console or its input.
         let mut panel = RunDebugPanel::new();
         panel.debug_active = true;
         panel.debug_status = String::from("Paused (breakpoint)");
@@ -3402,53 +3240,58 @@ mod tests {
             },
         }];
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         assert!(
             buffer_to_string(&buf).contains("Evaluate expression"),
             "empty REPL shows ghost placeholder"
         );
+        let mut tree_buf = Buffer::empty(area);
+        panel.draw(&cx, area, &mut tree_buf);
+        let tree_dump = buffer_to_string(&tree_buf);
+        assert!(!tree_dump.contains("DEBUG CONSOLE"), "{tree_dump}");
+        assert!(!tree_dump.contains("Evaluate expression"), "{tree_dump}");
 
         panel.console_tail = plain_lines(["hello from program", "42"]);
         panel.repl_input = String::from("x + 1");
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("hello from program"), "{dump}");
         assert!(dump.contains("❯ x + 1"), "{dump}");
-        let label_y = (0..area.height)
-            .find(|&y| row_at(&buf, y, 0..area.width).contains("DEBUG CONSOLE"))
-            .expect("DEBUG CONSOLE label present");
         let field_y = panel.last_prompt_area.y;
+        assert_eq!(field_y, 1, "输入行在首行 hairline 下方");
         assert!(
             row_at(&buf, field_y, 0..area.width).contains("❯ x + 1"),
             "REPL input present"
         );
-        assert_eq!(field_y, label_y + 1, "输入框紧跟 DEBUG CONSOLE 标题下方");
         assert!(
             row_at(&buf, field_y + 1, 0..area.width).contains("hello from program"),
             "日志从输入行下方开始排列"
         );
         assert!(
             row_at(&buf, field_y + 2, 0..area.width).contains("42"),
-            "最新一行日志在输出区底部"
+            "第二行日志紧随其后"
         );
 
-        // Long wrapped line keeps every character visible above the label.
+        // Long wrapped line keeps every character visible in the output area.
         let long = "ValueError: 12345 is not one of the permitted choices \
                     (alpha, beta, gamma, delta) - END";
         let narrow = Rect::new(0, 0, 30, 24);
         panel.console_tail = plain_lines(["short", long]);
         let mut buf = Buffer::empty(narrow);
-        panel.draw(&ViewCx::default(), narrow, &mut buf);
-        let label_y = (0..narrow.height)
-            .find(|&y| row_at(&buf, y, 0..narrow.width).contains("DEBUG CONSOLE"))
-            .expect("label present");
-        let wrapped_rows = long.chars().count().div_ceil(26) as u16;
-        let wrapped: String = (label_y + 3..label_y + 3 + wrapped_rows)
-            .map(|y| row_at(&buf, y, 2..28))
+        panel.draw_console(&cx, narrow, &mut buf);
+        let content_w = usize::from(panel.last_console_content_w);
+        assert_eq!(content_w, 28);
+        let output_y = panel.last_console_area.y;
+        assert!(
+            row_at(&buf, output_y, 0..narrow.width).contains("short"),
+            "short line at top of output area"
+        );
+        let wrapped_rows = long.chars().count().div_ceil(content_w) as u16;
+        let wrapped: String = (output_y + 1..output_y + 1 + wrapped_rows)
+            .map(|y| row_at(&buf, y, 1..1 + panel.last_console_content_w))
             .collect();
         assert_eq!(wrapped.trim_end(), long, "every wrapped char visible");
-        assert!(row_at(&buf, label_y + 2, 0..narrow.width).contains("short"));
 
         // ANSI SGR colours paint over console base and survive wrapping.
         let mut style = crate::ansi_text::AnsiStyle::default();
@@ -3457,7 +3300,7 @@ mod tests {
             &mut style,
         )];
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         let find = |text: &str| {
             (0..area.height)
                 .find_map(|y| {
@@ -3489,10 +3332,13 @@ mod tests {
         ended.console_tail = plain_lines(["x".repeat(60) + "END"]);
         let tall = Rect::new(0, 0, 30, 30);
         let mut buf = Buffer::empty(tall);
-        ended.draw(&ViewCx::default(), tall, &mut buf);
+        ended.draw_console(&ViewCx::default(), tall, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("END"), "retained tail visible:\n{dump}");
-        assert_eq!(dump.matches('x').count(), 60, "{dump}");
+        let output: String = (tall.y + 2..tall.y + tall.height)
+            .map(|y| row_at(&buf, y, 0..tall.width))
+            .collect();
+        assert_eq!(output.matches('x').count(), 60, "{dump}");
     }
 
     /// Paused debug tree renders call-stack/variables headers, frame location,
@@ -3738,7 +3584,8 @@ mod tests {
         );
 
         // #113: scrolling past the first watch keeps the first visible row's true index.
-        let area = Rect::new(0, 0, 44, 9);
+        // area 高 7 时树区只剩 3 行（status 占 2 行），5 行内容最大可滚 2 行。
+        let area = Rect::new(0, 0, 44, 7);
         panel.draw(&ViewCx::default(), area, &mut Buffer::empty(area));
         panel.scroll_by(2);
         panel.draw(&ViewCx::default(), area, &mut Buffer::empty(area));
@@ -3984,9 +3831,16 @@ mod tests {
         let mut buf = Buffer::empty(area);
         panel.draw(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
-        assert!(dump.contains("DEBUG CONSOLE"), "{dump}");
-        assert!(dump.contains("finished output"), "{dump}");
+        assert!(
+            !dump.contains("DEBUG CONSOLE"),
+            "DEBUG CONSOLE 已移到下方宽面板：{dump}"
+        );
         assert!(dump.contains("Config 0"), "{dump}");
+        let console_area = Rect::new(0, 0, 60, 12);
+        let mut cbuf = Buffer::empty(console_area);
+        panel.draw_console(&ViewCx::default(), console_area, &mut cbuf);
+        let cdump = buffer_to_string(&cbuf);
+        assert!(cdump.contains("finished output"), "{cdump}");
     }
 
     /// Primary button chrome: boxed themes draw rounded `╭╮╰╯` corners, while
@@ -4082,197 +3936,119 @@ mod tests {
         }
     }
 
-    /// DEBUG CONSOLE 输出区：内容超出 6 行时画出分隔条与滚动条，滚轮/滚动条
-    /// 可查看更早行；高度可拖拽调整并夹在 [1, 最大可用高度]。
+    /// DEBUG CONSOLE 底部宽面板：输入行在首行 hairline 下方，输出区占满剩余
+    /// 高度并贴底显示最新行；滚轮/滚动条滚动可查看更早行并恢复跟随。
     #[test]
-    fn debug_console_splits_resizes_and_scrolls() {
-        let area = Rect::new(0, 0, 40, 24);
+    fn debug_console_draws_input_scrolls_and_follows() {
+        let area = Rect::new(0, 0, 60, 12);
         let mut panel = RunDebugPanel::new();
-        panel.debug_active = true;
-        panel.debug_status = String::from("Paused");
-        panel.debug_rows = vec![DebugRow {
-            indent: 0,
-            kind: DebugRowKind::Header {
-                title: "VARIABLES".into(),
-                open: true,
-            },
-        }];
         panel.console_tail = plain_lines((0..30).map(|i| format!("line {i:02}")));
 
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
-        assert!(dump.contains("▾ DEBUG CONSOLE"), "{dump}");
-        assert_eq!(panel.last_console_height, 6, "默认最多 6 行");
-        assert_eq!(panel.last_console_area.height, 6);
-        assert_eq!(
-            panel.last_console_label.y,
-            panel.last_console_splitter.y + 1,
-            "分隔条在 DEBUG CONSOLE 标题上方"
-        );
-        assert_eq!(
-            panel.last_prompt_area.y,
-            panel.last_console_label.y + 1,
-            "输入框紧跟标题下方"
-        );
-        assert_eq!(
-            panel.last_console_area.y,
-            panel.last_prompt_area.y + 1,
-            "日志输出区在输入框下方"
-        );
-        let bar = panel.last_console_scrollbar;
-        assert_eq!(bar.width, 1);
-        assert_eq!(bar.height, 6);
-        assert_eq!(bar.x, area.x + area.width - 2, "滚动条在面板右侧内沿");
-        assert_eq!(bar.y, panel.last_console_area.y);
+        assert!(dump.contains("❯"), "{dump}");
+        assert!(dump.contains("Evaluate expression"), "{dump}");
+        assert_eq!(panel.last_prompt_area, Rect::new(0, 1, 60, 1));
+        assert_eq!(panel.last_console_area, Rect::new(0, 2, 60, 9));
+        assert_eq!(panel.last_console_area.height, 9, "输出区占满剩余高度");
+        assert_eq!(panel.last_console_scrollbar, Rect::new(59, 2, 1, 9));
         assert!(dump.contains("line 29"), "默认贴底显示最新行：\n{dump}");
-        assert!(!dump.contains("line 23"), "默认只显示最后 6 行：\n{dump}");
+        assert!(!dump.contains("line 20"), "默认仅显示视口内的行：\n{dump}");
 
-        // 滚轮向上滚 6 行：内容上移，最新行滚出视口。
-        panel.scroll_console_by(-6);
+        // 滚轮向上滚 9 行：查看更早输出，最新行滚出视口。
+        panel.scroll_console_by(-9);
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
-        assert!(dump.contains("line 18"), "{dump}");
+        assert!(dump.contains("line 12"), "{dump}");
+        assert!(dump.contains("line 20"), "{dump}");
         assert!(!dump.contains("line 29"), "{dump}");
 
         // 滚动条点击顶部/底部：到第一行与最后一行。
+        let bar = panel.last_console_scrollbar;
         panel.scroll_console_to_bar_y(bar.y);
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("line 00"), "{dump}");
-        assert!(!dump.contains("line 18"), "{dump}");
+        assert!(!dump.contains("line 12"), "{dump}");
         panel.scroll_console_to_bar_y(bar.y + bar.height - 1);
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("line 29"), "{dump}");
 
         // 向上滚动后新输出到来保持原位置；滚回底部恢复自动跟随新行。
-        panel.scroll_console_by(-6);
+        panel.scroll_console_by(-9);
         panel.console_tail.push(AnsiLine::plain("line 30"));
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
-        assert!(dump.contains("line 18"), "{dump}");
+        assert!(dump.contains("line 12"), "{dump}");
         assert!(
             !dump.contains("line 30"),
             "未回到底部不跳转到新输出：\n{dump}"
         );
         panel.scroll_console_by(1000);
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("line 30"), "滚到底部恢复跟随新输出：\n{dump}");
 
-        // 拖拽分隔条：向上 4 行 -> 10 行；向下越界夹到 1 行；向上越界夹到最大值 16。
-        panel.drag_console_height(6, 14, 10);
-        assert_eq!(panel.console_height, Some(10));
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 10);
-        panel.drag_console_height(10, 10, 30);
-        assert_eq!(panel.console_height, Some(1));
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 1);
-        panel.drag_console_height(1, 30, 0);
-        assert_eq!(panel.console_height, Some(panel.last_console_max_height));
-        assert_eq!(panel.last_console_max_height, 16);
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 16);
-
-        // 标题折叠：输出区、分隔条、滚动条全部隐藏；展开恢复固定的 10 行。
-        panel.console_height = Some(10);
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        panel.toggle_console_collapsed();
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        let dump = buffer_to_string(&buf);
-        assert!(dump.contains("▸ DEBUG CONSOLE"), "{dump}");
-        assert!(!dump.contains("line 29"), "{dump}");
-        assert_eq!(panel.last_console_height, 0);
-        assert_eq!(panel.last_console_area, Rect::default());
-        assert_eq!(panel.last_console_splitter, Rect::default());
-        assert_eq!(panel.last_console_scrollbar, Rect::default());
-        panel.toggle_console_collapsed();
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        let dump = buffer_to_string(&buf);
-        assert!(dump.contains("▾ DEBUG CONSOLE"), "{dump}");
-        assert_eq!(panel.last_console_height, 10, "展开保持拖拽后的高度");
-        assert!(dump.contains("line 29"), "{dump}");
-
-        // 新会话重置回底部跟随；标题命中只在调试会话激活时生效。
+        // 重置视图回到最新输出。
         panel.scroll_console_by(-100);
         panel.reset_console_view();
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
         let dump = buffer_to_string(&buf);
         assert!(dump.contains("line 30"), "重置后回到最新输出：\n{dump}");
-        let label = panel.last_console_label;
-        assert!(panel.console_label_at(label.x + 1, label.y));
-        panel.debug_active = false;
-        assert!(!panel.console_label_at(label.x + 1, label.y));
     }
 
-    /// 控制台自动高度仍按内容收缩（内容少于 6 行时不占满 6 行），固定高度
-    /// 在内容变少时保持用户设定的高度。
+    /// 输出不足一屏时仍占满剩余高度，不显示滚动条且不响应滚动；空闲态
+    /// 保留的输出同样由底部面板绘制。
     #[test]
-    fn debug_console_auto_height_shrinks_and_fixed_height_holds() {
-        let area = Rect::new(0, 0, 40, 24);
+    fn debug_console_short_output_has_no_scrollbar() {
+        let area = Rect::new(0, 0, 60, 12);
         let mut panel = RunDebugPanel::new();
-        panel.debug_active = true;
-        panel.debug_status = String::from("Paused");
         panel.console_tail = plain_lines(["one", "two"]);
+        let row = |buf: &Buffer, y: u16| -> String {
+            (0..area.width).map(|x| buf[(x, y)].symbol()).collect()
+        };
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 2);
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_area, Rect::new(0, 2, 60, 9));
         assert_eq!(
             panel.last_console_scrollbar,
             Rect::default(),
             "未溢出无滚动条"
         );
-
-        // 无溢出时滚轮滚动不改变任何可见内容。
+        let one_y = (0..area.height)
+            .find(|&y| row(&buf, y).contains("one"))
+            .expect("one visible");
+        assert_eq!(
+            one_y, panel.last_console_area.y,
+            "内容不足一屏时从输出区顶部排列"
+        );
+        assert!(row(&buf, one_y + 1).contains("two"));
         panel.scroll_console_by(-3);
-        panel.scroll_console_by(3);
-        let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 2);
+        assert_eq!(panel.console_scroll, 0, "无溢出时不滚动");
 
-        panel.console_height = Some(4);
+        panel.session_ended = true;
         let mut buf = Buffer::empty(area);
-        panel.draw(&ViewCx::default(), area, &mut buf);
-        assert_eq!(panel.last_console_height, 4);
-        assert_eq!(panel.last_console_scrollbar, Rect::default());
+        panel.draw_console(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("one") && dump.contains("two"), "{dump}");
     }
 
-    /// 调试活动态（含高输出、固定高度、折叠）在极小尺寸下也不能 panic。
     #[test]
     fn rendering_debug_console_at_narrow_widths_does_not_panic() {
         for width in 1u16..40 {
             for height in 1u16..30 {
-                for (fixed, collapsed) in [(None, false), (Some(8), false), (None, true)] {
-                    let mut panel = RunDebugPanel::new();
-                    panel.debug_active = true;
-                    panel.debug_status = String::from("Paused");
-                    panel.debug_rows = vec![DebugRow {
-                        indent: 0,
-                        kind: DebugRowKind::Header {
-                            title: "VARIABLES".into(),
-                            open: true,
-                        },
-                    }];
-                    panel.console_tail = plain_lines((0..20).map(|i| format!("console {i:02}")));
-                    panel.console_height = fixed;
-                    panel.console_collapsed = collapsed;
-                    let area = Rect::new(0, 0, width, height);
-                    panel.draw(&ViewCx::default(), area, &mut Buffer::empty(area));
-                }
+                let mut panel = RunDebugPanel::new();
+                panel.console_tail = plain_lines((0..20).map(|i| format!("console {i:02}")));
+                let area = Rect::new(0, 0, width, height);
+                panel.draw_console(&ViewCx::default(), area, &mut Buffer::empty(area));
             }
         }
     }
@@ -4295,7 +4071,7 @@ mod tests {
     /// 反向/跨行复制、滚动后坐标、Select All。
     #[test]
     fn debug_console_selection_maps_wrap_wide_tabs_and_copies() {
-        let area = Rect::new(0, 0, 44, 24);
+        let area = Rect::new(0, 0, 44, 11);
         let cx = ViewCx::default();
         let mut panel = RunDebugPanel::new();
         panel.debug_active = true;
@@ -4307,7 +4083,6 @@ mod tests {
                 open: true,
             },
         }];
-        panel.console_height = Some(8);
         let long = String::from("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ");
         panel.console_tail = plain_lines([
             String::from("alpha beta"),
@@ -4317,21 +4092,21 @@ mod tests {
             String::from("tail line"),
         ]);
         let mut buf = Buffer::empty(area);
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
 
         let area_rect = panel.last_console_area;
         let text_x = area_rect.x + 1;
         let sel_bg = cx.theme.selection();
-        assert_eq!(panel.last_console_content_w, 40);
+        assert_eq!(panel.last_console_content_w, 42);
         assert_eq!(panel.console_visual_rows.len(), 6);
         assert_eq!(panel.console_visual_rows[0].text, "alpha beta");
         assert_eq!(panel.console_visual_rows[1].text, "wide 界x");
         assert_eq!(panel.console_visual_rows[2].text, "tab    end");
         assert_eq!(
             panel.console_visual_rows[3].text,
-            "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
         );
-        assert_eq!(panel.console_visual_rows[4].text, "EFGHIJ");
+        assert_eq!(panel.console_visual_rows[4].text, "GHIJ");
         assert_eq!(
             panel.console_visual_rows[3].line, panel.console_visual_rows[4].line,
             "软换行两行属于同一逻辑行"
@@ -4346,7 +4121,7 @@ mod tests {
             panel.console_selection_text().map(|(s, _)| s),
             Some(String::from("beta"))
         );
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         assert_eq!(
             buf[(text_x + 6, area_rect.y)].style().bg,
             Some(sel_bg),
@@ -4380,7 +4155,7 @@ mod tests {
             panel.console_selection_text().map(|(s, _)| s),
             Some(String::from("界"))
         );
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         assert_eq!(buf[(text_x + 5, row1)].style().bg, Some(sel_bg));
         assert_eq!(buf[(text_x + 6, row1)].style().bg, Some(sel_bg));
 
@@ -4402,7 +4177,7 @@ mod tests {
         assert!(panel.finish_console_selection());
         assert_eq!(
             panel.console_selection_text().map(|(s, _)| s),
-            Some(long[..43].to_string()),
+            Some(long[..45].to_string()),
             "软换行不插入额外换行"
         );
 
@@ -4428,13 +4203,14 @@ mod tests {
 
         // 缩小高度滚动到顶部后，鼠标坐标映射当前窗口；滚到底部选区仍锚定
         // 原逻辑行。
-        panel.console_height = Some(2);
-        panel.draw(&cx, area, &mut buf);
+        let small = Rect::new(0, 0, 44, 5);
+        let mut sbuf = Buffer::empty(small);
+        panel.draw_console(&cx, small, &mut sbuf);
         panel.scroll_console_by(-100);
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, small, &mut sbuf);
         assert_eq!(panel.console_visual_rows[0].text, "alpha beta");
         let scrolled = panel.last_console_area;
-        assert_eq!(scrolled.y, area_rect.y + 6);
+        assert_eq!(scrolled.y, 2);
         assert!(panel.begin_console_selection(text_x + 6, scrolled.y));
         assert!(panel.drag_console_selection(text_x + 10, scrolled.y));
         assert!(panel.finish_console_selection());
@@ -4443,7 +4219,7 @@ mod tests {
             Some(String::from("beta"))
         );
         panel.scroll_console_by(100);
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, small, &mut sbuf);
         assert_eq!(
             panel.console_visual_rows[0].line, 3,
             "滚到底部显示长行的第二视觉行"
@@ -4492,7 +4268,7 @@ mod tests {
         panel.session_ended = true;
         panel.set_console_tail(plain_lines(["first log", "second log"]), 0);
         let mut buf = Buffer::empty(area);
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         let console = panel.last_console_area;
         assert!(console.height > 0 && panel.last_console_content_w > 0);
         assert_eq!(panel.console_visual_rows[0].text, "first log");
@@ -4505,7 +4281,7 @@ mod tests {
             Some(String::from("first"))
         );
         // 高亮在空闲路径也绘制。
-        panel.draw(&cx, area, &mut buf);
+        panel.draw_console(&cx, area, &mut buf);
         assert_eq!(
             buf[(text_x, console.y)].style().bg,
             Some(cx.theme.selection())

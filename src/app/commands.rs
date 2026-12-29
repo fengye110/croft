@@ -1482,6 +1482,9 @@ impl App {
                 self.watch_refs.clear();
                 self.watch_expanded.clear();
                 self.watch_prev.clear();
+                // 同步删除控制台创建的 GDB watchpoint，避免 `info watch`
+                // 仍保留已清空的 watch。
+                self.delete_console_watchpoints(&[]);
                 self.status = format!(
                     "Removed {n} watch expression{}",
                     if n == 1 { "" } else { "s" }
@@ -2202,6 +2205,7 @@ impl App {
             Cmd::FocusTerminal
             | Cmd::ShowProblems
             | Cmd::ShowOutput
+            | Cmd::ShowDebugConsole
             | Cmd::ShowPorts
             | Cmd::ShowCaptures => {
                 if let Some(tab) = BottomPanelTab::ALL

@@ -5,6 +5,7 @@
 use super::*;
 
 mod active_file;
+mod adapter_breakpoints;
 mod adapters;
 mod attach;
 mod breakpoint_list;
@@ -156,6 +157,9 @@ pub(super) struct DebugState {
     /// (breakpoint / step / exception). Drives the "exited without hitting a
     /// breakpoint" end message. Reset when a new session starts.
     pub(super) ever_stopped: bool,
+    /// GDB 调试控制台创建的 watchpoint：GDB 断点号 -> 监视表达式。控制台
+    /// `delete` 删除 watchpoint 时据此把表达式从 WATCH 面板移除。
+    pub(super) console_watchpoints: std::collections::HashMap<i64, String>,
 }
 
 impl DebugState {
@@ -184,6 +188,7 @@ impl DebugState {
             console: Vec::new(),
             console_dropped: 0,
             ever_stopped: false,
+            console_watchpoints: std::collections::HashMap::new(),
         }
     }
 }

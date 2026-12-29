@@ -233,6 +233,11 @@ impl Mi {
     fn enqueue(&mut self, s: &str) -> Result<()> {
         if let Some(r) = s.strip_prefix('*') {
             self.queue.push_back(parse(r)?)
+        } else if let Some(r) = s.strip_prefix('=') {
+            // 异步通知（如 `=breakpoint-created` / `=breakpoint-deleted`）：
+            // 保留给 events() 处理，GDB 控制台添加/删除断点与 watchpoint 时
+            // 前端依赖这些记录同步 BREAKPOINTS / WATCH。
+            self.queue.push_back(parse(r)?)
         } else if s.starts_with(['~', '@', '&']) {
             let text = Parser(&s.as_bytes()[1..]).string()?;
             self.queue.push_back(Record(
@@ -260,6 +265,11 @@ impl Mi {
         self.cmd_timeout(command, Duration::from_secs(15))
     }
     pub fn cmd_timeout(&mut self, command: &str, timeout: Duration) -> Result<Value> {
+        Ok(self.cmd_record_timeout(command, timeout)?.1)
+    }
+    /// 发送 MI 命令并返回结果记录的类型（`done` / `running` / ...）与内容。
+    /// 调用方据此判断 CLI 控制台命令是否让目标恢复运行。
+    pub fn cmd_record_timeout(&mut self, command: &str, timeout: Duration) -> Result<(String, Value)> {
         ensure!(!self.lost, "GDB session lost");
         ensure!(!command.contains(['\r', '\n', '\0']), "invalid MI command");
         self.lost = true;
@@ -294,7 +304,7 @@ impl Mi {
                     matches!(k.as_str(), "running" | "done" | "connected" | "exit"),
                     "unexpected MI result {k}"
                 );
-                return Ok(v);
+                return Ok((k, v));
             }
             self.enqueue(&line)?
         }

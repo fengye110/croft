@@ -69,9 +69,12 @@ fn debug_stop_clears_panel_skips_post_tasks_and_ended_session_retains_console() 
     app.run_debug.session_ended = false;
     app.refresh_debug_panel();
     assert!(
-        app.run_debug.console_tail.is_empty(),
-        "the idle Run panel must not show stale console output"
+        app.run_debug
+            .console_tail
+            .contains(&crate::ansi_text::AnsiLine::plain("all done")),
+        "the bottom DEBUG CONSOLE keeps the last output until a fresh run"
     );
+    assert!(!app.run_debug.debug_active);
 
     // Internal stop before relaunch runs no post-debug cleanup task.
     let (_tmp, mut app) = app_with_cleanup_task();
@@ -1321,6 +1324,176 @@ fn add_watch_via_the_palette_prompt_then_clear_all() {
     app.run_command(crate::widgets::command_palette::Command::DebugClearWatch);
     assert!(app.watch_exprs.is_empty() && app.watch_vals.is_empty());
     assert!(app.status.contains("Removed 1 watch expression"));
+}
+
+/// 轮询直到录制适配器的请求日志包含 `needle`（DAP 请求是紧凑 JSON）。
+fn wait_adapter_log(log: &std::path::Path, needle: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{needle} 未出现在适配器日志: {text}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn watch_map(rows: &[(i64, &str)]) -> std::collections::HashMap<i64, String> {
+    rows.iter().map(|(n, e)| (*n, (*e).to_string())).collect()
+}
+
+/// WATCH 面板删除、编辑与 Remove All 都会同步删除控制台创建的 GDB
+/// watchpoint：按表达式匹配（同表达式多个编号一起删）、保留其它表达式，
+/// 清空时删除全部编号；没有会话时仅清理本地缓存。
+#[test]
+fn watch_panel_removal_edit_and_clear_delete_console_watchpoints() {
+    let (_tmp, mut app, _term, log) = debug_toolbar_app(true);
+    app.watch_exprs = vec![String::from("a"), String::from("b"), String::from("c")];
+    app.debug.console_watchpoints = watch_map(&[(7, "a"), (8, "b"), (9, "c")]);
+
+    // 删除中间的 watch 表达式只删对应编号，保留其它。
+    app.remove_watch_expression(1);
+    assert_eq!(app.watch_exprs, ["a", "c"]);
+    assert!(!app.debug.console_watchpoints.contains_key(&8));
+    assert_eq!(app.debug.console_watchpoints.len(), 2);
+    wait_adapter_log(&log, r#""numbers":[8]"#);
+
+    // 编辑旧表达式同步删除旧编号。
+    app.edit_watch_expression(1, String::from("d"));
+    assert_eq!(app.watch_exprs, ["a", "d"]);
+    assert!(!app.debug.console_watchpoints.contains_key(&9));
+    assert_eq!(
+        app.debug.console_watchpoints.get(&7).map(String::as_str),
+        Some("a")
+    );
+    wait_adapter_log(&log, r#""numbers":[9]"#);
+
+    // 同一表达式的多个 watchpoint（watch + awatch）一起删；别的表达式保留。
+    app.debug.console_watchpoints = watch_map(&[(20, "same"), (21, "same"), (22, "other")]);
+    app.delete_console_watchpoints(&["same"]);
+    assert_eq!(app.debug.console_watchpoints, watch_map(&[(22, "other")]));
+    wait_adapter_log(&log, r#""numbers":[20,21]"#);
+
+    // Remove All Watch Expressions 清空全部控制台 watchpoint。
+    app.watch_exprs = vec![String::from("other")];
+    app.run_command(crate::widgets::command_palette::Command::DebugClearWatch);
+    assert!(app.watch_exprs.is_empty());
+    assert!(app.debug.console_watchpoints.is_empty());
+    wait_adapter_log(&log, r#""numbers":[22]"#);
+
+    // 没有匹配表达式时不改动其它控制台 watchpoint，也不发删除请求。
+    app.debug.console_watchpoints = watch_map(&[(25, "keep")]);
+    app.delete_console_watchpoints(&["absent"]);
+    assert_eq!(app.debug.console_watchpoints, watch_map(&[(25, "keep")]));
+
+    // 空表达式列表走清空全部路径，并按编号升序发送。
+    app.debug.console_watchpoints = watch_map(&[(30, "x"), (31, "y")]);
+    app.delete_console_watchpoints(&[]);
+    assert!(app.debug.console_watchpoints.is_empty());
+    wait_adapter_log(&log, r#""numbers":[30,31]"#);
+
+    // 没有会话时只清缓存，不 panic，也不发请求。
+    app.debug.sessions.clear();
+    app.debug.console_watchpoints = watch_map(&[(40, "z")]);
+    app.delete_console_watchpoints(&["z"]);
+    assert!(app.debug.console_watchpoints.is_empty());
+    app.debug_stop();
+}
+
+/// 适配器 watchpoint 事件：同名表达式已在 WATCH 时重新求值且不重复添加；
+/// 同表达式多个编号依次删除，仅当最后一个移除时从 WATCH 删除；stillPresent
+/// 为 true 时保留 WATCH；新表达式自动加入并登记编号。
+#[test]
+fn adapter_watchpoint_events_track_refresh_and_remove_watch_panel() {
+    use crate::dap::session::AdapterBreakpointChange;
+    let (_tmp, mut app, _term, log) = debug_toolbar_app(true);
+    let change =
+        |deleted: bool, number: i64, expr: &str, still_present: bool| AdapterBreakpointChange {
+            deleted,
+            number,
+            watchpoint: true,
+            path: None,
+            line: 0,
+            function: None,
+            expression: Some(expr.to_string()),
+            still_present,
+        };
+
+    // 同名表达式已在 WATCH：控制台 watch 后不重复添加，清旧值并重新求值。
+    app.watch_exprs = vec![String::from("g")];
+    app.watch_vals
+        .insert(String::from("g"), (String::from("0"), true));
+    app.apply_adapter_breakpoint_change(change(false, 7, "g", false));
+    assert_eq!(app.watch_exprs, ["g"]);
+    assert_eq!(
+        app.debug.console_watchpoints.get(&7).map(String::as_str),
+        Some("g")
+    );
+    assert!(
+        !app.watch_vals.contains_key("g"),
+        "同名 watch 清掉旧值等待重新求值"
+    );
+    let wire = wait_adapter_log(&log, r#""command":"evaluate""#);
+    assert!(
+        wire.contains(r#""context":"watch""#) && wire.contains(r#""expression":"g""#),
+        "{wire}"
+    );
+
+    // 同一表达式的第二个 watchpoint（watch + awatch）：删一个保留 WATCH。
+    app.apply_adapter_breakpoint_change(change(false, 8, "g", false));
+    assert_eq!(app.watch_exprs, ["g"]);
+    assert_eq!(app.debug.console_watchpoints.len(), 2);
+    app.apply_adapter_breakpoint_change(change(true, 7, "g", false));
+    assert_eq!(app.watch_exprs, ["g"], "同表达式仍有编号 8");
+    assert_eq!(app.debug.console_watchpoints, watch_map(&[(8, "g")]));
+    app.apply_adapter_breakpoint_change(change(true, 8, "g", false));
+    assert!(
+        app.watch_exprs.is_empty(),
+        "最后一个同表达式 watchpoint 删除后移除 WATCH"
+    );
+    assert!(app.debug.console_watchpoints.is_empty());
+
+    // 新表达式进入 WATCH 并登记编号；stillPresent 为 true 时删除保留 WATCH。
+    app.apply_adapter_breakpoint_change(change(false, 9, "h", false));
+    assert_eq!(app.watch_exprs, ["h"]);
+    assert_eq!(
+        app.debug.console_watchpoints.get(&9).map(String::as_str),
+        Some("h")
+    );
+    app.apply_adapter_breakpoint_change(change(true, 9, "h", true));
+    assert_eq!(app.watch_exprs, ["h"], "同一位置仍有其它 watchpoint");
+    assert!(app.debug.console_watchpoints.is_empty());
+    app.apply_adapter_breakpoint_change(change(true, 9, "h", false));
+    assert!(app.watch_exprs.is_empty());
+
+    // 缺表达式的 created / deleted 事件忽略，不影响 WATCH。
+    app.apply_adapter_breakpoint_change(AdapterBreakpointChange {
+        deleted: false,
+        number: 60,
+        watchpoint: true,
+        path: None,
+        line: 0,
+        function: None,
+        expression: None,
+        still_present: false,
+    });
+    app.apply_adapter_breakpoint_change(AdapterBreakpointChange {
+        deleted: true,
+        number: 61,
+        watchpoint: true,
+        path: None,
+        line: 0,
+        function: None,
+        expression: None,
+        still_present: false,
+    });
+    assert!(app.watch_exprs.is_empty());
+    assert!(app.debug.console_watchpoints.is_empty());
+    app.debug_stop();
 }
 
 /// #250: the debug config picker lists active-file, launch configs, and Add
@@ -3628,7 +3801,9 @@ fn debug_repl_completion_picker_accepts_by_key_or_click_and_discards_late_replie
             "completion list",
             || {
                 app.poll_dap();
-                draw_screen(app, 120, 32).contains("COMPLETIONS  1/2")
+                draw_screen(app, 120, 32)
+                    .lines()
+                    .any(|line| line.contains("› item") && !line.contains("› items"))
             },
         );
     };
@@ -3643,7 +3818,7 @@ fn debug_repl_completion_picker_accepts_by_key_or_click_and_discards_late_replie
         .lines()
         .position(|line| line.contains("› item"))
         .unwrap();
-    let x = app.run_debug.last_area.x + 4;
+    let x = app.run_debug.last_console_screen_area.x + 4;
     left_click(&mut app, x, y as u16);
     assert_eq!(app.run_debug.repl_input, "item");
     open(&mut app);
@@ -7374,9 +7549,14 @@ fn debug_rows_navigation_delete_and_prompt_handoff() {
     assert_eq!(app.run_debug.repl_input, "a", "Backspace edited the prompt");
     press_in_run_debug(&mut app, KeyCode::Tab);
     assert!(cursor(&app).is_some());
+    app.show_debug_console_tab();
+    draw(&mut app, 120, 40);
     let area = app.run_debug.last_prompt_area;
+    assert!(area.height == 1, "底部 DEBUG CONSOLE 输入行可见");
     left_click(&mut app, area.x + 3, area.y);
     assert_eq!(cursor(&app), None, "the prompt has the keys");
+    assert_eq!(app.focus, Pane::Terminal, "clicking the prompt focuses it");
+    app.focus_pane(Pane::Tree);
 
     // Delete on a watch removes the watch; on a breakpoint removes the breakpoint.
     press_in_run_debug(&mut app, KeyCode::Tab);
@@ -8534,109 +8714,54 @@ fn f5_on_a_rust_file_builds_it_off_the_ui_thread() {
     });
 }
 
-/// DEBUG CONSOLE 输出区：拖拽分隔条调整高度、控制台独立滚轮与滚动条滚动、
-/// 点击标题折叠/展开（展开保留调整后的高度），以及鼠标悬停提示。
+/// DEBUG CONSOLE 底部宽面板：输入行位于面板首行 hairline 下方，输出区占满
+/// 剩余高度并贴底显示最新行；滚轮只滚动控制台，滚动条可跳转首尾；隐藏后
+/// 重新显示仍保留输出与滚动位置。
 #[test]
-fn debug_console_splitter_wheel_scrollbar_and_fold() {
+fn debug_console_bottom_panel_scrolls_and_survives_hide() {
     use crossterm::event::{MouseButton, MouseEventKind};
     let tmp = tempfile::tempdir().unwrap();
     let mut app = app_with_debug_rows(tmp.path());
     app.run_debug.console_tail = (0..30)
         .map(|i| crate::ansi_text::AnsiLine::plain(format!("log {i:02}")))
         .collect();
+    app.show_debug_console_tab();
     draw(&mut app, 120, 40);
-    assert_eq!(app.run_debug.last_console_height, 6);
 
-    let splitter = app.run_debug.last_console_splitter;
-    let bar = app.run_debug.last_console_scrollbar;
     let area = app.run_debug.last_console_area;
-    let label = app.run_debug.last_console_label;
     let prompt = app.run_debug.last_prompt_area;
-    assert!(splitter.width > 1 && splitter.height == 1);
-    assert_eq!(label.y, splitter.y + 1, "分隔条在 DEBUG CONSOLE 标题上方");
-    assert_eq!(prompt.y, label.y + 1, "输入框紧跟标题下方");
-    assert_eq!(area.y, prompt.y + 1, "输出区在输入框下方");
+    let bar = app.run_debug.last_console_scrollbar;
+    assert!(area.height > 6, "底部宽面板输出区高度 {area:?}");
+    assert!(area.y > 10, "DEBUG CONSOLE 位于底部面板: {area:?}");
+    assert_eq!(prompt.y + 1, area.y, "输入行在输出区上方");
     assert_eq!(bar.width, 1);
-    assert_eq!(bar.height, 6);
-    assert_eq!(
-        app.ui_tooltip_at(splitter.x + 2, splitter.y),
-        Some("Drag to resize")
-    );
-    assert_eq!(
-        app.ui_tooltip_at(label.x + 2, label.y),
-        Some("Collapse Debug Console")
+    assert_eq!(bar.height, area.height);
+    assert!(
+        draw_screen(&mut app, 120, 40).contains("log 29"),
+        "默认贴底显示最新输出"
     );
 
     // 控制台区滚轮只滚动控制台，不滚动调试树。
     let tree_scroll = app.run_debug.debug_scroll;
     wheel(&mut app, MouseEventKind::ScrollUp, area.x + 1, area.y);
     assert_eq!(app.run_debug.debug_scroll, tree_scroll);
+    let top = 30usize - usize::from(area.height) - 3;
     let screen = draw_screen(&mut app, 120, 40);
-    assert!(screen.contains("log 21"), "{screen}");
+    assert!(screen.contains(&format!("log {top:02}")), "{screen}");
     assert!(!screen.contains("log 29"), "{screen}");
     for _ in 0..12 {
         wheel(&mut app, MouseEventKind::ScrollDown, area.x + 1, area.y);
     }
-    let screen = draw_screen(&mut app, 120, 40);
-    assert!(screen.contains("log 29"), "{screen}");
+    assert!(draw_screen(&mut app, 120, 40).contains("log 29"));
 
-    // 拖动分隔条向上 4 行：高度 6 -> 10。
-    app.handle_mouse(mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        splitter.x + 2,
-        splitter.y,
-    ));
-    assert_eq!(
-        app.gesture,
-        Some(Gesture::Splitter(SplitterDrag::RunDebugConsole {
-            press_row: splitter.y,
-            start_rows: 6,
-        }))
-    );
-    app.handle_mouse(mouse(
-        MouseEventKind::Drag(MouseButton::Left),
-        splitter.x + 2,
-        splitter.y - 4,
-    ));
-    app.handle_mouse(mouse(
-        MouseEventKind::Up(MouseButton::Left),
-        splitter.x + 2,
-        splitter.y - 4,
-    ));
-    draw(&mut app, 120, 40);
-    assert_eq!(app.run_debug.console_height, Some(10));
-    assert_eq!(app.run_debug.last_console_height, 10);
-
-    // 点击标题折叠/展开：展开保持拖拽后的高度。
-    let label = app.run_debug.last_console_label;
-    left_click(&mut app, label.x + 2, label.y);
-    draw(&mut app, 120, 40);
-    assert!(app.run_debug.console_collapsed);
-    assert_eq!(app.run_debug.last_console_height, 0);
-    assert_eq!(app.run_debug.last_console_splitter, Rect::default());
-    assert_eq!(app.run_debug.last_console_scrollbar, Rect::default());
-    let label = app.run_debug.last_console_label;
-    assert_eq!(
-        app.ui_tooltip_at(label.x + 2, label.y),
-        Some("Expand Debug Console")
-    );
-    let screen = draw_screen(&mut app, 120, 40);
-    assert!(screen.contains("▸ DEBUG CONSOLE"), "{screen}");
-    assert!(!screen.contains("log 29"), "{screen}");
-
-    left_click(&mut app, label.x + 2, label.y);
-    draw(&mut app, 120, 40);
-    assert!(!app.run_debug.console_collapsed);
-    assert_eq!(app.run_debug.last_console_height, 10);
-
-    // 控制台滚动条：点击顶部回到第一行，拖到底部回到最新行。
-    let bar = app.run_debug.last_console_scrollbar;
+    // 点击滚动条顶部跳到第一行，拖到底部回到最新行。
     left_click(&mut app, bar.x, bar.y);
+    assert_eq!(app.gesture, Some(Gesture::Scrollbar(Bar::RunDebugConsole)));
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bar.y));
     let screen = draw_screen(&mut app, 120, 40);
     assert!(screen.contains("log 00"), "{screen}");
+    assert!(!screen.contains("log 29"), "{screen}");
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), bar.x, bar.y));
-    assert_eq!(app.gesture, Some(Gesture::Scrollbar(Bar::RunDebugConsole)));
     let bottom = bar.y + bar.height - 1;
     app.handle_mouse(mouse(
         MouseEventKind::Drag(MouseButton::Left),
@@ -8646,6 +8771,24 @@ fn debug_console_splitter_wheel_scrollbar_and_fold() {
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bottom));
     let screen = draw_screen(&mut app, 120, 40);
     assert!(screen.contains("log 29"), "{screen}");
+
+    // 滚到顶部后点击隐藏按钮收起面板，再打开 DEBUG CONSOLE 标签仍保留
+    // 之前的滚动位置和输出。
+    let bar = app.run_debug.last_console_scrollbar;
+    left_click(&mut app, bar.x, bar.y);
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bar.y));
+    let hide = app.panel_hits.hide_button;
+    assert!(hide.width > 0, "底部面板显示隐藏按钮");
+    left_click(&mut app, hide.x, hide.y);
+    draw(&mut app, 120, 40);
+    assert!(!app.show_terminal, "点击隐藏按钮收起底部面板");
+    app.show_debug_console_tab();
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(
+        screen.contains("log 00"),
+        "重新显示后保留滚动位置:\n{screen}"
+    );
+    assert!(!screen.contains("log 29"), "{screen}");
 }
 
 /// 调试控制台尾部保留 200 行，寄存器列表等长输出向上滚动仍能看到更早输出。
@@ -8673,11 +8816,15 @@ fn debug_console_mouse_selection_ctrl_c_right_click_and_select_all() {
     app.run_debug.console_tail = (0..30)
         .map(|i| crate::ansi_text::AnsiLine::plain(format!("log line {i:02} with token")))
         .collect();
+    app.show_debug_console_tab();
     draw(&mut app, 120, 40);
     let area = app.run_debug.last_console_area;
     let text_x = area.x + 1;
-    assert_eq!(app.run_debug.last_console_height, 6);
-    // 可见最后 6 行 log 24..29；第一行 y=area.y，"log line " 宽 9 列。
+    assert!(area.height > 0, "底部 DEBUG CONSOLE 输出区可见");
+    // 可见最后 area.height 行；第一行 y=area.y，"log line " 宽 9 列。
+    let first = 30usize - usize::from(area.height);
+    let token = format!("{first:02}");
+    let token_end = text_x + 9 + token.chars().count() as u16;
     let row_y = area.y;
     app.handle_mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
@@ -8686,17 +8833,17 @@ fn debug_console_mouse_selection_ctrl_c_right_click_and_select_all() {
     ));
     app.handle_mouse(mouse(
         MouseEventKind::Drag(MouseButton::Left),
-        text_x + 11,
+        token_end,
         row_y,
     ));
     app.handle_mouse(mouse(
         MouseEventKind::Up(MouseButton::Left),
-        text_x + 11,
+        token_end,
         row_y,
     ));
     assert_eq!(
         app.run_debug.console_selection_text().map(|(s, _)| s),
-        Some(String::from("24"))
+        Some(token.clone())
     );
 
     crate::clipboard::test_clip::mock_write("before");
@@ -8704,7 +8851,7 @@ fn debug_console_mouse_selection_ctrl_c_right_click_and_select_all() {
         .unwrap();
     assert_eq!(
         crate::clipboard::test_clip::mock_read().as_deref(),
-        Some("24"),
+        Some(token.as_str()),
         "Ctrl+C 应复制控制台选区"
     );
     assert!(app.status.starts_with("Copied "), "status={}", app.status);
@@ -8735,7 +8882,7 @@ fn debug_console_mouse_selection_ctrl_c_right_click_and_select_all() {
     app.dispatch_menu_action(copy_action, app.tree.root.clone());
     assert_eq!(
         crate::clipboard::test_clip::mock_read().as_deref(),
-        Some("24"),
+        Some(token.as_str()),
         "右键 Copy 应复制当前选区"
     );
 
@@ -8778,10 +8925,14 @@ fn debug_console_copy_on_select_and_idle_retained_selection() {
     app.run_debug.console_tail = (0..30)
         .map(|i| crate::ansi_text::AnsiLine::plain(format!("log line {i:02} with token")))
         .collect();
+    app.show_debug_console_tab();
     draw(&mut app, 120, 40);
     let area = app.run_debug.last_console_area;
     let text_x = area.x + 1;
     let row_y = area.y;
+    let first = 30usize - usize::from(area.height);
+    let token = format!("{first:02}");
+    let token_end = text_x + 9 + token.chars().count() as u16;
     crate::clipboard::test_clip::mock_write("before");
     app.handle_mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
@@ -8790,17 +8941,17 @@ fn debug_console_copy_on_select_and_idle_retained_selection() {
     ));
     app.handle_mouse(mouse(
         MouseEventKind::Drag(MouseButton::Left),
-        text_x + 11,
+        token_end,
         row_y,
     ));
     app.handle_mouse(mouse(
         MouseEventKind::Up(MouseButton::Left),
-        text_x + 11,
+        token_end,
         row_y,
     ));
     assert_eq!(
         crate::clipboard::test_clip::mock_read().as_deref(),
-        Some("24"),
+        Some(token.as_str()),
         "松手按 Copy on Selection 自动复制"
     );
 
@@ -8829,6 +8980,7 @@ fn debug_console_copy_on_select_and_idle_retained_selection() {
             .collect(),
         0,
     );
+    idle.show_debug_console_tab();
     draw(&mut idle, 120, 40);
     let console = idle.run_debug.last_console_area;
     assert!(console.height > 0, "空闲面板应显示保留的控制台");

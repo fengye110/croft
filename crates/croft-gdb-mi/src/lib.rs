@@ -29,17 +29,55 @@ fn read_dap(r: &mut impl BufRead) -> Result<Value> {
     r.read_exact(&mut b)?;
     Ok(serde_json::from_slice(&b)?)
 }
-struct Writer(u64);
+struct Writer {
+    seq: u64,
+    #[cfg(test)]
+    captured: Option<Vec<u8>>,
+}
 impl Writer {
+    fn new() -> Self {
+        Self {
+            seq: 0,
+            #[cfg(test)]
+            captured: None,
+        }
+    }
+    #[cfg(test)]
+    fn capturing() -> Self {
+        Self {
+            seq: 0,
+            captured: Some(Vec::new()),
+        }
+    }
     fn send(&mut self, mut msg: Value) -> Result<()> {
-        self.0 += 1;
-        msg["seq"] = json!(self.0);
+        self.seq += 1;
+        msg["seq"] = json!(self.seq);
         let data = serde_json::to_vec(&msg)?;
+        #[cfg(test)]
+        if let Some(buf) = &mut self.captured {
+            // 测试里把每个 DAP 消息按行追加，便于直接解析检查。
+            buf.extend_from_slice(&data);
+            buf.push(b'\n');
+            return Ok(());
+        }
         let mut w = io::stdout().lock();
         write!(w, "Content-Length: {}\r\n\r\n", data.len())?;
         w.write_all(&data)?;
         w.flush()?;
         Ok(())
+    }
+    #[cfg(test)]
+    fn captured(&self) -> Vec<Value> {
+        self.captured
+            .as_deref()
+            .map(|bytes| {
+                std::str::from_utf8(bytes)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str(line).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
     fn event(&mut self, name: &str, body: Value) -> Result<()> {
         self.send(json!({"type":"event","event":name,"body":body}))
@@ -85,6 +123,7 @@ const GDB_COMMAND_WORDS: &[&str] = &[
     "append",
     "apropos",
     "attach",
+    "aw",
     "awatch",
     "b",
     "backtrace",
@@ -180,6 +219,8 @@ const GDB_COMMAND_WORDS: &[&str] = &[
     "rs",
     "rsi",
     "run",
+    "rw",
+    "rwatch",
     "s",
     "select-frame",
     "set",
@@ -206,6 +247,7 @@ const GDB_COMMAND_WORDS: &[&str] = &[
     "until",
     "up",
     "w",
+    "wa",
     "watch",
     "where",
     "while",
@@ -213,10 +255,80 @@ const GDB_COMMAND_WORDS: &[&str] = &[
     "x",
 ];
 
-/// 无参数时也能明确识别为只读调试命令的词。运行控制命令（`run`、`next`、
-/// `continue`、`load` 等）以及 `info`/`list` 等合法变量名不在此列，须用
-/// `/gdb <命令>` 或 `-exec <命令>` 显式执行，避免误触发或重启目标。
-const GDB_BARE_COMMANDS: &[&str] = &["backtrace", "bt", "disas", "disassemble", "where"];
+/// 无参数时也按 GDB CLI 命令执行的常用调试指令：运行控制（`next`/`step`/
+/// `continue`/`finish` 及其缩写）、`delete`、`list` 以及 watch/rwatch/awatch。
+/// `run`、`load`、`info` 等仍须用 `/gdb <命令>` 或 `-exec <命令>` 显式执行，
+/// 避免与同名变量混淆或误重启目标。
+const GDB_BARE_COMMANDS: &[&str] = &[
+    "backtrace",
+    "bt",
+    "c",
+    "cont",
+    "continue",
+    "d",
+    "delete",
+    "disas",
+    "disassemble",
+    "fin",
+    "finish",
+    "l",
+    "list",
+    "n",
+    "next",
+    "s",
+    "step",
+    "where",
+];
+
+/// 执行后会恢复目标运行的 GDB CLI 命令首词（含常见缩写）。发送前先清除
+/// 当前停止点的 varobj，避免目标运行后再发 `-var-delete`。
+const RESUMING_GDB_COMMANDS: &[&str] = &[
+    "advance",
+    "c",
+    "cont",
+    "continue",
+    "fin",
+    "finish",
+    "j",
+    "jump",
+    "n",
+    "next",
+    "nexti",
+    "ni",
+    "r",
+    "rc",
+    "return",
+    "reverse-continue",
+    "reverse-finish",
+    "reverse-next",
+    "reverse-nexti",
+    "reverse-step",
+    "reverse-stepi",
+    "rn",
+    "rni",
+    "rs",
+    "rsi",
+    "run",
+    "s",
+    "signal",
+    "si",
+    "start",
+    "starti",
+    "step",
+    "stepi",
+    "u",
+    "until",
+];
+
+fn gdb_command_resumes(line: &str) -> bool {
+    let word = line
+        .trim_start()
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    RESUMING_GDB_COMMANDS.contains(&word.as_str())
+}
 
 /// 支持 `/` 格式修饰的 GDB 命令（如 `p/x expr`、`x/4i addr`）。
 const FORMAT_GDB_COMMANDS: &[&str] = &["p", "print", "x", "examine"];
@@ -306,6 +418,12 @@ fn looks_like_gdb_command(input: &str) -> bool {
         return !looks_like_expression_tail(arg);
     }
     let rest = tail.trim_start();
+    // watchpoint 命令的参数本身就是被监视表达式（如 `-l x`、`*ptr`、`&x`），
+    // 即使以运算符开头也按 GDB 命令执行；否则会被误当作同名变量的表达式。
+    if matches!(base, "watch" | "rwatch" | "awatch" | "wa" | "rw" | "aw") {
+        // 无参数的 watch 命令没有意义，仍按同名变量表达式求值。
+        return !rest.is_empty();
+    }
     if rest.is_empty() {
         return GDB_BARE_COMMANDS.contains(&base);
     }
@@ -425,6 +543,175 @@ enum Ref {
     Registers(u64, u64),
     Children(String),
 }
+
+/// GDB 断点在 Croft 前端对应的种类：用于把 `=breakpoint-created` /
+/// `=breakpoint-deleted` 通知映射到源码断点、函数断点或 WATCH。
+#[derive(Clone)]
+enum TrackedKind {
+    /// 源码断点：`path`/`line` 是前端断点表中的位置；`setBreakpoints` 的
+    /// 断点保留请求行号，控制台创建的断点使用 GDB 解析出的实际位置。
+    Source { path: String, line: u64 },
+    /// 没有源码位置（或前端以函数名设置）的函数断点。
+    Function { name: String },
+    /// `watch` / `rwatch` / `awatch` 创建的 watchpoint 表达式。
+    Watch { expression: String },
+    /// 地址断点、catchpoint、内部临时断点等不进入前端列表的断点。
+    Other,
+}
+
+#[derive(Clone)]
+struct TrackedBreakpoint {
+    /// GDB 返回的原始 `bkpt={...}` 数据（已过滤内部临时断点）。
+    bkpt: Value,
+    kind: TrackedKind,
+}
+
+fn bkpt_type(bkpt: &Value) -> String {
+    bkpt["type"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn bkpt_is_watchpoint(bkpt: &Value) -> bool {
+    let ty = bkpt_type(bkpt);
+    // 老版本/部分目标的 GDB 通知可能缺少 `type` 字段，但 watchpoint 一定带
+    // `what` 或 `wpt`；普通断点没有这两个字段，据此兜底识别。
+    ty.contains("watchpoint")
+        || bkpt["what"].as_str().is_some_and(|s| !s.trim().is_empty())
+        || bkpt.get("wpt").is_some_and(Value::is_object)
+}
+
+fn bkpt_is_normal_breakpoint(bkpt: &Value) -> bool {
+    matches!(
+        bkpt_type(bkpt).as_str(),
+        "breakpoint" | "hw breakpoint" | "hardware breakpoint"
+    )
+}
+
+fn bkpt_watch_expression(bkpt: &Value) -> Option<String> {
+    let raw = bkpt["what"]
+        .as_str()
+        .or_else(|| bkpt.pointer("/wpt/expression").and_then(Value::as_str))
+        .or_else(|| bkpt.pointer("/wpt/exp").and_then(Value::as_str))
+        .or_else(|| bkpt["original-location"].as_str())?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // `watch -l` / `watch -location` 的表达式前会带选项前缀（GDB 的 MI
+    // `what` 字段保留成 `-location expr`），前端表达式应去掉它才能求值。
+    let mut expr = raw;
+    for prefix in ["-location", "-l"] {
+        if let Some(rest) = expr.strip_prefix(prefix)
+            && rest.starts_with(char::is_whitespace)
+        {
+            expr = rest.trim_start();
+            break;
+        }
+    }
+    (!expr.is_empty()).then(|| expr.to_string())
+}
+
+fn bkpt_source_path(bkpt: &Value) -> Option<String> {
+    bkpt["fullname"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| bkpt["file"].as_str().filter(|s| !s.is_empty()))
+        .map(str::to_string)
+}
+
+fn bkpt_source_line(bkpt: &Value) -> Option<u64> {
+    num(&bkpt["line"]).ok().filter(|line| *line > 0)
+}
+
+/// MI 内部临时断点（如 `-exec-run --start` 创建的 `-qualified main`）的
+/// `original-location` 以 `-` 开头；它们不应出现在 BREAKPOINTS 中。
+fn is_mi_internal_breakpoint(bkpt: &Value) -> bool {
+    bkpt["original-location"]
+        .as_str()
+        .is_some_and(|s| s.trim_start().starts_with('-'))
+}
+
+fn classify_cli_breakpoint(bkpt: &Value) -> TrackedKind {
+    if bkpt_is_watchpoint(bkpt) {
+        return bkpt_watch_expression(bkpt)
+            .map(|expression| TrackedKind::Watch { expression })
+            .unwrap_or(TrackedKind::Other);
+    }
+    if !bkpt_is_normal_breakpoint(bkpt) {
+        return TrackedKind::Other;
+    }
+    if let (Some(path), Some(line)) = (bkpt_source_path(bkpt), bkpt_source_line(bkpt)) {
+        return TrackedKind::Source { path, line };
+    }
+    let location = bkpt["original-location"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("");
+    if !location.is_empty() && !location.starts_with('-') && !location.starts_with('*') {
+        return TrackedKind::Function {
+            name: location.to_string(),
+        };
+    }
+    if let Some(func) = bkpt["func"].as_str().filter(|s| !s.is_empty()) {
+        return TrackedKind::Function {
+            name: func.to_string(),
+        };
+    }
+    TrackedKind::Other
+}
+
+fn same_source_path(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// 被删除断点的实际位置键，用于判断同一位置是否仍有其它断点（例如同一
+/// 行被编辑器与调试控制台各设了一次），从而不让前端误删仍生效的断点。
+fn bkpt_source_position(tracked: &TrackedBreakpoint) -> Option<(String, u64)> {
+    if let (Some(path), Some(line)) = (
+        bkpt_source_path(&tracked.bkpt),
+        bkpt_source_line(&tracked.bkpt),
+    ) {
+        return Some((path, line));
+    }
+    match &tracked.kind {
+        TrackedKind::Source { path, line } => Some((path.clone(), *line)),
+        _ => None,
+    }
+}
+
+/// 发给前端的 `croft/breakpoint` 事件体。
+fn breakpoint_event(id: u64, change: &str, kind: &TrackedKind, still_present: bool) -> Value {
+    let mut body = json!({
+        "change": change,
+        "number": id,
+        "watchpoint": false,
+        "stillPresent": still_present,
+    });
+    match kind {
+        TrackedKind::Source { path, line } => {
+            body["path"] = json!(path);
+            body["line"] = json!(line);
+        }
+        TrackedKind::Function { name } => {
+            body["function"] = json!(name);
+        }
+        TrackedKind::Watch { expression } => {
+            body["watchpoint"] = json!(true);
+            body["expression"] = json!(expression);
+        }
+        TrackedKind::Other => {}
+    }
+    body
+}
 // GDB passes -exec-arguments through the startup shell on Unix.
 fn argument(v: &Value) -> Result<String> {
     let s = strv(v)?;
@@ -517,6 +804,9 @@ struct Session {
     serial: u64,
     objects: Vec<String>,
     initial: bool,
+    /// 当前 GDB 会话中已知断点的缓存（前端 setBreakpoints 创建的断点与控制台
+    /// CLI 创建的断点），用于同步 `=breakpoint-created`/`deleted` 通知。
+    bkpts: HashMap<u64, TrackedBreakpoint>,
 }
 impl Session {
     fn start(a: &Value, attached: bool) -> Result<Self> {
@@ -687,6 +977,7 @@ impl Session {
             serial: 0,
             objects: vec![],
             initial: false,
+            bkpts: HashMap::new(),
         })
     }
     fn handle(&mut self, r: Ref) -> u64 {
@@ -719,15 +1010,29 @@ impl Session {
         // 的成功与失败报告都带上原 source，否则会被前端全部丢弃。
         let source = (!functions && a["source"].is_object()).then(|| a["source"].clone());
         let group = if functions {
-            "functions".into()
+            "functions".to_string()
         } else {
-            format!("file:{file}")
+            self.file_group_key(file)
         };
-        if let Some(old) = self.points.get(&group)
-            && !old.is_empty()
-        {
-            let ids = old.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-            self.g.cmd(&format!("-break-delete {ids}"))?;
+        if let Some(old) = self.points.get(&group) {
+            // 已被调试控制台删除的旧号不再发给 GDB，避免 `-break-delete`
+            // 因编号不存在而让整次 setBreakpoints 失败。
+            let live: Vec<u64> = old
+                .iter()
+                .copied()
+                .filter(|id| self.bkpts.contains_key(id))
+                .collect();
+            if !live.is_empty() {
+                let ids = live
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.g.cmd(&format!("-break-delete {ids}"))?;
+            }
+            for id in live {
+                self.bkpts.remove(&id);
+            }
         }
         let mut result = vec![];
         let mut ids = vec![];
@@ -759,6 +1064,23 @@ impl Session {
                 let p = &v["bkpt"];
                 let id = num(&p["number"])?;
                 ids.push(id);
+                let kind = if functions {
+                    TrackedKind::Function {
+                        name: b["name"].as_str().unwrap_or("").to_string(),
+                    }
+                } else {
+                    TrackedKind::Source {
+                        path: file.to_string(),
+                        line: b["line"].as_u64().unwrap_or(0),
+                    }
+                };
+                self.bkpts.insert(
+                    id,
+                    TrackedBreakpoint {
+                        bkpt: p.clone(),
+                        kind,
+                    },
+                );
                 let mut out = json!({"id":id,"verified":true,"line":num(&p["line"]).ok().or(b["line"].as_u64())});
                 if let Some(source) = &source {
                     out["source"] = source.clone();
@@ -775,6 +1097,233 @@ impl Session {
         }
         self.points.insert(group, ids);
         Ok(json!({"breakpoints":result}))
+    }
+
+    /// 源码文件对应的 `points` 分组键：复用已有（可能是控制台断点创建的）
+    /// 分组，路径不同写法（相对/绝对、软链接）时也能归到同一组一起替换。
+    fn file_group_key(&self, file: &str) -> String {
+        let direct = format!("file:{file}");
+        if self.points.contains_key(&direct) {
+            return direct;
+        }
+        if let Some(existing) = self
+            .points
+            .keys()
+            .filter_map(|k| k.strip_prefix("file:"))
+            .find(|existing| same_source_path(existing, file))
+        {
+            return format!("file:{existing}");
+        }
+        direct
+    }
+
+    /// 处理 GDB 断点异步通知（`=breakpoint-created` / `=breakpoint-modified`）：
+    /// 调试控制台执行 `break` / `watch` / `rwatch` / `awatch` 等命令后，
+    /// 把新增断点同步给前端并登记到 `points` 分组。
+    fn handle_breakpoint_notification(
+        &mut self,
+        w: &mut Writer,
+        _kind: &str,
+        v: &Value,
+    ) -> Result<()> {
+        let bkpt = &v["bkpt"];
+        let Ok(id) = num(&bkpt["number"]) else {
+            return Ok(());
+        };
+        // 已在缓存中的断点只刷新原始数据，不再重复通知前端。这样控制台命令
+        // 之后的 `-break-list` 对账与随后到达的异步通知不会重复创建条目。
+        if let Some(tracked) = self.bkpts.get_mut(&id) {
+            tracked.bkpt = bkpt.clone();
+            return Ok(());
+        }
+        let bp_kind = classify_cli_breakpoint(bkpt);
+        if matches!(bp_kind, TrackedKind::Other) {
+            return Ok(());
+        }
+        // `-exec-run --start` 等 MI 内部临时断点不进入 BREAKPOINTS；watchpoint
+        // 的 `original-location` 可能带 `-l` 等选项，不按内部断点过滤。
+        if !matches!(bp_kind, TrackedKind::Watch { .. }) && is_mi_internal_breakpoint(bkpt) {
+            return Ok(());
+        }
+        self.bkpts.insert(
+            id,
+            TrackedBreakpoint {
+                bkpt: bkpt.clone(),
+                kind: bp_kind.clone(),
+            },
+        );
+        match &bp_kind {
+            TrackedKind::Source { .. } => {
+                let file = bkpt_source_path(bkpt).unwrap_or_default();
+                if !file.is_empty() {
+                    let group = self.file_group_key(&file);
+                    let ids = self.points.entry(group).or_default();
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            TrackedKind::Function { .. } => {
+                let ids = self.points.entry("functions".to_string()).or_default();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            TrackedKind::Watch { .. } | TrackedKind::Other => {}
+        }
+        w.event(
+            "croft/breakpoint",
+            breakpoint_event(id, "created", &bp_kind, false),
+        )?;
+        Ok(())
+    }
+
+    /// 用 `-break-list` 对账 GDB 侧 watchpoint 与本地缓存：控制台 `watch` /
+    /// `rwatch` / `awatch` 或 `delete` 执行后调用，补发缺失的 `croft/breakpoint`
+    /// 事件并把已消失的 watchpoint 从缓存与前端 WATCH 移除。部分 GDB/远程目标
+    /// 的异步通知可能延迟或缺失，对账保证 WATCH 面板与控制台创建结果一致。
+    fn sync_watchpoints_from_break_list(&mut self) -> Result<()> {
+        let v = self.g.cmd("-break-list")?;
+        let mut live: HashMap<u64, Value> = HashMap::new();
+        for item in items(&v["BreakpointTable"]["body"]) {
+            // MI 解析器会把数组里的 `bkpt={...}` 解包成 bkpt 对象本身；
+            // 兼容带显式 `bkpt` 包装的结构。
+            let bkpt = item.get("bkpt").filter(|v| v.is_object()).unwrap_or(item);
+            let Ok(id) = num(&bkpt["number"]) else {
+                continue;
+            };
+            if bkpt_is_watchpoint(bkpt) {
+                live.insert(id, bkpt.clone());
+            }
+        }
+        let mut events = Vec::new();
+        for (&id, bkpt) in &live {
+            if self.bkpts.contains_key(&id) {
+                continue;
+            }
+            let Some(expression) = bkpt_watch_expression(bkpt) else {
+                continue;
+            };
+            let bp_kind = TrackedKind::Watch { expression };
+            self.bkpts.insert(
+                id,
+                TrackedBreakpoint {
+                    bkpt: bkpt.clone(),
+                    kind: bp_kind.clone(),
+                },
+            );
+            events.push((id, breakpoint_event(id, "created", &bp_kind, false)));
+        }
+        let removed: Vec<u64> = self
+            .bkpts
+            .iter()
+            .filter(|(id, tracked)| {
+                matches!(tracked.kind, TrackedKind::Watch { .. }) && !live.contains_key(id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in removed {
+            if let Some(tracked) = self.bkpts.remove(&id) {
+                let still_present = self.breakpoint_location_remains(&tracked);
+                events.push((
+                    id,
+                    breakpoint_event(id, "deleted", &tracked.kind, still_present),
+                ));
+            }
+        }
+        events.sort_by_key(|(id, _)| *id);
+        for (_, body) in events {
+            self.g
+                .queue
+                .push_back(Record("croft/breakpoint".into(), body));
+        }
+        ensure!(self.g.queue.len() < 8192, "MI event backlog");
+        Ok(())
+    }
+
+    /// 处理 `croft/deleteBreakpoints`：前端从 WATCH 删除/编辑表达式时，删除
+    /// 对应的 GDB 断点（控制台创建的 watchpoint）。MI 的 `-break-delete` 不产生
+    /// `=breakpoint-deleted` 通知，这里主动生成等价事件并入队由 `events()` 发送。
+    fn delete_breakpoints(&mut self, ids: &[u64]) -> Result<()> {
+        let mut events = Vec::new();
+        for &id in ids {
+            for group in self.points.values_mut() {
+                group.retain(|n| *n != id);
+            }
+            self.points.retain(|_, group| !group.is_empty());
+            if let Some(tracked) = self.bkpts.remove(&id)
+                && !matches!(tracked.kind, TrackedKind::Other)
+            {
+                let still_present = self.breakpoint_location_remains(&tracked);
+                events.push(breakpoint_event(
+                    id,
+                    "deleted",
+                    &tracked.kind,
+                    still_present,
+                ));
+            }
+            // 编号可能已被控制台删除，忽略单个失败，继续删其余编号。
+            let _ = self.g.cmd(&format!("-break-delete {id}"));
+        }
+        for body in events {
+            self.g
+                .queue
+                .push_back(Record("croft/breakpoint".into(), body));
+        }
+        ensure!(self.g.queue.len() < 8192, "MI event backlog");
+        Ok(())
+    }
+
+    /// 处理 `=breakpoint-deleted`：从所有分组中移除已删断点号（GDB 控制台
+    /// `delete` 也可能删除前端推送的断点），并告知前端从 BREAKPOINTS / WATCH
+    /// 移除对应条目；同一位置仍有其它断点时保留前端条目。
+    fn handle_breakpoint_deleted(&mut self, w: &mut Writer, v: &Value) -> Result<()> {
+        let Ok(id) = num(&v["id"]) else {
+            return Ok(());
+        };
+        for ids in self.points.values_mut() {
+            ids.retain(|n| *n != id);
+        }
+        self.points.retain(|_, ids| !ids.is_empty());
+        let Some(tracked) = self.bkpts.remove(&id) else {
+            return Ok(());
+        };
+        if matches!(tracked.kind, TrackedKind::Other) {
+            return Ok(());
+        }
+        let still_present = self.breakpoint_location_remains(&tracked);
+        w.event(
+            "croft/breakpoint",
+            breakpoint_event(id, "deleted", &tracked.kind, still_present),
+        )?;
+        Ok(())
+    }
+
+    /// 被删断点的位置（源码行 / 函数名 / watch 表达式）是否仍有其它断点。
+    fn breakpoint_location_remains(&self, removed: &TrackedBreakpoint) -> bool {
+        match &removed.kind {
+            TrackedKind::Watch { expression } => {
+                self.bkpts.values().any(|other| match &other.kind {
+                    TrackedKind::Watch { expression: e } => e.trim() == expression.trim(),
+                    _ => false,
+                })
+            }
+            TrackedKind::Source { .. } => {
+                let Some((path, line)) = bkpt_source_position(removed) else {
+                    return false;
+                };
+                self.bkpts.values().any(|other| {
+                    matches!(other.kind, TrackedKind::Source { .. })
+                        && bkpt_source_position(other)
+                            .is_some_and(|(p, l)| l == line && same_source_path(&p, &path))
+                })
+            }
+            TrackedKind::Function { name } => self.bkpts.values().any(|other| match &other.kind {
+                TrackedKind::Function { name: other_name } => other_name.trim() == name.trim(),
+                _ => false,
+            }),
+            TrackedKind::Other => false,
+        }
     }
     fn var(&mut self, name: &str, t: u64, f: u64) -> Result<Value> {
         ensure!(self.objects.len() < 512, "variable limit");
@@ -895,6 +1444,17 @@ impl Session {
                 self.interrupt()?;
                 Ok(json!({}))
             }
+            // 前端删除 WATCH 表达式时同步删除 GDB 中对应的 watchpoint：
+            // 目标运行中也可以删除，因此放在暂停态检查之前。
+            "croft/deleteBreakpoints" => {
+                ensure!(self.ready, "wait for the debugger to finish starting");
+                let ids: Vec<u64> = items(&a["numbers"])
+                    .iter()
+                    .filter_map(|v| num(v).ok())
+                    .collect();
+                self.delete_breakpoints(&ids)?;
+                Ok(json!({}))
+            }
             _ if !self.ready || self.running => bail!("wait for a stopped target"),
             "stackTrace" => {
                 let from = a["startFrame"].as_u64().unwrap_or(0);
@@ -934,8 +1494,14 @@ impl Session {
                         !forbidden_gdb_console_command(&line, false),
                         "command not allowed: shell/source/python/eval are disabled in the debug console"
                     );
-                    self.g
-                        .cmd_timeout(
+                    // `next`/`step`/`continue`/`finish` 等会让目标重新运行：
+                    // 先清掉当前停止点的 varobj，运行中不能再发 `-var-delete`。
+                    if gdb_command_resumes(&line) {
+                        self.clear();
+                    }
+                    let (status, _) = self
+                        .g
+                        .cmd_record_timeout(
                             &format!(
                                 "-interpreter-exec --thread {t} --frame {f} console {}",
                                 quote(&line)?
@@ -943,6 +1509,41 @@ impl Session {
                             Duration::from_secs(60),
                         )
                         .with_context(|| format!("GDB command failed: {line}"))?;
+                    if status == "running" {
+                        self.running = true;
+                        // 未在预判集合里的命令也可能恢复运行；丢弃已失效的
+                        // varobj 句柄，避免后续请求引用旧对象。
+                        self.refs.clear();
+                        self.objects.clear();
+                        return Ok(json!({
+                            "result": "",
+                            "variablesReference": 0,
+                            "running": true
+                        }));
+                    }
+                    // `watch`/`rwatch`/`awatch` 与 `delete` 会改变 watchpoint
+                    // 集合：用 `-break-list` 对账，避免异步通知延迟/缺失时
+                    // WATCH 面板与控制台结果不同步。
+                    let verb = line
+                        .trim_start()
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if matches!(
+                        verb.as_str(),
+                        "watch"
+                            | "rwatch"
+                            | "awatch"
+                            | "wa"
+                            | "rw"
+                            | "aw"
+                            | "delete"
+                            | "d"
+                            | "clear"
+                    ) {
+                        let _ = self.sync_watchpoints_from_break_list();
+                    }
                     return Ok(json!({"result":"","variablesReference":0}));
                 }
                 self.var(e, t, f)
@@ -1104,6 +1705,17 @@ impl Session {
                     }
                     w.event("stopped", body)?;
                 }
+                "breakpoint-created" | "breakpoint-modified" => {
+                    self.handle_breakpoint_notification(w, &k, &v)?;
+                }
+                "breakpoint-deleted" => {
+                    self.handle_breakpoint_deleted(w, &v)?;
+                }
+                // 桥接层内部生成的事件（例如前端删除 watchpoint 后的
+                // `croft/breakpoint` deleted 通知）。
+                "croft/breakpoint" => {
+                    w.event("croft/breakpoint", v)?;
+                }
                 _ => (),
             }
         }
@@ -1121,7 +1733,7 @@ pub fn serve() -> Result<()> {
             }
         }
     });
-    let mut w = Writer(0);
+    let mut w = Writer::new();
     let mut session: Option<Session> = None;
     let mut init = false;
     loop {
@@ -1320,6 +1932,16 @@ while IFS= read -r line; do
         *"-break-insert"*)
             printf '%s^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="0x08000010",func="tick",file="tick.c",line="4"}\n' "$token"
             ;;
+        *"-break-list"*)
+            if [ -f @WATCHLIST@ ]; then
+                sed "s/@TOKEN@/$token/g" @WATCHLIST@
+            else
+                printf '%s^done,BreakpointTable={body=[]}\n' "$token"
+            fi
+            ;;
+        *"-break-delete 999"*)
+            printf '%s^error,msg="No breakpoint number 999."\n' "$token"
+            ;;
         *"-target-download"*)
             if [ "@FAIL_LOAD@" = "1" ]; then
                 printf '%s^error,msg="simulated load failure"\n' "$token"
@@ -1352,8 +1974,10 @@ done
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let log = dir.join(format!("mock-gdb-{id}.log"));
         let script_path = dir.join(format!("mock-gdb-{id}.sh"));
+        let watch_list = dir.join("watch-list.txt");
         let script = MOCK_GDB
             .replace("@LOG@", &shell_quote(log.to_str().unwrap()))
+            .replace("@WATCHLIST@", &shell_quote(watch_list.to_str().unwrap()))
             .replace("@CPUID@", cpuid)
             .replace("@ARCH@", arch)
             .replace("@FAIL_LOAD@", if fail_load { "1" } else { "0" });
@@ -1544,6 +2168,18 @@ done
             ("monitor reset", Some("monitor reset")),
             ("bt", Some("bt")),
             ("disassemble", Some("disassemble")),
+            ("watch g", Some("watch g")),
+            ("watch -l g", Some("watch -l g")),
+            (
+                "watch -location phy_need_reset",
+                Some("watch -location phy_need_reset"),
+            ),
+            ("watch *ptr", Some("watch *ptr")),
+            ("rwatch &counter", Some("rwatch &counter")),
+            ("awatch x + 1", Some("awatch x + 1")),
+            ("wa g", Some("wa g")),
+            ("rw g", Some("rw g")),
+            ("aw g", Some("aw g")),
             ("/gdb info all", Some("info all")),
             ("/gdb load", Some("load")),
             ("/gdb shell true", Some("shell true")),
@@ -1586,9 +2222,12 @@ done
             // -exec 显式执行。
             ("load", None),
             ("run", None),
-            ("next", None),
-            ("list", None),
+            ("next", Some("next")),
+            ("list", Some("list")),
             ("info", None),
+            ("watch", None),
+            ("rwatch", None),
+            ("awatch", None),
             ("/gdb", None),
             ("/gdb ", None),
             ("-exec", None),
@@ -1644,6 +2283,66 @@ done
                 "{allowed}: {line}"
             );
         }
+    }
+
+    /// watchpoint 识别对缺 `type` / 不同 `type` 拼写保持宽松；表达式剥离
+    /// `watch -l`/`-location` 前缀；带 `-l` 的 watchpoint 不按 MI 内部断点过滤。
+    #[test]
+    fn watchpoint_helpers_classify_and_strip_location() {
+        for bkpt in [
+            json!({"type": "watchpoint", "what": "g"}),
+            json!({"type": "hw watchpoint", "what": "g"}),
+            json!({"type": "read watchpoint", "what": "g"}),
+            json!({"type": "acc watchpoint", "what": "g"}),
+            json!({"what": "g"}),
+            json!({"wpt": {"expression": "g"}}),
+            json!({"type": "watchpoint", "original-location": "g"}),
+        ] {
+            assert!(bkpt_is_watchpoint(&bkpt), "{bkpt}");
+        }
+        for bkpt in [
+            json!({"type": "breakpoint", "original-location": "main", "func": "main"}),
+            json!({"type": "breakpoint", "file": "tick.c", "line": "4"}),
+            json!({"type": "catchpoint"}),
+            json!({}),
+        ] {
+            assert!(!bkpt_is_watchpoint(&bkpt), "{bkpt}");
+        }
+
+        for (bkpt, expected) in [
+            (json!({"what": "g"}), Some("g")),
+            (json!({"what": "-location g"}), Some("g")),
+            (
+                json!({"what": "-location  phy_need_reset  "}),
+                Some("phy_need_reset"),
+            ),
+            (json!({"what": "-l *ptr"}), Some("*ptr")),
+            (json!({"what": "  -l  &x"}), Some("&x")),
+            // 不是以空白分隔的前缀时保持原样。
+            (json!({"what": "-locationx"}), Some("-locationx")),
+            (json!({"wpt": {"expression": "counter"}}), Some("counter")),
+            (json!({"wpt": {"exp": "-l g"}}), Some("g")),
+            (json!({"original-location": "-l foo"}), Some("foo")),
+            (json!({"what": "   "}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(bkpt_watch_expression(&bkpt).as_deref(), expected, "{bkpt}");
+        }
+
+        // `watch -l` 的 original-location 以 `-l` 开头（原始值会像内部临时
+        // 断点一样以 `-` 起始），但必须先按 watchpoint 分类，不能被过滤掉。
+        let watch = json!({
+            "number": "7",
+            "type": "hw watchpoint",
+            "what": "-location g",
+            "original-location": "-l g"
+        });
+        assert!(matches!(
+            classify_cli_breakpoint(&watch),
+            TrackedKind::Watch { expression } if expression == "g"
+        ));
+        let internal = json!({"type": "breakpoint", "original-location": "-qualified main"});
+        assert!(is_mi_internal_breakpoint(&internal));
     }
 
     #[test]
@@ -1911,6 +2610,273 @@ done
             .collect();
         assert!(logs.iter().any(|l| l == "[gdb] detach\n"), "{logs:?}");
         assert!(logs.iter().any(|l| l == "[gdb] quit\n"), "{logs:?}");
+    }
+
+    /// 控制台 watchpoint 全链路：通知去重、`-break-list` 对账（含 MI 数组
+    /// 解包、`-location` 剥离、缺失补发与消失删除）、控制台 watch/delete
+    /// 触发对账，以及 `croft/deleteBreakpoints` 在目标运行中删除并入队事件。
+    #[test]
+    fn console_watchpoints_sync_reconcile_and_delete_requests() {
+        let _guard = MOCK_LOCK.lock().unwrap();
+        let dir = TempDir::new();
+        let elf = write_arm_fw(
+            dir.path(),
+            "fw.elf",
+            0x2000_0009,
+            0x2000_8000,
+            0x2000_0009,
+            &[],
+        );
+        let (gdb, log) = mock_gdb(dir.path(), "30c20041", "arm");
+        let args = json!({
+            "type": "arm-none-eabi-gdb",
+            "program": elf,
+            "target": "127.0.0.1:3333",
+            "gdbPath": gdb
+        });
+        let mut session = Session::start(&args, true).unwrap();
+        session.request("configurationDone", &json!({})).unwrap();
+        assert!(session.ready && !session.running);
+
+        // 1. 异步通知：缺 `type` 用 `what` 兜底、剥离 `-location`；同一编号
+        //    的重复通知只更新缓存，不重复发 created 事件。
+        let mut w = Writer::capturing();
+        let created = json!({"bkpt": {
+            "number": "5",
+            "type": "hw watchpoint",
+            "what": "-location g",
+            "original-location": "-l g"
+        }});
+        // 非 watchpoint 的 catchpoint 与 MI 内部临时断点不进入 BREAKPOINTS。
+        for ignored in [
+            json!({"bkpt": {"number": "50", "type": "catchpoint"}}),
+            json!({"bkpt": {"number": "51", "type": "breakpoint", "original-location": "-qualified main"}}),
+        ] {
+            session
+                .handle_breakpoint_notification(&mut w, "breakpoint-created", &ignored)
+                .unwrap();
+        }
+        session
+            .handle_breakpoint_notification(&mut w, "breakpoint-created", &created)
+            .unwrap();
+        session
+            .handle_breakpoint_notification(&mut w, "breakpoint-modified", &created)
+            .unwrap();
+        let events: Vec<Value> = w
+            .captured()
+            .into_iter()
+            .filter(|m| m["event"] == "croft/breakpoint")
+            .map(|m| m["body"].clone())
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["change"], "created");
+        assert_eq!(events[0]["number"], 5);
+        assert_eq!(events[0]["watchpoint"], true);
+        assert_eq!(events[0]["expression"], "g");
+        assert!(matches!(
+            &session.bkpts[&5].kind,
+            TrackedKind::Watch { expression } if expression == "g"
+        ));
+
+        let list = dir.path().join("watch-list.txt");
+        let write_list = |rows: &[&str]| {
+            let body = rows
+                .iter()
+                .map(|row| format!("bkpt={{{row}}}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            fs::write(
+                &list,
+                format!(
+                    "@TOKEN@^done,BreakpointTable={{nr_rows=\"{}\",nr_cols=\"6\",hdr=[],body=[{body}]}}\n",
+                    rows.len()
+                ),
+            )
+            .unwrap();
+        };
+        let queued = |s: &Session| -> Vec<Value> {
+            s.g.queue
+                .iter()
+                .filter(|Record(k, _)| k == "croft/breakpoint")
+                .map(|Record(_, v)| v.clone())
+                .collect()
+        };
+        let drained_events = |s: &mut Session| -> Vec<Value> {
+            let mut w = Writer::capturing();
+            s.events(&mut w).unwrap();
+            w.captured()
+                .into_iter()
+                .filter(|m| m["event"] == "croft/breakpoint")
+                .map(|m| m["body"].clone())
+                .collect()
+        };
+
+        // 2. `-break-list` 对账补发缺失的 7/8（MI 把数组里的 bkpt 解包成对象
+        //    本身；7 的 `what` 带 `-location` 前缀），已缓存的 5 不重复通知。
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+            r#"number="8",type="watchpoint",disp="keep",enabled="y",addr="0x1008",what="counter""#,
+        ]);
+        session.bkpts.insert(
+            6,
+            TrackedBreakpoint {
+                bkpt: json!({"number": "6", "type": "breakpoint", "line": "4"}),
+                kind: TrackedKind::Source {
+                    path: "/w/a.c".into(),
+                    line: 4,
+                },
+            },
+        );
+        session.g.queue.clear();
+        session.sync_watchpoints_from_break_list().unwrap();
+        let added = queued(&session);
+        assert_eq!(added.len(), 2, "{added:?}");
+        assert!(
+            session.bkpts.contains_key(&6),
+            "对账不删除非 watchpoint 断点"
+        );
+        assert_eq!(
+            (&added[0]["number"], &added[0]["change"]),
+            (&json!(7), &json!("created"))
+        );
+        assert_eq!(added[0]["expression"], "phy_need_reset");
+        assert_eq!(added[0]["watchpoint"], true);
+        assert_eq!(
+            (&added[1]["number"], &added[1]["change"]),
+            (&json!(8), &json!("created"))
+        );
+        assert_eq!(added[1]["expression"], "counter");
+        assert!(matches!(
+            &session.bkpts[&7].kind,
+            TrackedKind::Watch { expression } if expression == "phy_need_reset"
+        ));
+        assert!(matches!(
+            &session.bkpts[&8].kind,
+            TrackedKind::Watch { expression } if expression == "counter"
+        ));
+        let drained = drained_events(&mut session);
+        assert_eq!(drained.len(), 2, "{drained:?}");
+        assert_eq!(drained[0]["number"], 7);
+        assert_eq!(drained[1]["number"], 8);
+
+        // 3. GDB 侧删除 8（列表只留 5/7）：对账移除缓存并向 WATCH 发 deleted。
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+        ]);
+        session.g.queue.clear();
+        session.sync_watchpoints_from_break_list().unwrap();
+        let removed = queued(&session);
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert_eq!(removed[0]["number"], 8);
+        assert_eq!(removed[0]["change"], "deleted");
+        assert_eq!(removed[0]["watchpoint"], true);
+        assert_eq!(removed[0]["stillPresent"], false);
+        assert!(!session.bkpts.contains_key(&8));
+        assert!(session.bkpts.contains_key(&5) && session.bkpts.contains_key(&7));
+        let drained = drained_events(&mut session);
+        assert_eq!(drained.len(), 1, "{drained:?}");
+        assert_eq!(drained[0]["number"], 8);
+        assert_eq!(drained[0]["change"], "deleted");
+
+        // 4. 控制台 `watch -l counter` 触发对账：补发 9；控制台 `delete 9`
+        //    再对账发 deleted。
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+            r#"number="9",type="hw watchpoint",disp="keep",enabled="y",addr="0x100c",what="-location counter""#,
+        ]);
+        session.g.queue.clear();
+        session
+            .request(
+                "evaluate",
+                &json!({"expression": "watch -l counter", "context": "repl", "frameId": null}),
+            )
+            .unwrap();
+        let added = queued(&session);
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert_eq!(added[0]["number"], 9);
+        assert_eq!(added[0]["change"], "created");
+        assert_eq!(added[0]["expression"], "counter");
+        assert!(matches!(
+            &session.bkpts[&9].kind,
+            TrackedKind::Watch { expression } if expression == "counter"
+        ));
+        let _ = drained_events(&mut session);
+
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+        ]);
+        session.g.queue.clear();
+        session
+            .request(
+                "evaluate",
+                &json!({"expression": "delete 9", "context": "repl", "frameId": null}),
+            )
+            .unwrap();
+        let removed = queued(&session);
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert_eq!(removed[0]["number"], 9);
+        assert_eq!(removed[0]["change"], "deleted");
+        assert!(!session.bkpts.contains_key(&9));
+
+        // 5. 前端 `croft/deleteBreakpoints` 在目标运行中也能逐个发
+        //    `-break-delete`，并主动入队 deleted 事件由 events() 转发。
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+            r#"number="31",type="watchpoint",disp="keep",enabled="y",addr="0x1010",what="a""#,
+            r#"number="32",type="watchpoint",disp="keep",enabled="y",addr="0x1014",what="b""#,
+        ]);
+        session.g.queue.clear();
+        session.sync_watchpoints_from_break_list().unwrap();
+        assert!(session.bkpts.contains_key(&31) && session.bkpts.contains_key(&32));
+        session.g.queue.clear();
+
+        session.running = true;
+        session
+            .request("croft/deleteBreakpoints", &json!({"numbers": [31, 32]}))
+            .unwrap();
+        session.running = false;
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(log_text.contains("-break-delete 31"), "{log_text}");
+        assert!(log_text.contains("-break-delete 32"), "{log_text}");
+        assert!(!session.bkpts.contains_key(&31) && !session.bkpts.contains_key(&32));
+        let deleted = queued(&session);
+        assert_eq!(deleted.len(), 2, "{deleted:?}");
+        assert_eq!(deleted[0]["number"], 31);
+        assert_eq!(deleted[0]["change"], "deleted");
+        assert_eq!(deleted[0]["watchpoint"], true);
+        assert_eq!(deleted[0]["expression"], "a");
+        assert_eq!(deleted[1]["number"], 32);
+        assert_eq!(deleted[1]["expression"], "b");
+        let drained = drained_events(&mut session);
+        assert_eq!(drained.len(), 2, "{drained:?}");
+        assert_eq!(drained[0]["number"], 31);
+        assert_eq!(drained[1]["number"], 32);
+
+        // 6. 单个编号已在 GDB 侧删除（`-break-delete` 返回 error）不阻断其余编号。
+        write_list(&[
+            r#"number="5",type="hw watchpoint",disp="keep",enabled="y",addr="0x1000",what="g""#,
+            r#"number="7",type="hw watchpoint",disp="keep",enabled="y",addr="0x1004",what="-location phy_need_reset""#,
+            r#"number="33",type="watchpoint",disp="keep",enabled="y",addr="0x1018",what="c""#,
+        ]);
+        session.g.queue.clear();
+        session.sync_watchpoints_from_break_list().unwrap();
+        assert!(session.bkpts.contains_key(&33));
+        session.g.queue.clear();
+        session
+            .request("croft/deleteBreakpoints", &json!({"numbers": [999, 33]}))
+            .unwrap();
+        assert!(!session.bkpts.contains_key(&33));
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(log_text.contains("-break-delete 999"), "{log_text}");
+        assert!(log_text.contains("-break-delete 33"), "{log_text}");
+        let deleted = queued(&session);
+        assert_eq!(deleted.len(), 1, "{deleted:?}");
+        assert_eq!(deleted[0]["number"], 33);
     }
 
     #[test]

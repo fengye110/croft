@@ -2126,6 +2126,13 @@ commands! {
         title: "View: Show Output",
         hint: "Cmd+Shift+U",
     }
+    /// View: Show Debug Console: the bottom panel's DEBUG CONSOLE tab, with
+    /// its REPL input and log output.
+    ShowDebugConsole {
+        id: "show_debug_console",
+        title: "View: Show Debug Console",
+        hint: "",
+    }
     /// Output: Select Channel… (#852): the OUTPUT dropdown as a picker.
     OutputSelectChannel {
         id: "output_select_channel",

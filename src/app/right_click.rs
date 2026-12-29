@@ -155,9 +155,10 @@ impl App {
         {
             return Some(MenuTarget::Problem { path, item });
         }
-        // DEBUG CONSOLE 输出区：复制选区或全选日志；滚动条列不弹菜单。
-        if in_tree
-            && self.sidebar_view == SidebarView::RunDebug
+        // DEBUG CONSOLE 输出区（底部宽面板）：复制选区或全选日志；
+        // 滚动条列不弹菜单。
+        if self.show_terminal
+            && self.bottom_panel_tab == BottomPanelTab::DebugConsole
             && rect_contains(self.run_debug.last_console_area, col, row)
             && !rect_contains(self.run_debug.last_console_scrollbar, col, row)
             && !self.run_debug.console_tail.is_empty()
@@ -327,7 +328,7 @@ impl App {
                 }
             }
             MenuTarget::DebugConsole => {
-                self.focus_pane(Pane::Tree);
+                self.focus_pane(Pane::Terminal);
                 let mut items = Vec::new();
                 if self.run_debug.has_console_selection() {
                     items.push((String::from("Copy"), MenuAction::DebugConsoleCopy));
@@ -541,6 +542,10 @@ impl App {
                     .map(|(x, y)| (x, y.saturating_add(1)))
                     .unwrap_or((inner.x + 1, inner.y + 1));
                 Some((MenuTarget::Terminal(idx), at))
+            }
+            BottomPanelTab::DebugConsole if !self.run_debug.console_tail.is_empty() => {
+                let area = self.run_debug.last_console_area;
+                Some((MenuTarget::DebugConsole, (area.x + 1, area.y)))
             }
             BottomPanelTab::Captures => {
                 let idx = self.captures.selected_index()?;

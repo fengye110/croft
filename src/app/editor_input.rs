@@ -1692,6 +1692,7 @@ impl App {
             Pane::Terminal => match self.bottom_panel_tab {
                 BottomPanelTab::Problems => self.handle_problems_key(key),
                 BottomPanelTab::Output => self.handle_output_key(key),
+                BottomPanelTab::DebugConsole => self.handle_debug_console_key(key),
                 BottomPanelTab::Ports => self.handle_ports_key(key),
                 BottomPanelTab::Captures => self.handle_captures_key(key),
                 BottomPanelTab::Terminal => self.handle_terminal_key(key),
@@ -7974,7 +7975,11 @@ impl App {
                 return true;
             }
             Pane::Terminal => {
-                if self.terminal_find.is_some() {
+                if self.bottom_panel_tab == BottomPanelTab::DebugConsole {
+                    // The DEBUG CONSOLE tab's REPL owns the paste; the hidden
+                    // shell must not receive it.
+                    self.run_debug.insert_repl(s);
+                } else if self.terminal_find.is_some() {
                     // At the caret, like the clipboard key (#1729).
                     self.terminal_find_edit_at_caret(|t, at| {
                         crate::widgets::line_edit::insert_at(t, at, s)

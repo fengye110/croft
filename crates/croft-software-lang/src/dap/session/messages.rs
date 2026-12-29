@@ -226,6 +226,23 @@ impl DapSession {
                         } else {
                             0
                         };
+                        // GDB 桥接层对会让目标重新运行的调试控制台命令
+                        // （next/step/continue/finish 等）在响应中带
+                        // `running: true`：立即进入 Running，避免随后的
+                        // `Evaluated` 又触犯暂停态刷新请求。
+                        if success
+                            && msg
+                                .pointer("/body/running")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        {
+                            self.phase = SessionPhase::Running;
+                            self.current_location = None;
+                            self.exception_info_seq = None;
+                            self.goto_state = GotoState::Idle;
+                            self.pending_pytest_exception_stop = None;
+                            self.clear_inspection();
+                        }
                         out.push(DapEvent::Evaluated {
                             context,
                             expression,
@@ -524,6 +541,7 @@ impl DapSession {
             }
             DapEvent::Output { .. } => {}
             DapEvent::BreakpointsUpdated
+            | DapEvent::AdapterBreakpoint(_)
             | DapEvent::InspectionUpdated
             | DapEvent::Completions { .. }
             | DapEvent::Evaluated { .. }

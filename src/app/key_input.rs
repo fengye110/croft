@@ -1999,11 +1999,12 @@ impl App {
                 self.poke_cursor();
             }
             Pane::Terminal => match self.bottom_panel_tab {
-                // The PROBLEMS / OUTPUT views own the panel pane while their tab
-                // is active, so keystrokes scroll the list instead of leaking
-                // into the hidden shell.
+                // The PROBLEMS / OUTPUT / DEBUG CONSOLE views own the panel pane
+                // while their tab is active, so keystrokes stay in that view
+                // instead of leaking into the hidden shell.
                 BottomPanelTab::Problems => self.handle_problems_key(key),
                 BottomPanelTab::Output => self.handle_output_key(key),
+                BottomPanelTab::DebugConsole => self.handle_debug_console_key(key),
                 BottomPanelTab::Ports => self.handle_ports_key(key),
                 BottomPanelTab::Captures => self.handle_captures_key(key),
                 BottomPanelTab::Terminal => self.handle_terminal_key(key),

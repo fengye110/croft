@@ -309,6 +309,8 @@ pub const TRANSLATABLE: &[&str] = &[
     "Create Tag Here...",
     "Copy Value",
     "Customize Layout",
+    "DEBUG CONSOLE",
+    "Debug Console",
     "DISCARD CHANGES?",
     "Editor",
     "Exit",

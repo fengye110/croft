@@ -182,6 +182,21 @@ pub fn fold_breakpoint_reports(
 }
 
 impl DapSession {
+    /// 让适配器删除指定编号的断点（GDB 控制台创建的 watchpoint 从 WATCH
+    /// 面板移除/编辑时同步回 GDB）。当前只有 GDB MI 桥接层实现该请求；
+    /// 其它适配器不会上报控制台 watchpoint，因此不会调用到这里。
+    pub fn delete_breakpoints(&mut self, numbers: &[i64]) {
+        if numbers.is_empty() {
+            return;
+        }
+        let req = json!({
+            "type": "request",
+            "command": "croft/deleteBreakpoints",
+            "arguments": { "numbers": numbers },
+        });
+        let _ = self.active().send(req);
+    }
+
     /// Fold a set of breakpoint reports into `unverified_breakpoints`, returning
     /// `true` if the set changed (so the caller can trigger a redraw).
     pub(super) fn apply_breakpoint_reports(&mut self, reports: &[BreakpointReport]) -> bool {
@@ -286,6 +301,14 @@ impl DapSession {
         // A pending Run to Cursor in this file keeps its line.
         let set = self.with_run_to(path, breakpoints);
         let _ = self.active().send(set_breakpoints_request(path, &set));
+    }
+
+    /// 只更新本地断点存根，不向适配器发 `setBreakpoints`：用于把适配器主动
+    /// 报告的断点变化（GDB 调试控制台 `break` / `delete`）同步进后续推送
+    /// 的集合，避免再次推送时把刚由控制台创建/删除的断点覆盖掉。
+    pub fn remember_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) {
+        self.breakpoints
+            .insert(path.to_path_buf(), breakpoints.to_vec());
     }
 }
 
