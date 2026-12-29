@@ -161,6 +161,13 @@ pub enum DapEvent {
     /// `gotoTargets` returned no target for `line` (or the adapter refused
     /// `goto`), so execution stayed where it was (#1403).
     GotoRejected { line: u32 },
+    /// `croft/disassembleSource` 响应：源文件的反汇编文本（成功），或适配器
+    /// 给出的失败原因。前端把文本打开为汇编编辑标签。
+    Disassembly {
+        path: PathBuf,
+        text: String,
+        error: Option<String>,
+    },
 }
 
 /// A breakpoint to set on a source line, with an optional `condition` (a boolean
@@ -197,6 +204,9 @@ pub struct StackFrame {
     pub name: String,
     pub path: Option<PathBuf>,
     pub line: usize,
+    /// DAP `instructionPointerReference` 的数值形式（Cortex-M3 适配器给出
+    /// 当前 PC）。没有该字段的适配器为 `None`；汇编视图用它定位停止行。
+    pub instruction: Option<u32>,
 }
 
 /// A variable container for a frame (e.g. "Locals", "Globals"). `variables_ref`
@@ -366,6 +376,11 @@ pub struct DapSession {
     /// Where delve built the program it launched (#1206). Declared after
     /// `transport`, so delve is gone before the folder is removed.
     build_dir: Option<DebugBuildDir>,
+    /// `initialize` 里发出的 `adapterID`（`cortex-m3` / `gdb-mi` / …）。
+    /// 前端用它判断某些仅 Cortex-M3 适配器支持的视图入口。
+    adapter_id: Option<String>,
+    /// 在途的 `croft/disassembleSource` 请求：请求 seq -> 目标源文件。
+    pending_disasm: std::collections::HashMap<i64, PathBuf>,
 }
 
 /// Lifecycle of a sent `goto` request (#1403): kept separate from frame

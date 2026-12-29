@@ -3932,3 +3932,171 @@ fn vim_literal_chords_do_not_auto_close() {
         "`.` replay of Insert Ctrl+v must stay literal"
     );
 }
+
+/// 只读汇编视图的 Vim 动作过滤矩阵：导航、yank、搜索与分屏命令放行，
+/// 所有会改写缓冲区或进入 Insert/Replace 的动作拒绝。
+#[test]
+fn vim_edit_action_classification_for_read_only_views() {
+    use crate::app::editor_input::vim_action_is_edit;
+    use crate::vim::{InsertAt, Motion, Op, PasteAt, SearchDir, Target, VimAction};
+    assert!(!vim_action_is_edit(&VimAction::Move(Motion::Right, 1)));
+    assert!(!vim_action_is_edit(&VimAction::Operate {
+        op: Op::Yank,
+        target: Target::Lines,
+        count: 1,
+    }));
+    assert!(!vim_action_is_edit(&VimAction::VisualOperate(Op::Yank)));
+    assert!(!vim_action_is_edit(&VimAction::Search {
+        dir: SearchDir::Forward,
+        pattern: String::from("x"),
+        count: 1,
+        op: Some(Op::Yank),
+    }));
+    assert!(!vim_action_is_edit(&VimAction::RunEx(String::from("vsp"))));
+    assert!(!vim_action_is_edit(&VimAction::SplitEditor));
+    assert!(!vim_action_is_edit(&VimAction::VsplitEditor));
+
+    assert!(vim_action_is_edit(&VimAction::Insert(InsertAt::Cursor)));
+    assert!(vim_action_is_edit(&VimAction::InsertCounted(InsertAt::Cursor, 2)));
+    assert!(vim_action_is_edit(&VimAction::EnterReplace));
+    assert!(vim_action_is_edit(&VimAction::Operate {
+        op: Op::Delete,
+        target: Target::Lines,
+        count: 1,
+    }));
+    assert!(vim_action_is_edit(&VimAction::Operate {
+        op: Op::Change,
+        target: Target::Lines,
+        count: 1,
+    }));
+    assert!(vim_action_is_edit(&VimAction::VisualOperate(Op::Delete)));
+    assert!(vim_action_is_edit(&VimAction::DeleteChar(1)));
+    assert!(vim_action_is_edit(&VimAction::Paste(PasteAt::After, 1)));
+    assert!(vim_action_is_edit(&VimAction::Undo));
+    assert!(vim_action_is_edit(&VimAction::Redo));
+    assert!(vim_action_is_edit(&VimAction::Repeat(None)));
+    assert!(vim_action_is_edit(&VimAction::OneShot(vec![VimAction::Move(
+        Motion::Left,
+        1
+    )])));
+    assert!(vim_action_is_edit(&VimAction::MacroReplay(None, 1)));
+    assert!(vim_action_is_edit(&VimAction::Register {
+        reg: 'a',
+        action: Box::new(VimAction::Insert(InsertAt::Cursor)),
+    }));
+}
+
+/// 只读汇编视图拒绝编辑/保存命令，但允许 `:vsp`/`:sp` 分屏，且分屏后的
+/// 新视图仍继承只读属性；普通输入路径也被拒绝。
+#[test]
+fn read_only_assembly_refuses_edits_and_supports_vim_splits() {
+    use crate::vim::VimMode;
+    let (mut app, _t) = vim_app("inc:\n08000000:  81b0  sub sp, sp, 0x4\n");
+    app.editor
+        .open_read_only_buffer(
+            std::path::Path::new("disasm/abc/fw.c.s"),
+            "inc:\n08000000:  81b0  sub sp, sp, 0x4\n",
+        )
+        .unwrap();
+    let before = app.editor.lines.clone();
+    assert!(app.editor.read_only && app.editor.scratch);
+
+    // Vim 编辑动作被拒绝并提示只读，不进入 Insert。
+    type_char(&mut app, 'i');
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+    assert_eq!(app.status, "Assembly view is read-only");
+    type_char(&mut app, 'd');
+    type_char(&mut app, 'd');
+    type_char(&mut app, 'x');
+    assert_eq!(app.editor.lines, before);
+    assert_eq!(app.status, "Assembly view is read-only");
+
+    // yank 仍允许（不应报只读）。
+    type_char(&mut app, 'y');
+    type_char(&mut app, 'y');
+    assert_ne!(app.status, "Assembly view is read-only");
+    assert_eq!(app.editor.lines, before);
+
+    // :vsp 分屏，新视图仍只读并可继续 :sp。
+    app.vim_run_ex("vsp");
+    assert_eq!(app.editor_layout.leaf_count(), 2, ":vsp 应打开两个分屏");
+    assert_eq!(
+        app.editor_layout.root_split_dir(),
+        Some(crate::app::editor_layout::SplitDir::Horizontal)
+    );
+    assert!(app.editor.read_only && app.editor.scratch);
+    assert_eq!(app.editor.lines, before);
+    app.vim_run_ex("sp");
+    assert_eq!(app.editor_layout.leaf_count(), 3, ":sp 应打开第三个分屏");
+    assert!(app.editor.read_only && app.editor.scratch);
+
+    // 只读写入/替换/排序/删除命令被拒绝，且标签保持打开、内容不变。
+    for cmd in ["w", "wq", "x", "%s/inc/INC/", "sort", "d"] {
+        app.status.clear();
+        app.vim_run_ex(cmd);
+        assert_eq!(
+            app.status, "Assembly view is read-only",
+            "只读视图应拒绝 :{cmd}"
+        );
+        assert_eq!(app.editor.lines, before, ":{cmd} 不得改写只读内容");
+        assert_eq!(
+            app.editor_layout.leaf_count(),
+            3,
+            ":{cmd} 不得关闭分屏"
+        );
+    }
+
+    // 只读视图的 ZZ（保存并关闭）拒绝，不保存也不关闭标签。
+    app.status.clear();
+    let leaves_before = app.editor_layout.leaf_count();
+    type_char(&mut app, 'Z');
+    type_char(&mut app, 'Z');
+    assert_eq!(app.status, "Assembly view is read-only");
+    assert_eq!(app.editor_layout.leaf_count(), leaves_before);
+    assert_eq!(app.editor.lines, before);
+
+    // 关闭 Vim 的普通输入路径同样拒绝。
+    app.vim.enabled = false;
+    type_char(&mut app, 'x');
+    assert_eq!(app.status, "Assembly view is read-only");
+    assert_eq!(app.editor.lines, before);
+}
+
+/// 切到只读文本视图时清掉其他标签遗留的 Insert / Replace / VisualBlock
+/// 状态；普通 Visual 保留（仍可用于选择复制），可编辑标签保留 Insert。
+#[test]
+fn read_only_view_normalizes_leftover_insert_mode() {
+    use crate::vim::VimMode;
+    let (mut app, _t) = vim_app("x\n");
+    app.editor.read_only = true;
+    app.vim.enter_insert_mode();
+    app.vim_normalize_for_current_view();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // 其他标签遗留的 Replace 模式切到只读视图时回到 Normal。
+    let _ = app.vim.on_key(key(KeyCode::Char('R'), KeyModifiers::NONE));
+    assert_eq!(app.vim.mode(), VimMode::Replace);
+    app.vim_normalize_for_current_view();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // 其他标签遗留的 Visual Block 模式同样被清理。
+    let _ = app
+        .vim
+        .on_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    assert_eq!(app.vim.mode(), VimMode::VisualBlock);
+    app.vim_normalize_for_current_view();
+    assert_eq!(app.vim.mode(), VimMode::Normal);
+
+    // 只读视图中的普通 Visual 仍允许（选择/复制），不被强行清掉。
+    app.handle_key(key(KeyCode::Char('v'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    app.vim_normalize_for_current_view();
+    assert_eq!(app.vim.mode(), VimMode::Visual);
+    app.vim.force_normal();
+
+    app.editor.read_only = false;
+    app.vim.enter_insert_mode();
+    app.vim_normalize_for_current_view();
+    assert_eq!(app.vim.mode(), VimMode::Insert);
+}

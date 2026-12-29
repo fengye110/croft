@@ -182,13 +182,20 @@ impl App {
     }
 
     /// F10/F11/Shift+F11: step the paused thread (`next` / `stepIn` / `stepOut`).
+    /// 活动标签是汇编视图时按指令粒度步进：F10 发 `next` + `instruction`，
+    /// 由适配器单条执行并在 `bl` 上用临时断点跳过调用。
     pub fn debug_step(&mut self, command: &str) {
+        let instruction = self.active_is_disasm();
         if let Some(session) = self.debug.sessions.focused_mut() {
             if session.goto_in_flight() {
                 self.status = String::from("Wait for Jump to Cursor to finish");
                 return;
             }
-            session.step(command);
+            if instruction {
+                session.step_granularity(command, Some("instruction"));
+            } else {
+                session.step(command);
+            }
             self.debug.revealed_stop = None;
             self.clear_all_stop_lines();
             self.clear_inline_values();

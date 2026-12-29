@@ -23618,3 +23618,94 @@ fn a_picked_language_outlasts_a_reload_and_save_as() {
     assert_eq!(e.language(), Some(LangKind::Python));
     assert!(!e.language_picked_by_hand());
 }
+
+
+/// 生成的汇编标签（`open_read_only_buffer`）：标记为只读（标题锁标记 +
+/// 拒绝编辑/保存），按 `.s` 启用 ARM 汇编高亮，并允许 `:vsp`/`:sp` 分屏。
+#[test]
+fn read_only_buffer_marks_tab_and_allows_splitting_without_editing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut tabs = EditorTabs::default();
+    let label = std::path::Path::new("disasm/abc/fw.c.s");
+    tabs.open_read_only_buffer(label, "inc:\n08000000:  81b0  sub sp, sp, 0x4\n")
+        .unwrap();
+    assert!(tabs.scratch && tabs.read_only);
+    assert!(!tabs.dirty);
+    assert_eq!(tabs.language(), Some(LangKind::ArmAsm));
+    assert_eq!(tabs.tab_display_label(0), "fw.c.s \u{f023}");
+    assert!(tabs.split_text(), "只读汇编视图必须可 :vsp/:sp 分屏");
+
+    // 普通 scratch 标签仍不可分屏，也不带只读标记。
+    let mut scratch = EditorTabs::default();
+    scratch
+        .open_text_buffer(std::path::Path::new("scratch.txt"), "x\n")
+        .unwrap();
+    assert!(scratch.scratch && !scratch.read_only);
+    assert!(!scratch.split_text());
+    assert_eq!(scratch.tab_display_label(0), "scratch.txt");
+
+    // 所有常见编辑入口都拒绝改写只读缓冲区。
+    let before = tabs.lines.clone();
+    let seq = tabs.edit_seq;
+    tabs.insert_char('x');
+    tabs.insert_str("abc");
+    tabs.backspace();
+    tabs.delete_forward();
+    tabs.insert_newline();
+    let deleted = tabs.delete_lines(1);
+    assert!(deleted.is_empty());
+    tabs.sort_lines(true);
+    tabs.indent_lines();
+    tabs.dedent_lines();
+    assert!(!tabs.toggle_line_comment());
+    tabs.replace_all_lines(vec![String::from("changed")]);
+    let edits = [crate::text_edit::TextSpanEdit {
+        start: (0, 0),
+        end: (0, 1),
+        new_text: String::from("Z"),
+        utf16: false,
+    }];
+    assert_eq!(tabs.apply_span_edits(&edits), 0);
+    assert!(!tabs.undo());
+    assert!(!tabs.redo());
+    assert_eq!(tabs.lines, before);
+    assert_eq!(tabs.edit_seq, seq);
+    assert!(!tabs.dirty);
+    assert!(tabs.save_to_disk().is_err());
+    assert!(
+        tabs.save_as(&tmp.path().join("copy.s")).is_err(),
+        "只读标签不能通过 Save As 绕过"
+    );
+    assert!(!tmp.path().join("copy.s").exists());
+}
+
+/// 只读内存缓冲分屏（`:vsp`/`:sp`）：分屏复制只读/scratch/停止行，
+/// 不是可替换预览，且两个视图都拒绝编辑。
+#[test]
+fn open_split_copies_read_only_scratch_stop_line_and_keeps_editing_disabled() {
+    let mut src = Editor::new();
+    src.path = Some(PathBuf::from("disasm/abc/fw.c.s"));
+    src.scratch = true;
+    src.read_only = true;
+    src.lines = vec![
+        String::from("inc:"),
+        String::from("08000000:  81b0  sub sp, sp, 0x4"),
+    ];
+    src.stop_line = Some((PathBuf::from("disasm/abc/fw.c.s"), 2));
+    let mut split = Editor::new();
+    split.open_split(&mut src);
+    assert!(split.read_only && split.scratch, "分屏必须继承只读与 scratch");
+    assert!(!split.preview, "只读分屏不是可替换的预览标签");
+    assert_eq!(split.stop_line, src.stop_line, "分屏复制当前停止行");
+    assert!(split.split_text());
+    assert_eq!(split.lines, src.lines);
+
+    let before = src.lines.clone();
+    src.insert_char('x');
+    split.insert_char('y');
+    split.backspace();
+    split.delete_forward();
+    assert_eq!(src.lines, before);
+    assert_eq!(split.lines, before);
+    assert!(!split.dirty);
+}

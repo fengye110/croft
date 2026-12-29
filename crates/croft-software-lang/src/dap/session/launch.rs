@@ -49,12 +49,14 @@ impl DapSession {
                     .unwrap_or("cortex-m3")
             );
         }
+        let adapter_id = init["arguments"]["adapterID"].as_str().map(str::to_string);
         transport.send(init)?;
         let attached = is_attach(&launch_request);
         let pytest_test = is_pytest_module_launch(&launch_request);
         transport.send(launch_request)?;
         let mut session = Self::new_with_transport(transport, breakpoints, None);
         session.attached = attached;
+        session.adapter_id = adapter_id;
         session.zero_based_completions = adapter_args.iter().any(|a| a.contains("debugpy"));
         if pytest_test {
             // #1397: pytest catches test assertions itself, so debugpy's
@@ -247,6 +249,30 @@ impl DapSession {
             skip_pytest_system_exit: false,
             pending_pytest_exception_stop: None,
             build_dir: None,
+            adapter_id: None,
+            pending_disasm: std::collections::HashMap::new(),
+        }
+    }
+
+    /// 是否为内置 Cortex-M3 调试适配器会话。
+    pub fn is_cortex_m3(&self) -> bool {
+        self.adapter_id.as_deref() == Some("cortex-m3")
+    }
+
+    /// 请求 Cortex-M3 适配器生成 `path` 对应源文件的反汇编文本。结果以
+    /// [`DapEvent::Disassembly`] 到达。返回是否成功发出请求。
+    pub fn disassemble_source(&mut self, path: &Path) -> bool {
+        let req = json!({
+            "type": "request",
+            "command": "croft/disassembleSource",
+            "arguments": { "path": path.to_string_lossy() }
+        });
+        match self.active().send(req) {
+            Ok(seq) => {
+                self.pending_disasm.insert(seq, path.to_path_buf());
+                true
+            }
+            Err(_) => false,
         }
     }
 

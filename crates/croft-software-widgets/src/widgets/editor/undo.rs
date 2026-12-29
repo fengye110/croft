@@ -285,6 +285,9 @@ impl Editor {
 
     /// Undo the most recent edit step. Returns true iff state was changed.
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         if self.sheet.is_some() {
             return self.step_sheet_history(false);
         }
@@ -303,6 +306,9 @@ impl Editor {
     /// changed. Mirrors `undo`, moving the current state back onto the undo
     /// stack so the redone edit can itself be undone.
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         if self.sheet.is_some() {
             return self.step_sheet_history(true);
         }

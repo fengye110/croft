@@ -150,11 +150,25 @@ impl DapSession {
 
     /// Step over (`next`), into (`stepIn`), or out (`stepOut`).
     pub fn step(&mut self, command: &str) {
+        self.step_granularity(command, None);
+    }
+
+    /// 同上，可携带 DAP `granularity`：汇编视图传 `"instruction"`，让
+    /// Cortex-M3 适配器按指令执行 `next`（仅在 `bl` 上使用临时断点跳过调用）。
+    pub fn step_granularity(&mut self, command: &str, granularity: Option<&str>) {
         if self.goto_in_flight() {
             return;
         }
         if let Some(tid) = self.stopped_thread {
-            let _ = self.active().send(thread_request(command, tid));
+            let req = match granularity {
+                Some(granularity) => json!({
+                    "type": "request",
+                    "command": command,
+                    "arguments": { "threadId": tid, "granularity": granularity }
+                }),
+                None => thread_request(command, tid),
+            };
+            let _ = self.active().send(req);
             // The stop is over; its exception reply no longer applies (#864).
             self.exception_info_seq = None;
             self.step_in_targets_pending = None;

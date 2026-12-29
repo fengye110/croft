@@ -117,6 +117,9 @@ impl Editor {
     /// every affected line until the right-most selection end of all of them
     /// lines up — whole lines shift right, as the extension does.
     pub fn align_line_last_cursors(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let width = self.indent_style().width as usize;
         let all = self.caret_selections();
         // The right-most selection end on each line, in char columns.
@@ -173,6 +176,9 @@ impl Editor {
     /// The column geometry every align command shares, in the extension's
     /// passes over the blocks.
     fn align_columns(&mut self, how: AlignPad, tabs: Option<usize>) -> bool {
+        if self.read_only {
+            return false;
+        }
         let width = tabs
             .unwrap_or_else(|| self.indent_style().width as usize)
             .max(1);

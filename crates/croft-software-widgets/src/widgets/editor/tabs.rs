@@ -1694,15 +1694,32 @@ impl EditorTabs {
     /// tab has no `disk_stamp`, so the FS-sync layer never tries to reload
     /// or overwrite it, and is `scratch`, so no save writes it (#951).
     pub fn open_text_buffer(&mut self, label: &Path, text: &str) -> Result<()> {
+        self.open_text_buffer_with(label, text, false)
+    }
+
+    /// 同 [`Self::open_text_buffer`]，但新标签标记为只读（生成的汇编视图）。
+    pub fn open_read_only_buffer(&mut self, label: &Path, text: &str) -> Result<()> {
+        self.open_text_buffer_with(label, text, true)
+    }
+
+    fn open_text_buffer_with(&mut self, label: &Path, text: &str, read_only: bool) -> Result<()> {
         let mut e = Editor::new();
         e.focused = self.editors[self.active].focused;
         e.preview = false;
         e.path = Some(label.to_path_buf());
         e.scratch = true;
+        e.read_only = read_only;
         e.lines = split_into_lines(text);
         if e.lines.is_empty() {
             e.lines.push(String::new());
         }
+        // 按标签扩展名决定语言：生成的汇编标签是 `.s`，需要启用 ARM 汇编
+        // 语法高亮，而不是落回 Plain Text。
+        e.lang = crate::highlight::lang_for_path_and_first_line(
+            label,
+            e.lines.first().map(String::as_str),
+        );
+        e.recompute_highlights();
         if self.is_blank_initial() {
             self.replace_tab(self.active, e);
             return Ok(());
@@ -2640,7 +2657,7 @@ impl<'a> TabTitle<'a> {
             diff_right_title: diff.and_then(|d| d.right_title.as_deref()),
             merge: e.merge.as_ref().map(|m| m.proposal_from.is_some()),
             symbol: e.symbol_view.as_ref().map(|v| v.name.as_str()),
-            write_protected: e.write_protected,
+            write_protected: e.write_protected || e.read_only,
             deleted: e.deleted_on_disk(),
             dirty: e.dirty,
         }

@@ -897,6 +897,11 @@ impl Session {
         Ok(s)
     }
     pub fn handle(&mut self, cmd: &str, a: &Value) -> Result<Value> {
+        // 按源文件生成反汇编只读取 ELF，不依赖目标停机，运行中也可打开。
+        if cmd == "croft/disassembleSource" {
+            let path = field(a, "path")?;
+            return Ok(json!({"text": self.source_disasm_text(path)?}));
+        }
         if cmd == "threads" {
             return Ok(json!({"threads":[{"id":1,"name":"Cortex-M3"}]}));
         }

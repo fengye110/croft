@@ -813,6 +813,10 @@ pub struct Editor {
     /// its label (#951). No save writes it: written, the label became a
     /// junk file in croft's working directory. Save As gives it a path.
     pub scratch: bool,
+    /// 只读标签：生成的汇编视图等由程序产生的文本标记为只读。编辑器拒绝
+    /// 一切缓冲区修改，标签与状态栏显示只读标记；仍可导航、搜索、复制与
+    /// 分屏查看。
+    pub read_only: bool,
     /// The selection Add Selection to Next Find Match last made from the
     /// word at the caret (#1558). While the primary selection is that one,
     /// further matches are whole words, as in VS Code; a selection made by
@@ -1487,6 +1491,7 @@ impl Editor {
             preview: false,
             untitled: None,
             scratch: false,
+            read_only: false,
             occurrence_word_sel: None,
             pinned: false,
             undo_stack: Vec::new(),
@@ -1769,6 +1774,9 @@ impl Editor {
     /// that leaves folds shut, records its step only sometimes, or marks the
     /// buffer changed only when the edit applied calls the steps itself.
     fn undoable_edit(&mut self, kind: EditKind, edit: impl FnOnce(&mut Self)) {
+        if self.read_only {
+            return;
+        }
         self.pin_on_edit();
         self.push_undo(kind);
         edit(self);

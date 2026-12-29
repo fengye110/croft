@@ -28,6 +28,9 @@ impl Editor {
     /// case, and the same for every extra caret, keeping each selection.
     /// No-op when there is nothing to transform.
     pub fn transform_selection_case(&mut self, kind: CaseTransform) {
+        if self.read_only {
+            return;
+        }
         let sels = self.selections_with_primary();
         let ranges: Vec<Option<(BPos, BPos)>> = sels
             .iter()
@@ -272,6 +275,9 @@ impl Editor {
     /// a no-op. With several carets each one swaps around itself, in one undo
     /// step (#1637).
     pub fn transpose_chars(&mut self) {
+        if self.read_only {
+            return;
+        }
         let all = self.selections_with_primary();
         let edits = all.iter().any(|s| {
             let (row, col) = s.head;

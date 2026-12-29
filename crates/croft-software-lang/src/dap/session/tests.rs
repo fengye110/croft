@@ -588,6 +588,31 @@ fn inspection_parsing_and_inline_locals() {
     assert!(parse_stack_frames(&json!({"body": {}})).is_empty());
     assert!(parse_stack_frames(&json!({})).is_empty());
 
+    // Cortex-M3 适配器用 instructionPointerReference 给出指令地址：
+    // 十六进制字符串、十进制字符串与 JSON 数字都解析成 `instruction`。
+    let instructions = parse_stack_frames(&json!({
+        "body": { "stackFrames": [
+            { "id": 1, "name": "a", "line": 1, "instructionPointerReference": "0x08000000" },
+            { "id": 2, "name": "b", "line": 2, "instructionPointerReference": "134217730" },
+            { "id": 3, "name": "c", "line": 3, "instructionPointerReference": 134217732u64 },
+            { "id": 4, "name": "d", "line": 4 },
+            { "id": 5, "name": "e", "line": 5, "instructionPointerReference": "bogus" }
+        ]}
+    }));
+    assert_eq!(
+        instructions
+            .iter()
+            .map(|f| f.instruction)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(0x08000000),
+            Some(134217730),
+            Some(134217732),
+            None,
+            None,
+        ]
+    );
+
     let plain_scopes = parse_scopes(&json!({
         "body": { "scopes": [
             { "name": "Locals", "variablesReference": 7 },
@@ -800,6 +825,107 @@ fn breakpoint_reports_parsing_folding_and_incremental_updates() {
     assert!(!inc.contains_key(&p), "an empty set is dropped");
     assert!(!update_breakpoint_lines(&mut inc, &[report(1, true)]));
     assert!(inc.is_empty());
+}
+
+/// `croft/disassembleSource` 请求携带源文件路径；成功响应把 `body.text`
+/// 包装为 `DapEvent::Disassembly`，失败响应携带适配器 message。
+#[test]
+fn disassemble_source_request_and_event_parsing() {
+    if python3_missing() {
+        return;
+    }
+    let script = FAKE_DAP.replace(
+        r#"    elif c == "dataBreakpointInfo":"#,
+        r#"    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 7, "name": "<module>", "line": 1, "column": 1, "source": {"path": "/tmp/fw.c"}}], "totalFrames": 1})
+    elif c == "croft/disassembleSource":
+        path = req["arguments"]["path"]
+        if "bad" in path:
+            send({"type": "response", "request_seq": req["seq"], "success": False,
+                  "command": c, "message": "no debug info for " + path})
+        else:
+            reply(req, {"text": "@ fw.c:1: int inc(int x)\ninc:\n08000000:  81b0  sub sp, sp, 0x4\n"})
+    elif c == "dataBreakpointInfo":"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let (log, mut session) = launch_fake_dap_paused(tmp.path(), &script);
+    let good = tmp.path().join("fw.c");
+    let bad = tmp.path().join("bad.c");
+    assert!(!session.is_cortex_m3(), "fake adapter 不是 cortex-m3");
+    assert!(session.disassemble_source(&good));
+    assert!(session.disassemble_source(&bad));
+
+    let mut events = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while events.len() < 2 && std::time::Instant::now() < deadline {
+        for ev in session.poll() {
+            if let DapEvent::Disassembly { path, text, error } = ev {
+                events.push((path, text, error));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(events.len(), 2, "应收到两条 Disassembly 事件");
+    let good_ev = events.iter().find(|(p, ..)| p == &good).expect("成功事件");
+    assert_eq!(
+        good_ev.1,
+        "@ fw.c:1: int inc(int x)\ninc:\n08000000:  81b0  sub sp, sp, 0x4\n"
+    );
+    assert_eq!(good_ev.2, None);
+    let bad_ev = events.iter().find(|(p, ..)| p == &bad).expect("失败事件");
+    assert_eq!(bad_ev.1, "");
+    let expected_error = format!("no debug info for {}", bad.display());
+    assert_eq!(bad_ev.2.as_deref(), Some(expected_error.as_str()));
+
+    let reqs = requests(&log);
+    let disasm_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|q| q["command"] == "croft/disassembleSource")
+        .collect();
+    assert_eq!(disasm_reqs.len(), 2);
+    assert_eq!(disasm_reqs[0]["arguments"]["path"], good.display().to_string());
+    assert_eq!(disasm_reqs[1]["arguments"]["path"], bad.display().to_string());
+}
+
+/// 汇编视图的指令级步进：`step_granularity` 在请求参数中加
+/// `granularity: "instruction"`，`step` 保持原样不带该字段。
+#[test]
+fn step_granularity_sets_instruction_granularity() {
+    if python3_missing() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = FAKE_DAP.replace(
+        r#"    elif c == "dataBreakpointInfo":"#,
+        r#"    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 7, "name": "<module>", "line": 1, "column": 1, "source": {"path": "/tmp/fw.c"}}], "totalFrames": 1})
+    elif c == "dataBreakpointInfo":"#,
+    );
+    let (log, mut session) = launch_fake_dap_paused(tmp.path(), &script);
+    session.step_granularity("next", Some("instruction"));
+    poll_until(&mut session, &log, |r| {
+        r.iter().any(|q| q["command"] == "next")
+    });
+    session.step("stepIn");
+    poll_until(&mut session, &log, |r| {
+        r.iter().any(|q| q["command"] == "stepIn")
+    });
+    let reqs = requests(&log);
+    let next = reqs
+        .iter()
+        .find(|q| q["command"] == "next")
+        .expect("next 请求");
+    assert_eq!(next["arguments"]["threadId"], 1);
+    assert_eq!(next["arguments"]["granularity"], "instruction");
+    let step_in = reqs
+        .iter()
+        .find(|q| q["command"] == "stepIn")
+        .expect("stepIn 请求");
+    assert_eq!(step_in["arguments"]["threadId"], 1);
+    assert!(
+        step_in["arguments"].get("granularity").is_none(),
+        "源码级 step 不得携带 granularity"
+    );
 }
 
 fn python3_missing() -> bool {

@@ -8,8 +8,9 @@
 2. `Ctrl+Shift+P` 打开命令面板，执行 `Debug: Select and Start Debugging`，
    在配置选择器里选中的 `cortex-m3` attach 配置；
 3. attach 到本机模拟 GDB Server，Run and Debug 面板显示真实调用栈和寄存器；
-4. 在调试控制台输入 `regs`、`asm`、`mem sp 128`，验证居中
-   消息卡片、`1`/`3`/`R`/`Esc` 按键；
+4. 在调试控制台输入 `regs`、`asm`、`mem sp 128`，验证 regs/mem 居中
+   消息卡片与 `2`/`3`/`R`/`Esc` 按键，以及 `asm` 打开编辑面板汇编标签
+   （ARM 汇编语法高亮、当前 PC 停止行）；
 5. F5 命中源码断点、F5 越断点继续后 F6 暂停、F10 源码单步，验证界面
    状态和 RSP 报文；
 6. Shift+F5 停止调试，确认发出断点清理与 `D` 脱离；
@@ -55,6 +56,13 @@
 20. 编辑器的数组声明行右键 `Add to Watch` 只加入变量名（`g_ports` 而非
     `g_ports[2]`）；WATCH 行右键菜单的 `Edit Expression` 预填原表达式，
     修改后原地替换并重新求值，Esc 取消保持原值。
+21. C 源码右键 `Open Assembly` 在编辑面板打开当前文件的汇编标签，启用
+    ARM 汇编语法高亮并按 PC 定位停止行；汇编标签标记为只读（标题锁标记、
+    状态栏 `Read-only`），`i`/`x`/`dd`/`p`、`:w` 与 `ZZ` 均拒绝修改并提示
+    只读；`:vsp`/`:sp` 等 Vim 分屏命令打开同一汇编的左右/上下视图，新视图
+    保持只读并显示停止行；在汇编标签中 F11 按指令单步（RSP
+    `s`），F10 在 `bl` 上按指令级 step over（安装临时硬件断点后继续到返回
+    地址，不按 C 源码行跳过整个函数）。
 
 用法（先构建最新二进制；默认 feature 已包含 cortex-m3-debug）：
     cargo build --bin croft
@@ -89,6 +97,7 @@ F5 = b"\x1b[15~"
 F6 = b"\x1b[17~"
 F9 = b"\x1b[20~"
 F10 = b"\x1b[21~"
+F11 = b"\x1b[23~"
 SHIFT_F5 = b"\x1b[15;2~"
 CTRL_SHIFT_P = b"\x1b[112;6u"
 CTRL_SHIFT_D = b"\x1b[100;6u"
@@ -607,25 +616,40 @@ def run_main() -> None:
                 "Cortex-M3  regs",
                 ["M3 | regs", "r0", "pc", "xpsr", "msp", "psp", "[Esc] close", "[C]opy"],
             )
-            # 1 -> 反汇编
-            tui.send("1", settle=0.25)
+            # 1 -> 反汇编：在编辑面板标签中打开，不再占用居中的消息卡片。
+            tui.send("1", settle=0.35)
+            wait_screen(tui, "asm.s", "卡片按 1 未打开汇编编辑标签", timeout=6.0)
+            wait_screen(tui, "ARM Assembly", "汇编编辑标签未启用 ARM 汇编语法高亮")
+            wait_screen(tui, "08000000:", "汇编编辑标签缺少反汇编指令")
+            wait_screen(tui, "sub sp, sp, 0x4", "汇编编辑标签缺少 PC 处指令")
+            wait_screen(tui, "Cortex-M3  asm", "asm 不应再弹出消息卡片", absent=True)
+            wait_screen(tui, "[1] asm", "打开汇编编辑标签后 M3 卡片应关闭", absent=True)
+            # 切回 C 源码标签，继续验证 mem/regs 消息卡片。
+            click_needle(tui, "fw.c \u2715")
+            tui.send(CTRL_SHIFT_D, settle=0.25)
+            send_text(tui, "mem sp 128")
+            tui.send(ENTER, settle=0.25)
+            # 2 -> 栈内存
             assert_m3_card(
                 tui,
-                "Cortex-M3  asm",
-                ["M3 | asm", "08000000", "=>"],
+                "Cortex-M3  mem sp 128",
+                ["M3 | mem", "20001000"],
             )
-            # 2 -> 栈内存
+            # 3 -> 回到寄存器；R 原位刷新（等刷新结果落定后再关卡片，
+            # 避免迟到的 evaluate 结果在 Esc 之后重新弹出卡片）
+            tui.send("3", settle=0.25)
+            assert_m3_card(tui, "Cortex-M3  regs", ["M3 | regs"])
             tui.send("2", settle=0.25)
             assert_m3_card(
                 tui,
                 "Cortex-M3  mem sp 128",
                 ["M3 | mem", "20001000"],
             )
-            # 3 -> 回到寄存器；R 原位刷新
             tui.send("3", settle=0.25)
             assert_m3_card(tui, "Cortex-M3  regs", ["M3 | regs"])
-            tui.send("R", settle=0.25)
+            tui.send("R", settle=0.35)
             assert_m3_card(tui, "Cortex-M3  regs", ["M3 | regs"])
+            tui.pump(0.35)
             # Esc 关闭卡片
             tui.send(ESC, settle=0.3)
             wait_screen(tui, "[1] asm", "Esc 未关闭 M3 卡片", absent=True)
@@ -1558,6 +1582,253 @@ def run_editor_context_menu() -> None:
     print("PASS Cortex-M3 PTY 编辑器右键：Add to Watch 与 Add Breakpoint")
 
 
+def wait_for_stop_line(tui: vt.RealCroftPty, address: str, label: str, timeout: float = 6.0) -> str:
+    """等待包含 address 的反汇编行带上编辑器 gutter 停止箭头。"""
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        for line in last.splitlines():
+            if address in line and "\u25b6" in line:
+                return last
+    raise AssertionError(f"{label}：汇编 {address} 行未出现停止标记\n{last}")
+
+
+def assembly_lines(screen: str) -> list[str]:
+    """提取汇编编辑视图的反汇编指令/源码注释行（用于确认只读未被改写）。"""
+    return [
+        line
+        for line in screen.splitlines()
+        if "080000" in line or "@ fw.c:" in line
+    ]
+
+
+def wait_for_stop_marks(
+    tui: vt.RealCroftPty, address: str, count: int, label: str, timeout: float = 6.0
+) -> str:
+    """等待至少 `count` 个可见视口的 `address` 行带上停止箭头（分屏校验）。"""
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        tui.pump(0.05)
+        last = tui.screen_text()
+        marked = sum(
+            line.count("\u25b6") for line in last.splitlines() if address in line
+        )
+        if marked >= count:
+            return last
+    raise AssertionError(f"{label}：期望 {count} 个视口在 {address} 处有停止标记\n{last}")
+
+
+def run_assembly_view() -> None:
+    """真实 PTY：C 源码右键 Open Assembly 打开只读编辑面板汇编视图，验证
+    ARM 汇编高亮、只读标记与编辑拒绝、PC 定位、F11/F10 指令级步进，以及
+    `:vsp`/`:sp` 分屏查看同一汇编视图。"""
+    server = MockRspServer()
+    bl_addr = 0x08000028
+    bl_return = 0x0800002C
+    with tempfile.TemporaryDirectory(prefix="croft-m3-pty-assembly-") as tmp_str:
+        ws = make_workspace(Path(tmp_str), server.endpoint)
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=ws / "fw.c",
+            zen=False,
+            cols=160,
+            rows=46,
+            env_overrides={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=10.0)
+            tui.wait_contains("fw.c", timeout=6.0)
+            select_m3_config(tui)
+            wait_screen(
+                tui,
+                "Globals / Statics",
+                "汇编视图：未显示 Globals / Statics",
+                timeout=10.0,
+            )
+
+            # 1) 暂停中真实右键 C 源码 -> Open Assembly
+            screen = tui.screen_text()
+            row = col = None
+            for idx, line in enumerate(screen.splitlines(), start=1):
+                if "counter = x + 1" in line:
+                    row = idx
+                    col = line.find("counter") + 1
+                    break
+            assert row is not None, f"汇编视图：找不到 fw.c 的 counter 行:\n{screen}"
+            tui.send(f"\x1b[<2;{col};{row}M\x1b[<2;{col};{row}m", settle=0.3)
+            wait_screen(
+                tui,
+                "Open Assembly",
+                "编辑器右键菜单缺少 Open Assembly",
+                timeout=5.0,
+            )
+            click_needle(tui, "Open Assembly")
+            wait_screen(tui, "fw.c.s", "未打开当前 C 文件的汇编标签", timeout=8.0)
+            wait_screen(tui, "ARM Assembly", "汇编标签未启用 ARM 汇编语法高亮")
+            wait_screen(tui, "inc:", "汇编标签缺少 inc 函数标签")
+            wait_screen(tui, "08000000:", "汇编标签缺少地址列")
+            wait_screen(tui, "sub sp, sp, 0x4", "汇编标签缺少 PC 处指令")
+            wait_screen(
+                tui,
+                "@ fw.c:3: counter = x + 1;",
+                "汇编视图的源码注释未内联显示对应的 C 源码",
+            )
+            wait_screen(
+                tui,
+                "@ fw.c:7: for (;;) inc(counter);",
+                "汇编视图未内联显示循环所在 C 源码行",
+            )
+            wait_screen(tui, "Cortex-M3  asm", "打开汇编不应弹出消息卡片", absent=True)
+
+            # 1b) 汇编标签标记为只读：标题锁标记（当前终端回退字形为 L）与
+            # 状态栏 Read-only；编辑动作被拒绝且不改写指令行。
+            wait_screen(tui, "Read-only", "汇编标签未显示状态栏 Read-only 标记")
+            wait_screen(tui, "fw.c.s L", "汇编标签标题缺少只读锁标记")
+            asm_before = assembly_lines(tui.screen_text())
+            assert asm_before, "汇编视图没有可供只读校验的指令行"
+            tui.send("i", settle=0.25)
+            scr = wait_screen(
+                tui,
+                "Assembly view is read-only",
+                "只读汇编按 i 未拒绝编辑并提示只读",
+                timeout=4.0,
+            )
+            assert "-- INSERT --" not in scr and "NORMAL" in scr, (
+                f"只读汇编不应进入 INSERT 模式:\n{scr}"
+            )
+            tui.send(ESC, settle=0.2)
+            for seq, label in [("x", "x"), ("dd", "dd"), ("p", "p")]:
+                tui.send(seq, settle=0.25)
+                wait_screen(
+                    tui,
+                    "Assembly view is read-only",
+                    f"只读汇编按 {label} 未拒绝编辑",
+                    timeout=4.0,
+                )
+            assert assembly_lines(tui.screen_text()) == asm_before, (
+                "只读汇编被编辑动作改写了内容:\n" + tui.screen_text()
+            )
+            assert "NORMAL" in tui.screen_text(), "只读汇编编辑拒绝后应保持 NORMAL 模式"
+
+            # 2) 初始 PC(0x08000000) 处有停止行箭头
+            screen = wait_for_stop_line(tui, "08000000:", "打开汇编后未定位当前 PC")
+
+            # 3) 语法高亮：地址/机器码、助记符、寄存器与函数标签颜色互不相同
+            lines = screen.splitlines()
+            pc_idx = next(i for i, line in enumerate(lines) if "08000000:" in line)
+            pc_line = lines[pc_idx]
+            addr_col = pc_line.find("08000000:")
+            mnem_col = pc_line.find("sub", addr_col + 9)
+            reg_col = pc_line.find("sp", mnem_col + 3)
+            label_idx = next(i for i, line in enumerate(lines) if "inc:" in line)
+            label_col = lines[label_idx].find("inc:")
+            assert (
+                addr_col >= 0 and mnem_col > addr_col and reg_col > mnem_col and label_col >= 0
+            ), f"汇编视图：无法定位高亮 token:\n{screen}"
+            addr_fg = tui.cell_style(addr_col, pc_idx)[0]
+            mnem_fg = tui.cell_style(mnem_col, pc_idx)[0]
+            reg_fg = tui.cell_style(reg_col, pc_idx)[0]
+            label_fg = tui.cell_style(label_col, label_idx)[0]
+            assert mnem_fg != addr_fg, f"助记符未与地址列区分着色: {mnem_fg} == {addr_fg}"
+            assert mnem_fg != reg_fg, f"助记符未与寄存器区分着色: {mnem_fg} == {reg_fg}"
+            assert label_fg != mnem_fg, f"函数标签未与助记符区分着色: {label_fg} == {mnem_fg}"
+
+            # 4) F11 在汇编标签中按指令单步：RSP 发 s，停在下一条指令
+            before = len(server.snapshot())
+            tui.send(F11, settle=0.4)
+            wait_for_stop_line(tui, "08000002:", "F11 未把停止行推进到下一条指令")
+            sent = server.snapshot()[before:]
+            assert server.pc == 0x08000002, f"F11 后 PC 应为 0x08000002，实际 {server.pc:#x}"
+            assert "s" in sent and "c" not in sent, f"汇编 F11 应发 RSP 单步 s: {sent}"
+
+            # 5) 继续后中断暂停，把目标停在 bl 指令（0x08000028）
+            server.continue_mode = "wait_pause"
+            before = len(server.snapshot())
+            tui.send(F5, settle=0.35)
+            server.wait_for("c", start=before, timeout=4.0)
+            server.pc = bl_addr
+            tui.send(F6, settle=0.4)
+            wait_for_stop_line(tui, "08000028:", "运行/暂停后未在汇编视图定位 bl 指令")
+
+            # 6) 汇编 F10 在 bl 上按指令级 step over：临时断点跳过调用并停在返回地址
+            server.continue_mode = "to_bp"
+            before = len(server.snapshot())
+            tui.send(F10, settle=0.5)
+            wait_for_stop_line(tui, "0800002c:", "汇编 F10 未停在 bl 的返回地址")
+            sent = server.snapshot()[before:]
+            assert server.pc == bl_return, (
+                f"汇编 F10 后 PC 应为返回地址 {bl_return:#x}，实际 {server.pc:#x}"
+            )
+            assert f"Z1,{bl_return:x},2" in sent, f"汇编 F10 未在返回地址装临时断点: {sent}"
+            assert "c" in sent, f"汇编 F10 未继续到返回地址: {sent}"
+            assert "s" not in sent, f"汇编 F10 在 bl 上不应单步进函数: {sent}"
+
+            # 7) `:vsp` 左右分屏同一只读汇编视图：两个视口都显示同一指令与
+            # 停止行，新分屏仍只读，`:w` 被拒绝。
+            tui.ex("vsp", wait=0.4)
+            scr = wait_for_stop_marks(
+                tui, "0800002c:", 2, ":vsp 未打开两个并排的汇编视口"
+            )
+            assert scr.count("fw.c.s L") >= 2, f":vsp 后两个视口应显示只读汇编标签:\n{scr}"
+            assert "Read-only" in scr, f":vsp 分屏后状态栏应保持只读标记:\n{scr}"
+            tui.send("i", settle=0.25)
+            wait_screen(
+                tui,
+                "Assembly view is read-only",
+                "分屏后的汇编视图按 i 未拒绝编辑",
+                timeout=4.0,
+            )
+            assert "-- INSERT --" not in tui.screen_text(), "分屏后的汇编视图不应进入 INSERT"
+            tui.send(ESC, settle=0.15)
+            tui.ex("w", wait=0.3)
+            scr = wait_screen(
+                tui,
+                "Assembly view is read-only",
+                "只读汇编 :w 未拒绝保存",
+                timeout=4.0,
+            )
+            assert "Save failed" not in scr and "scratch" not in scr.lower(), (
+                f"只读汇编 :w 不应进入 scratch 保存失败路径:\n{scr}"
+            )
+            tui.send("ZZ", settle=0.3)
+            scr = wait_screen(
+                tui,
+                "Assembly view is read-only",
+                "只读汇编 ZZ 未拒绝保存并关闭",
+                timeout=4.0,
+            )
+            assert scr.count("fw.c.s L") >= 2, (
+                f"只读汇编 ZZ 被拒绝后不应关闭分屏标签:\n{scr}"
+            )
+
+            # 8) `:sp` 上下分屏：在并排之上再叠加上下视图，三个视口都保持
+            # 停止行与只读状态。
+            tui.ex("sp", wait=0.4)
+            scr = wait_for_stop_marks(
+                tui, "0800002c:", 3, ":sp 未打开第三个上下分割的汇编视口"
+            )
+            assert scr.count("fw.c.s L") >= 3, f":sp 后三个视口应显示只读汇编标签:\n{scr}"
+            assert "Read-only" in scr, f":sp 分屏后状态栏应保持只读标记:\n{scr}"
+
+            # 结束会话并退出
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(tui, "Debug session stopped", "汇编视图测试：Shift+F5 未停止调试")
+            server.wait_for("D", timeout=5.0)
+            rc = quit_tui(tui)
+            assert rc == 0, f"汇编视图测试：croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server.close()
+    print(
+        "PASS Cortex-M3 PTY 汇编视图：Open Assembly、ARM 汇编高亮、只读标记与拒绝编辑、"
+        "PC 定位、F10/F11 指令级步进与 :vsp/:sp 分屏"
+    )
+
+
 def run_editor_watch_member_path() -> None:
     """真实 PTY：调试暂停中右键 rich.c 的 channels[1].status 成员路径，
     菜单 Add to Watch 加入完整访问链并写入 WATCH 区段。"""
@@ -2373,6 +2644,7 @@ if __name__ == "__main__":
     run_watch_completion()
     run_watch_member_completion()
     run_editor_context_menu()
+    run_assembly_view()
     run_editor_watch_member_path()
     run_launch_breakpoints()
     run_watch_edit_and_array_decl()

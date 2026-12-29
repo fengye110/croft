@@ -711,6 +711,9 @@ impl Editor {
     /// was removed.  Cursor lands at the start of the deleted range and the
     /// selection is cleared.  Pushes an undo step.
     pub fn delete_selection(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         if !self.selection.map(|s| s.has_area()).unwrap_or(false) {
             self.selection = None;
             return false;

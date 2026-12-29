@@ -302,16 +302,25 @@ impl Editor {
     /// (#254) is computed at ONE position and would be wrong at the other
     /// carets, so multi-cursor typing never arms the trigger.
     pub fn multi_insert_char(&mut self, c: char) {
+        if self.read_only {
+            return;
+        }
         self.multi_apply(CaretEdit::Insert(c));
     }
 
     /// Backspace at every caret. One undo step.
     pub fn multi_backspace(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.multi_apply(CaretEdit::Backspace);
     }
 
     /// Forward-delete at every caret. One undo step.
     pub fn multi_delete_forward(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.multi_apply(CaretEdit::DeleteForward);
     }
 
@@ -425,6 +434,9 @@ impl Editor {
     /// place is then pinned from the buffer's end, which the edits above it
     /// leave true.
     pub fn multi_newline(&mut self) {
+        if self.read_only {
+            return;
+        }
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
@@ -487,6 +499,9 @@ impl Editor {
     /// Tab replaces short selections at each caret. A block selection
     /// indents whole lines, once per row even when two blocks overlap.
     pub fn multi_tab(&mut self) {
+        if self.read_only {
+            return;
+        }
         if self.selection_is_multiline() || self.carets.iter().any(|s| s.head.0 != s.anchor.0) {
             self.indent_lines();
         } else {
@@ -495,6 +510,9 @@ impl Editor {
     }
 
     pub fn multi_delete_word(&mut self, forward: bool) {
+        if self.read_only {
+            return;
+        }
         self.multi_apply(if forward {
             CaretEdit::DeleteWordRight
         } else {
@@ -542,6 +560,9 @@ impl Editor {
     /// A single paste is one undo step across all carets and mirrors.
     /// Matching line counts are distributed in document order (#1022).
     pub(super) fn multi_insert_str(&mut self, s: &str) {
+        if self.read_only {
+            return;
+        }
         if !s.is_empty() {
             self.multi_apply(CaretEdit::Paste(&normalize_newlines(s)));
         }
@@ -552,6 +573,9 @@ impl Editor {
     /// a typing burst. Carets are processed bottom-to-top so an edit never
     /// shifts the coordinates of a caret still to be processed.
     pub(super) fn multi_apply(&mut self, edit: CaretEdit<'_>) {
+        if self.read_only {
+            return;
+        }
         // A mirror is edited only by replacing or extending it. With no
         // selection the caret is at its end. A deletion beyond the field
         // would remove different surrounding text at each occurrence.
@@ -804,6 +828,9 @@ impl Editor {
     /// `pairs_armed` lets Backspace take both sides of an empty pair the
     /// last keystroke inserted. Returns true when a pair was inserted.
     pub(super) fn apply_caret_edit_raw(&mut self, edit: CaretEdit<'_>, pairs_armed: bool) -> bool {
+        if self.read_only {
+            return false;
+        }
         match edit {
             CaretEdit::Insert(c) => {
                 if self.lines.is_empty() {

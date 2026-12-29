@@ -74,6 +74,7 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         MenuAction::GoToTypeDefinitionAt { .. } => Some("⌃F12"),
         MenuAction::GoToImplementationAt { .. } => Some("⌘F12"),
         MenuAction::ToggleBreakpointAt { .. } => Some("F9"),
+        MenuAction::OpenAssembly { .. } => None,
         MenuAction::DebugCursorAt { jump: false, .. } => Some("⌃F10"),
         MenuAction::DebugCursorAt { jump: true, .. } => Some("⌃⇧F10"),
         MenuAction::EditBreakpointConditionAt { .. } => Some("⇧F9"),
@@ -1950,6 +1951,7 @@ impl App {
                 self.focus_pane(Pane::Editor);
                 self.debug_toggle_breakpoint_line(line);
             }
+            MenuAction::OpenAssembly { path } => self.open_source_disasm(&path),
             MenuAction::DebugCursorAt {
                 path,
                 line,

@@ -1883,6 +1883,10 @@ impl App {
     /// already advanced its own mode; this only mutates the buffer/cursor.
     pub(super) fn apply_vim_action(&mut self, action: crate::vim::VimAction) {
         use crate::vim::{Motion, Op, VimAction};
+        if self.editor.read_only && vim_action_is_edit(&action) {
+            self.vim_refuse_read_only_edit();
+            return;
+        }
         // A `"{reg}` wrapper does not change which inner action drives the
         // undo group or the `.` recording.
         let inner = vim_inner_action(&action);
@@ -1938,6 +1942,24 @@ impl App {
         if self.editor.edit_seq != before_seq {
             self.note_vim_change_committed(&recorded);
         }
+    }
+
+    /// 只读视图拒绝一次修改动作：回到 Normal、清掉残留的 Visual/Replace
+    /// 临态，并在状态栏说明原因。
+    fn vim_refuse_read_only_edit(&mut self) {
+        self.vim.force_normal();
+        self.vim_visual_line = false;
+        self.vim_visual_block = false;
+        self.vim_block_anchor = None;
+        self.vim_block_head = None;
+        self.vim_block_insert = false;
+        self.vim_block_editor = None;
+        self.overwrite_mode = false;
+        self.editor.overwrite = false;
+        self.editor.clear_selection();
+        self.editor.collapse_carets();
+        self.end_vim_undo_groups();
+        self.status = String::from("Assembly view is read-only");
     }
 
     /// The action side of [`Self::apply_vim_action`], without the undo-group
@@ -2112,8 +2134,12 @@ impl App {
             VimAction::NavBack => self.nav_back(),
             VimAction::NavForward => self.nav_forward(),
             VimAction::SaveAndClose => {
-                self.save();
-                self.request_close_tab(self.editor.active_index());
+                if self.editor.read_only {
+                    self.vim_refuse_read_only_edit();
+                } else {
+                    self.save();
+                    self.request_close_tab(self.editor.active_index());
+                }
             }
             VimAction::DiscardAndClose => {
                 self.close_tab_now(self.editor.active_index());
@@ -6846,6 +6872,10 @@ impl App {
             self.editor.collapse_carets();
         }
         if let Some(spec) = parse_ex_substitute(body) {
+            if self.editor.read_only {
+                self.status = String::from("Assembly view is read-only");
+                return;
+            }
             let (first, last) = range.unwrap_or((self.editor.cursor_row, self.editor.cursor_row));
             self.vim_substitute(first, last, &spec);
             return;
@@ -6853,6 +6883,10 @@ impl App {
         let (verb, arg) = split_ex_verb(body);
         match verb {
             "w" | "write" => {
+                if self.editor.read_only {
+                    self.status = String::from("Assembly view is read-only");
+                    return;
+                }
                 if arg.is_empty() {
                     self.save();
                 } else {
@@ -6872,6 +6906,10 @@ impl App {
             }
             "qa" | "qall" | "quitall" => self.guard_unsaved(UnsavedExit::Quit),
             "wq" | "x" | "wq!" | "xit" | "exit" => {
+                if self.editor.read_only {
+                    self.status = String::from("Assembly view is read-only");
+                    return;
+                }
                 self.save();
                 // A save that did not land (a disk conflict, a format still
                 // running) leaves the tab dirty, and the close asks.
@@ -6929,6 +6967,10 @@ impl App {
             "b#" => self.vim_alternate_file(),
             "noh" | "nohlsearch" => self.vim_clear_search_highlight_command(),
             "sort" => {
+                if self.editor.read_only {
+                    self.status = String::from("Assembly view is read-only");
+                    return;
+                }
                 let (first, last) = range.unwrap_or((0, total - 1));
                 let first = first.min(total - 1);
                 let last = last.min(total - 1).max(first);
@@ -6947,6 +6989,10 @@ impl App {
             "set" => self.vim_run_ex_set(arg),
             other => {
                 if let Some((is_yank, reg)) = parse_ex_yank_or_delete(other, arg) {
+                    if !is_yank && self.editor.read_only {
+                        self.status = String::from("Assembly view is read-only");
+                        return;
+                    }
                     let (first, last) =
                         range.unwrap_or_else(|| (self.editor.cursor_row, self.editor.cursor_row));
                     let op = if is_yank {
@@ -7268,6 +7314,55 @@ fn vim_inner_action(action: &crate::vim::VimAction) -> &crate::vim::VimAction {
     match action {
         crate::vim::VimAction::Register { action, .. } => action,
         other => other,
+    }
+}
+
+/// 该 Vim 动作是否修改缓冲区（或进入会修改缓冲区的 Insert/Replace 状态）。
+/// 只读视图允许导航、选择、yank、搜索、分屏与 Ex 导航命令，其余修改动作
+/// 在 [`App::apply_vim_action`] 入口统一拒绝。
+pub(super) fn vim_action_is_edit(action: &crate::vim::VimAction) -> bool {
+    use crate::vim::{Op, VimAction};
+    match action {
+        VimAction::Register { action, .. } => vim_action_is_edit(action),
+        VimAction::Operate { op, .. } => *op != Op::Yank,
+        VimAction::Search { op, .. } | VimAction::SearchWord { op, .. } => {
+            matches!(op, Some(op) if *op != Op::Yank)
+        }
+        VimAction::VisualOperate(op) => *op != Op::Yank,
+        VimAction::CaseOperate { .. }
+        | VimAction::CommentOperate { .. }
+        | VimAction::IndentOperate { .. }
+        | VimAction::VisualIndent { .. }
+        | VimAction::VisualCase(_)
+        | VimAction::VisualComment
+        | VimAction::VisualPaste(_)
+        | VimAction::VisualInsert { .. }
+        | VimAction::VisualReplaceChar(_)
+        | VimAction::DeleteChar(_)
+        | VimAction::ReplaceChar(_, _)
+        | VimAction::ToggleCase(_)
+        | VimAction::JoinLines { .. }
+        | VimAction::Insert(_)
+        | VimAction::InsertCounted(_, _)
+        | VimAction::InsertLiteral(_)
+        | VimAction::EnterReplace
+        | VimAction::RepeatInsert { .. }
+        | VimAction::Paste(_, _)
+        | VimAction::PasteCursorAfter(_, _)
+        | VimAction::ResumeInsert
+        | VimAction::InsertBackspace
+        | VimAction::InsertDeleteWordLeft
+        | VimAction::InsertDeleteToLineStart
+        | VimAction::InsertRegister(_)
+        | VimAction::OneShot(_)
+        | VimAction::Repeat(_)
+        | VimAction::Undo
+        | VimAction::Redo
+        | VimAction::UndoCount(_)
+        | VimAction::RedoCount(_)
+        | VimAction::BumpNumber(_)
+        | VimAction::MacroReplay(_, _) => true,
+        _ => false,
     }
 }
 
@@ -7660,6 +7755,10 @@ impl App {
     }
 
     pub(super) fn cut_editor_selection(&mut self) {
+        if self.editor.read_only {
+            self.status = String::from("Assembly view is read-only");
+            return;
+        }
         if self.editor_blocked_by_history() || self.editor_blocked_by_collab() {
             return;
         }
@@ -7741,6 +7840,10 @@ impl App {
     }
 
     pub(super) fn paste_clipboard_into_editor(&mut self, text: Option<&str>) {
+        if self.editor.read_only {
+            self.status = String::from("Assembly view is read-only");
+            return;
+        }
         if self.editor_blocked_by_history() || self.editor_blocked_by_collab() {
             return;
         }
@@ -8324,6 +8427,10 @@ impl App {
     /// copied first: a tab switched to in the same input batch has not had
     /// its `overwrite` flag synced by the draw yet.
     pub(super) fn type_char_in_editor(&mut self, c: char) {
+        if self.editor.read_only {
+            self.status = String::from("Assembly view is read-only");
+            return;
+        }
         self.editor.overwrite = self.overwrite_mode;
         self.editor.insert_char(c);
     }

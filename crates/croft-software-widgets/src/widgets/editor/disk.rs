@@ -1553,6 +1553,9 @@ impl Editor {
     /// own path, untouched, unless the bytes land. A scratch tab (#951)
     /// becomes that file too.
     pub fn save_as(&mut self, path: &Path) -> Result<SaveOutcome> {
+        if self.read_only {
+            anyhow::bail!("This view is read-only");
+        }
         let kept = (
             self.path.replace(path.to_path_buf()),
             self.disk_stamp,
@@ -1816,6 +1819,9 @@ impl Editor {
     }
 
     pub(super) fn write_buffer_to_disk(&mut self, reason: SaveReason) -> Result<SaveOutcome> {
+        if self.read_only {
+            anyhow::bail!("This view is read-only");
+        }
         if self
             .markdown_preview
             .as_ref()
@@ -1985,6 +1991,9 @@ impl Editor {
     /// edited is the one with the stray spaces. Unlike the command, it keeps
     /// the extra carets, clamped to their trimmed lines.
     pub(super) fn trim_trailing_whitespace_on_save(&mut self, reason: SaveReason) -> bool {
+        if self.read_only {
+            return false;
+        }
         let spared: std::collections::HashSet<usize> = match reason {
             SaveReason::Auto => std::iter::once(self.cursor_row)
                 .chain(self.carets.iter().map(|c| c.head.0))

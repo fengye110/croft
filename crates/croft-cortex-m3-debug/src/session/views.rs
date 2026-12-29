@@ -1,5 +1,32 @@
 use super::*;
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+/// `asm file PATH` 打开源码反汇编时的最大指令数，避免超大固件文件把
+/// 编辑标签撑爆；超出后写入截断注释。
+const MAX_SOURCE_DISASM_INSTRUCTIONS: usize = 20_000;
+
+/// 反汇编注释里内联显示的 C 源码行缓存（按源文件路径懒加载）。
+#[derive(Default)]
+struct SourceLines {
+    files: std::collections::HashMap<PathBuf, Vec<String>>,
+}
+
+impl SourceLines {
+    fn line(&mut self, path: &Path, line: u64) -> Option<&str> {
+        let lines = self
+            .files
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                std::fs::read_to_string(path)
+                    .map(|text| text.lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            });
+        let index = usize::try_from(line.checked_sub(1)?).ok()?;
+        lines.get(index).map(String::as_str)
+    }
+}
+
 /// Cortex-M3 专用视图命令（无需前缀，适配器已知目标就是 Cortex-M3）。
 pub(super) fn is_view_command(s: &str) -> bool {
     let mut it = s.split_whitespace();
@@ -9,7 +36,119 @@ pub(super) fn is_view_command(s: &str) -> bool {
         _ => false,
     }
 }
+
+/// 写出一条反汇编指令行；源码行变化时先插入一行
+/// `@ 文件名:行号: 对应 C 源码` 注释（源文件读不到时退回只写位置）。
+/// 地址固定 8 位十六进制，前端按这一列还原行号到指令地址的映射。
+fn write_disasm_instruction(
+    img: &Image,
+    out: &mut String,
+    pc: u32,
+    bytes: &[u8],
+    last_source: &mut Option<(PathBuf, u64)>,
+    sources: &mut SourceLines,
+) -> Result<()> {
+    if let Some((file, line)) = img.line(pc) {
+        let same = matches!(
+            last_source.as_ref(),
+            Some((prior_file, prior_line)) if prior_file == file && prior_line == line
+        );
+        if !same {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            match sources.line(file, *line).map(str::trim) {
+                Some(source) if !source.is_empty() => {
+                    writeln!(out, "@ {name}:{line}: {source}")?;
+                }
+                _ => writeln!(out, "@ {name}:{line}")?,
+            }
+            *last_source = Some((file.clone(), *line));
+        }
+    }
+    writeln!(out, "{pc:08x}:  {:<8}  {}", hex::encode(bytes), image::dis(bytes))?;
+    Ok(())
+}
+
 impl Session {
+    /// 函数的结束地址（exclusive）：符号大小优先，其次下一个函数起点。
+    fn function_end(&self, start: u32, size: u64) -> u32 {
+        if size > 0 {
+            start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX))
+        } else {
+            self.img
+                .funcs
+                .range(start.saturating_add(1)..)
+                .next()
+                .map(|(&next, _)| next)
+                .unwrap_or(u32::MAX)
+        }
+    }
+
+    /// 当前 ELF 中某个源文件对应的全部函数反汇编，输出稳定的 `.s` 文本：
+    /// 函数标签、`@ 文件名:行号` 注释与 `地址:  机器码  指令` 行。
+    /// 只读 ELF 镜像，不访问目标内存，目标运行中也能生成。
+    pub(super) fn source_disasm_text(&self, path: &str) -> Result<String> {
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+        let mut starts = BTreeSet::new();
+        for (&start, (_, size)) in &self.img.funcs {
+            let end = self.function_end(start, *size);
+            if self.img.lines.range(start..end).any(|(_, v)| {
+                v.as_ref()
+                    .is_some_and(|(f, _)| f.as_path() == target.as_path())
+            }) {
+                starts.insert(start);
+            }
+        }
+        // 符号大小缺失或函数无符号时，按源码行地址反查所属函数起点。
+        for (&pc, v) in &self.img.lines {
+            if v.as_ref()
+                .is_none_or(|(f, _)| f.as_path() != target.as_path())
+                || !self.img.code.contains_key(&pc)
+            {
+                continue;
+            }
+            if let Some((&start, (_, size))) = self.img.funcs.range(..=pc).next_back() {
+                let end = self.function_end(start, *size);
+                if pc >= start && (pc < end || (end == start && pc == start)) {
+                    starts.insert(start);
+                }
+            }
+        }
+        ensure!(!starts.is_empty(), "no disassembly for {path}");
+        let mut out = String::new();
+        let mut total = 0usize;
+        let mut sources = SourceLines::default();
+        for start in starts {
+            let (name, size) = self
+                .img
+                .funcs
+                .get(&start)
+                .cloned()
+                .unwrap_or_else(|| (format!("{start:08x}"), 0));
+            let end = self.function_end(start, size);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            writeln!(out, "{name}:")?;
+            let mut last_source = None;
+            for (&pc, bytes) in self.img.code.range(start..end) {
+                if total >= MAX_SOURCE_DISASM_INSTRUCTIONS {
+                    out.push_str("@ disassembly truncated\n");
+                    return Ok(out);
+                }
+                write_disasm_instruction(
+                    &self.img,
+                    &mut out,
+                    pc,
+                    bytes,
+                    &mut last_source,
+                    &mut sources,
+                )?;
+                total += 1;
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn view(&mut self, command: &str) -> Result<String> {
         let mut args = command.split_whitespace();
         let view = args.next().unwrap_or("help");
@@ -25,45 +164,58 @@ impl Session {
                 out.push_str(&svd::inspect(&self.svd, name, sample)?);
             }
             "asm" => {
-                let mut pc = args
-                    .next()
-                    .map(number)
-                    .transpose()?
-                    .unwrap_or_else(|| self.pc());
-                let count = args.next().unwrap_or("20").parse::<usize>()?.clamp(1, 128);
-                let mut prior = None;
-                for _ in 0..count {
-                    if !self.img.code.contains_key(&pc) {
-                        writeln!(out, "{pc:08X}  <no instruction>")?;
-                        break;
-                    }
-                    let b = self.instruction(pc)?;
-                    if let Some((file, n)) = self.img.line(pc)
-                        && prior != Some((file.clone(), *n))
-                    {
-                        writeln!(
-                            out,
-                            "{}  {}:{}",
-                            self.img.function(pc),
-                            file.file_name().unwrap_or_default().to_string_lossy(),
-                            n
+                let rest = command
+                    .trim_start()
+                    .strip_prefix("asm")
+                    .unwrap_or("")
+                    .trim_start();
+                if let Some(after) = rest.strip_prefix("file")
+                    && (after.is_empty() || after.chars().next().is_some_and(char::is_whitespace))
+                {
+                    let path = after.trim();
+                    ensure!(!path.is_empty(), "asm file PATH");
+                    out.push_str(&self.source_disasm_text(path)?);
+                } else {
+                    let mut it = rest.split_whitespace();
+                    let mut pc = it
+                        .next()
+                        .map(number)
+                        .transpose()?
+                        .unwrap_or_else(|| self.pc());
+                    let count = it.next().unwrap_or("20").parse::<usize>()?.clamp(1, 128);
+                    let mut prior_source = None;
+                    let mut prior_func: Option<String> = None;
+                    let mut sources = SourceLines::default();
+                    for _ in 0..count {
+                        if !self.img.code.contains_key(&pc) {
+                            writeln!(out, "@ <no instruction at {pc:#010x}>")?;
+                            break;
+                        }
+                        let func = self.img.function(pc);
+                        if prior_func.as_deref() != Some(func.as_str()) {
+                            if self.img.funcs.contains_key(&pc) {
+                                out.push('\n');
+                                writeln!(out, "{func}:")?;
+                            } else {
+                                writeln!(out, "@ {func}")?;
+                            }
+                            prior_func = Some(func);
+                            prior_source = None;
+                        }
+                        // 控制台 `asm` 仍核对目标内存与 ELF 一致。
+                        let live = self.instruction(pc)?;
+                        write_disasm_instruction(
+                            &self.img,
+                            &mut out,
+                            pc,
+                            &live,
+                            &mut prior_source,
+                            &mut sources,
                         )?;
-                        prior = Some((file.clone(), *n));
+                        pc = pc
+                            .checked_add(live.len() as u32)
+                            .context("address overflow")?;
                     }
-                    let marker = if pc == self.pc() {
-                        "=>"
-                    } else if self.installed.iter().any(|v| v.0 == pc) {
-                        " *"
-                    } else {
-                        "  "
-                    };
-                    writeln!(
-                        out,
-                        "{marker} {pc:08X}  {:8}  {}",
-                        hex::encode(&b),
-                        image::dis(&b)
-                    )?;
-                    pc = pc.checked_add(b.len() as u32).context("address overflow")?
                 }
             }
             "mem" => {
@@ -135,7 +287,8 @@ impl Session {
             "help" => {
                 out.push_str(concat!(
                     "regs                        show registers\n",
-                    "asm [address] [instructions] disassemble from PC/address (1-128)\n",
+                    "asm [address] [instructions] open disassembly editor from PC/address (1-128)\n",
+                    "asm file PATH               open a source file's disassembly editor\n",
                     "mem ADDRESS|REG [count]     read bytes (default 128, max 4096)\n",
                     "fault                       show Cortex-M3 fault status\n",
                     "verify [address]            compare up to 64 instructions with ELF\n",
@@ -144,7 +297,7 @@ impl Session {
                     "GDB commands: help CMD, info registers|breakpoints|watchpoints|locals,\n",
                     "p EXPR / p/x EXPR, x/4wx ADDR, bt, list, disas, break/continue/step,\n",
                     "watch EXPR, set $REG=VALUE; prefix /gdb or -exec when needed\n",
-                    "1-4 switch views   R refresh   C copy   Esc close",
+                    "asm opens in an editor tab; 2-4 mem/regs/fault views, R refresh, C copy, Esc close",
                 ));
             }
             _ => {

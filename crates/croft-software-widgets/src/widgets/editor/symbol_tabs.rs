@@ -81,7 +81,7 @@ impl Editor {
         step: Option<u64>,
         source_caret: (usize, usize),
     ) -> bool {
-        if self.lines == new_lines || new_lines.is_empty() {
+        if self.read_only || self.lines == new_lines || new_lines.is_empty() {
             return false;
         }
         let prefix = self
@@ -162,7 +162,9 @@ impl Editor {
     /// their own synchronisation and save rules.
     pub fn split_text(&self) -> bool {
         !self.has_non_text_view()
-            && !self.scratch
+            // 只读文本视图（生成的汇编）没有磁盘文件，但可按内存文本分屏，
+            // 让 `:vsp` / `:sp` 打开同一文档的另一个视图。
+            && (!self.scratch || self.read_only)
             && self.markdown_preview.is_none()
             && self.merge.is_none()
             && self.symbol_view.is_none()
@@ -215,7 +217,9 @@ impl Editor {
         self.lsp_single_line_edit = None;
         self.lines.clone_from(&src.lines);
         self.sync_split_from(src);
-        self.preview = !self.dirty;
+        // 分屏复制调试停止行，新视图也显示当前PC/断点箭头。
+        self.stop_line.clone_from(&src.stop_line);
+        self.preview = !self.dirty && !self.read_only;
         if let Some(path) = &self.path {
             self.status = format!("Opened {}", path.display());
         }
@@ -259,6 +263,8 @@ impl Editor {
         self.set_dirty(src.dirty);
         self.last_edit_at = src.last_edit_at;
         self.encoding_loss = src.encoding_loss;
+        self.scratch = src.scratch;
+        self.read_only = src.read_only;
         self.write_protected = src.write_protected;
         self.lossy_save_armed = false;
         self.overwrite_protected_armed = false;

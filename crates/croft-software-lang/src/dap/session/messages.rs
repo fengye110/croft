@@ -73,6 +73,36 @@ impl DapSession {
         // file + line a `stopped` paused on.
         if msg.get("type").and_then(Value::as_str) == Some("response") {
             match msg.get("command").and_then(Value::as_str) {
+                Some("croft/disassembleSource") => {
+                    let req_seq = msg.get("request_seq").and_then(Value::as_i64);
+                    let Some(path) = req_seq.and_then(|s| self.pending_disasm.remove(&s)) else {
+                        return;
+                    };
+                    let success = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
+                    if success {
+                        let text = msg
+                            .pointer("/body/text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        out.push(DapEvent::Disassembly {
+                            path,
+                            text,
+                            error: None,
+                        });
+                    } else {
+                        let error = msg
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("adapter rejected disassembly")
+                            .to_string();
+                        out.push(DapEvent::Disassembly {
+                            path,
+                            text: String::new(),
+                            error: Some(error),
+                        });
+                    }
+                }
                 Some("stackTrace") => {
                     let req_seq = msg.get("request_seq").and_then(Value::as_i64);
                     if let Some(pending) = self.pending_pytest_exception_stop.as_mut() {
@@ -548,6 +578,7 @@ impl DapSession {
             | DapEvent::ExceptionInfo { .. }
             | DapEvent::StepInTargets { .. }
             | DapEvent::GotoRejected { .. }
+            | DapEvent::Disassembly { .. }
             | DapEvent::VariableSet { .. } => {}
         }
         // Suppress the parent's own `terminated` for js-debug while a child is

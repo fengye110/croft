@@ -19,6 +19,9 @@ impl Editor {
     }
 
     pub fn insert_newline(&mut self) {
+        if self.read_only {
+            return;
+        }
         // Enter again on a line Enter only indented leaves that line blank
         // (#956): the indentation moves down with the caret, and the clear
         // is part of this Enter's undo step.

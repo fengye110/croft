@@ -140,11 +140,30 @@ pub fn parse_stack_frames(stack_trace_response: &Value) -> Vec<StackFrame> {
                             .and_then(Value::as_str)
                             .map(PathBuf::from),
                         line: f.get("line").and_then(Value::as_i64).unwrap_or(0) as usize,
+                        instruction: parse_instruction_pointer(f),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// 解析 DAP 栈帧的 `instructionPointerReference`：Cortex-M3 适配器以
+/// `"0x2002c100"` 字符串给出指令地址，也兼容 JSON 数字与十进制字符串。
+fn parse_instruction_pointer(frame: &Value) -> Option<u32> {
+    let raw = frame.get("instructionPointerReference")?;
+    match raw {
+        Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Value::String(s) => {
+            let s = s.trim();
+            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                s.parse::<u32>().ok()
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Parse scopes from a `scopes` response. Pure.

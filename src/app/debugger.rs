@@ -16,6 +16,7 @@ mod configs;
 mod console;
 mod controls;
 mod debug_test;
+mod disasm;
 mod events;
 mod inline_values;
 mod launch;
@@ -160,6 +161,10 @@ pub(super) struct DebugState {
     /// GDB 调试控制台创建的 watchpoint：GDB 断点号 -> 监视表达式。控制台
     /// `delete` 删除 watchpoint 时据此把表达式从 WATCH 面板移除。
     pub(super) console_watchpoints: std::collections::HashMap<i64, String>,
+    /// 已打开的汇编编辑标签：标签伪路径 -> 每行（0-based）对应的指令地址
+    /// （函数标签、注释与空行为 `None`）。用于停止时按 PC 定位汇编行，以及
+    /// 判断活动标签是否应按指令粒度步进。
+    pub(super) disasm_views: std::collections::HashMap<PathBuf, Vec<Option<u32>>>,
 }
 
 impl DebugState {
@@ -189,6 +194,7 @@ impl DebugState {
             console_dropped: 0,
             ever_stopped: false,
             console_watchpoints: std::collections::HashMap::new(),
+            disasm_views: std::collections::HashMap::new(),
         }
     }
 }

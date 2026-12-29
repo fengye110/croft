@@ -13,6 +13,9 @@ impl Editor {
     /// what it did. Returns false (a no-op) for languages with no line
     /// comment.
     pub fn toggle_line_comment(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(token) = self.line_comment_marker() else {
             // VS Code's fallback for a language with only block comments
             // (HTML, CSS, Markdown, XML): wrap the lines in one (#1181).
@@ -144,6 +147,9 @@ impl Editor {
     /// non-blank character to its last, or unwrapped when every block
     /// already is one, as VS Code does (#1181).
     pub(super) fn toggle_lines_in_block_comment(&mut self, open: &str, close: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
         // Each block's first and last non-blank rows.
         let spans: Vec<(usize, usize)> = self
             .selected_row_blocks()
@@ -224,6 +230,9 @@ impl Editor {
     /// each on its own. Returns false for languages with no block comment
     /// (e.g. YAML).
     pub fn toggle_block_comment(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(tokens) = block_comment_tokens(self.lang) else {
             return false;
         };

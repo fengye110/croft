@@ -11,6 +11,9 @@ impl Editor {
     }
 
     pub fn delete_lines(&mut self, count: usize) -> String {
+        if self.read_only {
+            return String::new();
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             return String::new();
@@ -41,6 +44,9 @@ impl Editor {
     /// exists to make them: deleting only the primary's line would strand the
     /// others, still painted on rows that moved out from under them.
     pub fn delete_caret_lines(&mut self) -> String {
+        if self.read_only {
+            return String::new();
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             return String::new();
@@ -93,6 +99,9 @@ impl Editor {
     }
 
     pub fn kill_to_bol(&mut self) -> String {
+        if self.read_only {
+            return String::new();
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             return String::new();
@@ -114,6 +123,9 @@ impl Editor {
     }
 
     pub fn open_line_below(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -133,6 +145,9 @@ impl Editor {
     }
 
     pub fn open_line_above(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -151,6 +166,9 @@ impl Editor {
     }
 
     pub fn kill_to_eol(&mut self) -> String {
+        if self.read_only {
+            return String::new();
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             return String::new();
@@ -252,6 +270,9 @@ impl Editor {
     /// block. Recorded as a single undo step via the dedicated
     /// `EditKind::DuplicateLines`.
     pub fn duplicate_lines_down(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.push_undo(EditKind::DuplicateLines);
         let blocks = self.selected_row_blocks_over_folds();
         for &(start, end) in blocks.iter().rev() {
@@ -271,6 +292,9 @@ impl Editor {
     /// block, leaving the cursor on the upper copy at the same row index
     /// it started at (the original is pushed down by `block_len`).
     pub fn duplicate_lines_up(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.push_undo(EditKind::DuplicateLines);
         let blocks = self.selected_row_blocks_over_folds();
         for &(start, end) in blocks.iter().rev() {
@@ -402,6 +426,9 @@ impl Editor {
     /// on a folded header takes the hidden lines with it, and a block above
     /// a folded header moves below its whole region, never into its body.
     pub fn move_lines_down(&mut self) {
+        if self.read_only {
+            return;
+        }
         let blocks = self.selected_row_blocks_over_folds();
         // What each block swaps with: the line below it, or all of a folded
         // region that starts there.
@@ -447,6 +474,9 @@ impl Editor {
     /// when a block already touches the first line. A block below a folded
     /// region moves above all of it (#1611).
     pub fn move_lines_up(&mut self) {
+        if self.read_only {
+            return;
+        }
         let blocks = self.selected_row_blocks_over_folds();
         let first = self.symbol_clip().map_or(0, |(first, _)| first);
         if blocks.first().is_none_or(|&(start, _)| start <= first) {
@@ -500,6 +530,9 @@ impl Editor {
     /// joins its own lines too. No-op when no caret has a following line to
     /// join.
     pub fn join_lines(&mut self) {
+        if self.read_only {
+            return;
+        }
         // A symbol tab's last line has nothing below it to join.
         let limit = self.symbol_clip().map_or(self.lines.len(), |(_, e)| e);
         // (first row, last row, primary, caret) for each selection.
@@ -561,6 +594,9 @@ impl Editor {
     /// starting at `(row, col)` with `ch`. Refuses the whole change (false)
     /// when fewer clusters remain on the line than requested.
     pub fn vim_replace_chars(&mut self, row: usize, col: usize, count: usize, ch: char) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(line) = self.lines.get(row) else {
             return false;
         };
@@ -589,6 +625,9 @@ impl Editor {
     /// Vim `~`: swap the case of `count` grapheme clusters from `(row, col)`
     /// and leave the caret on the last changed character (clamped at line end).
     pub fn vim_toggle_case(&mut self, row: usize, col: usize, count: usize) {
+        if self.read_only {
+            return;
+        }
         let Some(line) = self.lines.get(row) else {
             return;
         };
@@ -636,6 +675,9 @@ impl Editor {
     /// indentation, returning the removed text (ending in a newline) for
     /// the clipboard.
     pub fn vim_change_lines(&mut self, start_row: usize, count: usize) -> String {
+        if self.read_only {
+            return String::new();
+        }
         self.pin_on_edit();
         if self.lines.is_empty() {
             return String::new();
@@ -663,7 +705,7 @@ impl Editor {
     /// Visual `r{char}`: replace every non-newline character in the char
     /// range `start..end` with `ch`.
     pub fn vim_replace_range_with(&mut self, start: (usize, usize), end: (usize, usize), ch: char) {
-        if start >= end {
+        if self.read_only || start >= end {
             return;
         }
         let last_row = self.lines.len().saturating_sub(1);
@@ -715,6 +757,9 @@ impl Editor {
         left: usize,
         right: usize,
     ) -> String {
+        if self.read_only {
+            return String::new();
+        }
         if self.lines.is_empty() {
             return String::new();
         }
@@ -761,6 +806,9 @@ impl Editor {
         right: usize,
         ch: char,
     ) {
+        if self.read_only {
+            return;
+        }
         if self.lines.is_empty() {
             return;
         }
@@ -798,6 +846,9 @@ impl Editor {
     /// column `col`, starting on `top`. Short lines are padded with spaces so
     /// the block stays aligned; rows past the end of the buffer are appended.
     pub fn vim_block_put(&mut self, top: usize, col: usize, block: &str) {
+        if self.read_only {
+            return;
+        }
         let rows: Vec<&str> = block.split('\n').collect();
         if rows.is_empty() {
             return;
@@ -829,6 +880,9 @@ impl Editor {
     /// don't shift the rows still to be replaced. Returns whether anything
     /// changed.
     pub fn vim_replace_rows(&mut self, edits: &[(usize, String)]) -> bool {
+        if self.read_only {
+            return false;
+        }
         if self.lines.is_empty() {
             return false;
         }
@@ -864,6 +918,9 @@ impl Editor {
     /// ends in whitespace or the right side is empty; `gJ` joins verbatim.
     /// The caret lands on the first join point.
     pub fn vim_join_rows(&mut self, start: usize, end: usize, with_space: bool) {
+        if self.read_only {
+            return;
+        }
         if self.lines.is_empty() {
             return;
         }
@@ -907,6 +964,9 @@ impl Editor {
     /// carets each selection's lines are sorted on their own. No-op on a
     /// single line.
     pub fn sort_lines(&mut self, ascending: bool) {
+        if self.read_only {
+            return;
+        }
         let blocks = if self.carets.is_empty() {
             vec![match &self.selection {
                 Some(sel) => selection_row_range(sel),
@@ -943,6 +1003,9 @@ impl Editor {
     /// every line, clamping the cursor onto the new line end. Returns false
     /// (a no-op) when the buffer is already clean.
     pub fn trim_trailing_whitespace(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let any = self
             .lines
             .iter()
@@ -977,6 +1040,9 @@ impl Editor {
     }
 
     pub(super) fn convert_indentation(&mut self, to_spaces: bool) {
+        if self.read_only {
+            return;
+        }
         let style = self.indent_style();
         let tab_w = (style.width as usize).max(1);
         // Match VS Code's `indentationToSpaces` / `indentationToTabs`: update
@@ -1019,6 +1085,9 @@ impl Editor {
     /// empty lines at the end of the buffer, always keeping at least one line.
     /// Returns false (a no-op) when there are no trailing blank lines.
     pub fn trim_final_newlines(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let mut end = self.lines.len();
         while end > 1 && self.lines[end - 1].is_empty() {
             end -= 1;

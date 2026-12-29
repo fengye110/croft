@@ -987,6 +987,11 @@ enum MenuAction {
     ToggleBreakpointAt {
         line: usize,
     },
+    /// Editor body: open the current C/C++ source file's disassembly in an
+    /// editor tab. Only offered while a Cortex-M3 debug session is active.
+    OpenAssembly {
+        path: PathBuf,
+    },
     /// The clicked source line and the inspection that offered it. A jump
     /// skips intervening statements while Run to Cursor executes them.
     DebugCursorAt {

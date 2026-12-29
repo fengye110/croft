@@ -1009,6 +1009,26 @@ impl App {
         }
         let mut menu = ContextMenu::flat(at, items, self.tree.root.clone());
         let mut debug_items = Vec::new();
+        // C/C++ 源码右键：在 Cortex-M3 调试会话中打开当前文件的汇编标签。
+        // 运行中也可生成（适配器只读 ELF 镜像），所以不限于暂停态。
+        if self.editor_is_text()
+            && self
+                .editor
+                .path
+                .as_ref()
+                .is_some_and(|path| is_c_source_file(path))
+            && self
+                .debug
+                .sessions
+                .focused()
+                .is_some_and(|session| session.is_cortex_m3())
+            && let Some(path) = self.editor.path.clone()
+        {
+            debug_items.push(MenuEntry::item(
+                "Open Assembly",
+                MenuAction::OpenAssembly { path },
+            ));
+        }
         // 调试暂停时右键编辑器正文：把鼠标下的变量加入 WATCH，或对鼠标
         // 所在行添加/移除断点（标签与行号槽右键菜单一致）。
         if self.run_debug.debug_paused && self.editor_is_text() {
@@ -1091,6 +1111,18 @@ impl App {
         self.context_menu = Some(menu);
         self.bind_context_menu_to_active_editor();
     }
+}
+
+/// C/C++ 源码与头文件扩展名：只有这些文件提供右键 “Open Assembly”。
+pub(super) fn is_c_source_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx"
+            )
+        })
 }
 
 /// The first row of `area` where `drawn` holds, or the area's top when none

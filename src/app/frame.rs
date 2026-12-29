@@ -2164,8 +2164,9 @@ impl App {
         if let Some(p) = self.editor.coverage.as_ref().and_then(|l| l.percent) {
             let _ = write!(pos_buf, " \u{b7} {p:.0}% covered");
         }
-        // The file refuses this user's writes (#1379).
-        if self.editor.write_protected {
+        // The file refuses this user's writes (#1379)，或标签为只读视图
+        // （例如生成的汇编）。
+        if self.editor.write_protected || self.editor.read_only {
             let _ = pos_buf.write_str(" \u{b7} Read-only");
         }
         // Column Selection Mode (#1560) rides the same segment, as VS Code

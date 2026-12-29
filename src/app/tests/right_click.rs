@@ -1232,3 +1232,39 @@ fn shift_f10_in_bottom_panel_tabs_matches_right_click() {
         assert_eq!(keyed, clicked);
     }
 }
+
+
+/// C/C++ 源码与头文件扩展名才提供 Open Assembly；非 C 文件扩展名排除。
+/// 没有处于活动状态的 Cortex-M3 调试会话时，C 源码右键也不出现该项。
+#[test]
+fn open_assembly_menu_requires_c_source_and_active_m3_session() {
+    use crate::app::right_click::is_c_source_file;
+    for name in [
+        "fw.c", "fw.h", "fw.cc", "fw.cpp", "fw.cxx", "fw.hh", "fw.hpp", "fw.hxx", "FW.C",
+    ] {
+        assert!(is_c_source_file(std::path::Path::new(name)), "{name}");
+    }
+    for name in ["fw.rs", "fw.py", "fw.s", "fw.c.s", "fw", "fw.txt"] {
+        assert!(!is_c_source_file(std::path::Path::new(name)), "{name}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let c = tmp.path().join("fw.c");
+    std::fs::write(&c, "int inc(int x) { return x + 1; }\n").unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&c).unwrap();
+    app.focus_pane(Pane::Editor);
+    draw(&mut app, W, H);
+    let x = app.editor.last_inner.x + app.editor.last_gutter_width + 4;
+    let y = app.editor.last_inner.y;
+    right_click(&mut app, x, y);
+    let has_open_assembly = app.context_menu.as_ref().is_some_and(|menu| {
+        menu.items.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item { label, .. } if label.as_str() == "Open Assembly")
+        })
+    });
+    assert!(
+        !has_open_assembly,
+        "没有活动 Cortex-M3 会话时 C 源码右键不应出现 Open Assembly"
+    );
+}

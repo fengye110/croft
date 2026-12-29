@@ -192,11 +192,24 @@ impl App {
                     success,
                     variables_ref,
                 } if context == "repl" => {
-                    if success && result.starts_with("M3 | ") {
-                        self.message_card = Some(crate::widgets::message_card::MessageCard::new(
-                            &format!("Cortex-M3  {}", expression),
-                            &result,
-                        ));
+                    if success
+                        && result.starts_with("M3 | ")
+                        && let Some(view) = result
+                            .lines()
+                            .next()
+                            .and_then(|line| line.strip_prefix("M3 | "))
+                            .and_then(|rest| rest.split_whitespace().next())
+                    {
+                        if view == "asm" {
+                            // 汇编在编辑面板标签中打开，不再占用居中的消息卡片。
+                            self.open_m3_asm_result(&expression, &result);
+                        } else {
+                            self.message_card =
+                                Some(crate::widgets::message_card::MessageCard::new(
+                                    &format!("Cortex-M3  {}", expression),
+                                    &result,
+                                ));
+                        }
                         changed = true;
                         continue;
                     }
@@ -231,6 +244,19 @@ impl App {
                     // (`total = 100`, `items.append(x)`). Re-fetch paused
                     // variables, watches, and inline values so UI stays live.
                     self.refresh_paused_inspection();
+                }
+                DapEvent::Disassembly { path, text, error } => {
+                    match error {
+                        Some(error) => {
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            self.status = format!("Cannot disassemble {name}: {error}");
+                        }
+                        None => self.open_source_disasm_result(&path, &text),
+                    }
+                    changed = true;
                 }
                 DapEvent::Completions { request_seq, items } => {
                     let empty = items.is_empty();
@@ -468,7 +494,12 @@ impl App {
                     self.announce_event(said);
                     changed = true;
                 }
-                if has_source
+                if self.active_is_disasm() {
+                    // 活动标签是汇编视图：只在视图内按当前 PC 定位指令行，
+                    // 即使 PC 不在视图范围内也不把编辑器切回 C 源码，保证
+                    // 后续 F10/F11 仍按指令粒度执行。
+                    changed |= self.reveal_disasm_stop();
+                } else if has_source
                     && let Some(loc) = loc
                     && self.debug.revealed_stop.as_ref() != Some(&loc)
                 {

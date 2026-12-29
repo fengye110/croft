@@ -50,6 +50,9 @@ impl Editor {
     }
 
     pub fn insert_char(&mut self, c: char) {
+        if self.read_only {
+            return;
+        }
         if self.overwrite_applies() {
             self.overwrite_char(c);
             return;
@@ -111,6 +114,9 @@ impl Editor {
     /// Vim's literal `Ctrl+v`/`Ctrl+r` writes and their `.` replay share this
     /// method so live and repeated edits cannot diverge.
     pub fn insert_char_literal(&mut self, c: char) {
+        if self.read_only {
+            return;
+        }
         let plain = self.carets.is_empty() && !self.selection.is_some_and(|s| s.has_area());
         if self.overwrite && plain && self.lines.get(self.cursor_row).is_some() {
             self.overwrite_char(c);
@@ -565,6 +571,9 @@ impl Editor {
     /// Multiple carets take literal text, distributed by line when counts
     /// match. The primary caret's indent cannot describe the others.
     pub fn paste_str(&mut self, s: &str, reindent: bool) {
+        if self.read_only {
+            return;
+        }
         if self.has_multi_cursor() {
             self.multi_insert_str(s);
             return;
@@ -625,6 +634,9 @@ impl Editor {
     /// [`Self::apply_span_edits_as_in`]: a snippet completion's body goes in
     /// the step of the edit that accepted it (#928).
     pub fn insert_str_as_in(&mut self, s: &str, seat: crate::provenance::Seat, group: Option<u64>) {
+        if self.read_only {
+            return;
+        }
         let text = normalize_newlines(s);
         self.pin_on_edit();
         self.push_undo_step(EditKind::Paste, group);
@@ -766,7 +778,7 @@ impl Editor {
     /// [`Self::backspace`] in the undo step `group`: a grouped snippet's
     /// typed prefix goes in the step its body joins (#928).
     pub(super) fn backspace_in(&mut self, group: Option<u64>) {
-        if self.at_symbol_edge(false) {
+        if self.read_only || self.at_symbol_edge(false) {
             return;
         }
         let prev_seq = self.edit_seq;
@@ -848,7 +860,7 @@ impl Editor {
     }
 
     pub fn delete_forward(&mut self) {
-        if self.at_symbol_edge(true) {
+        if self.read_only || self.at_symbol_edge(true) {
             return;
         }
         let prev_seq = self.edit_seq;
@@ -910,6 +922,9 @@ impl Editor {
     /// selection when there is one. At the line's start it joins the line
     /// above, as Backspace does.
     pub fn delete_word_left(&mut self) {
+        if self.read_only {
+            return;
+        }
         let col = self.cursor_col.min(self.line_char_len(self.cursor_row));
         if col == 0 || self.selection.is_some_and(|s| s.has_area()) {
             self.backspace();
@@ -922,6 +937,9 @@ impl Editor {
     /// Vim Insert `Ctrl+u`: delete from the start of the current line up to
     /// the caret. At column 0 there is nothing on this line to remove.
     pub fn delete_to_line_start(&mut self) {
+        if self.read_only {
+            return;
+        }
         let col = self.cursor_col.min(self.line_char_len(self.cursor_row));
         if col == 0 {
             return;
@@ -933,6 +951,9 @@ impl Editor {
     /// delete forward to where `Ctrl+Right` stops on this line, or the
     /// selection. At the line's end it joins the line below, as Delete does.
     pub fn delete_word_right(&mut self) {
+        if self.read_only {
+            return;
+        }
         let len = self.line_char_len(self.cursor_row);
         if self.cursor_col >= len || self.selection.is_some_and(|s| s.has_area()) {
             self.delete_forward();
@@ -948,6 +969,9 @@ impl Editor {
     /// deleting it a cluster at a time re-segments what is left, and two
     /// regional indicators can pair up into a different cluster (#1041).
     pub fn delete_forward_to(&mut self, to: usize) {
+        if self.read_only {
+            return;
+        }
         let from = self.cursor_col;
         let to = to.min(self.line_char_len(self.cursor_row));
         if from < to {

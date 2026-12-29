@@ -46,7 +46,7 @@ impl Editor {
         seat: crate::provenance::Seat,
         group: Option<u64>,
     ) -> usize {
-        if edits.is_empty() {
+        if self.read_only || edits.is_empty() {
             return 0;
         }
         let prev_seq = self.edit_seq;
@@ -106,6 +106,9 @@ impl Editor {
     /// only this user's steps and keeps the peer's text, as in Zed or Live
     /// Share. Returns the number of edits applied.
     pub fn apply_peer_span_edit(&mut self, edit: &TextSpanEdit) -> usize {
+        if self.read_only {
+            return 0;
+        }
         let edit = char_span_edits(&self.lines, std::slice::from_ref(edit)).remove(0);
         let (start, end) = (edit.start, edit.end);
         if end < start || end.0 >= self.lines.len() {
@@ -157,7 +160,7 @@ impl Editor {
         edits: &[TextSpanEdit],
         group: Option<u64>,
     ) -> usize {
-        if edits.is_empty() {
+        if self.read_only || edits.is_empty() {
             return 0;
         }
         let prev_seq = self.edit_seq;
@@ -192,6 +195,9 @@ impl Editor {
         &mut self,
         edits: &[TextSpanEdit],
     ) -> Vec<(TextSpanEdit, usize)> {
+        if self.read_only || edits.is_empty() {
+            return Vec::new();
+        }
         let newline_row = self.sends_final_newline();
         if newline_row {
             self.lines.push(String::new());

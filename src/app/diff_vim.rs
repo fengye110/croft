@@ -255,6 +255,13 @@ impl App {
                     diff.clear_selection();
                 }
             }
+        } else if self.editor.read_only
+            && matches!(self.vim.mode(), Insert | Replace | VisualBlock)
+        {
+            // 只读文本视图（生成的汇编）：从其他标签带过来的 Insert /
+            // Replace / Visual Block 临态不能写进只读缓冲区，切到该视图时
+            // 回到 Normal。普通 Visual 仍可用于选择与复制。
+            self.vim_drop_text_view_mode();
         } else if self.editor.commit_graph_view {
             // COMMITS 是非文本视图：关闭文本标签或切换标签使它成为活动页
             // 时，无条件清掉文本标签遗留的全部 Vim 临态（含 `:s///c` 确认、

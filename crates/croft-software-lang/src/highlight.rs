@@ -3068,6 +3068,22 @@ fn find_asm_byte(text: &[u8], needle: u8, from: usize, line_end: usize) -> Optio
     None
 }
 
+/// 反汇编输出行前缀（如 `2002c100:  80b5  push`）：返回 8 位十六进制地址
+/// 后冒号的位置。冒号后必须是空白，避免把普通标签误当反汇编地址列。
+fn scan_disasm_address_prefix(text: &[u8], start: usize, line_end: usize) -> Option<usize> {
+    let colon = start.checked_add(8)?;
+    if colon + 1 >= line_end || text[colon] != b':' {
+        return None;
+    }
+    if !text[start..colon].iter().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !matches!(text[colon + 1], b' ' | b'\t') {
+        return None;
+    }
+    Some(colon)
+}
+
 fn is_asm_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b == b'$'
 }
@@ -3762,6 +3778,31 @@ fn highlight_arm_asm_with_palette(
 
         // 指令位置：伪指令、局部标签、普通标签、指令与宏调用。
         if expect_instruction && !preproc_line {
+            // 反汇编输出行：`2002c100:  80b5  push {r7, lr}`。先给地址与
+            // 机器码列着色，助记符仍由下方普通指令规则处理。
+            if let Some(colon) = scan_disasm_address_prefix(text, pos, line_end) {
+                emitter.span(pos, colon, styles.constant);
+                emitter.span(colon, colon + 1, styles.delimiter);
+                pos = colon + 1;
+                while pos < line_end && matches!(text[pos], b' ' | b'\t') {
+                    pos += 1;
+                }
+                let bytes_start = pos;
+                while pos < line_end && text[pos].is_ascii_hexdigit() {
+                    pos += 1;
+                }
+                let n = pos - bytes_start;
+                if matches!(n, 4 | 8) && (pos >= line_end || matches!(text[pos], b' ' | b'\t')) {
+                    emitter.span(bytes_start, pos, styles.number);
+                } else {
+                    pos = bytes_start;
+                }
+                expect_instruction = true;
+                at_line_start = false;
+                branch_target_pending = false;
+                pending_it_condition = false;
+                continue;
+            }
             if b == b'.'
                 && pos + 1 < line_end
                 && (is_asm_ident_start(text[pos + 1]) || text[pos + 1] == b'_')
@@ -5538,6 +5579,39 @@ ldr r0, = (0xffff << 16) \\
         assert_eq!(style_of(&h, src, "ldr"), Some(role("keyword")));
         assert_eq!(style_of(&h, src, "r0"), Some(role("variable.builtin")));
         assert_eq!(style_of(&h, src, "1"), Some(role("number")));
+    }
+
+    /// 反汇编输出行：8 位地址列着色为常量、冒号为分隔符、4/8 位机器码为
+    /// 数字，助记符/寄存器/立即数仍走普通 ARM 汇编规则，`@` 源码注释为注释色。
+    #[test]
+    fn arm_assembly_highlights_disassembly_prefix_and_bytes() {
+        let src = "\
+@ fw.c:3: counter = x + 1;
+08000000:  81b0      sub sp, sp, 0x4
+08000008:  40f24800  mov r0, 0x48
+";
+        let p = SyntaxPalette::BASE16;
+        let ls = compute_line_starts(src.as_bytes());
+        let mut reg = LangRegistry::new();
+        let (h, _) =
+            highlight_text_with_palette(&mut reg, LangKind::ArmAsm, src.as_bytes(), &ls, &p);
+        assert_eq!(h.len(), ls.len());
+        let lines: Vec<&str> = src.lines().collect();
+        let role = |name: &str| palette_style_for_name(&p, name);
+        let style = |row: usize, needle: &str| {
+            span_at(&h[row], lines[row], needle)
+                .unwrap_or_else(|| panic!("no span for {needle:?} on {:?}", lines[row]))
+                .style
+        };
+        assert_eq!(style(0, "@ fw.c:3: counter = x + 1;"), role("comment"));
+        assert_eq!(style(1, "08000000"), role("constant"));
+        assert_eq!(style(1, ":"), role("delimiter"));
+        assert_eq!(style(1, "81b0"), role("number"));
+        assert_eq!(style(1, "sub"), role("keyword"));
+        assert_eq!(style(1, "sp"), role("variable.builtin"));
+        assert_eq!(style(1, "0x4"), role("number"));
+        assert_eq!(style(2, "40f24800"), role("number"));
+        assert_eq!(style(2, "mov"), role("keyword"));
     }
 
     /// ARM 汇编颜色由主题调色板驱动（主题切换后按新 palette 重算）。
