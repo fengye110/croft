@@ -887,6 +887,76 @@ fn disassemble_source_request_and_event_parsing() {
     assert_eq!(disasm_reqs[1]["arguments"]["path"], bad.display().to_string());
 }
 
+/// `croft/disassembleAddress` 请求携带目标地址；成功响应把
+/// `body.text/function/start` 包装成 `DapEvent::DisassemblyAt`，失败响应
+/// 携带适配器给出的错误信息。
+#[test]
+fn disassemble_address_request_and_event_parsing() {
+    if python3_missing() {
+        return;
+    }
+    let script = FAKE_DAP.replace(
+        r#"    elif c == "dataBreakpointInfo":"#,
+        r#"    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 7, "name": "<module>", "line": 1, "column": 1, "source": {"path": "/tmp/fw.c"}}], "totalFrames": 1})
+    elif c == "croft/disassembleAddress":
+        addr = req["arguments"]["address"]
+        if addr == 134217728:
+            reply(req, {"text": "inc:\n08000000:  81b0      sub sp, sp, 0x4\n", "function": "inc", "start": 134217728})
+        else:
+            send({"type": "response", "request_seq": req["seq"], "success": False,
+                  "command": c, "message": "no function at 0xdeadbeef"})
+    elif c == "dataBreakpointInfo":"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let (log, mut session) = launch_fake_dap_paused(tmp.path(), &script);
+    assert!(session.disassemble_address(0x0800_0000));
+    assert!(session.disassemble_address(0xdead_beef));
+
+    let mut events = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while events.len() < 2 && std::time::Instant::now() < deadline {
+        for ev in session.poll() {
+            if let DapEvent::DisassemblyAt {
+                address,
+                start,
+                function,
+                text,
+                error,
+            } = ev
+            {
+                events.push((address, start, function, text, error));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(events.len(), 2, "应收到两条 DisassemblyAt 事件");
+    let ok = events
+        .iter()
+        .find(|(address, ..)| *address == 0x0800_0000)
+        .expect("成功事件");
+    assert_eq!(ok.1, 0x0800_0000);
+    assert_eq!(ok.2, "inc");
+    assert_eq!(ok.3, "inc:\n08000000:  81b0      sub sp, sp, 0x4\n");
+    assert_eq!(ok.4, None);
+    let bad = events
+        .iter()
+        .find(|(address, ..)| *address == 0xdead_beef)
+        .expect("失败事件");
+    assert_eq!(bad.1, 0xdead_beef & !1);
+    assert!(bad.2.is_empty());
+    assert!(bad.3.is_empty());
+    assert_eq!(bad.4.as_deref(), Some("no function at 0xdeadbeef"));
+
+    let reqs = requests(&log);
+    let addresses: Vec<_> = reqs
+        .iter()
+        .filter(|q| q["command"] == "croft/disassembleAddress")
+        .map(|q| q["arguments"]["address"].as_u64().unwrap())
+        .collect();
+    assert_eq!(addresses, vec![0x0800_0000, 0xdead_beef]);
+}
+
 /// 汇编视图的指令级步进：`step_granularity` 在请求参数中加
 /// `granularity: "instruction"`，`step` 保持原样不带该字段。
 #[test]

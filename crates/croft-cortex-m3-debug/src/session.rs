@@ -902,6 +902,15 @@ impl Session {
             let path = field(a, "path")?;
             return Ok(json!({"text": self.source_disasm_text(path)?}));
         }
+        if cmd == "croft/disassembleAddress" {
+            let addr = match &a["address"] {
+                Value::String(s) => number(s)?,
+                v => u32::try_from(v.as_u64().context("missing address")?)
+                    .context("address overflow")?,
+            };
+            let (text, function, start) = self.address_disasm_text(addr)?;
+            return Ok(json!({"text": text, "function": function, "start": start}));
+        }
         if cmd == "threads" {
             return Ok(json!({"threads":[{"id":1,"name":"Cortex-M3"}]}));
         }

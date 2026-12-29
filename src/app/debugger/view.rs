@@ -1133,7 +1133,11 @@ impl App {
             .path
             .clone()
             .unwrap_or_else(|| path.to_path_buf());
-        self.editor.stop_line = Some((stop_path, line));
+        self.editor.stop_line = Some((stop_path.clone(), line));
+        // 同步对应的其他分屏（同一源码的多个视图）与已打开的汇编视图：
+        // 汇编按当前停止帧的 PC 定位到同一指令行。
+        let pc = self.stop_pc_for_source(path, line);
+        self.sync_stop_lines(Some((stop_path.as_path(), line)), pc, true);
     }
 
     /// Open and focus the Run and Debug view so the call stack, variables,

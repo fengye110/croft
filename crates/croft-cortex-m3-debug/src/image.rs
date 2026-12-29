@@ -42,6 +42,79 @@ pub fn dis(b: &[u8]) -> String {
         .map(|i| i.to_string())
         .unwrap_or_else(|_| "<unknown>".into())
 }
+
+/// 分支/调用指令的静态目标地址（Thumb 半字对齐）。
+///
+/// 覆盖 Cortex-M3 的 `B<cond>`、`B`、`CBZ`/`CBNZ`、`B.W`、`BL`、`BLX` 立即数；
+/// 寄存器间接跳转（`blx r3`、`bx lr`）等没有静态目标，返回 `None`。
+/// yaxpeax 的显示偏移并不统一（16 位条件分支/CBZ 相对指令结束地址，
+/// 32 位分支相对 PC+4），这里按 Thumb 编码位域直接算出标准偏移。
+pub fn branch_target(pc: u32, bytes: &[u8]) -> Option<u32> {
+    use yaxpeax_arm::armv7::{Opcode, Operand};
+    if bytes.len() < 2 {
+        return None;
+    }
+    let mut reader = U8Reader::new(bytes);
+    let Ok(inst) = yaxpeax_arm::armv7::InstDecoder::default_thumb().decode(&mut reader) else {
+        return None;
+    };
+    if !matches!(
+        inst.opcode,
+        Opcode::B | Opcode::BL | Opcode::BLX | Opcode::CBZ | Opcode::CBNZ
+    ) || !inst
+        .operands
+        .iter()
+        .any(|op| matches!(op, Operand::BranchThumbOffset(_)))
+    {
+        return None;
+    }
+    let hw = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let offset: i64 = if hw >> 12 == 0b1101 && (hw >> 8) & 0x0f < 0x0e {
+        // B<cond> T1：imm8 有符号半字数。
+        i64::from(hw as u8 as i8) * 2
+    } else if hw >> 11 == 0b11100 {
+        // B T2：imm11 有符号半字数。
+        let imm11 = ((hw & 0x07ff) << 5) as i16 >> 5;
+        i64::from(imm11) * 2
+    } else if hw & 0xF500 == 0xB100 {
+        // CBZ/CBNZ T1：i:imm5 无符号半字数。
+        let imm = ((hw >> 9) & 1) << 5 | (hw >> 3) & 0x1f;
+        i64::from(imm) * 2
+    } else if hw & 0xF800 == 0xF000 && bytes.len() >= 4 {
+        let hw2 = u16::from_le_bytes([bytes[2], bytes[3]]);
+        // Thumb-2 32 位分支的第二半字（BL 的低半字）bit15 必须为 1；
+        // 填充零等未定义编码不能当成 B.W/BL 计算跳转目标。
+        if hw2 & 0x8000 == 0 {
+            return None;
+        }
+        let s = (hw >> 10) & 1;
+        let j1 = (hw2 >> 13) & 1;
+        let j2 = (hw2 >> 11) & 1;
+        if (hw2 >> 12) & 0b101 == 0 {
+            // B<cond>.W T3：S:J2:J1:imm6:imm11（20 位有符号半字数）。
+            let imm = u32::from(hw2 & 0x07ff)
+                | u32::from(hw & 0x003f) << 11
+                | u32::from(j1) << 17
+                | u32::from(j2) << 18
+                | u32::from(s) << 19;
+            i64::from(((imm << 12) as i32) >> 12) * 2
+        } else {
+            // B.W T4 / BL T1 / BLX T2：I1=!(J1^S)、I2=!(J2^S)，24 位有符号半字数。
+            let i1 = (j1 ^ s) ^ 1;
+            let i2 = (j2 ^ s) ^ 1;
+            let imm = u32::from(hw2 & 0x07ff)
+                | u32::from(hw & 0x03ff) << 11
+                | u32::from(i2) << 21
+                | u32::from(i1) << 22
+                | u32::from(s) << 23;
+            i64::from(((imm << 8) as i32) >> 8) * 2
+        }
+    } else {
+        return None;
+    };
+    let target = pc.wrapping_add(4).wrapping_add_signed(offset as i32);
+    Some(target & !1)
+}
 impl Image {
     pub fn load(path: &str, map: &Value) -> Result<Self> {
         let bytes = std::fs::read(path)?;
@@ -242,13 +315,20 @@ impl Image {
     pub fn line(&self, pc: u32) -> Option<&(PathBuf, u64)> {
         self.lines.range(..=pc).next_back()?.1.as_ref()
     }
-    pub fn function(&self, pc: u32) -> String {
-        if let Some((&start, (name, len))) = self.funcs.range(..=pc).next_back()
-            && (start == pc || u64::from(pc - start) < *len)
-        {
-            return name.clone();
+    /// `pc` 所在函数的符号名与函数内偏移；不在任何符号函数内返回 `None`。
+    pub fn function_at(&self, pc: u32) -> Option<(&str, u32)> {
+        let (&start, (name, len)) = self.funcs.range(..=pc).next_back()?;
+        if start == pc || u64::from(pc - start) < *len {
+            Some((name.as_str(), pc - start))
+        } else {
+            None
         }
-        format!("{pc:#010x}")
+    }
+    pub fn function(&self, pc: u32) -> String {
+        match self.function_at(pc) {
+            Some((name, _)) => name.to_owned(),
+            None => format!("{pc:#010x}"),
+        }
     }
     pub fn source(&self, path: &str, line: u64) -> Result<(Vec<u32>, u64)> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
@@ -285,6 +365,47 @@ impl Image {
         Ok((v.clone(), after))
     }
 }
+#[test]
+fn branch_targets_cover_thumb_conditionals_calls_and_indirect_none() {
+    // Thumb T1 条件分支（截图里的 bne $+0x24）：hw=0xD111，imm8=0x11，
+    // 目标 = pc + 4 + 0x11*2 = pc + 0x26。
+    assert_eq!(branch_target(0x2002_c1ee, &[0x11, 0xd1]), Some(0x2002_c214));
+    // 第二半字 bit15=0（全零填充等）不是合法的 32 位分支编码。
+    assert_eq!(branch_target(0x1000, &[0x00, 0xf0, 0x00, 0x00]), None);
+    // 16 位无条件分支：0xE7FE 是 b .（imm11=-2），0xE7FF 是跳到下一条。
+    assert_eq!(branch_target(0x1000, &[0xfe, 0xe7]), Some(0x1000));
+    assert_eq!(branch_target(0x1000, &[0xff, 0xe7]), Some(0x1002));
+    // CBZ/CBNZ T1：imm5=2 → 偏移 +4，目标 pc + 8。
+    assert_eq!(branch_target(0x1000, &[0x10, 0xb1]), Some(0x1008));
+    assert_eq!(branch_target(0x1000, &[0x10, 0xb9]), Some(0x1008));
+    // 32 位 BL T1 的负偏移（fw.elf 0x08000028 → inc 入口 0x08000000）。
+    assert_eq!(
+        branch_target(0x0800_0028, &[0xff, 0xf7, 0xea, 0xff]),
+        Some(0x0800_0000)
+    );
+    // 32 位 B.W T4 与 B<cond>.W T3 的正偏移 +4。
+    assert_eq!(branch_target(0x1000, &[0x00, 0xf0, 0x02, 0xb8]), Some(0x1008));
+    assert_eq!(branch_target(0x1000, &[0x40, 0xf0, 0x02, 0x80]), Some(0x1008));
+    // 寄存器间接调用、返回与非分支没有静态目标。
+    assert!(dis(&[0x98, 0x47]).contains("blx"));
+    assert_eq!(branch_target(0x1000, &[0x98, 0x47]), None);
+    assert_eq!(branch_target(0x1000, &[0x70, 0x47]), None);
+    assert_eq!(branch_target(0x1000, &[0x00, 0xbf]), None);
+    assert_eq!(branch_target(0x1000, &[0x00]), None);
+}
+
+#[test]
+fn function_at_reports_symbol_and_offset() -> Result<()> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fw.elf");
+    let img = Image::load(path, &serde_json::json!({}))?;
+    assert_eq!(img.function_at(0x0800_0000), Some(("inc", 0)));
+    assert_eq!(img.function_at(0x0800_0006), Some(("inc", 6)));
+    assert_eq!(img.function_at(0x0800_0018), Some(("start", 0)));
+    assert_eq!(img.function_at(0x0800_0028), Some(("start", 0x10)));
+    assert_eq!(img.function_at(0xdead_beef), None);
+    Ok(())
+}
+
 #[test]
 fn load_segments_and_entry() -> Result<()> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fw.elf");

@@ -242,6 +242,9 @@ impl Editor {
             self.undo_step_id = src.undo_step_id;
         }
         self.break_undo_coalescing();
+        // 分屏共享同一文档的链接（例如汇编视图里行尾可点击的跳转目的地）。
+        self.doc_links.clone_from(&src.doc_links);
+        self.doc_links_path.clone_from(&src.doc_links_path);
         self.save_seq = src.save_seq;
         self.encoding = src.encoding;
         self.bom = src.bom;

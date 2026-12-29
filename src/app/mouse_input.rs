@@ -2789,6 +2789,18 @@ impl App {
                     }
                     return;
                 }
+                // 只读汇编视图：直接左键点击行尾 `@ -> 08000c80 <func>` 目的地
+                // 文本即跳转；其它位置的普通点击仍用于定位光标/选择。
+                if in_editor
+                    && m.modifiers.is_empty()
+                    && let Some((line, c)) = self.editor.buffer_pos_at(m.column, m.row)
+                    && let Some(target) = self.editor.document_link_at(line, c).map(str::to_string)
+                    && target.starts_with("croft-disasm:")
+                {
+                    self.focus_pane(Pane::Editor);
+                    self.open_document_link(&target);
+                    return;
+                }
                 // Merge-conflict accept actions on a conflict header row —
                 // the [Accept …] spans the editor paints, VS Code's
                 // merge-conflict CodeLens clicks. Checked before every other

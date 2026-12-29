@@ -103,6 +103,52 @@ impl DapSession {
                         });
                     }
                 }
+                Some("croft/disassembleAddress") => {
+                    let req_seq = msg.get("request_seq").and_then(Value::as_i64);
+                    let Some(address) = req_seq
+                        .and_then(|s| self.pending_disasm_address.remove(&s))
+                    else {
+                        return;
+                    };
+                    let success = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
+                    if success {
+                        let text = msg
+                            .pointer("/body/text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let function = msg
+                            .pointer("/body/function")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let start = msg
+                            .pointer("/body/start")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                            .unwrap_or(address & !1);
+                        out.push(DapEvent::DisassemblyAt {
+                            address,
+                            start,
+                            function,
+                            text,
+                            error: None,
+                        });
+                    } else {
+                        let error = msg
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("adapter rejected disassembly")
+                            .to_string();
+                        out.push(DapEvent::DisassemblyAt {
+                            address,
+                            start: address & !1,
+                            function: String::new(),
+                            text: String::new(),
+                            error: Some(error),
+                        });
+                    }
+                }
                 Some("stackTrace") => {
                     let req_seq = msg.get("request_seq").and_then(Value::as_i64);
                     if let Some(pending) = self.pending_pytest_exception_stop.as_mut() {
@@ -579,6 +625,7 @@ impl DapSession {
             | DapEvent::StepInTargets { .. }
             | DapEvent::GotoRejected { .. }
             | DapEvent::Disassembly { .. }
+            | DapEvent::DisassemblyAt { .. }
             | DapEvent::VariableSet { .. } => {}
         }
         // Suppress the parent's own `terminated` for js-debug while a child is

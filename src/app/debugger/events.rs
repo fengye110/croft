@@ -258,6 +258,23 @@ impl App {
                     }
                     changed = true;
                 }
+                DapEvent::DisassemblyAt {
+                    address,
+                    start,
+                    function,
+                    text,
+                    error,
+                } => {
+                    match error {
+                        Some(error) => {
+                            self.status = format!("Cannot disassemble {address:#010x}: {error}");
+                        }
+                        None => {
+                            self.open_address_disasm_result(address, start, &function, &text)
+                        }
+                    }
+                    changed = true;
+                }
                 DapEvent::Completions { request_seq, items } => {
                     let empty = items.is_empty();
                     if self.run_debug.receive_repl_completions(request_seq, items) && empty {
@@ -495,12 +512,13 @@ impl App {
                     changed = true;
                 }
                 if self.active_is_disasm() {
-                    // 活动标签是汇编视图：只在视图内按当前 PC 定位指令行，
-                    // 即使 PC 不在视图范围内也不把编辑器切回 C 源码，保证
-                    // 后续 F10/F11 仍按指令粒度执行。
+                    // 活动标签是汇编视图：按当前 PC 定位指令行并把停止行
+                    // 同步到对应 C 源码标签/分屏，即使 PC 不在视图范围内也
+                    // 不把编辑器切回 C 源码，保证后续 F10/F11 仍按指令粒度
+                    // 执行。
                     changed |= self.reveal_disasm_stop();
                 } else if has_source
-                    && let Some(loc) = loc
+                    && let Some(loc) = loc.clone()
                     && self.debug.revealed_stop.as_ref() != Some(&loc)
                 {
                     self.debug.revealed_stop = Some(loc.clone());
@@ -511,6 +529,14 @@ impl App {
                     // (#136 review). Idempotent over already-fetched data.
                     self.refresh_inline_values();
                     changed = true;
+                } else if let Some((source, pc)) = self.focused_stop_point() {
+                    // 同一次停止期间用户新开的标签/分屏也要带上停止行（源码
+                    // 与含 PC 的汇编），不切换活动标签或抢焦点。
+                    changed |= self.sync_stop_lines(
+                        source.as_ref().map(|(p, l)| (p.as_path(), *l)),
+                        pc,
+                        false,
+                    );
                 }
             }
             Some(SessionPhase::Terminated) => {

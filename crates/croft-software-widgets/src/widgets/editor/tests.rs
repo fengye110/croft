@@ -23692,6 +23692,17 @@ fn open_split_copies_read_only_scratch_stop_line_and_keeps_editing_disabled() {
         String::from("08000000:  81b0  sub sp, sp, 0x4"),
     ];
     src.stop_line = Some((PathBuf::from("disasm/abc/fw.c.s"), 2));
+    // 汇编视图的可点击跳转链接（croft-disasm:）随分屏复制，分屏内也能点击。
+    src.apply_document_links(
+        PathBuf::from("disasm/abc/fw.c.s"),
+        vec![crate::lsp::manager::DocumentLinkItem {
+            line: 1,
+            character: 10,
+            end_line: 1,
+            end_character: 20,
+            target: String::from("croft-disasm:08000000"),
+        }],
+    );
     let mut split = Editor::new();
     split.open_split(&mut src);
     assert!(split.read_only && split.scratch, "分屏必须继承只读与 scratch");
@@ -23699,6 +23710,11 @@ fn open_split_copies_read_only_scratch_stop_line_and_keeps_editing_disabled() {
     assert_eq!(split.stop_line, src.stop_line, "分屏复制当前停止行");
     assert!(split.split_text());
     assert_eq!(split.lines, src.lines);
+    assert_eq!(
+        split.document_link_at(1, 10),
+        Some("croft-disasm:08000000"),
+        "分屏复制汇编跳转链接"
+    );
 
     let before = src.lines.clone();
     src.insert_char('x');

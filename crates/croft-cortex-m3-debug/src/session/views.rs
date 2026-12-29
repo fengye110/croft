@@ -64,7 +64,27 @@ fn write_disasm_instruction(
             *last_source = Some((file.clone(), *line));
         }
     }
-    writeln!(out, "{pc:08x}:  {:<8}  {}", hex::encode(bytes), image::dis(bytes))?;
+    let dis = image::dis(bytes);
+    write!(out, "{pc:08x}:  {:<8}  {dis}", hex::encode(bytes))?;
+    if let Some(target) = image::branch_target(pc, bytes) {
+        // 跳转目标：绝对地址、目标函数（含偏移）与目标处指令，前端把
+        // `@ -> ` 之后整段变成可点击链接并跳转。
+        write!(out, "  @ -> {target:08x}")?;
+        if let Some((name, off)) = img.function_at(target) {
+            if off == 0 {
+                write!(out, " <{name}>")?;
+            } else {
+                write!(out, " <{name}+{off:#x}>")?;
+            }
+        }
+        if let Some(target_bytes) = img.code.get(&target) {
+            let target_dis = image::dis(target_bytes);
+            if target_dis != "<unknown>" {
+                write!(out, " {target_dis}")?;
+            }
+        }
+    }
+    writeln!(out)?;
     Ok(())
 }
 
@@ -147,6 +167,50 @@ impl Session {
             }
         }
         Ok(out)
+    }
+
+    /// 某个地址所属函数的反汇编文本（含函数标签与跳转目标注释），返回
+    /// `(文本, 函数名, 函数起点)`。地址不在符号函数内时从该地址起反汇编
+    /// 一段指令，供跳转目标视图使用。
+    pub(super) fn address_disasm_text(&self, address: u32) -> Result<(String, String, u32)> {
+        let pc = address & !1;
+        let found = self
+            .img
+            .funcs
+            .range(..=pc)
+            .next_back()
+            .and_then(|(&start, (name, size))| {
+                let end = self.function_end(start, *size);
+                (pc == start || (start < pc && pc < end)).then_some((start, name.clone(), end))
+            });
+        let (start, name, end, max_insns) = match found {
+            Some((start, name, end)) => {
+                (start, name, end, MAX_SOURCE_DISASM_INSTRUCTIONS)
+            }
+            None => (pc, format!("{pc:08x}"), u32::MAX, 64),
+        };
+        let mut out = String::new();
+        writeln!(out, "{name}:")?;
+        let mut total = 0usize;
+        let mut last_source = None;
+        let mut sources = SourceLines::default();
+        for (&p, bytes) in self.img.code.range(start..end) {
+            if total >= max_insns {
+                out.push_str("@ disassembly truncated\n");
+                break;
+            }
+            write_disasm_instruction(
+                &self.img,
+                &mut out,
+                p,
+                bytes,
+                &mut last_source,
+                &mut sources,
+            )?;
+            total += 1;
+        }
+        ensure!(total > 0, "no disassembly at {pc:#010x}");
+        Ok((out, name, start))
     }
 
     pub(super) fn view(&mut self, command: &str) -> Result<String> {
@@ -305,5 +369,69 @@ impl Session {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disasm_instruction_appends_jump_target_function_and_code() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fw.elf");
+        let img = Image::load(path, &serde_json::json!({})).unwrap();
+        let bl = img.code.get(&0x0800_0028).unwrap();
+        let mut out = String::new();
+        let mut last_source = None;
+        let mut sources = SourceLines::default();
+        write_disasm_instruction(
+            &img,
+            &mut out,
+            0x0800_0028,
+            bl,
+            &mut last_source,
+            &mut sources,
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "08000028:  fff7eaff  bl.w $-0x2c  @ -> 08000000 <inc> sub sp, sp, 0x4\n"
+            ),
+            "unexpected disassembly line: {out:?}"
+        );
+
+        // 函数内偏移显示为 <func+offset>；非分支指令不附加目标注释。
+        let b = img.code.get(&0x0800_001c).unwrap();
+        let mut out = String::new();
+        let mut last_source = None;
+        let mut sources = SourceLines::default();
+        write_disasm_instruction(
+            &img,
+            &mut out,
+            0x0800_001c,
+            b,
+            &mut last_source,
+            &mut sources,
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "0800001c:  ffe7      b $-0x2  @ -> 0800001e <start+0x6> mov r0, 0x48\n"
+            ),
+            "unexpected branch line: {out:?}"
+        );
+        let mut out = String::new();
+        let mut last_source = None;
+        let mut sources = SourceLines::default();
+        write_disasm_instruction(
+            &img,
+            &mut out,
+            0x0800_0000,
+            img.code.get(&0x0800_0000).unwrap(),
+            &mut last_source,
+            &mut sources,
+        )
+        .unwrap();
+        assert!(!out.contains("@ -> "), "非分支指令不应附目标注释: {out:?}");
     }
 }

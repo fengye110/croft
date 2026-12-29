@@ -251,6 +251,7 @@ impl DapSession {
             build_dir: None,
             adapter_id: None,
             pending_disasm: std::collections::HashMap::new(),
+            pending_disasm_address: std::collections::HashMap::new(),
         }
     }
 
@@ -270,6 +271,23 @@ impl DapSession {
         match self.active().send(req) {
             Ok(seq) => {
                 self.pending_disasm.insert(seq, path.to_path_buf());
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 请求 Cortex-M3 适配器生成 `address` 所在函数的反汇编文本。结果以
+    /// [`DapEvent::DisassemblyAt`] 到达。返回是否成功发出请求。
+    pub fn disassemble_address(&mut self, address: u32) -> bool {
+        let req = json!({
+            "type": "request",
+            "command": "croft/disassembleAddress",
+            "arguments": { "address": address }
+        });
+        match self.active().send(req) {
+            Ok(seq) => {
+                self.pending_disasm_address.insert(seq, address);
                 true
             }
             Err(_) => false,

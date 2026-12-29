@@ -43,6 +43,14 @@ impl App {
             self.status = format!("Refused to open malformed link: {target:?}");
             return;
         }
+        // 汇编视图里的跳转目的地链接：`croft-disasm:<地址>`。
+        if let Some(addr) = target
+            .strip_prefix("croft-disasm:")
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        {
+            self.open_disasm_target(addr);
+            return;
+        }
         let lower = target.to_ascii_lowercase();
         if lower.starts_with("file://") {
             if let Ok(url) = lsp_types::Url::parse(target)

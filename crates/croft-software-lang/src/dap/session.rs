@@ -168,6 +168,15 @@ pub enum DapEvent {
         text: String,
         error: Option<String>,
     },
+    /// `croft/disassembleAddress` 响应：跳转目标地址所在函数的反汇编文本、
+    /// 函数名与函数起点，或适配器给出的失败原因。
+    DisassemblyAt {
+        address: u32,
+        start: u32,
+        function: String,
+        text: String,
+        error: Option<String>,
+    },
 }
 
 /// A breakpoint to set on a source line, with an optional `condition` (a boolean
@@ -381,6 +390,8 @@ pub struct DapSession {
     adapter_id: Option<String>,
     /// 在途的 `croft/disassembleSource` 请求：请求 seq -> 目标源文件。
     pending_disasm: std::collections::HashMap<i64, PathBuf>,
+    /// 在途的 `croft/disassembleAddress` 请求：请求 seq -> 目标地址。
+    pending_disasm_address: std::collections::HashMap<i64, u32>,
 }
 
 /// Lifecycle of a sent `goto` request (#1403): kept separate from frame

@@ -5891,6 +5891,209 @@ fn await_a11y_event(app: &mut App, seen: Option<u64>) -> String {
     app.announcer.line.clone()
 }
 
+/// 汇编视图调试时对应 C 源码标签也同步显示停止行三角形：停止事件在活动
+/// 汇编标签走 `reveal_disasm_stop` 路径、`open_disasm_view` 打开汇编以及
+/// `reveal_debug_location` 定位源码时，两边都带停止行且不切换活动标签。
+#[test]
+fn asm_debug_stop_marks_corresponding_source_and_asm_views() {
+    if !has_python3() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let session = stop_adapter(tmp.path(), false);
+    app.debug.sessions.push("P", session);
+    poll_until(&mut app, |a| {
+        a.debug.sessions.focused().is_some_and(|s| {
+            s.phase == crate::dap::session::SessionPhase::Stopped
+                && !s.stack_frames.is_empty()
+        })
+    });
+    let app_py = tmp.path().join("app.py");
+    app.editor.open_pinned(&app_py).unwrap();
+    // 给栈顶帧补 Cortex-M3 适配器的 PC（指向下面汇编视图里的指令）。
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        let id = s.stack_frames[0].id;
+        s.stack_frames[0].path = Some(app_py.clone());
+        s.stack_frames[0].line = 3;
+        s.stack_frames[0].instruction = Some(0x0800_0002);
+        s.current_location = Some((app_py.clone(), 3));
+        s.selected_frame = Some(id);
+    }
+    let asm = "\
+app.py:
+@ app.py:3: total += n
+08000000:  81b0      sub sp, sp, 0x4
+08000002:  0090      str r0, [sp]
+";
+    let label = PathBuf::from("disasm/test/app.py.s");
+    app.open_disasm_view(label.clone(), asm);
+    app.poll_dap();
+    let src_stop = |app: &App| {
+        app.editor
+            .editors
+            .iter()
+            .find(|e| e.path.as_deref() == Some(app_py.as_path()))
+            .expect("C 源码标签")
+            .stop_line
+            .clone()
+    };
+    assert_eq!(
+        src_stop(&app),
+        Some((app_py.clone(), 3)),
+        "汇编调试时 C 源码标签应同步停止行"
+    );
+    assert_eq!(app.editor.path, Some(label.clone()), "同步不得把活动汇编切回 C 源码");
+    assert_eq!(app.editor.stop_line, Some((label.clone(), 4)));
+
+    // 切到 C 源码标签（活动不是汇编）后，同位置停止事件仍把汇编标签的
+    // 停止行保留，两边同时显示三角形。
+    let src_idx = app.editor.find_source_tab(&app_py).unwrap();
+    assert!(app.editor.select(src_idx));
+    app.poll_dap();
+    assert_eq!(app.editor.stop_line, Some((app_py.clone(), 3)));
+    let asm_stop = |app: &App| {
+        app.editor
+            .editors
+            .iter()
+            .find(|e| e.path.as_deref() == Some(label.as_path()))
+            .expect("汇编标签")
+            .stop_line
+            .clone()
+    };
+    assert_eq!(
+        asm_stop(&app),
+        Some((label.clone(), 4)),
+        "切换到 C 源码后已打开的汇编标签停止行应保留"
+    );
+
+    // `reveal_debug_location`（点击栈帧/定位源码路径）也会按同帧 PC 重新
+    // 同步已打开的汇编标签。
+    let asm_idx = app.editor.find_any_tab_with_path(&label).unwrap();
+    assert!(app.editor.select(asm_idx));
+    app.editor.stop_line = None;
+    assert!(app.editor.select(src_idx));
+    app.reveal_debug_location(&app_py, 3);
+    assert_eq!(app.editor.path.as_deref(), Some(app_py.as_path()));
+    assert_eq!(
+        asm_stop(&app),
+        Some((label.clone(), 4)),
+        "reveal_debug_location 应同步已打开的汇编标签"
+    );
+    // selected_frame 缺省时回退到栈顶帧：reveal_debug_location 仍按栈顶 PC
+    // 同步汇编停止行；源码位置不匹配时不拿栈顶 PC 去标汇编。
+    app.debug.sessions.focused_mut().unwrap().selected_frame = None;
+    assert!(app.editor.select(asm_idx));
+    app.editor.stop_line = None;
+    assert!(app.editor.select(src_idx));
+    app.reveal_debug_location(&app_py, 3);
+    assert_eq!(app.editor.stop_line, Some((app_py.clone(), 3)));
+    assert_eq!(
+        asm_stop(&app),
+        Some((label.clone(), 4)),
+        "selected_frame 缺省时应回退栈顶帧 PC"
+    );
+    app.reveal_debug_location(&app_py, 2);
+    assert_eq!(app.editor.stop_line, Some((app_py.clone(), 2)));
+    assert_eq!(asm_stop(&app), None, "不匹配源码行时不应拿栈顶 PC 标汇编");
+    app.reveal_debug_location(&app_py, 3);
+    assert_eq!(asm_stop(&app), Some((label.clone(), 4)));
+
+    // 当前活动的汇编片段不含停止帧 PC 时，打开它仍把停止行同步到 C 源码
+    // 和包含该 PC 的另一个汇编标签，且不把活动汇编切回 C 源码。
+    let frag = "\
+asm:
+08000010:  0000      movs r0, r0
+";
+    let frag_label = PathBuf::from("asm.s");
+    app.open_disasm_view(frag_label.clone(), frag);
+    assert_eq!(app.editor.path, Some(frag_label.clone()));
+    assert_eq!(app.editor.stop_line, None, "不含 PC 的汇编片段自身不标停止行");
+    assert_eq!(
+        src_stop(&app),
+        Some((app_py.clone(), 3)),
+        "不含 PC 的汇编片段下 C 源码仍保持停止行"
+    );
+    assert_eq!(
+        asm_stop(&app),
+        Some((label.clone(), 4)),
+        "包含 PC 的汇编标签停止行保持"
+    );
+
+    // 选中调用栈里的无 PC 帧：只标记该帧的源码并清除汇编停止行，不再用
+    // 栈顶帧的 PC 定位汇编。
+    let helper_py = tmp.path().join("helper.py");
+    std::fs::write(&helper_py, "x = 1\ny = 2\n").unwrap();
+    app.editor.open_pinned(&helper_py).unwrap();
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        s.stack_frames.push(crate::dap::session::StackFrame {
+            id: 99,
+            name: String::from("helper"),
+            path: Some(helper_py.clone()),
+            line: 2,
+            instruction: None,
+        });
+        s.selected_frame = Some(99);
+        s.current_location = Some((helper_py.clone(), 2));
+    }
+    app.poll_dap();
+    assert_eq!(app.editor.path.as_deref(), Some(helper_py.as_path()));
+    assert_eq!(app.editor.stop_line, Some((helper_py.clone(), 2)));
+    assert_eq!(asm_stop(&app), None, "选中无 PC 帧后汇编停止行应清除");
+
+    // 活动切回汇编标签、选中帧仍无 PC 时，不把栈顶 PC 标到汇编，只保留
+    // 选中帧的 C 源码停止行。
+    let asm_idx = app.editor.find_any_tab_with_path(&label).unwrap();
+    assert!(app.editor.select(asm_idx));
+    app.poll_dap();
+    assert_eq!(app.editor.path, Some(label.clone()));
+    assert_eq!(app.editor.stop_line, None, "选中无 PC 帧时活动汇编不标停止行");
+    let helper_tab = app
+        .editor
+        .editors
+        .iter()
+        .find(|e| e.path.as_deref() == Some(helper_py.as_path()))
+        .expect("helper 标签");
+    assert_eq!(
+        helper_tab.stop_line,
+        Some((helper_py.clone(), 2)),
+        "选中帧的 C 源码停止行应保留"
+    );
+
+    // 无源码栈顶帧（has_source=false）：活动在 C 源码标签时仍按 PC 同步
+    // 包含该地址的汇编标签，并清除旧的 C 源码停止行。
+    let helper_idx = app.editor.find_source_tab(&helper_py).unwrap();
+    assert!(app.editor.select(helper_idx));
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        let top_id = s.stack_frames[0].id;
+        s.selected_frame = Some(top_id);
+        s.stack_frames[0].path = None;
+        s.stack_frames[0].line = 0;
+        s.stack_frames[0].instruction = Some(0x0800_0002);
+        s.current_location = None;
+    }
+    app.poll_dap();
+    assert_eq!(app.editor.stop_line, None, "无源码停止不标记源码行");
+    assert_eq!(
+        asm_stop(&app),
+        Some((label.clone(), 4)),
+        "无源码栈顶帧仍按 PC 同步汇编标签"
+    );
+
+    // 活动是汇编时无源码栈顶帧走 `reveal_disasm_stop`：仍以 PC 定位汇编
+    // 指令行并保持为停止行。
+    let asm_idx = app.editor.find_any_tab_with_path(&label).unwrap();
+    assert!(app.editor.select(asm_idx));
+    app.poll_dap();
+    assert_eq!(app.editor.path, Some(label.clone()));
+    assert_eq!(app.editor.stop_line, Some((label.clone(), 4)));
+
+    app.debug_stop();
+}
+
 /// #1547: in screen reader mode, every breakpoint/step/continue stop is read
 /// with file, line and text (even on the same line), sourceless frames name
 /// the frame instead of a stale file, and pauses with screen reader off are
