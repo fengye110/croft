@@ -228,6 +228,26 @@ impl App {
         }
     }
 
+    /// 拖动/松开 DEBUG CONSOLE 输出区里的文本选区；开启 Copy on Selection
+    /// 时松手自动复制，与终端和渲染日志一致。
+    fn update_run_debug_console_selection(&mut self, m: MouseEvent) -> bool {
+        match m.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.run_debug.drag_console_selection(m.column, m.row)
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if !self.run_debug.finish_console_selection() {
+                    return false;
+                }
+                if self.copy_on_select {
+                    self.copy_run_debug_console_selection();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Run & Debug 内的鼠标滚轮：指针在 DEBUG CONSOLE 输出区时滚动控制台，
     /// 其余位置滚动调试树。控制台向上滚动后不再跟随新输出。
     fn wheel_run_debug_at(&mut self, col: u16, row: u16, rows: isize) {
@@ -2632,6 +2652,10 @@ impl App {
         if self.update_log_selection(m) {
             return;
         }
+        // DEBUG CONSOLE 输出区的文本选区拖拽/松手，以及 copy_on_select 自动复制。
+        if self.update_run_debug_console_selection(m) {
+            return;
+        }
         // The release of a press is not a new gesture, so it keeps the popup:
         // that is what lets a press-and-hold (touch) read the hover after
         // lifting the finger. Every other event dismisses it.
@@ -3558,6 +3582,9 @@ impl App {
                     {
                         self.run_debug.scroll_to_bar_y(m.row);
                         self.gesture = Some(Gesture::Scrollbar(Bar::RunDebug));
+                        return;
+                    }
+                    if self.run_debug.begin_console_selection(m.column, m.row) {
                         return;
                     }
                     if let Some((index, remove)) = self.run_debug.breakpoint_at(m.column, m.row) {

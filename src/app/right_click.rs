@@ -34,6 +34,8 @@ pub(super) enum MenuTarget {
     /// A Run and Debug row, by its index (#1546). A row with no actions (a
     /// header, a scope) opens no menu, and nothing else is tried.
     DebugRow(usize),
+    /// Run and Debug 的 DEBUG CONSOLE 输出区：Copy 当前选区 / Select All。
+    DebugConsole,
     /// An OUTLINE row (#369): where its symbol is, and the symbol's name
     /// and first and last lines for its own tab.
     OutlineSymbol {
@@ -152,6 +154,15 @@ impl App {
             && let Some((path, item)) = self.problems.diagnostic_at(row)
         {
             return Some(MenuTarget::Problem { path, item });
+        }
+        // DEBUG CONSOLE 输出区：复制选区或全选日志；滚动条列不弹菜单。
+        if in_tree
+            && self.sidebar_view == SidebarView::RunDebug
+            && rect_contains(self.run_debug.last_console_area, col, row)
+            && !rect_contains(self.run_debug.last_console_scrollbar, col, row)
+            && !self.run_debug.console_tail.is_empty()
+        {
+            return Some(MenuTarget::DebugConsole);
         }
         // A Run and Debug row: copy a variable's value or
         // expression, watch it, or copy the call stack (#1546).
@@ -311,6 +322,22 @@ impl App {
             MenuTarget::DebugRow(idx) => {
                 self.run_debug.put_row_cursor(idx);
                 let items = self.debug_row_menu(idx);
+                if !items.is_empty() {
+                    self.context_menu = Some(ContextMenu::flat(at, items, self.tree.root.clone()));
+                }
+            }
+            MenuTarget::DebugConsole => {
+                self.focus_pane(Pane::Tree);
+                let mut items = Vec::new();
+                if self.run_debug.has_console_selection() {
+                    items.push((String::from("Copy"), MenuAction::DebugConsoleCopy));
+                }
+                if !self.run_debug.console_tail.is_empty() {
+                    items.push((
+                        String::from("Select All"),
+                        MenuAction::DebugConsoleSelectAll,
+                    ));
+                }
                 if !items.is_empty() {
                     self.context_menu = Some(ContextMenu::flat(at, items, self.tree.root.clone()));
                 }

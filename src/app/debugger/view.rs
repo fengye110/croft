@@ -56,6 +56,11 @@ pub(in crate::app) fn push_variable_rows(
 
 impl App {
     pub(in crate::app) fn handle_run_debug_key(&mut self, key: KeyEvent) {
+        // DEBUG CONSOLE 输出区有选区时，Ctrl+C / Cmd+C / Ctrl+Insert 复制
+        // 选中日志；没有选区时保持原有的 REPL/树按键行为。
+        if is_editor_copy_key(key) && self.copy_run_debug_console_selection() {
+            return;
+        }
         // While a session is live the panel is a REPL: text edits the prompt and
         // Enter evaluates it. Tab completes an expression when possible.
         // Empty Tab and Shift+Tab hand the keys to the rows above (#2748).
@@ -407,13 +412,16 @@ impl App {
         if active {
             if !was_active {
                 self.run_debug.reset_console_view();
+                self.run_debug.clear_console_selection();
             }
             self.run_debug.debug_status = status;
             self.run_debug.replace_rows(rows);
             // Show the console tail (most recent output / REPL lines).
             let n = self.debug.console.len();
-            self.run_debug.console_tail =
-                self.debug.console[n.saturating_sub(CONSOLE_TAIL_LINES)..].to_vec();
+            let start = n.saturating_sub(CONSOLE_TAIL_LINES);
+            let base = self.debug.console_dropped.saturating_add(start);
+            let tail = self.debug.console[start..].to_vec();
+            self.run_debug.set_console_tail(tail, base);
         } else {
             self.run_debug.debug_rows.clear();
             self.run_debug.debug_scroll = 0;
@@ -424,10 +432,12 @@ impl App {
             // otherwise the idle Run panel shows nothing.
             if self.run_debug.session_ended && !self.debug.console.is_empty() {
                 let n = self.debug.console.len();
-                self.run_debug.console_tail =
-                    self.debug.console[n.saturating_sub(CONSOLE_TAIL_LINES)..].to_vec();
+                let start = n.saturating_sub(CONSOLE_TAIL_LINES);
+                let base = self.debug.console_dropped.saturating_add(start);
+                let tail = self.debug.console[start..].to_vec();
+                self.run_debug.set_console_tail(tail, base);
             } else {
-                self.run_debug.console_tail.clear();
+                self.run_debug.set_console_tail(Vec::new(), 0);
             }
         }
     }
@@ -907,6 +917,28 @@ impl App {
         self.status = self.copy_where_pasted(&text).status("call stack");
     }
 
+    /// 把 DEBUG CONSOLE 输出区的文本选区放入剪贴板；没有选区或选区为空时
+    /// 返回 false。超长选区截断时与 OUTPUT 日志复制一样在状态栏说明。
+    pub(in crate::app) fn copy_run_debug_console_selection(&mut self) -> bool {
+        let Some((text, clamped)) = self.run_debug.console_selection_text() else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        let bytes = text.len();
+        let landing = self.copy_where_pasted(&text);
+        self.status = if clamped {
+            format!(
+                "Copied {bytes} bytes{}; the selection was larger than one copy allows",
+                landing.note()
+            )
+        } else {
+            format!("Copied {bytes} bytes{}", landing.note())
+        };
+        true
+    }
+
     /// Re-fetch paused scopes/variables, watches, and inline values after a
     /// side-effecting REPL evaluation or `setVariable`/`setExpression` (#976).
     pub(in crate::app) fn refresh_paused_inspection(&mut self) {
@@ -1033,6 +1065,7 @@ impl App {
         self.debug.ever_stopped = false;
         self.run_debug.session_ended = false;
         self.run_debug.reset_console_view();
+        self.run_debug.clear_console_selection();
         self.show_tree = true;
         self.set_sidebar_view(SidebarView::RunDebug);
         self.focus_pane(Pane::Tree);

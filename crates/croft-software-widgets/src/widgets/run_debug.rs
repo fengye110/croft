@@ -165,6 +165,27 @@ fn wrap_feedback(text: &str, width: usize) -> Vec<String> {
 /// output set (#1501).
 type ConsoleRow = Vec<(String, crate::ansi_text::AnsiStyle)>;
 
+/// 控制台文本选区端点：(绝对行号, 该行内的字符列光标位置)。
+/// 行号以 `console_tail_base` 为基准，尾窗裁剪后仍指向同一逻辑行；
+/// 字符列可取 0..=行长度（行尾光标在长度处）。
+type ConsolePoint = (usize, usize);
+
+/// 当前帧 DEBUG CONSOLE 输出区的一行（软换行后）：用于绘制、鼠标命中与
+/// 选区高亮的源位置映射。
+struct ConsoleVisualRow {
+    /// 样式 runs，绘制用。
+    row: ConsoleRow,
+    /// 无样式文本，与 `src_chars` 一一对应，供 `CellMap` 列映射。
+    text: String,
+    /// 每个渲染字符对应的源行字符索引（tab 展开的 4 个空格共享一个索引，
+    /// 宽字符仍是一个渲染字符）。
+    src_chars: Vec<usize>,
+    /// 该视觉行是否来自 REPL 回显行（`❯` 开头）。
+    echo: bool,
+    /// 该视觉行所属逻辑行的绝对行号。
+    line: usize,
+}
+
 /// Soft-wrap one console line into rows at most `width` display columns
 /// wide, the way a terminal wraps (#867): whitespace is kept, so a
 /// traceback's indentation survives, a wide glyph never straddles two rows,
@@ -176,6 +197,7 @@ type ConsoleRow = Vec<(String, crate::ansi_text::AnsiStyle)>;
 /// built: a row that scrolls out of the kept tail lends its buffer to the
 /// next, so a program printing one enormous line costs a scan of it per
 /// frame but never a string per row (#867 review).
+#[cfg(test)]
 fn wrap_console_line_tail(
     line: &crate::ansi_text::AnsiLine,
     width: usize,
@@ -291,26 +313,43 @@ fn wrap_console_line_count_pair(line: &str, wide: usize, narrow: usize) -> (usiz
 /// 返回一行软换行结果中从 `skip` 开始的 `keep` 行（旧到新），风格与
 /// [`wrap_console_line_tail`] 相同。窗口之外的换行行只推进计数，不分配任何
 /// 字符串；凑齐窗口后立即停止扫描，所以超长单行只物化 `keep` 行。
+#[cfg(test)]
 fn wrap_console_line_window(
     line: &crate::ansi_text::AnsiLine,
     width: usize,
     skip: usize,
     keep: usize,
 ) -> Vec<ConsoleRow> {
+    wrap_console_line_window_mapped(line, width, skip, keep)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// 与 [`wrap_console_line_window`] 相同，但额外返回每个渲染字符对应的源行
+/// 字符索引（tab 展开的 4 个空格共享该 tab 的索引）。窗口之外的行只推进
+/// 计数、不分配字符串，保证超长单行只物化可视窗口。
+fn wrap_console_line_window_mapped(
+    line: &crate::ansi_text::AnsiLine,
+    width: usize,
+    skip: usize,
+    keep: usize,
+) -> Vec<(ConsoleRow, Vec<usize>)> {
     use unicode_width::UnicodeWidthChar;
     if keep == 0 {
         return Vec::new();
     }
     let width = width.max(1);
     let end = skip.saturating_add(keep);
-    let mut rows: Vec<ConsoleRow> = Vec::with_capacity(keep.min(16));
+    let mut rows: Vec<(ConsoleRow, Vec<usize>)> = Vec::with_capacity(keep.min(16));
     let mut row = ConsoleRow::new();
+    let mut src_chars: Vec<usize> = Vec::new();
     let mut used = 0usize;
     let mut nonempty = false;
     let mut row_index = 0usize;
     let mut span = 0;
     let in_window = |idx: usize| idx >= skip && idx < end;
-    for (at, c) in line.text.char_indices() {
+    for (src_idx, (at, c)) in line.text.char_indices().enumerate() {
         while line.spans.get(span).is_some_and(|s| s.end <= at) {
             span += 1;
         }
@@ -325,7 +364,10 @@ fn wrap_console_line_window(
         for _ in 0..n {
             if used + w > width && nonempty {
                 if in_window(row_index) {
-                    rows.push(std::mem::take(&mut row));
+                    rows.push((std::mem::take(&mut row), std::mem::take(&mut src_chars)));
+                } else {
+                    row.clear();
+                    src_chars.clear();
                 }
                 row_index += 1;
                 if row_index >= end {
@@ -338,13 +380,14 @@ fn wrap_console_line_window(
                     Some((text, st)) if *st == style => text.push(c),
                     _ => row.push((c.to_string(), style)),
                 }
+                src_chars.push(src_idx);
             }
             used += w;
             nonempty = true;
         }
     }
     if in_window(row_index) {
-        rows.push(row);
+        rows.push((row, src_chars));
     }
     rows
 }
@@ -375,6 +418,43 @@ fn put_console_row(
 /// The style a console run paints in: `base` (the line's own colour), with
 /// whatever the program's colour sequences set on top (#1501). Inverse is
 /// left to the terminal, which knows the pair it swaps.
+/// 在已绘制的控制台视觉行上给选区内的字符叠上主题选择背景色，列定位与
+/// 绘制共用 `CellMap`（宽字符两格一起高亮，tab 展开的空格按字符位置）。
+fn paint_console_selection(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    vrow: &ConsoleVisualRow,
+    selection: Option<(ConsolePoint, ConsolePoint)>,
+    bg: Color,
+) {
+    let Some((start, end)) = selection else {
+        return;
+    };
+    if vrow.line < start.0 || vrow.line > end.0 {
+        return;
+    }
+    let cells = crate::cell_map::CellMap::new(&vrow.text);
+    for (ci, &src) in vrow.src_chars.iter().enumerate() {
+        let pos = (vrow.line, src);
+        if pos < start || pos >= end {
+            continue;
+        }
+        let first = cells.cell_of_char(ci);
+        let char_w = cells.width_of_char(ci);
+        // 放不下的宽字符绘制器会整个跳过，高亮也不能涂到它没画的格子上。
+        if first.saturating_add(char_w) > width {
+            continue;
+        }
+        for dx in 0..char_w {
+            let col = first.saturating_add(dx);
+            let cell = &mut buf[(x.saturating_add(col), y)];
+            cell.set_style(cell.style().bg(bg));
+        }
+    }
+}
+
 fn console_run_style(
     base: Style,
     st: crate::ansi_text::AnsiStyle,
@@ -786,6 +866,17 @@ pub struct RunDebugPanel {
     last_console_total_rows: usize,
     last_console_view_h: u16,
     last_console_max_scroll: usize,
+    /// 本帧输出区文本内容宽度（不含左右留白与滚动条），鼠标列映射用。
+    last_console_content_w: u16,
+    /// `console_tail[0]` 在完整调试控制台里的绝对行号；尾窗裁剪时递增，
+    /// 选区端点用绝对行号锚定同一逻辑行。
+    console_tail_base: usize,
+    /// 本帧物化的控制台视觉行（含源行/字符映射），供命中、高亮与复制读取。
+    console_visual_rows: Vec<ConsoleVisualRow>,
+    /// 控制台文本选区（锚点，活动端），坐标为（绝对行号, 字符列）。
+    console_selection: Option<(ConsolePoint, ConsolePoint)>,
+    /// 左键拖选是否仍在进行。
+    console_selecting: bool,
     /// Current REPL input line, rendered as a `❯` prompt at the panel bottom.
     pub repl_input: String,
     repl: repl::ReplState,
@@ -853,6 +944,11 @@ impl RunDebugPanel {
             last_console_total_rows: 0,
             last_console_view_h: 0,
             last_console_max_scroll: 0,
+            last_console_content_w: 0,
+            console_tail_base: 0,
+            console_visual_rows: Vec::new(),
+            console_selection: None,
+            console_selecting: false,
             repl_input: String::new(),
             repl: repl::ReplState::default(),
             repl_caret: None,
@@ -1260,6 +1356,7 @@ impl RunDebugPanel {
     /// to `width` columns (#867), oldest first so they paint top-down with
     /// the newest last. Each row says whether its line is a REPL echo
     /// (`❯ expr`), drawn in the accent colour down all its rows.
+    #[cfg(test)]
     fn console_rows(&self, width: usize, max_rows: usize) -> Vec<(ConsoleRow, bool)> {
         let mut rows = Vec::new();
         for line in self.console_tail.iter().rev() {
@@ -1290,22 +1387,22 @@ impl RunDebugPanel {
     }
 
     /// 只物化换行结果中 `[start, start+take)` 的行（旧到新），并带上每行
-    /// 是否为 REPL 回显（`❯ expr`）的标记。超长单行跳过窗口以前的行时不
-    /// 构造任何字符串，未落入窗口的源行直接跳过。
-    fn console_window_rows(
+    /// 的源行/字符映射。超长单行跳过窗口以前的行时不构造任何字符串，未落入
+    /// 窗口的源行直接跳过。
+    fn console_visual_window(
         &self,
         width: usize,
         counts: &[usize],
         start: usize,
         take: usize,
-    ) -> Vec<(ConsoleRow, bool)> {
+    ) -> Vec<ConsoleVisualRow> {
         if take == 0 {
             return Vec::new();
         }
         let end = start.saturating_add(take);
         let mut rows = Vec::with_capacity(take);
         let mut first = 0usize;
-        for (line, &count) in self.console_tail.iter().zip(counts.iter()) {
+        for (line_idx, (line, &count)) in self.console_tail.iter().zip(counts.iter()).enumerate() {
             let next = first.saturating_add(count);
             if next <= start {
                 first = next;
@@ -1320,8 +1417,17 @@ impl RunDebugPanel {
                 .min(take.saturating_sub(rows.len()));
             if local_take > 0 {
                 let echo = line.text.starts_with('❯');
-                for row in wrap_console_line_window(line, width, skip, local_take) {
-                    rows.push((row, echo));
+                for (row, src_chars) in
+                    wrap_console_line_window_mapped(line, width, skip, local_take)
+                {
+                    let text: String = row.iter().map(|(run, _)| run.as_str()).collect();
+                    rows.push(ConsoleVisualRow {
+                        row,
+                        text,
+                        src_chars,
+                        echo,
+                        line: self.console_tail_base.saturating_add(line_idx),
+                    });
                     if rows.len() >= take {
                         break;
                     }
@@ -1333,6 +1439,216 @@ impl RunDebugPanel {
             }
         }
         rows
+    }
+
+    /// 只取换行后窗口的行与回显标记（旧测试和不需要源映射的调用用）。
+    #[cfg(test)]
+    fn console_window_rows(
+        &self,
+        width: usize,
+        counts: &[usize],
+        start: usize,
+        take: usize,
+    ) -> Vec<(ConsoleRow, bool)> {
+        self.console_visual_window(width, counts, start, take)
+            .into_iter()
+            .map(|v| (v.row, v.echo))
+            .collect()
+    }
+
+    /// 替换控制台尾窗并记录它的绝对起始行号；输出裁剪掉选区端点所在行时
+    /// 清理选区，否则保持选择锚在原逻辑行上。
+    pub fn set_console_tail(&mut self, lines: Vec<crate::ansi_text::AnsiLine>, base: usize) {
+        self.console_tail = lines;
+        self.console_tail_base = base;
+        self.prune_console_selection();
+    }
+
+    /// 清空控制台文本选区（新会话/清空日志时）。
+    pub fn clear_console_selection(&mut self) {
+        self.console_selection = None;
+        self.console_selecting = false;
+    }
+
+    fn prune_console_selection(&mut self) {
+        let Some((a, b)) = self.console_selection else {
+            return;
+        };
+        let end = self
+            .console_tail_base
+            .saturating_add(self.console_tail.len());
+        let in_range = |p: ConsolePoint| p.0 >= self.console_tail_base && p.0 < end;
+        if !in_range(a) || !in_range(b) {
+            self.console_selection = None;
+            self.console_selecting = false;
+        }
+    }
+
+    /// 当前选区按阅读顺序的端点（半开区间 `[start, end)`）；无有效选区时为
+    /// `None`。
+    fn ordered_console_selection(&self) -> Option<(ConsolePoint, ConsolePoint)> {
+        let (a, b) = self.console_selection?;
+        let end = self
+            .console_tail_base
+            .saturating_add(self.console_tail.len());
+        let in_range = |p: ConsolePoint| p.0 >= self.console_tail_base && p.0 < end;
+        if a == b || !in_range(a) || !in_range(b) {
+            return None;
+        }
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+
+    /// 控制台是否有可复制的非空选区。
+    pub fn has_console_selection(&self) -> bool {
+        self.ordered_console_selection().is_some()
+    }
+
+    /// 屏幕单元格 → 控制台逻辑光标位置。映射走与绘制相同的 `CellMap`，
+    /// 宽字符占两格、点任一半都落在该字符上；软换行末/空行映射到行尾边界。
+    fn console_point_at(&self, x: u16, y: u16) -> Option<ConsolePoint> {
+        let area = self.last_console_area;
+        if area.width == 0
+            || area.height == 0
+            || self.console_visual_rows.is_empty()
+            || self.last_console_content_w == 0
+        {
+            return None;
+        }
+        let last_row = self.console_visual_rows.len().saturating_sub(1);
+        let vr = y.saturating_sub(area.y).min(last_row as u16) as usize;
+        let vrow = self.console_visual_rows.get(vr)?;
+        let text_x = area.x.saturating_add(1);
+        let cell = x
+            .saturating_sub(text_x)
+            .min(self.last_console_content_w.saturating_sub(1));
+        let cells = crate::cell_map::CellMap::new(&vrow.text);
+        let vi = cells.char_at_cell(cell);
+        let col = match vrow.src_chars.get(vi) {
+            Some(&c) => c,
+            None => vrow.src_chars.last().map_or(0, |c| c.saturating_add(1)),
+        };
+        Some((vrow.line, col))
+    }
+
+    /// 在 DEBUG CONSOLE 输出区按下左键开始一次选择；单击不形成选区，拖动
+    /// 才扩展。返回 true 表示事件已由控制台选择消费。
+    pub fn begin_console_selection(&mut self, x: u16, y: u16) -> bool {
+        if !crate::widgets::hover::contains(self.last_console_area, Some((x, y))) {
+            return false;
+        }
+        if crate::widgets::hover::contains(self.last_console_scrollbar, Some((x, y))) {
+            return false;
+        }
+        // 固定高度大于内容时输出区底部是空白，那里不属于任何日志行。
+        let row_in_view = y.saturating_sub(self.last_console_area.y) as usize;
+        if row_in_view >= self.console_visual_rows.len() {
+            return false;
+        }
+        let Some(pos) = self.console_point_at(x, y) else {
+            return false;
+        };
+        self.console_selection = Some((pos, pos));
+        self.console_selecting = true;
+        self.hint_revision = self.hint_revision.wrapping_add(1);
+        true
+    }
+
+    /// 拖动扩展控制台选区；指针拖出输出区时夹到输出区边缘。
+    pub fn drag_console_selection(&mut self, x: u16, y: u16) -> bool {
+        if !self.console_selecting {
+            return false;
+        }
+        let area = self.last_console_area;
+        if area.width == 0 || area.height == 0 {
+            return true;
+        }
+        let x = x.clamp(area.x, area.x.saturating_add(area.width.saturating_sub(1)));
+        let y = y.clamp(area.y, area.y.saturating_add(area.height.saturating_sub(1)));
+        if let Some(head) = self.console_point_at(x, y)
+            && let Some((anchor, _)) = self.console_selection
+        {
+            self.console_selection = Some((anchor, head));
+            self.hint_revision = self.hint_revision.wrapping_add(1);
+        }
+        true
+    }
+
+    /// 松开左键结束拖选；零宽度选区（只点击未拖动）被丢弃。
+    pub fn finish_console_selection(&mut self) -> bool {
+        if !self.console_selecting {
+            return false;
+        }
+        self.console_selecting = false;
+        if let Some((a, b)) = self.console_selection
+            && a == b
+        {
+            self.console_selection = None;
+        }
+        self.hint_revision = self.hint_revision.wrapping_add(1);
+        true
+    }
+
+    /// 选中全部当前保留的控制台输出。
+    pub fn select_all_console(&mut self) {
+        let Some(last) = self.console_tail.len().checked_sub(1) else {
+            self.clear_console_selection();
+            return;
+        };
+        let start = (self.console_tail_base, 0);
+        let end_line = self.console_tail_base.saturating_add(last);
+        let end_col = self.console_tail[last].text.chars().count();
+        if start == (end_line, end_col) {
+            self.clear_console_selection();
+            return;
+        }
+        self.console_selection = Some((start, (end_line, end_col)));
+        self.console_selecting = false;
+        self.hint_revision = self.hint_revision.wrapping_add(1);
+    }
+
+    /// 选区文本：按逻辑行取 `[start, end)`，tab 展开为 4 个空格（与屏幕
+    /// 显示一致），跨逻辑行用 `\n` 连接，软换行不插入额外换行。超过复制
+    /// 上限时截断并在第二项返回 true。
+    pub fn console_selection_text(&self) -> Option<(String, bool)> {
+        use crate::log_view::MAX_COPY_BYTES;
+        let (start, end) = self.ordered_console_selection()?;
+        let base = self.console_tail_base;
+        let mut out = String::new();
+        let mut clamped = false;
+        for line_no in start.0..=end.0 {
+            let Some(line) = self.console_tail.get(line_no.saturating_sub(base)) else {
+                break;
+            };
+            let from = if line_no == start.0 { start.1 } else { 0 };
+            let to = if line_no == end.0 { end.1 } else { usize::MAX };
+            let mut buf = [0u8; 4];
+            for (ci, c) in line.text.chars().enumerate() {
+                if ci < from || ci >= to {
+                    continue;
+                }
+                let piece: &str = if c == '\t' {
+                    "    "
+                } else {
+                    c.encode_utf8(&mut buf)
+                };
+                if out.len().saturating_add(piece.len()) > MAX_COPY_BYTES {
+                    clamped = true;
+                    break;
+                }
+                out.push_str(piece);
+            }
+            if clamped {
+                break;
+            }
+            if line_no < end.0 {
+                if out.len().saturating_add(1) > MAX_COPY_BYTES {
+                    clamped = true;
+                    break;
+                }
+                out.push('\n');
+            }
+        }
+        Some((out, clamped))
     }
 
     /// 新会话或清空控制台时回到最新输出并取消滚动位置。
@@ -1513,8 +1829,8 @@ impl RunDebugPanel {
         let console_visible =
             (console_h as usize).min(console_total.saturating_sub(self.console_scroll));
         // 只物化当前视口内的换行行；超长单行的其余行不生成字符串。
-        let console_rows = if console_shown {
-            self.console_window_rows(
+        let console_visual = if console_shown {
+            self.console_visual_window(
                 console_w as usize,
                 &console_counts,
                 self.console_scroll,
@@ -1938,24 +2254,29 @@ impl RunDebugPanel {
         }
 
         // 控制台输出区：固定高度的滚动窗口，位于输入行下方，从顶部向下排列。
+        let console_selection = self.ordered_console_selection();
+        let selection_bg = cx.theme.selection();
         if choices == 0 && console_h > 0 {
-            for (i, (row, echo)) in console_rows.iter().enumerate() {
-                let style = if *echo {
+            for (i, vrow) in console_visual.iter().enumerate() {
+                let style = if vrow.echo {
                     Style::default().fg(cx.theme.ui(DBG_ACCENT))
                 } else {
                     Style::default().fg(cx.theme.ui(DBG_LOC))
                 };
-                put_console_row(
-                    cx,
+                let row_y = output_y0 + i as u16;
+                put_console_row(cx, buf, inner.x + 1, row_y, &vrow.row, console_w, style);
+                paint_console_selection(
                     buf,
                     inner.x + 1,
-                    output_y0 + i as u16,
-                    row,
+                    row_y,
                     console_w,
-                    style,
+                    vrow,
+                    console_selection,
+                    selection_bg,
                 );
             }
             self.last_console_area = Rect::new(inner.x, output_y0, inner.width, console_h);
+            self.last_console_content_w = console_w;
             self.last_console_total_rows = console_total;
             self.last_console_view_h = console_h;
             self.last_console_max_scroll = console_max_scroll;
@@ -1971,6 +2292,7 @@ impl RunDebugPanel {
                 scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
             }
         }
+        self.console_visual_rows = console_visual;
 
         // 标题行与输入行位于输出区上方；折叠/无输出时输出区为 0 行，
         // 它们落在面板底部两行。
@@ -2167,6 +2489,8 @@ impl RunDebugPanel {
         self.last_console_total_rows = 0;
         self.last_console_view_h = 0;
         self.last_console_max_scroll = 0;
+        self.last_console_content_w = 0;
+        self.console_visual_rows.clear();
         if inner.height == 0 || inner.width == 0 {
             return;
         }
@@ -2476,10 +2800,40 @@ impl RunDebugPanel {
             let avail = bottom.saturating_sub(next_y) as usize;
             let max_w = inner.width.saturating_sub(2) as usize;
             let line_style = Style::default().fg(cx.theme.ui(Color::Rgb(0x9d, 0xa5, 0xb4)));
-            for (row, _) in self.console_rows(max_w, avail) {
-                put_console_row(cx, buf, inner.x + 1, next_y, &row, max_w as u16, line_style);
+            let (counts, _) = self.console_line_counts_pair(max_w, max_w);
+            let total: usize = counts.iter().sum();
+            let start = total.saturating_sub(avail);
+            let visual = self.console_visual_window(max_w, &counts, start, avail);
+            let selection = self.ordered_console_selection();
+            let selection_bg = cx.theme.selection();
+            let area_y = next_y;
+            for vrow in &visual {
+                put_console_row(
+                    cx,
+                    buf,
+                    inner.x + 1,
+                    next_y,
+                    &vrow.row,
+                    max_w as u16,
+                    line_style,
+                );
+                paint_console_selection(
+                    buf,
+                    inner.x + 1,
+                    next_y,
+                    max_w as u16,
+                    vrow,
+                    selection,
+                    selection_bg,
+                );
                 next_y = next_y.saturating_add(1);
             }
+            if !visual.is_empty() {
+                self.last_console_area =
+                    Rect::new(inner.x, area_y, inner.width, visual.len() as u16);
+                self.last_console_content_w = max_w as u16;
+            }
+            self.console_visual_rows = visual;
         }
         let _ = next_y;
     }
@@ -3935,6 +4289,228 @@ mod tests {
         );
         assert_eq!(display_frame_name("main::total"), "main::total");
         assert_eq!(display_frame_name("foo::h1234"), "foo::h1234");
+    }
+
+    /// DEBUG CONSOLE 文本选区：鼠标命中映射（含宽字符、tab 与软换行）、高亮、
+    /// 反向/跨行复制、滚动后坐标、Select All。
+    #[test]
+    fn debug_console_selection_maps_wrap_wide_tabs_and_copies() {
+        let area = Rect::new(0, 0, 44, 24);
+        let cx = ViewCx::default();
+        let mut panel = RunDebugPanel::new();
+        panel.debug_active = true;
+        panel.debug_status = String::from("Paused");
+        panel.debug_rows = vec![DebugRow {
+            indent: 0,
+            kind: DebugRowKind::Header {
+                title: String::from("VARIABLES"),
+                open: true,
+            },
+        }];
+        panel.console_height = Some(8);
+        let long = String::from("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ");
+        panel.console_tail = plain_lines([
+            String::from("alpha beta"),
+            String::from("wide 界x"),
+            String::from("tab\tend"),
+            long.clone(),
+            String::from("tail line"),
+        ]);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&cx, area, &mut buf);
+
+        let area_rect = panel.last_console_area;
+        let text_x = area_rect.x + 1;
+        let sel_bg = cx.theme.selection();
+        assert_eq!(panel.last_console_content_w, 40);
+        assert_eq!(panel.console_visual_rows.len(), 6);
+        assert_eq!(panel.console_visual_rows[0].text, "alpha beta");
+        assert_eq!(panel.console_visual_rows[1].text, "wide 界x");
+        assert_eq!(panel.console_visual_rows[2].text, "tab    end");
+        assert_eq!(
+            panel.console_visual_rows[3].text,
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+        );
+        assert_eq!(panel.console_visual_rows[4].text, "EFGHIJ");
+        assert_eq!(
+            panel.console_visual_rows[3].line, panel.console_visual_rows[4].line,
+            "软换行两行属于同一逻辑行"
+        );
+        assert_eq!(panel.console_visual_rows[5].text, "tail line");
+        // 固定高度大于内容时底部空白不属于日志行，点击不应开始选择。
+        assert!(!panel.begin_console_selection(text_x, area_rect.y + 7));
+        assert!(panel.begin_console_selection(text_x + 6, area_rect.y));
+        assert!(panel.drag_console_selection(text_x + 10, area_rect.y));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("beta"))
+        );
+        panel.draw(&cx, area, &mut buf);
+        assert_eq!(
+            buf[(text_x + 6, area_rect.y)].style().bg,
+            Some(sel_bg),
+            "选区字符带主题选择背景"
+        );
+        assert_ne!(
+            buf[(text_x, area_rect.y)].style().bg,
+            Some(sel_bg),
+            "选区外字符不高亮"
+        );
+
+        // 反向拖选按阅读顺序复制整行。
+        assert!(panel.begin_console_selection(text_x + 10, area_rect.y));
+        assert!(panel.drag_console_selection(text_x, area_rect.y));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("alpha beta"))
+        );
+
+        // 宽字符占两格：点任一半都落在同一源字符上；拖到下一字符才选中。
+        let row1 = area_rect.y + 1;
+        assert!(panel.begin_console_selection(text_x + 5, row1));
+        assert!(panel.drag_console_selection(text_x + 6, row1));
+        assert!(panel.finish_console_selection());
+        assert!(!panel.has_console_selection(), "同一宽字符内拖动无选区");
+        assert!(panel.begin_console_selection(text_x + 5, row1));
+        assert!(panel.drag_console_selection(text_x + 7, row1));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("界"))
+        );
+        panel.draw(&cx, area, &mut buf);
+        assert_eq!(buf[(text_x + 5, row1)].style().bg, Some(sel_bg));
+        assert_eq!(buf[(text_x + 6, row1)].style().bg, Some(sel_bg));
+
+        // tab 显示为 4 个空格，复制整行时展开为空格。
+        let row2 = area_rect.y + 2;
+        assert!(panel.begin_console_selection(text_x, row2));
+        assert!(panel.drag_console_selection(text_x + 10, row2));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("tab    end"))
+        );
+
+        // 软换行跨两视觉行复制不插入换行。
+        let row3 = area_rect.y + 3;
+        let row4 = area_rect.y + 4;
+        assert!(panel.begin_console_selection(text_x, row3));
+        assert!(panel.drag_console_selection(text_x + 3, row4));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(long[..43].to_string()),
+            "软换行不插入额外换行"
+        );
+
+        // 跨逻辑行选择：行间插一个换行，长行的两视觉行仍连在一起。
+        let row5 = area_rect.y + 5;
+        assert!(panel.begin_console_selection(text_x + 7, row2));
+        assert!(panel.drag_console_selection(text_x + 5, row5));
+        assert!(panel.finish_console_selection());
+        let expected = format!("end\n{long}\ntail ");
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(expected)
+        );
+
+        // Select All 复制全部逻辑行。
+        panel.select_all_console();
+        let (all, clamped) = panel.console_selection_text().expect("all selected");
+        assert!(!clamped);
+        assert_eq!(
+            all,
+            format!("alpha beta\nwide 界x\ntab    end\n{long}\ntail line")
+        );
+
+        // 缩小高度滚动到顶部后，鼠标坐标映射当前窗口；滚到底部选区仍锚定
+        // 原逻辑行。
+        panel.console_height = Some(2);
+        panel.draw(&cx, area, &mut buf);
+        panel.scroll_console_by(-100);
+        panel.draw(&cx, area, &mut buf);
+        assert_eq!(panel.console_visual_rows[0].text, "alpha beta");
+        let scrolled = panel.last_console_area;
+        assert_eq!(scrolled.y, area_rect.y + 6);
+        assert!(panel.begin_console_selection(text_x + 6, scrolled.y));
+        assert!(panel.drag_console_selection(text_x + 10, scrolled.y));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("beta"))
+        );
+        panel.scroll_console_by(100);
+        panel.draw(&cx, area, &mut buf);
+        assert_eq!(
+            panel.console_visual_rows[0].line, 3,
+            "滚到底部显示长行的第二视觉行"
+        );
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("beta")),
+            "滚出视口后选区仍指向原逻辑行"
+        );
+    }
+
+    /// 选择在追加输出时保留，起点被尾窗裁剪后清空；复制超过上限时截断并
+    /// 标记 clamped。
+    #[test]
+    fn debug_console_selection_append_trim_and_copy_cap() {
+        let mut panel = RunDebugPanel::new();
+        panel.set_console_tail(plain_lines(["one", "two", "three"]), 0);
+        panel.select_all_console();
+        assert!(panel.has_console_selection());
+        panel.set_console_tail(plain_lines(["one", "two", "three", "four"]), 0);
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("one\ntwo\nthree")),
+            "尾部追加输出不清掉锚定原行的选区"
+        );
+        panel.set_console_tail(plain_lines(["two", "three", "four"]), 1);
+        assert!(!panel.has_console_selection(), "起点所在行被裁剪后清空选区");
+        panel.clear_console_selection();
+        assert!(!panel.has_console_selection());
+
+        let huge = "x".repeat(crate::log_view::MAX_COPY_BYTES + 8);
+        let mut big = RunDebugPanel::new();
+        big.set_console_tail(plain_lines([huge]), 0);
+        big.select_all_console();
+        let (text, clamped) = big.console_selection_text().expect("selected");
+        assert!(clamped, "超过复制上限应标记 clamped");
+        assert_eq!(text.len(), crate::log_view::MAX_COPY_BYTES);
+    }
+
+    /// 空闲态保留的 DEBUG CONSOLE 走单独渲染路径，同样支持拖选复制。
+    #[test]
+    fn idle_retained_console_supports_selection() {
+        let area = Rect::new(0, 0, 44, 24);
+        let cx = ViewCx::default();
+        let mut panel = RunDebugPanel::new();
+        panel.session_ended = true;
+        panel.set_console_tail(plain_lines(["first log", "second log"]), 0);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&cx, area, &mut buf);
+        let console = panel.last_console_area;
+        assert!(console.height > 0 && panel.last_console_content_w > 0);
+        assert_eq!(panel.console_visual_rows[0].text, "first log");
+        let text_x = console.x + 1;
+        assert!(panel.begin_console_selection(text_x, console.y));
+        assert!(panel.drag_console_selection(text_x + 5, console.y));
+        assert!(panel.finish_console_selection());
+        assert_eq!(
+            panel.console_selection_text().map(|(s, _)| s),
+            Some(String::from("first"))
+        );
+        // 高亮在空闲路径也绘制。
+        panel.draw(&cx, area, &mut buf);
+        assert_eq!(
+            buf[(text_x, console.y)].style().bg,
+            Some(cx.theme.selection())
+        );
+        assert!(!panel.has_console_selection() || panel.console_selection_text().is_some());
     }
 
     /// A Unicode frame name whose last 19 bytes start inside a character

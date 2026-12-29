@@ -8,7 +8,11 @@ REPL 输入框、日志输出区）：
 3. 拖动控制台与调试树之间的分隔条可调整输出区高度（拉高、缩到最小 1 行）；
 4. 点击 `DEBUG CONSOLE` 标题可折叠/展开输出区，展开后恢复调整后的高度；
 5. 点击/拖动控制台滚动条可在顶部与底部之间跳转；
-6. 调整后的高度在折叠/展开后保持。
+6. 调整后的高度在折叠/展开后保持；
+7. 鼠标拖选输出日志可高亮并用 Ctrl+C 复制选区文本；
+8. 选区上右键可 Copy / Select All；无选区右键可 Select All 并复制全部日志；
+9. 滚动到更早输出、跨行和软换行处拖选复制的文本正确；
+10. 开启 Copy on Selection 时松手自动复制，单击不复制。
 
 依赖环境：`gcc`、`gdb`。脚本启动最新编译的 `croft` 二进制，在真实 PTY 中
 通过 SGR 鼠标字节流与键盘事件走真实用户路径。
@@ -16,8 +20,10 @@ REPL 输入框、日志输出区）：
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -71,8 +77,11 @@ def wait_screen(
     )
 
 
-def env_overrides() -> dict[str, str]:
-    env: dict[str, str] = {}
+OSC52_RE = re.compile(rb"\x1b\]52;[^;]*;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\)")
+
+
+def env_overrides() -> dict[str, str | None]:
+    env: dict[str, str | None] = {}
     arm_gdb = os.environ.get("ARM_GDB")
     if not arm_gdb:
         cand = Path("/root/.local/opt/arm-none-eabi-gcc-14.2-cm3/bin/arm-none-eabi-gdb")
@@ -80,7 +89,64 @@ def env_overrides() -> dict[str, str]:
             arm_gdb = str(cand)
     if arm_gdb:
         env["ARM_GDB"] = arm_gdb
+    # 让系统剪贴板工具（xclip/xsel/wl-copy）不可用，稳定走 OSC 52，便于从
+    # 真实 PTY 字节流核对复制内容。
+    env["DISPLAY"] = None
+    env["WAYLAND_DISPLAY"] = None
     return env
+
+
+def last_osc52_text(tui: vt.RealCroftPty) -> str | None:
+    matches = OSC52_RE.findall(bytes(tui.raw_output))
+    if not matches:
+        return None
+    return base64.b64decode(matches[-1]).decode("utf-8", "replace")
+
+
+def osc52_count(tui: vt.RealCroftPty) -> int:
+    return len(OSC52_RE.findall(bytes(tui.raw_output)))
+
+
+def status_text(tui: vt.RealCroftPty) -> str:
+    return row_text(tui, tui.rows - 1)
+
+
+def find_text_in_rows(
+    tui: vt.RealCroftPty, needle: str, top: int, bottom: int
+) -> tuple[int, int, str]:
+    """在 [top, bottom] 屏幕行内找 `needle`，返回 (列, 行, 该行文本)。"""
+    for row in range(top, bottom + 1):
+        line = row_text(tui, row)
+        col = line.find(needle)
+        if col >= 0:
+            return col, row, line
+    raise AssertionError(
+        f"第 {top}..{bottom} 行找不到 {needle!r}:\n{tui.screen_text()}"
+    )
+
+
+def drag_select(
+    tui: vt.RealCroftPty,
+    from_col: int,
+    from_row: int,
+    to_col: int,
+    to_row: int,
+) -> None:
+    """真实 SGR 左键拖选：按下、分段拖动、在终点松开。"""
+    tui.send(f"\x1b[<0;{from_col + 1};{from_row + 1}M", settle=0.12)
+    steps = max(abs(to_col - from_col), abs(to_row - from_row), 1)
+    for i in range(1, steps + 1):
+        c = from_col + round((to_col - from_col) * i / steps)
+        r = from_row + round((to_row - from_row) * i / steps)
+        tui.send(f"\x1b[<32;{c + 1};{r + 1}M", settle=0.04)
+    tui.send(f"\x1b[<0;{to_col + 1};{to_row + 1}m", settle=0.35)
+
+
+def right_click(tui: vt.RealCroftPty, col: int, row: int) -> None:
+    tui.send(
+        f"\x1b[<2;{col + 1};{row + 1}M\x1b[<2;{col + 1};{row + 1}m",
+        settle=0.35,
+    )
 
 
 def open_command_palette(tui: vt.RealCroftPty) -> None:
@@ -342,7 +408,125 @@ def main() -> None:
             assert "gs_base" in console_text(tui), (
                 f"拖动滚动条到底部应显示最新输出：\n{console_text(tui)}"
             )
-            print("DEBUG_CONSOLE_PANEL_PTY_OK")
+
+            # 7) 鼠标拖选同一条日志并 Ctrl+C 复制；选中区域有高亮。
+            label_col, label_row, rows = console_layout(tui)
+            top = label_row + 2
+            bottom = top + rows - 1
+            col, row, _ = find_text_in_rows(tui, "gs_base", top, bottom)
+            before_bg = tui.cell_style(col, row)[1]
+            drag_select(tui, col, row, col + len("gs_base"), row)
+            tui.pump(0.25)
+            assert tui.cell_style(col, row)[1] != before_bg, "拖选日志后应有高亮背景"
+            tui.send(b"\x03", settle=0.35)
+            assert "Copied" in status_text(tui), status_text(tui)
+            assert last_osc52_text(tui) == "gs_base", (
+                f"Ctrl+C 应复制选中的 gs_base，实际 {last_osc52_text(tui)!r}"
+            )
+
+            # 8) 选区上右键显示 Copy / Select All，点击 Copy 复制当前选区。
+            right_click(tui, col + 2, row)
+            wait_screen(tui, "Select All", "选区右键菜单未显示 Select All")
+            menu_screen = tui.screen_text()
+            assert any(
+                "Copy" in line and "Ctrl + C" in line for line in menu_screen.splitlines()
+            ), f"选区右键菜单缺少 Copy：\n{menu_screen}"
+            menu_col, menu_row = find_row(tui, "Copy")
+            click(tui, menu_col + 1, menu_row)
+            tui.pump(0.3)
+            wait_screen(
+                tui,
+                "Select All",
+                "点击 Copy 后右键菜单未关闭",
+                absent=True,
+                timeout=2.0,
+            )
+            assert last_osc52_text(tui) == "gs_base", (
+                f"右键 Copy 应复制当前选区：{last_osc52_text(tui)!r}"
+            )
+            assert tui.cell_style(col, row)[1] != before_bg, "右键 Copy 后选区应保留"
+
+            # 9) 跨行/软换行拖选：从 fs_base 行拖到 gs_base 行，复制含换行文本。
+            fcol, frow, _ = find_text_in_rows(tui, "fs_base", top, bottom)
+            drag_select(tui, fcol, frow, col + len("gs_base"), row)
+            tui.pump(0.25)
+            tui.send(b"\x03", settle=0.35)
+            copied = last_osc52_text(tui) or ""
+            assert "fs_base" in copied and "gs_base" in copied and "\n" in copied, (
+                f"跨行选区复制内容不正确：{copied!r}"
+            )
+
+            # 10) 滚到最早输出后拖选 Thread token，确认滚动窗口坐标映射正确。
+            wheel_col = max(label_col + 2, 12)
+            wheel(tui, wheel_col, top, up=True, times=30)
+            tcol, trow, _ = find_text_in_rows(tui, "Thread debugging", top, bottom)
+            drag_select(tui, tcol, trow, tcol + len("Thread"), trow)
+            tui.pump(0.25)
+            tui.send(b"\x03", settle=0.35)
+            assert last_osc52_text(tui) == "Thread", (
+                f"滚动后拖选应复制 Thread，实际 {last_osc52_text(tui)!r}"
+            )
+            wheel(tui, wheel_col, top, up=False, times=40)
+            tui.pump(0.25)
+
+            # 11) 单击清除选区；无选区右键只有 Select All；全选后 Ctrl+C 复制全部日志。
+            label_col, label_row, rows = console_layout(tui)
+            top = label_row + 2
+            bottom = top + rows - 1
+            col, row, _ = find_text_in_rows(tui, "gs_base", top, bottom)
+            click(tui, col, row)
+            tui.pump(0.25)
+            assert tui.cell_style(col, row)[1] == before_bg, "单击应清除高亮选区"
+            right_click(tui, col + 2, row)
+            wait_screen(tui, "Select All", "无选区右键菜单未显示 Select All")
+            menu_screen = tui.screen_text()
+            assert not any(
+                "Copy" in line and "Ctrl + C" in line for line in menu_screen.splitlines()
+            ), f"无选区时右键菜单不应显示 Copy：\n{menu_screen}"
+            sc, sr = find_row(tui, "Select All")
+            click(tui, sc + 1, sr)
+            tui.pump(0.3)
+            tui.send(b"\x03", settle=0.4)
+            all_text = last_osc52_text(tui) or ""
+            assert "Thread debugging" in all_text and "gs_base" in all_text, (
+                f"Select All 复制内容不完整：{all_text[:80]!r} ... {all_text[-80:]!r}"
+            )
+            assert len(all_text) > 100, f"Select All 应复制全部日志：{len(all_text)} bytes"
+            assert "Copied" in status_text(tui), status_text(tui)
+            click(tui, col, row)
+            tui.pump(0.2)
+
+            # 12) F5 继续让程序跑完退出后，空闲面板保留的 DEBUG CONSOLE 仍支持
+            #     拖选与 Ctrl+C 复制。
+            tui.send(b"\x1b[15~", settle=0.5)
+            wait_screen(tui, "Debug session ended", "F5 后程序未跑完退出", timeout=10.0)
+            tui.pump(0.4)
+            idle_label_col, idle_label_row = find_row(tui, "DEBUG CONSOLE")
+            assert "▾" not in row_text(tui, idle_label_row), (
+                f"空闲保留控制台标题不应带折叠箭头：{row_text(tui, idle_label_row)!r}"
+            )
+            idle_top = idle_label_row + 1
+            icol, irow = None, None
+            for idle_needle in ("gs_base", "fs_base", "counter=3"):
+                try:
+                    icol, irow, _ = find_text_in_rows(
+                        tui, idle_needle, idle_top, tui.rows - 1
+                    )
+                    idle_token = idle_needle
+                    break
+                except AssertionError:
+                    continue
+            assert icol is not None and irow is not None, (
+                f"空闲保留控制台未显示预期日志：\n{tui.screen_text()}"
+            )
+            drag_select(tui, icol, irow, icol + len(idle_token), irow)
+            tui.pump(0.25)
+            tui.send(b"\x03", settle=0.35)
+            assert last_osc52_text(tui) == idle_token, (
+                f"空闲保留控制台 Ctrl+C 应复制 {idle_token}，实际 {last_osc52_text(tui)!r}"
+            )
+            click(tui, icol, irow)
+            tui.pump(0.2)
         finally:
             tui.send(b"\x03", settle=0.2)
             tui.pump(0.3)
@@ -350,6 +534,63 @@ def main() -> None:
                 tui.wait_exit(timeout=3.0)
             except Exception:
                 tui.proc.kill()
+
+        run_copy_on_select_scenario(ws, src)
+        print("DEBUG_CONSOLE_PANEL_PTY_OK")
+
+
+def run_copy_on_select_scenario(ws: Path, src: Path) -> None:
+    """真实 PTY：开启 Copy on Selection 后，拖选松手自动复制，单击不复制。"""
+    tui = vt.RealCroftPty(
+        vt.find_croft_bin(),
+        ws,
+        open_file=src,
+        config={"copy_on_select": True},
+        zen=False,
+        cols=120,
+        rows=36,
+        env_overrides=env_overrides(),
+    )
+    try:
+        wait_screen(tui, "main.c", "croft 未就绪（copy_on_select）", timeout=10.0)
+        tui.pump(0.3)
+        select_config(tui, "Console panel probe")
+        wait_screen(tui, "Paused (", "GDB launch 未暂停（copy_on_select）", timeout=15.0)
+        wait_screen(tui, "main main.c:", "未停在 main（copy_on_select）", timeout=8.0)
+        tui.send(CTRL_SHIFT_D, settle=0.3)
+        send_text(tui, "/gdb info registers", per_char=0.008)
+        tui.send(ENTER, settle=0.6)
+        wait_screen(tui, "fs_base", "info registers 未输出寄存器（copy_on_select）", timeout=8.0)
+        tui.pump(0.4)
+
+        label_col, label_row, rows = console_layout(tui)
+        top = label_row + 2
+        bottom = top + rows - 1
+        col, row, _ = find_text_in_rows(tui, "gs_base", top, bottom)
+        before_bg = tui.cell_style(col, row)[1]
+
+        # 拖选松手即自动复制。
+        drag_select(tui, col, row, col + len("gs_base"), row)
+        tui.pump(0.35)
+        assert tui.cell_style(col, row)[1] != before_bg, "拖选后应有高亮"
+        assert last_osc52_text(tui) == "gs_base", (
+            f"Copy on Selection 应自动复制 gs_base，实际 {last_osc52_text(tui)!r}"
+        )
+        assert "Copied" in status_text(tui), status_text(tui)
+
+        # 单击只清除选区，不触发自动复制。
+        before_count = osc52_count(tui)
+        click(tui, col, row)
+        tui.pump(0.35)
+        assert tui.cell_style(col, row)[1] == before_bg, "单击应清除选区高亮"
+        assert osc52_count(tui) == before_count, "单击未拖选不应再次复制"
+    finally:
+        tui.send(b"\x03", settle=0.2)
+        tui.pump(0.3)
+        try:
+            tui.wait_exit(timeout=3.0)
+        except Exception:
+            tui.proc.kill()
 
 
 if __name__ == "__main__":

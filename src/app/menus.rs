@@ -93,7 +93,9 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         | MenuAction::AddDebugWatch(_)
         | MenuAction::EditDebugWatch(_)
         | MenuAction::RemoveDebugWatch(_)
-        | MenuAction::CopyCallStack => None,
+        | MenuAction::CopyCallStack
+        | MenuAction::DebugConsoleSelectAll => None,
+        MenuAction::DebugConsoleCopy => Some("⌘C"),
         MenuAction::OpenSymbolTab { .. } => Some("⌘K ⇧V"),
         MenuAction::GoToOutlineSymbol { .. } => Some("Enter"),
         MenuAction::ShowCallsAt { incoming: true, .. } => Some("⌘K H"),
@@ -2027,6 +2029,12 @@ impl App {
                 self.refresh_debug_panel();
             }
             MenuAction::CopyCallStack => self.copy_call_stack(),
+            MenuAction::DebugConsoleCopy => {
+                self.copy_run_debug_console_selection();
+            }
+            MenuAction::DebugConsoleSelectAll => {
+                self.run_debug.select_all_console();
+            }
             MenuAction::CopyProblem { path, item } => {
                 let rel = self.status_path(&path);
                 let text = crate::widgets::problems::format_problem_copy(&rel, &item);

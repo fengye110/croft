@@ -8662,3 +8662,197 @@ fn debug_console_tail_keeps_200_lines() {
     assert_eq!(app.run_debug.console_tail[0].text, "console 050");
     assert_eq!(app.run_debug.console_tail[199].text, "console 249");
 }
+
+/// DEBUG CONSOLE：鼠标拖选高亮、Ctrl+C、右键 Copy / Select All，以及
+/// 焦点不在 Run & Debug 面板时 Ctrl+C 不复制控制台选区。
+#[test]
+fn debug_console_mouse_selection_ctrl_c_right_click_and_select_all() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_debug_rows(tmp.path());
+    app.run_debug.console_tail = (0..30)
+        .map(|i| crate::ansi_text::AnsiLine::plain(format!("log line {i:02} with token")))
+        .collect();
+    draw(&mut app, 120, 40);
+    let area = app.run_debug.last_console_area;
+    let text_x = area.x + 1;
+    assert_eq!(app.run_debug.last_console_height, 6);
+    // 可见最后 6 行 log 24..29；第一行 y=area.y，"log line " 宽 9 列。
+    let row_y = area.y;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        text_x + 9,
+        row_y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        text_x + 11,
+        row_y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x + 11,
+        row_y,
+    ));
+    assert_eq!(
+        app.run_debug.console_selection_text().map(|(s, _)| s),
+        Some(String::from("24"))
+    );
+
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("24"),
+        "Ctrl+C 应复制控制台选区"
+    );
+    assert!(app.status.starts_with("Copied "), "status={}", app.status);
+
+    // 焦点在编辑器时 Ctrl+C 走编辑器路径，不复制控制台选区。
+    app.focus_pane(Pane::Editor);
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("before"),
+        "编辑器焦点下 Ctrl+C 不应复制控制台选区"
+    );
+    app.focus_pane(Pane::Tree);
+
+    // 选区上右键：菜单有 Copy / Select All，执行 Copy 再次复制选区。
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        text_x + 2,
+        row_y,
+    ));
+    let menu = app.context_menu.as_ref().expect("控制台右键应打开菜单");
+    assert_eq!(menu_labels(&menu.items), ["Copy", "Select All"]);
+    let copy_action = menu_action_of(&menu.items, "Copy").unwrap().clone();
+    app.context_menu = None;
+    crate::clipboard::test_clip::mock_write("before");
+    app.dispatch_menu_action(copy_action, app.tree.root.clone());
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("24"),
+        "右键 Copy 应复制当前选区"
+    );
+
+    // 单击清除选区：右键菜单只剩 Select All；全选后 Ctrl+C 复制全部日志。
+    left_click(&mut app, text_x + 2, row_y);
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x + 2,
+        row_y,
+    ));
+    assert!(!app.run_debug.has_console_selection());
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        text_x + 2,
+        row_y,
+    ));
+    let menu = app.context_menu.as_ref().expect("无选区右键应打开菜单");
+    assert_eq!(menu_labels(&menu.items), ["Select All"]);
+    let all_action = menu_action_of(&menu.items, "Select All").unwrap().clone();
+    app.context_menu = None;
+    app.dispatch_menu_action(all_action, app.tree.root.clone());
+    assert!(app.run_debug.has_console_selection());
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    let copied = crate::clipboard::test_clip::mock_read().unwrap_or_default();
+    assert_eq!(copied.lines().count(), 30);
+    assert_eq!(copied.lines().next(), Some("log line 00 with token"));
+    assert_eq!(copied.lines().last(), Some("log line 29 with token"));
+}
+
+/// Copy on Selection 开启时拖选松手即自动复制，单击不复制；会话结束后
+/// 空闲面板保留的控制台走单独渲染路径，同样支持拖选与 Ctrl+C。
+#[test]
+fn debug_console_copy_on_select_and_idle_retained_selection() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_debug_rows(tmp.path());
+    app.copy_on_select = true;
+    app.run_debug.console_tail = (0..30)
+        .map(|i| crate::ansi_text::AnsiLine::plain(format!("log line {i:02} with token")))
+        .collect();
+    draw(&mut app, 120, 40);
+    let area = app.run_debug.last_console_area;
+    let text_x = area.x + 1;
+    let row_y = area.y;
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        text_x + 9,
+        row_y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        text_x + 11,
+        row_y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x + 11,
+        row_y,
+    ));
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("24"),
+        "松手按 Copy on Selection 自动复制"
+    );
+
+    // 单击（没有拖选）清除选区但不触发自动复制。
+    crate::clipboard::test_clip::mock_write("sentinel");
+    left_click(&mut app, area.x + 2, row_y);
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        area.x + 2,
+        row_y,
+    ));
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("sentinel")
+    );
+    assert!(!app.run_debug.has_console_selection());
+
+    // 空闲态保留的控制台：拖选第一行 "idle" 并复制。
+    let mut idle = app_with_debug_rows(tmp.path());
+    idle.run_debug.debug_active = false;
+    idle.run_debug.debug_rows.clear();
+    idle.run_debug.session_ended = true;
+    idle.run_debug.set_console_tail(
+        (0..5)
+            .map(|i| crate::ansi_text::AnsiLine::plain(format!("idle line {i}")))
+            .collect(),
+        0,
+    );
+    draw(&mut idle, 120, 40);
+    let console = idle.run_debug.last_console_area;
+    assert!(console.height > 0, "空闲面板应显示保留的控制台");
+    let text_x = console.x + 1;
+    crate::clipboard::test_clip::mock_write("before");
+    idle.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        text_x,
+        console.y,
+    ));
+    idle.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        text_x + 4,
+        console.y,
+    ));
+    idle.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x + 4,
+        console.y,
+    ));
+    idle.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("idle")
+    );
+}

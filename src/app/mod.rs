@@ -1035,6 +1035,10 @@ enum MenuAction {
     RemoveDebugWatch(usize),
     /// CALL STACK row: copy the whole stack, a frame a line.
     CopyCallStack,
+    /// DEBUG CONSOLE 输出区：复制当前选中的日志文本。
+    DebugConsoleCopy,
+    /// DEBUG CONSOLE 输出区：全选当前保留的日志文本。
+    DebugConsoleSelectAll,
     /// PROBLEMS row: copy `file:line:col: severity: message [source]` (#1104).
     CopyProblem {
         path: PathBuf,
