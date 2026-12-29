@@ -8550,15 +8550,18 @@ fn debug_console_splitter_wheel_scrollbar_and_fold() {
     let splitter = app.run_debug.last_console_splitter;
     let bar = app.run_debug.last_console_scrollbar;
     let area = app.run_debug.last_console_area;
+    let label = app.run_debug.last_console_label;
+    let prompt = app.run_debug.last_prompt_area;
     assert!(splitter.width > 1 && splitter.height == 1);
-    assert_eq!(splitter.y + 1, area.y);
+    assert_eq!(label.y, splitter.y + 1, "分隔条在 DEBUG CONSOLE 标题上方");
+    assert_eq!(prompt.y, label.y + 1, "输入框紧跟标题下方");
+    assert_eq!(area.y, prompt.y + 1, "输出区在输入框下方");
     assert_eq!(bar.width, 1);
     assert_eq!(bar.height, 6);
     assert_eq!(
         app.ui_tooltip_at(splitter.x + 2, splitter.y),
         Some("Drag to resize")
     );
-    let label = app.run_debug.last_console_label;
     assert_eq!(
         app.ui_tooltip_at(label.x + 2, label.y),
         Some("Collapse Debug Console")

@@ -1454,15 +1454,14 @@ impl RunDebugPanel {
             return;
         }
 
-        // Reserve the bottom for the console + the REPL input area. The input
-        // area is 2 rows: a "DEBUG CONSOLE" label and the filled input field.
-        // 控制台输出区默认按实际行数向上生长（最多 6 行），拖拽分隔条后固定为
-        // 用户高度；内容超出时右侧画垂直滚动条并按滚动位置切片显示。
+        // Reserve the bottom for the DEBUG CONSOLE area: from the panel bottom
+        // up it is the output area, the REPL input field, the "DEBUG CONSOLE"
+        // title, and the draggable splitter above the title. 标题与输入框位于
+        // 输出区上方，拖拽分隔条调高输出区时它们随之上移，日志从输出区顶部
+        // 开始向下排列（内容少时空白留在底部），不再在标题上方留下空白。
         // Lines wrap to the panel's width rather than clip at its edge (#867).
         let bottom = inner.y + inner.height;
         let input_h: u16 = 2;
-        let field_y = bottom.saturating_sub(1);
-        let label_y = bottom.saturating_sub(2);
         // 控制台与输入区之外至少给调试树留 1 行；显示分隔条时也占这 2 行预算
         // 中的 1 行，因此默认 6 行高度与原来一致。
         let console_avail = bottom.saturating_sub(y).saturating_sub(input_h + 2);
@@ -1524,12 +1523,15 @@ impl RunDebugPanel {
         } else {
             Vec::new()
         };
-        let console_y0 = label_y.saturating_sub(console_h);
+        // 输出区贴住面板底部；标题、输入框紧跟输出区上方（标题 -> 输入 -> 输出）。
+        let output_y0 = bottom.saturating_sub(console_h);
+        let field_y = output_y0.saturating_sub(1);
+        let label_y = field_y.saturating_sub(1);
         let show_splitter = choices == 0 && console_h > 0;
         let rows_bottom = if show_splitter {
-            console_y0.saturating_sub(1)
+            label_y.saturating_sub(1)
         } else {
-            console_y0
+            label_y
         };
         let rows_area_h = rows_bottom.saturating_sub(y) as usize;
         self.last_console_height = console_h;
@@ -1916,7 +1918,7 @@ impl RunDebugPanel {
         }
 
         if show_splitter {
-            // 调试树与 DEBUG CONSOLE 输出区之间的分隔条：拖动调整输出区高度。
+            // 调试树与 DEBUG CONSOLE 标题之间的分隔条：拖动调整输出区高度。
             let splitter = Rect {
                 x: inner.x,
                 y: rows_bottom,
@@ -1935,9 +1937,8 @@ impl RunDebugPanel {
             self.last_console_splitter = splitter;
         }
 
-        // 控制台输出区：固定高度的滚动窗口，内容底部贴住 "DEBUG CONSOLE" 标签。
+        // 控制台输出区：固定高度的滚动窗口，位于输入行下方，从顶部向下排列。
         if choices == 0 && console_h > 0 {
-            let console_draw_y = console_y0 + console_h.saturating_sub(console_visible as u16);
             for (i, (row, echo)) in console_rows.iter().enumerate() {
                 let style = if *echo {
                     Style::default().fg(cx.theme.ui(DBG_ACCENT))
@@ -1948,19 +1949,19 @@ impl RunDebugPanel {
                     cx,
                     buf,
                     inner.x + 1,
-                    console_draw_y + i as u16,
+                    output_y0 + i as u16,
                     row,
                     console_w,
                     style,
                 );
             }
-            self.last_console_area = Rect::new(inner.x, console_y0, inner.width, console_h);
+            self.last_console_area = Rect::new(inner.x, output_y0, inner.width, console_h);
             self.last_console_total_rows = console_total;
             self.last_console_view_h = console_h;
             self.last_console_max_scroll = console_max_scroll;
             if show_console_bar
                 && let Some(bar) = scrollbar::vertical_metrics(
-                    Rect::new(right - 1, console_y0, 1, console_h),
+                    Rect::new(right - 1, output_y0, 1, console_h),
                     console_total,
                     console_h as usize,
                     self.console_scroll,
@@ -1971,8 +1972,8 @@ impl RunDebugPanel {
             }
         }
 
-        // Bottom-up: the input field is the last row, the "DEBUG CONSOLE" label
-        // the row above it, and any console output sits above that.
+        // 标题行与输入行位于输出区上方；折叠/无输出时输出区为 0 行，
+        // 它们落在面板底部两行。
         self.last_prompt_area = Rect {
             x: inner.x,
             y: field_y,
@@ -1990,7 +1991,7 @@ impl RunDebugPanel {
             self.render_repl_completions(
                 cx,
                 buf,
-                Rect::new(inner.x, console_y0, inner.width, console_h),
+                Rect::new(inner.x, output_y0, inner.width, console_h),
             );
             format!(
                 "COMPLETIONS  {}/{}",
@@ -3025,8 +3026,9 @@ mod tests {
     }
 
     /// #867 / #1501: debug console and REPL rendering — empty ghost placeholder,
-    /// bottom-anchored console hugging `DEBUG CONSOLE`, full wrapping in both
-    /// paused and post-session retained states, and ANSI SGR colours surviving wrap.
+    /// title and REPL input above the top-aligned console output, full wrapping
+    /// in both paused and post-session retained states, and ANSI SGR colours
+    /// surviving wrap.
     #[test]
     fn paused_state_renders_console_tail_and_repl_prompt() {
         let row_at = |buf: &Buffer, y: u16, xs: std::ops::Range<u16>| -> String {
@@ -3062,9 +3064,19 @@ mod tests {
         let label_y = (0..area.height)
             .find(|&y| row_at(&buf, y, 0..area.width).contains("DEBUG CONSOLE"))
             .expect("DEBUG CONSOLE label present");
+        let field_y = panel.last_prompt_area.y;
         assert!(
-            row_at(&buf, label_y - 1, 0..area.width).contains("42"),
-            "newest console line hugs label"
+            row_at(&buf, field_y, 0..area.width).contains("❯ x + 1"),
+            "REPL input present"
+        );
+        assert_eq!(field_y, label_y + 1, "输入框紧跟 DEBUG CONSOLE 标题下方");
+        assert!(
+            row_at(&buf, field_y + 1, 0..area.width).contains("hello from program"),
+            "日志从输入行下方开始排列"
+        );
+        assert!(
+            row_at(&buf, field_y + 2, 0..area.width).contains("42"),
+            "最新一行日志在输出区底部"
         );
 
         // Long wrapped line keeps every character visible above the label.
@@ -3078,11 +3090,11 @@ mod tests {
             .find(|&y| row_at(&buf, y, 0..narrow.width).contains("DEBUG CONSOLE"))
             .expect("label present");
         let wrapped_rows = long.chars().count().div_ceil(26) as u16;
-        let wrapped: String = (label_y - wrapped_rows..label_y)
+        let wrapped: String = (label_y + 3..label_y + 3 + wrapped_rows)
             .map(|y| row_at(&buf, y, 2..28))
             .collect();
         assert_eq!(wrapped.trim_end(), long, "every wrapped char visible");
-        assert!(row_at(&buf, label_y - wrapped_rows - 1, 0..narrow.width).contains("short"));
+        assert!(row_at(&buf, label_y + 2, 0..narrow.width).contains("short"));
 
         // ANSI SGR colours paint over console base and survive wrapping.
         let mut style = crate::ansi_text::AnsiStyle::default();
@@ -3740,9 +3752,19 @@ mod tests {
         assert_eq!(panel.last_console_height, 6, "默认最多 6 行");
         assert_eq!(panel.last_console_area.height, 6);
         assert_eq!(
+            panel.last_console_label.y,
             panel.last_console_splitter.y + 1,
+            "分隔条在 DEBUG CONSOLE 标题上方"
+        );
+        assert_eq!(
+            panel.last_prompt_area.y,
+            panel.last_console_label.y + 1,
+            "输入框紧跟标题下方"
+        );
+        assert_eq!(
             panel.last_console_area.y,
-            "分隔条紧贴输出区上方"
+            panel.last_prompt_area.y + 1,
+            "日志输出区在输入框下方"
         );
         let bar = panel.last_console_scrollbar;
         assert_eq!(bar.width, 1);

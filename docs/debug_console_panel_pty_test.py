@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """真实 PTY 端到端测试：Run & Debug 面板 DEBUG CONSOLE 输出区。
 
-验证本机 GNU GDB 调试暂停时，DEBUG CONSOLE 输出区：
+验证本机 GNU GDB 调试暂停时，DEBUG CONSOLE 区域（从上到下为分隔条、标题、
+REPL 输入框、日志输出区）：
 1. 默认按内容最多显示 6 行并带右侧垂直滚动条；
 2. 鼠标滚轮在控制台输出区向上滚动可看到更早输出，向下滚回底部；
 3. 拖动控制台与调试树之间的分隔条可调整输出区高度（拉高、缩到最小 1 行）；
@@ -136,13 +137,18 @@ def console_splitter_row(tui: vt.RealCroftPty) -> int:
 
 
 def console_layout(tui: vt.RealCroftPty) -> tuple[int, int, int]:
-    """返回 (label_col, label_row, output_rows)：标题位置与当前输出区行数。"""
+    """返回 (label_col, label_row, output_rows)：标题位置与当前输出区行数。
+
+    新布局从上到下依次是分隔条、`DEBUG CONSOLE` 标题、REPL 输入行、日志输出区，
+    输出区贴住面板底部；折叠或没有输出时标题/输入落在底部两行，输出区为 0 行。
+    """
     label_col, label_row = find_row(tui, "DEBUG CONSOLE")
-    if "▸ DEBUG CONSOLE" in row_text(tui, label_row):
-        return label_col, label_row, 0
-    splitter_row = console_splitter_row(tui)
-    assert splitter_row < label_row, (splitter_row, label_row)
-    return label_col, label_row, label_row - splitter_row - 1
+    right = panel_right(tui, label_row)
+    row = label_row + 2
+    end = row
+    while end < tui.rows and tui.grid[end][right] == "▕":
+        end += 1
+    return label_col, label_row, end - row
 
 
 def console_text(tui: vt.RealCroftPty) -> str:
@@ -150,9 +156,10 @@ def console_text(tui: vt.RealCroftPty) -> str:
     _, label_row, rows = console_layout(tui)
     if rows == 0:
         return ""
-    splitter_row = label_row - rows - 1
     right = panel_right(tui, label_row)
-    return "\n".join(row_text(tui, row)[1:right] for row in range(splitter_row + 1, label_row))
+    return "\n".join(
+        row_text(tui, row)[1:right] for row in range(label_row + 2, label_row + 2 + rows)
+    )
 
 
 def click(tui: vt.RealCroftPty, col: int, row: int, *, settle: float = 0.35) -> None:
@@ -237,23 +244,28 @@ def main() -> None:
             wait_screen(tui, "fs_base", "info registers 未输出寄存器", timeout=8.0)
             tui.pump(0.4)
 
-            # 1) 默认：标题带展开箭头，输出区 6 行、上方有分隔条、右侧有滚动条。
+            # 1) 默认：标题与输入框在输出区上方，输出区 6 行、上方有分隔条、右侧有滚动条。
             label_col, label_row, rows = console_layout(tui)
             assert "▾ DEBUG CONSOLE" in row_text(tui, label_row), row_text(tui, label_row)
+            _, field_row = find_row(tui, "Evaluate expression")
+            assert field_row == label_row + 1, (
+                f"输入框应紧跟 DEBUG CONSOLE 标题下方：{label_row} vs {field_row}"
+            )
             assert rows == 6, f"默认输出区应为 6 行，实际 {rows}:\n{tui.screen_text()}"
             splitter_row = console_splitter_row(tui)
+            assert splitter_row == label_row - 1, "分隔条应在 DEBUG CONSOLE 标题上方"
             right = panel_right(tui, label_row)
             bar_col = right - 1
-            assert scrollbar_has_thumb(tui, splitter_row + 1, label_row - 1, bar_col), (
-                "内容超出时控制台右侧应有可见滚动条滑块"
-            )
+            assert scrollbar_has_thumb(
+                tui, label_row + 2, label_row + 2 + rows - 1, bar_col
+            ), "内容超出时控制台右侧应有可见滚动条滑块"
             out = console_text(tui)
             assert "gs_base" in out, f"默认应显示最新寄存器行：\n{out}"
             assert "k0 " not in out, f"默认不应显示更早的 k0：\n{out}"
 
             # 2) 滚轮在控制台区向上滚到顶部，向下滚回最新输出。
             wheel_col = max(label_col + 2, 12)
-            wheel_row = label_row - 2
+            wheel_row = label_row + 2
             wheel(tui, wheel_col, wheel_row, up=True, times=30)
             up_text = console_text(tui)
             assert "Thread debugging" in up_text, (
@@ -280,7 +292,7 @@ def main() -> None:
 
             # 4) 向下拖到最小高度 1 行，再拉回 10 行。
             splitter_row = console_splitter_row(tui)
-            drag_vertical(tui, wheel_col, splitter_row, label_row - 1)
+            drag_vertical(tui, wheel_col, splitter_row, tui.rows - 3)
             tui.pump(0.3)
             _, label_row, rows = console_layout(tui)
             assert rows == 1, f"下拉后最小高度应为 1 行，实际 {rows}:\n{tui.screen_text()}"
@@ -290,7 +302,7 @@ def main() -> None:
             _, label_row, rows = console_layout(tui)
             assert rows == 10, f"重新拉高后应为 10 行，实际 {rows}:\n{tui.screen_text()}"
             # 拉高后滚回底部，确保后续展开能看到最新行。
-            wheel(tui, wheel_col, label_row - 2, up=False, times=20)
+            wheel(tui, wheel_col, label_row + 2, up=False, times=20)
             assert "gs_base" in console_text(tui), console_text(tui)
 
             # 5) 点击标题折叠/展开，展开后保持调整后的 10 行高度。
@@ -301,6 +313,8 @@ def main() -> None:
             assert rows == 0, f"折叠后不应显示输出区：\n{tui.screen_text()}"
             assert "▸ DEBUG CONSOLE" in row_text(tui, label_row)
             assert "gs_base" not in tui.screen_text(), "折叠后输出内容应隐藏"
+            _, field_row = find_row(tui, "Evaluate expression")
+            assert field_row == label_row + 1, "折叠后输入框仍在标题下方"
             click(tui, label_col, label_row)
             tui.pump(0.3)
             label_col, label_row, rows = console_layout(tui)
@@ -308,19 +322,22 @@ def main() -> None:
                 f"展开后应恢复调整后的 10 行高度，实际 {rows}:\n{tui.screen_text()}"
             )
             assert "▾ DEBUG CONSOLE" in row_text(tui, label_row)
+            _, field_row = find_row(tui, "Evaluate expression")
+            assert field_row == label_row + 1, "展开后输入框仍在标题下方"
             assert "gs_base" in console_text(tui), console_text(tui)
 
             # 6) 点击/拖动控制台滚动条：顶部显示最早输出，拖到底部回到最新行。
-            splitter_row = console_splitter_row(tui)
             right = panel_right(tui, label_row)
             bar_col = right - 1
-            assert scrollbar_has_thumb(tui, splitter_row + 1, label_row - 1, bar_col)
-            click(tui, bar_col, splitter_row + 1)
+            top_row = label_row + 2
+            bottom_row = label_row + 2 + rows - 1
+            assert scrollbar_has_thumb(tui, top_row, bottom_row, bar_col)
+            click(tui, bar_col, top_row)
             tui.pump(0.3)
             assert "Thread debugging" in console_text(tui), (
                 f"点击滚动条顶部应显示最早输出：\n{console_text(tui)}"
             )
-            drag_vertical(tui, bar_col, splitter_row + 1, label_row - 1)
+            drag_vertical(tui, bar_col, top_row, bottom_row)
             tui.pump(0.3)
             assert "gs_base" in console_text(tui), (
                 f"拖动滚动条到底部应显示最新输出：\n{console_text(tui)}"
