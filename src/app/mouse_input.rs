@@ -228,6 +228,26 @@ impl App {
         }
     }
 
+    /// 拖动/松开 OUTPUT 面板日志正文里的文本选区；开启 Copy on Selection
+    /// 时松手自动复制，与终端、渲染日志和 DEBUG CONSOLE 一致。
+    fn update_output_selection(&mut self, m: MouseEvent) -> bool {
+        match m.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.output.drag_selection(m.column, m.row)
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if !self.output.finish_selection() {
+                    return false;
+                }
+                if self.copy_on_select {
+                    self.copy_output_selection();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 拖动/松开 DEBUG CONSOLE 输出区里的文本选区；开启 Copy on Selection
     /// 时松手自动复制，与终端和渲染日志一致。
     fn update_run_debug_console_selection(&mut self, m: MouseEvent) -> bool {
@@ -2644,6 +2664,10 @@ impl App {
         if self.update_log_selection(m) {
             return;
         }
+        // OUTPUT 面板日志正文的文本选区拖拽/松手，以及 copy_on_select 自动复制。
+        if self.update_output_selection(m) {
+            return;
+        }
         // DEBUG CONSOLE 输出区的文本选区拖拽/松手，以及 copy_on_select 自动复制。
         if self.update_run_debug_console_selection(m) {
             return;
@@ -3052,8 +3076,8 @@ impl App {
                     return;
                 }
                 // A click in the OUTPUT view hits its toolbar (dropdown / clear /
-                // rpc / level) or dropdown list; if it lands in the log body the
-                // widget doesn't consume it, so we just focus the panel pane.
+                // rpc / level) or dropdown list; if it lands in the log body it
+                // focuses the panel pane and starts a text selection drag.
                 if self.bottom_panel_tab == BottomPanelTab::Output
                     && rect_contains(self.output.last_area, m.column, m.row)
                 {
@@ -3068,8 +3092,14 @@ impl App {
                         self.gesture = Some(Gesture::Scrollbar(Bar::Output));
                         return;
                     }
-                    if !self.output.click(m.column, m.row) {
-                        self.focus_pane(Pane::Terminal);
+                    if self.output.click(m.column, m.row) {
+                        return;
+                    }
+                    self.focus_pane(Pane::Terminal);
+                    // 点到日志正文开始一次选择（单击随后在松开时被丢弃），
+                    // 点到正文下方空白区则清除旧选区。
+                    if !self.output.begin_selection(m.column, m.row) {
+                        self.output.clear_selection();
                     }
                     return;
                 }

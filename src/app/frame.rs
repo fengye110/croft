@@ -1694,7 +1694,7 @@ impl App {
             // clicks, hover and right-clicks of the editor that now fills
             // their cells (#2740).
             self.problems.last_area = Rect::default();
-            self.output.last_area = Rect::default();
+            self.output.clear_hit_areas();
             self.ports.last_area = Rect::default();
             self.captures.last_area = Rect::default();
             self.run_debug.clear_console_hit_areas();

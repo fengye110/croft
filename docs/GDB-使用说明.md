@@ -54,6 +54,7 @@ ARM 调试前，由用户启动探针对应的 GDB Server。建议使用 `-mcpu=
 - 调试会话期间所有发送给 GDB 的命令（包括 `target remote`、`load`、`set $sp`、`set $pc`、`-break-insert` 以及内部 MI 查询）会以 `[gdb] <命令>` 形式记录在 OUTPUT 面板的 `Debug Console` 通道，与 GDB 控制台输出、程序 stdout 和 REPL 结果一起保留；DEBUG CONSOLE 不重复刷出内部命令日志。断开时产生的 interrupt/detach/quit 命令日志也会在协议层刷给客户端（Croft 停止会话后不再接收该会话的新事件）。`set environment KEY=VALUE` 只显示 `KEY=***`，启动参数显示为 `set args ***`，避免环境变量或参数中的凭据明文进入 OUTPUT。
 - DEBUG CONSOLE 位于底部面板的独立 `DEBUG CONSOLE` 标签（与 PROBLEMS / OUTPUT / TERMINAL / PORTS / CAPTURES 并列），启动调试时自动显示该标签但不抢占左侧调试树焦点，也可通过命令面板 `View: Show Debug Console` 或点击标签切换；焦点在左侧 Run and Debug 面板时直接输入调试指令也会自动显示底部控制台。内容区首行是面板顶边线，下一行是横跨宽面板的 REPL 输入框（`❯`），其余高度为自动换行的日志输出区；输出区贴底显示最新输出并占满面板剩余高度，保留最近 200 行；输出超出时右侧显示垂直滚动条，可点击/拖动滚动条或在输出区滚动鼠标滚轮查看更早输出，滚回底部后恢复自动跟随新输出；隐藏底部面板再打开仍保留输出与滚动位置。补全候选弹出时临时占用输出区，可用方向键 / Tab / Enter 选择，或直接点击候选。
 - DEBUG CONSOLE 日志支持鼠标拖选（可跨行/软换行，选区高亮）：按 `Ctrl+C`（或 `Cmd+C` / `Ctrl+Insert`）复制选区，右键菜单可 `Copy` 或 `Select All` 全选当前保留日志；开启 Settings 的 `Copy on Selection` 时松开鼠标即自动复制。会话结束后的最后输出保留在底部控制台的空闲状态中并同样支持拖选复制，直到下一次运行启动时清空。
+- OUTPUT 面板所有通道（包括 `Debug Console`、`Messages` 以及各语言服务器通道）的日志正文同样支持鼠标拖选高亮与复制：按 `Ctrl+C`（或 `Cmd+C` / `Ctrl+Insert`）复制选区，`Ctrl+A` / `Cmd+A` 全选当前过滤后可见日志，右键菜单提供 `Copy` / `Select All`，开启 `Copy on Selection` 时松手自动复制；复制内容为去掉级别标签前缀的正文，跨行以换行连接、tab 按显示展开，支持宽字符与滚动后的历史输出。切换通道、改变级别过滤或清空通道会清除旧选区；右键工具栏、滚动条列或打开的通道下拉不会弹出日志复制菜单。
 - 原有 `.croft/launch.json` 可继续使用；外部 GDB 配置从 [launch.example.json](launch.example.json) 按需新增。
 
 ## 验证与限制
@@ -66,6 +67,7 @@ MODES=local python3 crates/croft-gdb-mi/tests/smoke.py target/debug/croft debug-
 python3 docs/gdb_debug_pty_test.py
 python3 docs/gdb_console_commands_pty_test.py
 python3 docs/debug_console_panel_pty_test.py
+python3 docs/output_panel_select_copy_pty_test.py
 ```
 
 - `croft-gdb-mi` 的 Rust 单测使用模拟 GDB 脚本覆盖参数校验、ELF 校验、CPUID、ARM 的 `-break-insert -h`、`sourceFileMap`、断点条件/命中次数、GDB 控制台命令识别（含 `watch`/`rwatch`/`awatch` 与 `watch -l`/`watch *ptr`、`wa`/`rw`/`aw` 缩写）与危险命令拒绝、`[gdb]` 命令日志及 env/args 脱敏、watchpoint 识别与 `-location` 前缀剥离、`=breakpoint-created` 通知去重、`-break-list` 对账（含 MI 数组解包与缺失/消失条目）、`croft/deleteBreakpoints` 删除及事件入队、断开日志刷新和 `readMemory`/`disassemble` 边界，不需要真实 GDB。
@@ -73,5 +75,6 @@ python3 docs/debug_console_panel_pty_test.py
 - `docs/gdb_debug_pty_test.py` 在真实 PTY 中验证本机启动（含 `args`/`env`/`cwd`、`stopOnEntry`、F9 断点、F5/F10/F11/Shift+F11、求值与易误判表达式、Registers、直接输入 GDB 指令、危险命令拒绝、OUTPUT 命令日志、移除断点、`x86_64-gdb`、Shift+F5）以及 PID attach、`${command:pickProcess}` 和 ARM GDB 的 pickProcess 拒绝路径。若找到 `arm-none-eabi-gcc` 与 `arm-none-eabi-gdb`（也可用环境变量 `ARM_GCC`/`ARM_GDB` 指定路径），场景 C 会启动真实 `arm-none-eabi-gdb` 连接本地最小 RSP 模拟服务器，验证 ELF 加载段写入目标内存、初始 SP 与入口 PC 写入、OUTPUT 显示 `target remote`/`load`/`set $pc` 命令、`stopAtEntry: true` 停在入口、`stopAtEntry: false` 自动继续并进入 `Running`、`loadOnAttach: false` 只读附加（无内存/寄存器写入）、控制台 `awatch`/`watch -l`/`watch` 同步 WATCH（含 `-location` 前缀剥离）、在 WATCH 面板删除后 `info watch` 为 `No watchpoints.`，以及 detach；缺少 ARM 工具链时该场景打印 SKIP。
 - `docs/gdb_console_commands_pty_test.py` 在真实 PTY 中验证 DEBUG CONSOLE 直接输入 GDB 指令：`list`、`next`/`n`/`step`/`s`/`finish`/`continue`/`c`、`break`/`delete` 同步 BREAKPOINTS；`watch`/`rwatch`/`awatch`（含 `wa`/`rw`/`aw` 缩写、`watch -l` 前缀剥离、同一表达式多个编号）同步 WATCH，以及 `delete`/无参数 `delete`、WATCH 面板 ✕、右键 Edit Expression、键盘 Delete 与 `Debug: Remove All Watch Expressions` 删除/编辑/清空后同步删 GDB watchpoint（`info watch` 不再残留）。
 - `docs/debug_console_panel_pty_test.py` 在真实 PTY 中验证底部宽面板 DEBUG CONSOLE：启动调试自动显示标签且左侧 Run and Debug 面板不再绘制控制台、输出区占满剩余高度并贴底跟随、命令面板 `View: Show Debug Console` 和标签切换、点击输入行输入调试命令、滚轮与滚动条查看更早输出、隐藏后重显保留输出与滚动位置；鼠标拖选高亮与 Ctrl+C 复制、选区右键 `Copy` / 无选区右键 `Select All`、跨行与软换行复制、空闲保留控制台的拖选复制，以及 `Copy on Selection` 松手自动复制与单击不复制。
+- `docs/output_panel_select_copy_pty_test.py` 在真实 PTY 中验证 OUTPUT 面板的日志选择与右键复制：`Messages` 通道拖选高亮与 Ctrl+C（不含级别标签）、选区右键 `Copy` / 无选区右键 `Select All`、全选复制多行；GDB 调试产生 `Debug Console` 通道输出后经工具栏下拉切换通道并清除旧选区，滚轮滚动到历史输出后拖选复制、跨行复制、全选复制含寄存器与程序输出；`Copy on Selection` 松手自动复制与单击不复制；工具栏与滚动条列右键不弹日志菜单。
 - `smoke.py` 的 `arm` 与 `x86` 模式还需要 `arm-none-eabi-gcc`、`arm-none-eabi-gdb`、`qemu-system-arm` 与 `qemu-x86_64`；`target` 远端 attach 还需要对应的 gdbserver/QEMU 环境。仓库不包含这些工具链或可执行文件。`crates/croft-cortex-m3-debug/tests/build_fixtures.py` 可在安装 Zig 0.13.0 后重建可选的 Cortex-M3 回放 fixture。
 - 没有 ARM 硬件的环境可通过本地最小 RSP 模拟服务器（`docs/gdb_debug_pty_test.py` 场景 C）用真实 `arm-none-eabi-gdb` 验证 ELF 加载、初始 SP/入口 PC 设置与停机行为；真实 ARM 硬件/J-Link GDB Server、远端 x86-64 gdbserver、Windows 或完整交互界面仍需在具备相应工具的主机上验证。

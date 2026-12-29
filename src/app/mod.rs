@@ -1047,6 +1047,10 @@ enum MenuAction {
     DebugConsoleCopy,
     /// DEBUG CONSOLE 输出区：全选当前保留的日志文本。
     DebugConsoleSelectAll,
+    /// OUTPUT 面板日志正文：复制当前选中的输出文本。
+    OutputCopy,
+    /// OUTPUT 面板日志正文：全选当前通道过滤后的可见输出。
+    OutputSelectAll,
     /// PROBLEMS row: copy `file:line:col: severity: message [source]` (#1104).
     CopyProblem {
         path: PathBuf,

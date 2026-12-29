@@ -94,8 +94,9 @@ pub(super) fn shortcut_for(action: &MenuAction) -> Option<&'static str> {
         | MenuAction::EditDebugWatch(_)
         | MenuAction::RemoveDebugWatch(_)
         | MenuAction::CopyCallStack
-        | MenuAction::DebugConsoleSelectAll => None,
-        MenuAction::DebugConsoleCopy => Some("⌘C"),
+        | MenuAction::DebugConsoleSelectAll
+        | MenuAction::OutputSelectAll => None,
+        MenuAction::DebugConsoleCopy | MenuAction::OutputCopy => Some("⌘C"),
         MenuAction::OpenSymbolTab { .. } => Some("⌘K ⇧V"),
         MenuAction::GoToOutlineSymbol { .. } => Some("Enter"),
         MenuAction::ShowCallsAt { incoming: true, .. } => Some("⌘K H"),
@@ -2034,6 +2035,12 @@ impl App {
             }
             MenuAction::DebugConsoleSelectAll => {
                 self.run_debug.select_all_console();
+            }
+            MenuAction::OutputCopy => {
+                self.copy_output_selection();
+            }
+            MenuAction::OutputSelectAll => {
+                self.output.select_all();
             }
             MenuAction::CopyProblem { path, item } => {
                 let rel = self.status_path(&path);

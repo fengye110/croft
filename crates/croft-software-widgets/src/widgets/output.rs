@@ -79,6 +79,24 @@ pub struct OutputPanel {
     first_row_y: u16,
     visible_rows: u16,
     viewport_rows: u16,
+
+    /// 当前日志文本选区端点（`lines` 的逻辑行索引 + 行内显示字符索引）。
+    selection: Option<(OutputPoint, OutputPoint)>,
+    /// 是否正按住左键拖选。
+    selecting: bool,
+    /// 本帧渲染的日志正文区域、正文可用宽度（不含滚动条列）以及过滤后
+    /// 的行索引，供鼠标坐标映射回逻辑行。
+    last_body: Rect,
+    last_content_w: u16,
+    last_filtered: Vec<usize>,
+}
+
+/// OUTPUT 日志选区中的一个位置：`line` 是 `lines` 的逻辑行索引，`col` 是该
+/// 行正文（tab/换行展开后）的字符索引。显示列到字符的换算走 `CellMap`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct OutputPoint {
+    line: usize,
+    col: usize,
 }
 
 impl OutputPanel {
@@ -105,6 +123,11 @@ impl OutputPanel {
             first_row_y: 0,
             visible_rows: 0,
             viewport_rows: 0,
+            selection: None,
+            selecting: false,
+            last_body: Rect::default(),
+            last_content_w: 0,
+            last_filtered: Vec::new(),
         }
     }
 
@@ -164,11 +187,16 @@ impl OutputPanel {
                 self.lines.extend(new);
                 // The channel dropped the same lines off its front.
                 let over = self.lines.len().saturating_sub(crate::output::MAX_LINES);
-                self.lines.drain(..over);
+                if over > 0 {
+                    self.lines.drain(..over);
+                    self.shift_selection_after_trim(over);
+                }
                 true
             }
             Since::Replaced(all) => {
                 self.lines = all;
+                // 通道被清空或整体替换，旧行索引上的选区已经失效。
+                self.clear_selection();
                 true
             }
         }
@@ -199,6 +227,7 @@ impl OutputPanel {
             self.dropdown_open = false;
             self.follow_tail = true;
             self.scroll = 0;
+            self.clear_selection();
             self.refresh_lines();
         }
     }
@@ -219,6 +248,8 @@ impl OutputPanel {
             OutputLevel::Warn => OutputLevel::Error,
             OutputLevel::Error => OutputLevel::Trace,
         };
+        // 过滤后可见行集合变了，旧选区可能指向被隐藏的行。
+        self.clear_selection();
     }
 
     pub fn scroll_up(&mut self, n: usize) {
@@ -310,6 +341,7 @@ impl OutputPanel {
             if let Some(c) = self.selected_name() {
                 crate::output::clear(&c);
             }
+            self.clear_selection();
             return true;
         }
         if self.level_rect.contains(Position::new(x, y)) {
@@ -321,6 +353,326 @@ impl OutputPanel {
             return true;
         }
         false
+    }
+
+    /// 日志正文区域（工具栏下方，包含右侧滚动条列）。
+    pub fn body_area(&self) -> Rect {
+        self.last_body
+    }
+
+    /// 当前过滤条件下是否存在可显示、可选择的日志行。
+    pub fn has_visible_lines(&self) -> bool {
+        self.lines.iter().any(|l| l.level >= self.min_level)
+    }
+
+    /// 面板隐藏或被覆盖时清空本帧命中区，避免旧坐标继续接收鼠标事件。
+    pub fn clear_hit_areas(&mut self) {
+        self.last_area = Rect::default();
+        self.last_body = Rect::default();
+        self.last_scrollbar = Rect::default();
+        self.last_content_w = 0;
+        self.last_filtered.clear();
+        self.selecting = false;
+    }
+
+    /// 清空日志文本选区。
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+    }
+
+    fn ordered_selection(&self) -> Option<(OutputPoint, OutputPoint)> {
+        let (a, b) = self.selection?;
+        if a == b || self.lines.get(a.line).is_none() || self.lines.get(b.line).is_none() {
+            return None;
+        }
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+
+    /// 是否存在可复制的非空选区。
+    pub fn has_selection(&self) -> bool {
+        self.ordered_selection().is_some()
+    }
+
+    /// 行被从前面裁剪后同步调整选区行号；选区跨越被裁剪的行时丢弃它。
+    fn shift_selection_after_trim(&mut self, removed: usize) {
+        let Some((a, b)) = self.selection else {
+            return;
+        };
+        if a.line < removed || b.line < removed {
+            self.clear_selection();
+            return;
+        }
+        self.selection = Some((
+            OutputPoint {
+                line: a.line - removed,
+                col: a.col,
+            },
+            OutputPoint {
+                line: b.line - removed,
+                col: b.col,
+            },
+        ));
+    }
+
+    /// 屏幕单元格 → 日志逻辑位置。只映射本帧实际绘制的可见行与正文列，
+    /// 宽字符两半都落在该字符上；行右侧空白映射到行尾。
+    fn point_at(&self, x: u16, y: u16) -> Option<OutputPoint> {
+        let body = self.last_body;
+        if body.width == 0
+            || body.height == 0
+            || self.last_content_w == 0
+            || self.last_filtered.is_empty()
+        {
+            return None;
+        }
+        if y < body.y || y >= body.y.saturating_add(body.height) {
+            return None;
+        }
+        let row_in_view = y.saturating_sub(body.y) as usize;
+        if row_in_view >= self.visible_rows as usize {
+            return None;
+        }
+        let line_idx = *self.last_filtered.get(self.scroll + row_in_view)?;
+        let line = self.lines.get(line_idx)?;
+        let prefix_w = line.level.label().chars().count() as u16 + 1;
+        let text = row_text(&line.text);
+        let content_x = body.x;
+        let content_w = self.last_content_w;
+        let x = x.clamp(
+            content_x,
+            content_x.saturating_add(content_w.saturating_sub(1)),
+        );
+        let text_x = content_x.saturating_add(prefix_w);
+        if x < text_x || content_w <= prefix_w {
+            return Some(OutputPoint {
+                line: line_idx,
+                col: 0,
+            });
+        }
+        let avail = content_w - prefix_w;
+        let cell = x
+            .saturating_sub(text_x)
+            .min(avail.saturating_sub(1));
+        let cells = crate::cell_map::CellMap::new(&text);
+        let len = text.chars().count();
+        let col = cells.char_at_cell(cell).min(len);
+        Some(OutputPoint {
+            line: line_idx,
+            col,
+        })
+    }
+
+    /// 在 OUTPUT 面板按下左键开始一次选择；单击不形成选区，拖动才扩展。
+    /// 点在日志正文空白处也消费这次按下/松开（清除旧选区），避免松开事件
+    /// 落到面板下方隐藏的终端释放逻辑。返回 true 表示事件已被消费。
+    pub fn begin_selection(&mut self, x: u16, y: u16) -> bool {
+        let area = self.last_area;
+        if area.width == 0 || area.height == 0 {
+            return false;
+        }
+        let inside = |r: Rect| {
+            r.width > 0
+                && r.height > 0
+                && x >= r.x
+                && x < r.x.saturating_add(r.width)
+                && y >= r.y
+                && y < r.y.saturating_add(r.height)
+        };
+        // 滚动条列由滚动条拖动处理，不开启文本选择。
+        if inside(self.last_scrollbar) {
+            return false;
+        }
+        self.selection = self.point_at(x, y).map(|p| (p, p));
+        self.selecting = true;
+        true
+    }
+
+    /// 拖动扩展日志选区；指针拖出正文区时夹到边缘。
+    pub fn drag_selection(&mut self, x: u16, y: u16) -> bool {
+        if !self.selecting {
+            return false;
+        }
+        let body = self.last_body;
+        if body.width == 0 || body.height == 0 || self.last_content_w == 0 {
+            return true;
+        }
+        let content_w = self.last_content_w;
+        let x = x.clamp(
+            body.x,
+            body.x.saturating_add(content_w.saturating_sub(1)),
+        );
+        let rows = self.visible_rows.max(1);
+        let last_y = body
+            .y
+            .saturating_add(rows - 1)
+            .min(body.y.saturating_add(body.height.saturating_sub(1)));
+        let y = y.clamp(body.y, last_y);
+        if let Some(head) = self.point_at(x, y)
+            && let Some((anchor, _)) = self.selection
+        {
+            self.selection = Some((anchor, head));
+        }
+        true
+    }
+
+    /// 松开左键结束拖选；零宽度选区（只点击未拖动）被丢弃。
+    pub fn finish_selection(&mut self) -> bool {
+        if !self.selecting {
+            return false;
+        }
+        self.selecting = false;
+        if let Some((a, b)) = self.selection
+            && a == b
+        {
+            self.selection = None;
+        }
+        true
+    }
+
+    /// 全选当前过滤条件下保留的日志行。
+    pub fn select_all(&mut self) {
+        self.selecting = false;
+        let Some(first) = self
+            .lines
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.level >= self.min_level)
+            .map(|(i, _)| i)
+        else {
+            self.selection = None;
+            return;
+        };
+        let last = self
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, l)| l.level >= self.min_level)
+            .map(|(i, _)| i)
+            .unwrap_or(first);
+        let end_col = row_text(&self.lines[last].text).chars().count();
+        let start = OutputPoint {
+            line: first,
+            col: 0,
+        };
+        let end = OutputPoint {
+            line: last,
+            col: end_col,
+        };
+        self.selection = (start != end).then_some((start, end));
+    }
+
+    /// 选区文本：按逻辑行取 `[start, end)`，tab/换行展开与屏幕显示一致，
+    /// 跨行用 `\n` 连接；被当前级别过滤隐藏的行不进入复制文本。超过复制
+    /// 上限时截断并在第二项返回 true。
+    pub fn selection_text(&self) -> Option<(String, bool)> {
+        use crate::log_view::MAX_COPY_BYTES;
+        let (start, end) = self.ordered_selection()?;
+        let mut out = String::new();
+        let mut clamped = false;
+        let mut wrote_line = false;
+        for line_idx in start.line..=end.line {
+            let Some(line) = self.lines.get(line_idx) else {
+                break;
+            };
+            if line.level < self.min_level {
+                continue;
+            }
+            if wrote_line {
+                if out.len().saturating_add(1) > MAX_COPY_BYTES {
+                    clamped = true;
+                    break;
+                }
+                out.push('\n');
+            }
+            wrote_line = true;
+            let text = row_text(&line.text);
+            let len = text.chars().count();
+            let from = if line_idx == start.line {
+                start.col.min(len)
+            } else {
+                0
+            };
+            let to = if line_idx == end.line {
+                end.col.min(len)
+            } else {
+                len
+            };
+            if to > from {
+                let mut buf = [0u8; 4];
+                for (ci, c) in text.chars().enumerate() {
+                    if ci < from || ci >= to {
+                        continue;
+                    }
+                    let piece: &str = c.encode_utf8(&mut buf);
+                    if out.len().saturating_add(piece.len()) > MAX_COPY_BYTES {
+                        clamped = true;
+                        break;
+                    }
+                    out.push_str(piece);
+                }
+            }
+            if clamped {
+                break;
+            }
+        }
+        Some((out, clamped))
+    }
+}
+
+/// 在已绘制的 OUTPUT 日志正文上给选区内的字符叠上主题选择背景色。
+/// `text` 是 tab/换行展开后的行正文（不含级别标签），列定位与绘制共用
+/// `CellMap`：宽字符两格一起高亮，组合字符跟随基准字符。
+#[allow(clippy::too_many_arguments)]
+fn paint_output_selection(
+    buf: &mut Buffer,
+    text_x: u16,
+    y: u16,
+    avail_w: u16,
+    text: &str,
+    line_idx: usize,
+    selection: Option<(OutputPoint, OutputPoint)>,
+    bg: Color,
+) {
+    let Some((start, end)) = selection else {
+        return;
+    };
+    if line_idx < start.line || line_idx > end.line || avail_w == 0 {
+        return;
+    }
+    let len = text.chars().count();
+    let from = if line_idx == start.line {
+        start.col.min(len)
+    } else {
+        0
+    };
+    let to = if line_idx == end.line {
+        end.col.min(len)
+    } else {
+        len
+    };
+    if from >= to {
+        return;
+    }
+    let cells = crate::cell_map::CellMap::new(text);
+    for (ci, _) in text.chars().enumerate() {
+        if ci < from || ci >= to {
+            continue;
+        }
+        let width = cells.width_of_char(ci);
+        if width == 0 {
+            continue;
+        }
+        let first = cells.cell_of_char(ci);
+        if first.saturating_add(width) > avail_w {
+            break;
+        }
+        for dx in 0..width {
+            let x = text_x.saturating_add(first).saturating_add(dx);
+            let cell = &mut buf[(x, y)];
+            cell.set_style(cell.style().bg(bg));
+        }
     }
 }
 
@@ -334,6 +686,9 @@ impl OutputPanel {
     /// Draw the view into `area` with this frame's [`ViewCx`].
     pub fn draw(&mut self, cx: &ViewCx, area: Rect, buf: &mut Buffer) {
         self.last_area = area;
+        self.last_body = Rect::default();
+        self.last_content_w = 0;
+        self.last_filtered.clear();
         self.last_scrollbar = Rect::default();
         self.dropdown_rect = Rect::default();
         self.dropdown_scrollbar = Rect::default();
@@ -370,6 +725,7 @@ impl OutputPanel {
         if body.height == 0 {
             return;
         }
+        self.last_body = body;
 
         if self.channels.is_empty() {
             Paragraph::new(Line::from(Span::styled(
@@ -409,11 +765,15 @@ impl OutputPanel {
             self.scroll,
         );
         let content_w = body.width.saturating_sub(u16::from(bar.is_some()));
+        self.last_content_w = content_w;
 
         let visible = (body.height as usize).min(total.saturating_sub(self.scroll));
         self.visible_rows = visible as u16;
+        let selection = self.ordered_selection();
+        let selection_bg = cx.theme.selection();
         for row in 0..visible {
-            let line = &self.lines[filtered[self.scroll + row]];
+            let line_idx = filtered[self.scroll + row];
+            let line = &self.lines[line_idx];
             let y = body.y + row as u16;
             let row_rect = Rect {
                 x: body.x,
@@ -421,17 +781,30 @@ impl OutputPanel {
                 width: content_w,
                 height: 1,
             };
+            let prefix = format!("{} ", line.level.label());
+            let prefix_w = prefix.chars().count() as u16;
+            let text = row_text(&line.text);
             let spans = vec![
                 Span::styled(
-                    format!("{} ", line.level.label()),
+                    prefix,
                     Style::default().fg(level_color(line.level, cx.theme)),
                 ),
                 Span::styled(
-                    row_text(&line.text),
+                    text.clone(),
                     Style::default().fg(cx.theme.ui(COLOR_MSG)),
                 ),
             ];
             Paragraph::new(Line::from(spans)).render(row_rect, buf);
+            paint_output_selection(
+                buf,
+                body.x.saturating_add(prefix_w),
+                y,
+                content_w.saturating_sub(prefix_w),
+                text.as_ref(),
+                line_idx,
+                selection,
+                selection_bg,
+            );
         }
 
         if let Some(metrics) = bar {
@@ -443,6 +816,8 @@ impl OutputPanel {
         if self.dropdown_open {
             self.render_dropdown(cx, body, buf, accent);
         }
+
+        self.last_filtered = filtered;
     }
 }
 
@@ -985,5 +1360,315 @@ mod tests {
             text.contains("FAIL    example.com/gt/parse    0.003s"),
             "the columns stay apart: {text:?}"
         );
+    }
+
+    /// OUTPUT 日志选区：正文列映射（不含级别标签）、高亮、反向拖选、宽字符
+    /// 两格、tab 展开复制与全选。
+    #[test]
+    fn selection_drag_maps_body_columns_highlights_and_copies() {
+        let mut p = OutputPanel::new();
+        let ch = "widget-test-select-copy";
+        crate::output::push(ch, OutputLevel::Error, "kaboom here");
+        crate::output::push(ch, OutputLevel::Info, "wide 界x\ttail");
+        crate::output::push(ch, OutputLevel::Info, "second line");
+        assert!(p.sync());
+        assert!(p.select_by_name(ch));
+        let _ = render_buf(&mut p, 60, 6);
+        // 正文从 y=1 开始；error 前缀宽 6（"error "），info 前缀宽 5（"info "）。
+        let row0 = 1;
+        let row1 = 2;
+
+        // 只选正文 "kaboom"，不含级别标签。
+        assert!(p.begin_selection(6, row0));
+        assert!(p.drag_selection(6 + 6, row0));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("kaboom"))
+        );
+        let buf = render_buf(&mut p, 60, 6);
+        let sel_bg = Theme::default().selection();
+        for x in 6..12 {
+            assert_eq!(
+                buf[(x, row0)].style().bg,
+                Some(sel_bg),
+                "选中字符 x={x} 应高亮"
+            );
+        }
+        assert_ne!(
+            buf[(5, row0)].style().bg,
+            Some(sel_bg),
+            "级别标签前缀不参与选择"
+        );
+
+        // 反向拖选按阅读顺序取正文。
+        assert!(p.begin_selection(6 + 11, row0));
+        assert!(p.drag_selection(6 + 7, row0));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("here"))
+        );
+
+        // 宽字符占两格：点在任一半都落在同一字符上；拖到下一字符才选中。
+        // 第二行正文 "wide 界x\ttail" 的 "界" 占正文格 5..7（屏幕 x=10..12）。
+        assert!(p.begin_selection(5 + 5, row1));
+        assert!(p.drag_selection(5 + 6, row1));
+        assert!(p.finish_selection());
+        assert!(!p.has_selection(), "同一宽字符内拖动无选区");
+        assert!(p.begin_selection(5 + 5, row1));
+        assert!(p.drag_selection(5 + 7, row1));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("界"))
+        );
+        let buf = render_buf(&mut p, 60, 6);
+        assert_eq!(buf[(10, row1)].style().bg, Some(sel_bg));
+        assert_eq!(buf[(11, row1)].style().bg, Some(sel_bg));
+
+        // 整行选择（含 tab 展开为 8 列空格）。
+        assert!(p.begin_selection(5, row1));
+        assert!(p.drag_selection(5 + 20, row1));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("wide 界x        tail"))
+        );
+
+        // 全选复制全部逻辑行，跨行用换行连接。
+        p.select_all();
+        let (all, clamped) = p.selection_text().expect("all selected");
+        assert!(!clamped);
+        assert_eq!(
+            all,
+            "kaboom here\nwide 界x        tail\nsecond line"
+        );
+
+        // 零宽单击丢弃选区。
+        assert!(p.begin_selection(5, row1));
+        assert!(p.finish_selection());
+        assert!(!p.has_selection());
+    }
+
+    /// 过滤级别、通道切换与通道清空都清除选区；追加输出保留锚定旧行的选区；
+    /// 头部裁剪时端点前移或清除。
+    #[test]
+    fn select_all_respects_filter_appends_clears_and_trims() {
+        let mut p = OutputPanel::new();
+        let ch = "widget-test-select-all";
+        crate::output::push(ch, OutputLevel::Info, "alpha");
+        crate::output::push(ch, OutputLevel::Warn, "beta");
+        crate::output::push(ch, OutputLevel::Error, "gamma");
+        p.sync();
+        assert!(p.select_by_name(ch));
+        let _ = render(&mut p, 60, 6);
+        p.select_all();
+        let (all, clamped) = p.selection_text().expect("all selected");
+        assert!(!clamped);
+        assert_eq!(all, "alpha\nbeta\ngamma");
+
+        // 尾部追加输出不清掉锚定原行的选区。
+        crate::output::push(ch, OutputLevel::Info, "delta");
+        p.sync();
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("alpha\nbeta\ngamma"))
+        );
+
+        // 过滤级别循环改变可见行，清除选区；全选只取当前过滤后的行。
+        p.cycle_level(); // Trace -> Debug
+        assert!(!p.has_selection());
+        p.cycle_level(); // Debug -> Info
+        assert!(!p.has_selection());
+        p.select_all();
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("alpha\nbeta\ngamma\ndelta"))
+        );
+        p.cycle_level(); // Info -> Warn
+        assert!(!p.has_selection());
+        p.select_all();
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("beta\ngamma"))
+        );
+        p.cycle_level(); // Warn -> Error
+        p.select_all();
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("gamma"))
+        );
+
+        // 切换通道清空旧选区。
+        let other = "widget-test-select-all-other";
+        crate::output::push(other, OutputLevel::Info, "other");
+        p.sync();
+        assert!(p.select_by_name(ch));
+        p.select_all();
+        assert!(p.select_by_name(other));
+        assert!(!p.has_selection());
+        assert_eq!(p.selection_text(), None);
+
+        // 通道被清空后选区失效。
+        crate::output::clear(other);
+        p.sync();
+        assert!(!p.has_selection());
+        assert!(p.lines.is_empty());
+
+        // 头部裁剪：选区行号随前移；跨入被裁剪行时清空。
+        let line = |text: &str, level: OutputLevel| OutputLine {
+            ts: 0.0,
+            level,
+            text: text.to_string(),
+        };
+        p.min_level = OutputLevel::Trace;
+        p.lines = vec![
+            line("a", OutputLevel::Info),
+            line("b", OutputLevel::Info),
+            line("c", OutputLevel::Info),
+        ];
+        p.selection = Some((
+            OutputPoint { line: 1, col: 0 },
+            OutputPoint { line: 2, col: 1 },
+        ));
+        p.lines.drain(..1);
+        p.shift_selection_after_trim(1);
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("b\nc")),
+            "选区两端都在保留区时行号前移"
+        );
+        p.selection = Some((
+            OutputPoint { line: 1, col: 0 },
+            OutputPoint { line: 2, col: 1 },
+        ));
+        p.lines.drain(..1);
+        p.shift_selection_after_trim(1);
+        assert!(!p.has_selection(), "起点被裁剪后清除选区");
+
+        // 可见行之间夹着被当前级别过滤掉的行时，全选与跨行拖选都只包含
+        // 屏幕上真正显示的正文。
+        p.lines = vec![
+            line("hidden-a", OutputLevel::Info),
+            line("shown-b", OutputLevel::Warn),
+            line("hidden-c", OutputLevel::Info),
+            line("shown-d", OutputLevel::Error),
+        ];
+        p.min_level = OutputLevel::Warn;
+        p.clear_selection();
+        let _ = render(&mut p, 60, 6);
+        p.select_all();
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("shown-b\nshown-d")),
+            "全选跳过被过滤的隐藏行"
+        );
+        // 第一可见行 shown-b（warn 前缀宽 5）到第二可见行 shown-d 末尾。
+        assert!(p.begin_selection(5, 1));
+        assert!(p.drag_selection(6 + 7, 2));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("shown-b\nshown-d")),
+            "跨行拖选跳过夹在中间的隐藏行"
+        );
+
+        // 点击工具栏 clear 按钮清空通道并立即清除选区。
+        p.min_level = OutputLevel::Trace;
+        let clear_ch = "widget-test-select-clear-click";
+        crate::output::push(clear_ch, OutputLevel::Trace, "to clear");
+        p.sync();
+        assert!(p.select_by_name(clear_ch));
+        let _ = render(&mut p, 90, 6);
+        p.select_all();
+        assert!(p.has_selection());
+        let clear = p.clear_rect;
+        assert!(clear.width > 0, "工具栏 clear 按钮已绘制");
+        assert!(p.click(clear.x, clear.y));
+        assert!(!p.has_selection(), "点击 clear 应清除选区");
+        p.sync();
+        assert!(p.lines.is_empty(), "通道被清空");
+    }
+
+    /// 滚动后屏幕行映射到当前窗口的逻辑行；滚动条列不开始选择；正文空白
+    /// 处的按下/松开清除旧选区并被消费；隐藏面板时命中区失效。
+    #[test]
+    fn selection_scroll_maps_rows_scrollbar_and_empty_click() {
+        let mut p = OutputPanel::new();
+        let ch = "widget-test-select-scroll";
+        for i in 0..20 {
+            crate::output::push(ch, OutputLevel::Info, &format!("line {i:02}"));
+        }
+        p.sync();
+        assert!(p.select_by_name(ch));
+        let _ = render(&mut p, 40, 6); // body 高 5，内容 20 行 -> 有滚动条
+        assert!(p.last_scrollbar.width > 0);
+        assert_eq!(p.scroll, 15, "默认贴底显示 line 15..19");
+
+        // 滚动条列不开始文本选择。
+        assert!(!p.begin_selection(39, 2));
+        assert!(!p.selecting);
+
+        // 向上滚 10 行到 line 05：拖选该行正文的 "line"。
+        p.scroll_up(10);
+        let _ = render(&mut p, 40, 6);
+        assert_eq!(p.scroll, 5);
+        assert!(p.begin_selection(5, 1));
+        assert!(p.drag_selection(5 + 4, 1));
+        assert!(p.finish_selection());
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("line"))
+        );
+        let buf = render_buf(&mut p, 40, 6);
+        let sel_bg = Theme::default().selection();
+        assert_eq!(buf[(5, 1)].style().bg, Some(sel_bg));
+
+        // 滚回底部后选区仍锚定原逻辑行。
+        p.scroll_down(100);
+        let _ = render(&mut p, 40, 6);
+        assert_eq!(p.scroll, 15);
+        assert_eq!(
+            p.selection_text().map(|(s, _)| s),
+            Some(String::from("line"))
+        );
+
+        // 内容不满一屏时：点正文空白行清除旧选区并消费本次按下/松开。
+        let small_ch = "widget-test-select-blank";
+        crate::output::push(small_ch, OutputLevel::Info, "only line");
+        let mut small = OutputPanel::new();
+        small.sync();
+        assert!(small.select_by_name(small_ch));
+        let _ = render(&mut small, 40, 6);
+        assert!(small.begin_selection(5, 1));
+        assert!(small.drag_selection(9, 1));
+        assert!(small.finish_selection());
+        assert!(small.has_selection());
+        assert!(small.begin_selection(5, 3), "空白行也消费鼠标按下");
+        assert!(!small.has_selection(), "点空白行应清除旧选区");
+        assert!(small.selecting);
+        assert!(small.finish_selection());
+
+        // 面板隐藏清空命中区后旧坐标不再命中。
+        small.clear_hit_areas();
+        assert!(!small.begin_selection(5, 1));
+        assert_eq!(small.body_area(), Rect::default());
+    }
+
+    /// 选区文本超过复制上限时截断并在第二项返回 true。
+    #[test]
+    fn selection_copy_clamps_at_copy_cap() {
+        let mut p = OutputPanel::new();
+        let huge = "x".repeat(crate::log_view::MAX_COPY_BYTES + 8);
+        p.lines = vec![OutputLine {
+            ts: 0.0,
+            level: OutputLevel::Info,
+            text: huge,
+        }];
+        p.select_all();
+        let (text, clamped) = p.selection_text().expect("selected");
+        assert!(clamped, "超过复制上限应标记 clamped");
+        assert_eq!(text.len(), crate::log_view::MAX_COPY_BYTES);
     }
 }

@@ -1,0 +1,1 @@
+feature: 底部面板 OUTPUT 的所有通道（Debug Console、Messages、语言服务器等）支持鼠标拖选日志正文并复制：选中文本高亮，可用 `Ctrl+C`（或 `Cmd+C` / `Ctrl+Insert`）复制、`Ctrl+A` / `Cmd+A` 全选，右键提供 `Copy` 与 `Select All`，开启 `Copy on Selection` 时松手自动复制；复制内容不含级别标签，支持跨行、宽字符、tab 展开与滚动后的历史输出。

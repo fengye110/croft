@@ -147,6 +147,7 @@ A read-only log viewer, as in VS Code's Output panel.
 
 * **Toolbar:** a channel dropdown, a minimum-level filter, an RPC trace toggle, and a clear action.
 * **Body:** the selected channel's level-coloured tail, auto-following new lines until you scroll up.
+* **Selection:** every channel (Debug Console, Messages, language servers, …) supports mouse drag-selection of log body text with a selection highlight. `Ctrl+C` / `Cmd+C` / `Ctrl+Insert` copies it, `Ctrl+A` / `Cmd+A` selects all visible lines after the level filter, and right-click offers `Copy` (with a selection) and `Select All`. With **Copy on Selection** on, releasing the drag copies automatically. Copied text is the log body without the level tag prefix, joined by newlines across lines, with tabs expanded as shown; scrolled history, wide characters, and selecting across lines work, and switching channel, changing the level filter, or clearing the channel drops the old selection.
 * **RPC toggle:** traces raw JSON-RPC per server into a `<server> (trace)` channel. Off by default.
 
 Channels appear as producers log:
@@ -171,7 +172,7 @@ A new message too long for the room beside the status bar's Ln/Col and file fact
 #### Keyboard and mouse
 
 * In **PROBLEMS**, Up, Down, Page Up and Page Down select a diagnostic or related location. Enter opens it and keeps focus in the list. Enter on a folded header reopens the group.
-* In **OUTPUT**, the arrow and page keys scroll the list. The mouse wheel scrolls either view.
+* In **OUTPUT**, the arrow and page keys scroll the list. The mouse wheel scrolls either view. Drag to select log body text, then `Ctrl+C` (or `Cmd+C` / `Ctrl+Insert`) to copy, or right-click for `Copy` / `Select All`; `Ctrl+A` / `Cmd+A` selects all lines the level filter shows.
 * **`Esc`** returns focus to the editor. In PROBLEMS the first `Esc` clears the text filter; it returns focus once the filter is empty.
 * **`Cmd`/`Ctrl`+`Shift`+`M`** shows PROBLEMS and **`Cmd`/`Ctrl`+`Shift`+`U`** shows OUTPUT, as in VS Code.
 * **`Cmd`+`Shift`+`T`** brings TERMINAL forward.

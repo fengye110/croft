@@ -36,6 +36,8 @@ pub(super) enum MenuTarget {
     DebugRow(usize),
     /// Run and Debug 的 DEBUG CONSOLE 输出区：Copy 当前选区 / Select All。
     DebugConsole,
+    /// 底部 OUTPUT 面板日志正文：Copy 当前选区 / Select All 当前通道。
+    Output,
     /// An OUTLINE row (#369): where its symbol is, and the symbol's name
     /// and first and last lines for its own tab.
     OutlineSymbol {
@@ -154,6 +156,17 @@ impl App {
             && let Some((path, item)) = self.problems.diagnostic_at(row)
         {
             return Some(MenuTarget::Problem { path, item });
+        }
+        // OUTPUT 面板日志正文（底部宽面板）：所有通道都支持复制选区或
+        // 全选当前过滤后的输出；工具栏、下拉列表与滚动条不弹日志菜单。
+        if self.show_terminal
+            && self.bottom_panel_tab == BottomPanelTab::Output
+            && !self.output.dropdown_open()
+            && self.output.has_visible_lines()
+            && rect_contains(self.output.body_area(), col, row)
+            && !rect_contains(self.output.last_scrollbar, col, row)
+        {
+            return Some(MenuTarget::Output);
         }
         // DEBUG CONSOLE 输出区（底部宽面板）：复制选区或全选日志；
         // 滚动条列不弹菜单。
@@ -338,6 +351,19 @@ impl App {
                         String::from("Select All"),
                         MenuAction::DebugConsoleSelectAll,
                     ));
+                }
+                if !items.is_empty() {
+                    self.context_menu = Some(ContextMenu::flat(at, items, self.tree.root.clone()));
+                }
+            }
+            MenuTarget::Output => {
+                self.focus_pane(Pane::Terminal);
+                let mut items = Vec::new();
+                if self.output.has_selection() {
+                    items.push((String::from("Copy"), MenuAction::OutputCopy));
+                }
+                if self.output.has_visible_lines() {
+                    items.push((String::from("Select All"), MenuAction::OutputSelectAll));
                 }
                 if !items.is_empty() {
                     self.context_menu = Some(ContextMenu::flat(at, items, self.tree.root.clone()));
@@ -546,6 +572,10 @@ impl App {
             BottomPanelTab::DebugConsole if !self.run_debug.console_tail.is_empty() => {
                 let area = self.run_debug.last_console_area;
                 Some((MenuTarget::DebugConsole, (area.x + 1, area.y)))
+            }
+            BottomPanelTab::Output if self.output.has_visible_lines() => {
+                let body = self.output.body_area();
+                (body.height > 0).then_some((MenuTarget::Output, (body.x + 1, body.y)))
             }
             BottomPanelTab::Captures => {
                 let idx = self.captures.selected_index()?;

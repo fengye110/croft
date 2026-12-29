@@ -2115,6 +2115,15 @@ impl App {
     }
 
     pub(super) fn handle_output_key(&mut self, key: KeyEvent) {
+        // OUTPUT 日志正文有选区时，Ctrl+C / Cmd+C / Ctrl+Insert 复制选中
+        // 输出；没有选区时继续原有的滚动与返回编辑器行为。
+        if is_editor_copy_key(key) && self.copy_output_selection() {
+            return;
+        }
+        if is_editor_select_all_key(key) {
+            self.output.select_all();
+            return;
+        }
         match key.code {
             KeyCode::Up => self.output.scroll_up(1),
             KeyCode::Down => self.output.scroll_down(1),
@@ -2123,6 +2132,28 @@ impl App {
             KeyCode::Esc => self.focus_pane(Pane::Editor),
             _ => {}
         }
+    }
+
+    /// 把 OUTPUT 面板日志正文的选区放入剪贴板；没有选区或选区为空时返回
+    /// false。超长选区截断时与 DEBUG CONSOLE 日志复制一样在状态栏说明。
+    pub(super) fn copy_output_selection(&mut self) -> bool {
+        let Some((text, clamped)) = self.output.selection_text() else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        let bytes = text.len();
+        let landing = self.copy_where_pasted(&text);
+        self.status = if clamped {
+            format!(
+                "Copied {bytes} bytes{}; the selection was larger than one copy allows",
+                landing.note()
+            )
+        } else {
+            format!("Copied {bytes} bytes{}", landing.note())
+        };
+        true
     }
 
     /// Keys while the PORTS tab owns the panel pane. `⏎` opens (forwarding first

@@ -3567,3 +3567,248 @@ fn the_secondary_side_bar_leaves_the_explorer_outline_s_focus_alone() {
     app.focus_pane(Pane::Editor);
     assert!(!thumb_lit(&mut app), "and then it does not");
 }
+
+/// OUTPUT 面板日志正文：鼠标拖选高亮、Ctrl+C / Cmd+C / Ctrl+Insert、Ctrl+A /
+/// Cmd+A 全选、右键 Copy / Select All（无选区只有 Select All）、键盘打开同一
+/// 菜单、切换通道与单击清除选区、Copy on Selection，以及工具栏/滚动条/打开
+/// 的通道下拉不误弹日志菜单。
+#[test]
+fn output_panel_selection_ctrl_c_copy_on_select_and_menus() {
+    use crate::output::OutputLevel;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let channel = "Output Select Copy Unit";
+    crate::output::push(channel, OutputLevel::Info, "log line 0 token");
+    crate::output::push(channel, OutputLevel::Error, "log line 1 token");
+    for i in 2..6 {
+        crate::output::push(channel, OutputLevel::Info, &format!("log line {i} token"));
+    }
+    app.output.sync();
+    assert!(app.output.select_by_name(channel));
+    app.set_bottom_panel_tab(BottomPanelTab::Output);
+    draw(&mut app, 120, 40);
+    let body = app.output.body_area();
+    let area = app.output.last_area;
+    assert!(body.height > 0 && area.height > body.height);
+    // 第一行 info 前缀宽 5（"info "），正文从 body.x + 5 开始。
+    let row_y = body.y;
+    let text_x = body.x + 5;
+    let drag = |app: &mut App, from: u16, to: u16, row: u16| {
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from, row));
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to, row));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), to, row));
+    };
+    drag(&mut app, text_x, text_x + 3, row_y);
+    assert_eq!(
+        app.output.selection_text().map(|(s, _)| s),
+        Some(String::from("log"))
+    );
+    let buf = draw_buffer(&mut app, 120, 40);
+    let sel_bg = app.theme.selection();
+    assert_eq!(buf[(text_x, row_y)].bg, sel_bg, "拖选日志应有高亮背景");
+    assert_ne!(buf[(body.x, row_y)].bg, sel_bg, "级别标签不参与选择高亮");
+
+    // Ctrl+C / Cmd+C / Ctrl+Insert 都复制选区。
+    for mods in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+        crate::clipboard::test_clip::mock_write("before");
+        app.handle_key(key(KeyCode::Char('c'), mods)).unwrap();
+        assert_eq!(
+            crate::clipboard::test_clip::mock_read().as_deref(),
+            Some("log"),
+            "mods={mods:?} 应复制选区"
+        );
+        assert!(app.status.starts_with("Copied "), "status={}", app.status);
+    }
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Insert, KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("log"),
+        "Ctrl+Insert 应复制选区"
+    );
+
+    // 焦点在编辑器时 Ctrl+C 走编辑器路径，不复制 OUTPUT 选区。
+    app.focus_pane(Pane::Editor);
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("before")
+    );
+    app.focus_pane(Pane::Terminal);
+
+    // 选区上右键：菜单有 Copy / Select All，执行 Copy 复制当前选区并聚焦面板。
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        text_x + 1,
+        row_y,
+    ));
+    let menu = app.context_menu.as_ref().expect("OUTPUT 正文右键应打开菜单");
+    assert_eq!(menu_labels(&menu.items), ["Copy", "Select All"]);
+    assert_eq!(
+        shortcut_for(menu_action_of(&menu.items, "Copy").unwrap()),
+        Some("⌘C")
+    );
+    let copy_action = menu_action_of(&menu.items, "Copy").unwrap().clone();
+    app.context_menu = None;
+    assert_eq!(app.focus, Pane::Terminal);
+    crate::clipboard::test_clip::mock_write("before");
+    app.dispatch_menu_action(copy_action, app.tree.root.clone());
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("log")
+    );
+
+    // 单击清除选区；右键菜单只剩 Select All；键盘菜单也打开同一菜单。
+    drag(&mut app, text_x + 1, text_x + 1, row_y);
+    assert!(!app.output.has_selection(), "单击不形成选区");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        text_x + 1,
+        row_y,
+    ));
+    let menu = app.context_menu.as_ref().expect("无选区右键应打开菜单");
+    assert_eq!(menu_labels(&menu.items), ["Select All"]);
+    app.context_menu = None;
+    app.show_context_menu();
+    let menu = app.context_menu.as_ref().expect("键盘菜单应打开 OUTPUT 菜单");
+    assert_eq!(menu_labels(&menu.items), ["Select All"]);
+    let all_action = menu_action_of(&menu.items, "Select All").unwrap().clone();
+    app.context_menu = None;
+    app.dispatch_menu_action(all_action, app.tree.root.clone());
+    let (all, _) = app.output.selection_text().expect("Select All 后应有选区");
+    assert_eq!(all.lines().count(), 6);
+    assert_eq!(all.lines().next(), Some("log line 0 token"));
+    assert_eq!(all.lines().last(), Some("log line 5 token"));
+
+    // Ctrl+A / Cmd+A 同样全选当前过滤后的输出。
+    app.output.clear_selection();
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.output.has_selection());
+    app.output.clear_selection();
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::SUPER))
+        .unwrap();
+    assert!(app.output.has_selection());
+
+    // Copy on Selection：拖选松开自动复制，单击不触发。
+    app.copy_on_select = true;
+    draw(&mut app, 120, 40);
+    let body = app.output.body_area();
+    let text_x = body.x + 5;
+    crate::clipboard::test_clip::mock_write("before");
+    drag(&mut app, text_x, text_x + 3, body.y);
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("log"),
+        "Copy on Selection 松手应自动复制"
+    );
+    assert!(app.output.has_selection());
+    crate::clipboard::test_clip::mock_write("sentinel");
+    drag(&mut app, text_x + 1, text_x + 1, body.y);
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("sentinel"),
+        "单击不应再次复制"
+    );
+    assert!(!app.output.has_selection());
+
+    // 右键工具栏、下拉列表与滚动条不弹日志菜单；长通道产生滚动条后验证。
+    app.copy_on_select = false;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        area.x + 2,
+        area.y,
+    ));
+    assert!(app.context_menu.is_none(), "工具栏右键不应弹日志菜单");
+
+    let long_channel = "Output Select Copy Long";
+    for i in 0..30 {
+        crate::output::push(
+            long_channel,
+            OutputLevel::Info,
+            &format!("long output line {i:02}"),
+        );
+    }
+    app.output.sync();
+    assert!(app.output.select_by_name(long_channel));
+    draw(&mut app, 120, 40);
+    let bar = app.output.last_scrollbar;
+    assert!(bar.width > 0, "长通道应有滚动条");
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right), bar.x, bar.y));
+    assert!(app.context_menu.is_none(), "滚动条右键不应弹日志菜单");
+
+    // 打开通道下拉时点在正文的右键不弹日志菜单。
+    let area = app.output.last_area;
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    assert!(app.output.dropdown_open(), "点击通道名打开下拉");
+    draw(&mut app, 120, 40);
+    let body = app.output.body_area();
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        body.x + 8,
+        body.y + 1,
+    ));
+    assert!(app.context_menu.is_none(), "下拉打开时正文右键不应弹日志菜单");
+
+    // 切到其他底部标签后 Ctrl+C 走该标签的分派，不复制 OUTPUT 选区；切回
+    // OUTPUT 后选区仍在，Ctrl+C 仍能复制。
+    assert!(app.output.select_by_name(long_channel));
+    draw(&mut app, 120, 40);
+    let body = app.output.body_area();
+    drag(&mut app, body.x + 5, body.x + 9, body.y);
+    assert_eq!(
+        app.output.selection_text().map(|(s, _)| s),
+        Some(String::from("long"))
+    );
+    app.set_bottom_panel_tab(BottomPanelTab::Problems);
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("before"),
+        "其他底部标签的 Ctrl+C 不应复制 OUTPUT 选区"
+    );
+    app.set_bottom_panel_tab(BottomPanelTab::Output);
+    draw(&mut app, 120, 40);
+    crate::clipboard::test_clip::mock_write("before");
+    app.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("long"),
+        "切回 OUTPUT 后选区仍可复制"
+    );
+
+    // 通道清空后没有可见行：右键与键盘菜单都不弹日志菜单，Ctrl+A 不形成选区。
+    crate::output::clear(long_channel);
+    app.output.sync();
+    draw(&mut app, 120, 40);
+    assert!(!app.output.has_visible_lines());
+    let body = app.output.body_area();
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        body.x + 2,
+        body.y,
+    ));
+    assert!(app.context_menu.is_none(), "无可见行时右键不应弹日志菜单");
+    app.show_context_menu();
+    assert!(app.context_menu.is_none(), "无可见行时键盘菜单目标为空");
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!app.output.has_selection());
+}
