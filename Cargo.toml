@@ -38,6 +38,7 @@ path = "src/main.rs"
 resolver = "3"
 members = [
     "crates/croft-cortex-m3-debug",
+    "crates/ssi-flash-gdb-download",
     "crates/croft-gdb-mi",
     ".",
     "crates/croft-software-ts-pack",
@@ -296,11 +297,12 @@ tree-sitter-c = "0.24.2"
 
 [features]
 default = ["cortex-m3-debug"]
-cortex-m3-debug = ["dep:croft-cortex-m3-debug"]
+cortex-m3-debug = ["dep:croft-cortex-m3-debug", "dep:ssi-flash-gdb-download"]
 
 [dependencies]
 croft-gdb-mi = { path = "crates/croft-gdb-mi", version = "0.1.0" }
 croft-cortex-m3-debug = { path = "crates/croft-cortex-m3-debug", version = "0.2.0", optional = true }
+ssi-flash-gdb-download = { path = "crates/ssi-flash-gdb-download", version = "0.1.0", default-features = false, optional = true }
 croft-software-ts-pack = { workspace = true }
 croft-software-core = { workspace = true }
 croft-software-formats = { workspace = true }

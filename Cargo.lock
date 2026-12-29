@@ -605,6 +605,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "ssi-flash-gdb-download",
  "tempfile",
  "tokio",
  "toml",
@@ -3314,6 +3315,17 @@ dependencies = [
  "js-sys",
  "rsqlite-vfs",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "ssi-flash-gdb-download"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "croft-cortex-m3-debug",
+ "libc",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -36,6 +36,8 @@ pub fn initialize_request(child_sessions: bool) -> Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
     CortexM3,
+    /// 通过 GDB RSP 直控目标芯片 SSI 控制器的一次性 SPI NOR Flash 烧录任务。
+    WriteFlash,
     /// 外部 GNU GDB（`arm-none-eabi-gdb` / 本机 `gdb`）的 MI2 桥接，见
     /// `crates/croft-gdb-mi`。
     GdbMi,

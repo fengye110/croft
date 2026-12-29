@@ -215,6 +215,19 @@ impl App {
                 return;
             }
         }
+        if self.has_active_flash_job() {
+            self.debug_error(
+                "当前已有正在执行的 write-flash 烧录任务，请等待完成或按 Shift+F5 停止后再启动"
+                    .to_string(),
+            );
+            return;
+        }
+        if cfg.type_name == "write-flash" && !self.debug.sessions.is_empty() {
+            self.debug_error(
+                "已有活跃调试会话占用目标，请先停止调试再启动 write-flash".to_string(),
+            );
+            return;
+        }
         if !self.debug.sessions.is_empty() {
             self.debug_stop();
         }
@@ -341,6 +354,10 @@ impl App {
             }
             return;
         }
+        if rc.kind == AdapterKind::WriteFlash {
+            self.launch_write_flash(rc);
+            return;
+        }
         let (launch_bp_warnings, launch_bp_notes) = self.apply_launch_breakpoints(&rc);
         let breakpoints = self.collect_editor_breakpoints();
         let cwd = rc
@@ -352,6 +369,7 @@ impl App {
         // Python launch, or a browser run headless (#1410).
         let mut launch_note = None;
         let result = match rc.kind {
+            AdapterKind::WriteFlash => unreachable!("write-flash handled before breakpoints"),
             AdapterKind::GdbMi => {
                 let Ok(path) = std::env::current_exe() else {
                     self.debug_error("Cannot find current executable".to_string());

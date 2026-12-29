@@ -12,6 +12,99 @@ mod rsp;
 mod session;
 use session::Session;
 
+/// 当前进程是否允许写入 Cortex-M3 目标内存与外设寄存器。
+/// 与调试会话共享 `CROFT_M3_ALLOW_WRITES=0` 禁写开关。
+pub fn writes_enabled() -> bool {
+    session::writes_enabled()
+}
+
+/// 面向 SSI Flash 烧录的最小 RSP 目标访问接口。
+///
+/// 复用现有 `rsp::Client` 的连接、协商、停机检查、CPUID 校验与内存读写能力，
+/// 不加载调试 ELF，也不修改 PC/SP 或发送运行/单步命令。
+pub struct FlashTarget {
+    client: rsp::Client,
+    cpuid: u32,
+}
+
+impl FlashTarget {
+    /// 默认连接超时（毫秒）。
+    pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
+    /// 默认单次 RSP 请求超时（毫秒）。
+    pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 2_000;
+
+    /// 连接已运行的 GDB Server，完成 RSP 协商、停机确认与 Cortex-M3 CPUID 校验。
+    pub fn connect(addr: &str) -> Result<Self> {
+        Self::connect_with_timeouts(
+            addr,
+            Self::DEFAULT_CONNECT_TIMEOUT_MS,
+            Self::DEFAULT_REQUEST_TIMEOUT_MS,
+        )
+    }
+
+    /// 使用自定义连接与单次请求超时连接 GDB Server。
+    pub fn connect_with_timeouts(
+        addr: &str,
+        connect_timeout_ms: u64,
+        request_timeout_ms: u64,
+    ) -> Result<Self> {
+        let mut client = rsp::Client::connect(addr, connect_timeout_ms, request_timeout_ms)
+            .with_context(|| format!("connect GDB server {addr}"))?;
+        // 烧录路径不读写 CPU 核心寄存器，仅验证停机状态与 Cortex-M3 CPUID；
+        // 传入 `m3-lab-v1` 作为无 target.xml 时的寄存器表兜底。
+        client
+            .init(Some("m3-lab-v1"))
+            .context("initialize Cortex-M3 RSP target")?;
+        let cpuid = client.read32(0xe000_ed00).context("read Cortex-M3 CPUID")?;
+        Ok(Self { client, cpuid })
+    }
+
+    /// 实际连上的 GDB Server 对端地址。
+    pub fn peer(&self) -> std::net::SocketAddr {
+        self.client.peer()
+    }
+
+    /// 目标芯片 Cortex-M3 CPUID（`0xE000ED00`）。
+    pub fn cpuid(&self) -> u32 {
+        self.cpuid
+    }
+
+    /// 协商后的 RSP `PacketSize` 上限（字节）。
+    pub fn packet_size(&self) -> usize {
+        self.client.limit()
+    }
+
+    /// 连接是否已断开或进入错误态。
+    pub fn is_lost(&self) -> bool {
+        self.client.lost
+    }
+
+    /// 查询目标当前是否仍处于停机状态。
+    pub fn is_stopped(&mut self) -> Result<bool> {
+        self.client.query_stopped()
+    }
+
+    /// 按 `PacketSize` 分包读取目标内存（单次最多 4096 字节）。
+    pub fn read_mem(&mut self, addr: u32, len: usize) -> Result<Vec<u8>> {
+        self.client.mem(addr, len)
+    }
+
+    /// 按 `PacketSize` 分包写入目标内存。
+    pub fn write_mem(&mut self, addr: u32, data: &[u8]) -> Result<()> {
+        self.client.write_mem(addr, data)
+    }
+
+    /// 读取单个 4 字节对齐的 32 位 MMIO 寄存器（单条 `m<addr>,4` 报文）。
+    pub fn read32(&mut self, addr: u32) -> Result<u32> {
+        self.client.read32(addr)
+    }
+
+    /// 写入单个 4 字节对齐的 32 位 MMIO 寄存器（单条 `M<addr>,4:<hex>` 报文）。
+    pub fn write32(&mut self, addr: u32, val: u32) -> Result<()> {
+        self.client.write32(addr, val)
+    }
+}
+
 fn read_dap(r: &mut impl BufRead) -> Result<Value> {
     let mut len = None;
     let mut budget = 8192;

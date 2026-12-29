@@ -46,6 +46,48 @@ impl Client {
         self.peer
     }
 
+    /// 协商后的单条 RSP 报文最大字节数（PacketSize）。
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// 查询目标当前是否处于停机状态（仅发 `?`，不触发运行或单步）。
+    pub fn query_stopped(&mut self) -> Result<bool> {
+        Ok(stopped(&self.query("?")?))
+    }
+
+    /// 读取单个 4 字节对齐的 32 位小端寄存器（精确发送单条 `m<addr>,4`，禁止拆分）。
+    pub fn read32(&mut self, addr: u32) -> Result<u32> {
+        ensure!(addr % 4 == 0, "unaligned read32 address: {addr:#010x}");
+        let cmd = format!("m{addr:x},4");
+        ensure!(
+            cmd.len() <= self.limit && self.limit >= 8,
+            "RSP PacketSize ({}) too small for single 32-bit read at {addr:#010x}",
+            self.limit
+        );
+        let reply = self.query(&cmd)?;
+        let bytes = hex::decode(&reply)
+            .with_context(|| format!("invalid hex in read32({addr:#010x}) reply: {reply:?}"))?;
+        ensure!(
+            bytes.len() == 4,
+            "short read32({addr:#010x}): expected 4 bytes, got {}",
+            bytes.len()
+        );
+        Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    /// 写入单个 4 字节对齐的 32 位小端寄存器（精确发送单条 `M<addr>,4:<hex>`，禁止拆分）。
+    pub fn write32(&mut self, addr: u32, val: u32) -> Result<()> {
+        ensure!(addr % 4 == 0, "unaligned write32 address: {addr:#010x}");
+        let cmd = format!("M{addr:x},4:{}", hex::encode(val.to_le_bytes()));
+        ensure!(
+            cmd.len() <= self.limit,
+            "RSP PacketSize ({}) too small for single 32-bit write at {addr:#010x}",
+            self.limit
+        );
+        self.ok(&cmd)
+    }
+
     pub fn write_reg(&mut self, key: &str, value: u32) -> Result<()> {
         let idx = self
             .layout

@@ -237,6 +237,12 @@ impl App {
 
     /// Shift+F5: stop debugging and tear the session down.
     pub fn debug_stop(&mut self) {
+        let had_sessions = !self.debug.sessions.is_empty();
+        let cancelled_flash = self.cancel_write_flash_job();
+        if cancelled_flash && !had_sessions {
+            self.refresh_debug_panel();
+            return;
+        }
         // EVERY session, not the focused one (#310). A compound launches
         // several; disconnecting only the one the user happens to be looking
         // at would leave its siblings running with nothing on screen owning

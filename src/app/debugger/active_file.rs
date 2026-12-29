@@ -121,6 +121,7 @@ impl App {
                 self.debug_error("Choose an explicit GDB configuration".to_string())
             }
             Some(AdapterKind::CortexM3) => self.debug_error("Choose an explicit cortex-m3 attach config".to_string()),
+            Some(AdapterKind::WriteFlash) => self.debug_error("Choose an explicit write-flash launch config".to_string()),
             Some(AdapterKind::Debugpy) => self.start_python_debug_session(&path),
             Some(AdapterKind::LldbDap) => self.start_lldb_debug_session(&path),
             Some(AdapterKind::JsDebug) => self.start_js_debug_session(&path),

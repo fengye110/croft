@@ -378,7 +378,8 @@ fn tick_language_server_replies(app: &mut App) -> bool {
 #[inline(never)]
 fn tick_debugger_and_tests(app: &mut App) -> bool {
     let input_form_changed = app.tick_input_form(std::time::Instant::now());
-    let dap_changed = app.poll_dap() | app.poll_debug_build() | app.poll_debug_setups();
+    let dap_changed =
+        app.poll_dap() | app.poll_write_flash() | app.poll_debug_build() | app.poll_debug_setups();
     let tests_changed = app.test_worker.drain(&mut app.testing)
         | app.drain_pending_test_debug()
         | app.drain_pending_cargo_launch()

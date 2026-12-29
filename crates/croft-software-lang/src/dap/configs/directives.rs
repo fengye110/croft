@@ -76,6 +76,9 @@ impl DebugConfig {
         if self.type_name == "cortex-m3" && self.raw.values().any(contains_directive) {
             return Err(CORTEX_M3_DIRECTIVE_ERROR.to_string());
         }
+        if self.type_name == "write-flash" && self.raw.values().any(contains_directive) {
+            return Err(WRITE_FLASH_DIRECTIVE_ERROR.to_string());
+        }
         let mut out = Vec::new();
         for (key, value) in &self.raw {
             // name/type/request 在解析配置时已经固定，不参与 raw 替换。
@@ -114,6 +117,10 @@ pub fn collect_in_value(value: &Value, out: &mut Vec<Directive>) -> Result<(), S
 /// M3 早退检查共用。
 pub(super) const CORTEX_M3_DIRECTIVE_ERROR: &str =
     "Cortex-M3 accepts only direct firmware attach (no $(...) directives in configuration strings)";
+
+/// `write-flash` 配置沿用 Cortex-M3 的 `$()` 指令限制。
+pub(super) const WRITE_FLASH_DIRECTIVE_ERROR: &str =
+    "write-flash does not allow $(...) directives in configuration strings";
 
 /// 递归检查 `value` 的任意字符串中是否出现 `$(` 指令标记；不解析、不执行。
 /// Cortex-M3 在通用求值前用它在所有字段（含允许字段）拒绝 `$()` 指令。

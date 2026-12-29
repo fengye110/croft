@@ -25,6 +25,7 @@ mod python;
 mod setup;
 mod view;
 mod watches;
+mod write_flash;
 pub(super) use adapters::lldb_dap_missing_message;
 pub(super) use adapters::lldb_dap_path;
 #[cfg(test)]
@@ -203,6 +204,8 @@ pub(super) struct DebugState {
     /// 已被新操作取消的在途 `croft/disassembleSource` 跳转请求序号；
     /// 对应响应到达时忽略，不误走普通 Open Assembly 路径。
     pub(super) stale_source_jumps: std::collections::HashSet<i64>,
+    /// 正在后台运行的一次性 `write-flash` 烧录任务（同时只允许一个）。
+    pub(super) flash_job: Option<write_flash::FlashJob>,
 }
 
 impl DebugState {
@@ -238,6 +241,7 @@ impl DebugState {
             pending_stop_disasm: None,
             jump_address_seq: None,
             stale_source_jumps: std::collections::HashSet::new(),
+            flash_job: None,
         }
     }
 }

@@ -1,0 +1,26 @@
+[package]
+name = "ssi-flash-gdb-download"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Host-side SSI SPI NOR Flash programmer over GDB RSP (starting with N20)"
+
+[lib]
+name = "ssi_flash_gdb_download"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ssi-flash-gdb-download"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:libc"]
+
+[dependencies]
+croft-cortex-m3-debug = { path = "../croft-cortex-m3-debug" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+clap = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }

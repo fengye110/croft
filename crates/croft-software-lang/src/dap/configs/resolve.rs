@@ -10,6 +10,7 @@ pub fn adapter_for_type(type_name: &str) -> Option<AdapterKind> {
     match type_name {
         "arm-none-eabi-gdb" | "gdb" | "x86_64-gdb" => Some(AdapterKind::GdbMi),
         "cortex-m3" => Some(AdapterKind::CortexM3),
+        "write-flash" => Some(AdapterKind::WriteFlash),
         "python" | "debugpy" => Some(AdapterKind::Debugpy),
         "lldb" | "lldb-dap" | "cppdbg" | "codelldb" => Some(AdapterKind::LldbDap),
         "go" => Some(AdapterKind::Delve),
@@ -282,13 +283,57 @@ pub fn ignored_cppdbg_keys(cfg: &DebugConfig) -> Vec<&'static str> {
 pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, String> {
     let kind = adapter_for_type(&cfg.type_name).ok_or_else(|| {
         format!(
-            "config \"{}\": unsupported type \"{}\" (cortex-m3, arm-none-eabi-gdb, gdb, x86_64-gdb, python, lldb, node, go, chrome and msedge families are supported)",
+            "config \"{}\": unsupported type \"{}\" (cortex-m3, write-flash, arm-none-eabi-gdb, gdb, x86_64-gdb, python, lldb, node, go, chrome and msedge families are supported)",
             cfg.name, cfg.type_name
         )
     })?;
     // `${command:pickProcess}` is not a substitution but a request for a
     // picker at launch (#250), so it is taken out before substitution would
     // reject it as an unknown variable.
+    if kind == AdapterKind::WriteFlash {
+        if cfg.request != RequestKind::Launch {
+            return Err(format!(
+                "config \"{}\": write-flash 仅支持 request: \"launch\"",
+                cfg.name
+            ));
+        }
+        if cfg.raw.values().any(directives::contains_directive) {
+            return Err(directives::WRITE_FLASH_DIRECTIVE_ERROR.into());
+        }
+        const ALLOWED_KEYS: &[&str] = &[
+            "name",
+            "type",
+            "request",
+            "bin",
+            "dump-flash",
+            "flash-addr",
+            "bin-offset",
+            "size",
+            "chip",
+            "sfc",
+            "unlock",
+            "lock-size",
+            "lock-offset",
+            "relock",
+            "ssi-base",
+            "sfc-reg-base",
+            "sfc-mem-base",
+            "gdb-server",
+        ];
+        let unknown: Vec<&str> = cfg
+            .raw
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !ALLOWED_KEYS.contains(k))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(format!(
+                "config \"{}\": unknown write-flash field(s): {}",
+                cfg.name,
+                unknown.join(", ")
+            ));
+        }
+    }
     if kind == AdapterKind::CortexM3 {
         if cfg.request != RequestKind::Attach
             || [
@@ -502,4 +547,171 @@ pub(super) fn request_value(command: &str, arguments: Map<String, Value>) -> Val
         "command": command,
         "arguments": Value::Object(arguments),
     })
+}
+
+#[cfg(test)]
+mod write_flash_tests {
+    use super::*;
+    use crate::dap::configs::parse_launch_json;
+
+    fn ctx() -> SubstCtx {
+        SubstCtx {
+            workspace_folder: PathBuf::from("/work/n20"),
+            file: None,
+            inputs: BTreeMap::new(),
+            folders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn write_flash_accepts_valid_fields_and_rejects_typos_attach_and_directives() {
+        assert_eq!(adapter_for_type("write-flash"), Some(AdapterKind::WriteFlash));
+
+        let ok_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Flash N20",
+                "type":"write-flash",
+                "request":"launch",
+                "chip":"n20",
+                "ssi-base":"0x30006000",
+                "gdb-server":"192.168.70.53:2331",
+                "bin":"${workspaceFolder}/a.bin",
+                "bin-offset":"10K",
+                "size":"10B",
+                "flash-addr":"0x10000"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let rc = resolve(&ok_cfg, &ctx()).unwrap();
+        assert_eq!(rc.kind, AdapterKind::WriteFlash);
+        assert_eq!(rc.extra["bin"], "/work/n20/a.bin");
+        assert_eq!(rc.extra["ssi-base"], "0x30006000");
+
+        let sfc_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Flash N20 SFC",
+                "type":"write-flash",
+                "request":"launch",
+                "chip":"n20",
+                "sfc":true,
+                "sfc-reg-base":"0x10041000",
+                "sfc-mem-base":"0x28000000",
+                "bin":"${workspaceFolder}/a.bin",
+                "flash-addr":"0x10000"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let rc_sfc = resolve(&sfc_cfg, &ctx()).unwrap();
+        assert_eq!(rc_sfc.kind, AdapterKind::WriteFlash);
+        assert_eq!(rc_sfc.extra["sfc"], true);
+        assert_eq!(rc_sfc.extra["sfc-reg-base"], "0x10041000");
+        assert_eq!(rc_sfc.extra["sfc-mem-base"], "0x28000000");
+
+        let protect_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Protect Only",
+                "type":"write-flash",
+                "request":"launch",
+                "unlock":true,
+                "lock-size":"10k",
+                "lock-offset":0,
+                "gdb-server":"192.168.70.53:2331"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let rc_prot = resolve(&protect_cfg, &ctx()).unwrap();
+        assert_eq!(rc_prot.extra["unlock"], true);
+        assert_eq!(rc_prot.extra["lock-size"], "10k");
+        assert_eq!(rc_prot.extra["lock-offset"], 0);
+
+        let typo_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Typo",
+                "type":"write-flash",
+                "request":"launch",
+                "bin":"a.bin",
+                "bin-ofset":"10K"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let err = resolve(&typo_cfg, &ctx()).unwrap_err();
+        assert!(err.contains("bin-ofset"), "{err}");
+
+        let attach_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"WrongReq",
+                "type":"write-flash",
+                "request":"attach",
+                "bin":"a.bin"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        assert!(resolve(&attach_cfg, &ctx()).is_err());
+
+        let directive_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Dir",
+                "type":"write-flash",
+                "request":"launch",
+                "bin":"$(shell echo a.bin)"
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        assert!(directive_cfg.directives().is_err());
+        assert!(resolve(&directive_cfg, &ctx()).is_err());
+    }
+
+    #[test]
+    fn write_flash_relock_config_validation() {
+        let ok_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Relock",
+                "type":"write-flash",
+                "request":"launch",
+                "bin":"${workspaceFolder}/fw.bin",
+                "relock":true
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let resolved = resolve(&ok_cfg, &ctx()).unwrap();
+        assert_eq!(resolved.extra["relock"], true);
+
+        let bad_typo = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"BadRelockTypo",
+                "type":"write-flash",
+                "request":"launch",
+                "bin":"fw.bin",
+                "relok":true
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let err = resolve(&bad_typo, &ctx()).unwrap_err();
+        assert!(err.contains("relok"), "{err}");
+
+        let dump_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Dump Flash",
+                "type":"write-flash",
+                "request":"launch",
+                "dump-flash":"${workspaceFolder}/out.bin",
+                "flash-addr":"0x1000",
+                "size":"100k",
+                "sfc":true
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let rc_dump = resolve(&dump_cfg, &ctx()).unwrap();
+        assert_eq!(rc_dump.extra["dump-flash"], "/work/n20/out.bin");
+        assert_eq!(rc_dump.extra["size"], "100k");
+    }
 }
