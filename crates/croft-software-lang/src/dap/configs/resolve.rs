@@ -339,18 +339,20 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
             env.insert(k.clone(), val);
         }
     }
-    let args = obj
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .map(|x| match x {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let args = match obj.get("args") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| match x {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect(),
+        // 兼容 `"args": "arg1 arg2 arg3=xc"`：按空格拆分成独立参数，带引号
+        // 的参数保留其中空格；未闭合引号作为配置错误返回。
+        Some(Value::String(s)) => super::add_configuration::split_args(s)
+            .map_err(|e| format!("config \"{}\": {e}", cfg.name))?,
+        _ => Vec::new(),
+    };
     let port = obj
         .get("port")
         .and_then(Value::as_u64)

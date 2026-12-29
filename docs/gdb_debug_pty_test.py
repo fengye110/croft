@@ -36,6 +36,9 @@ ptrace）。脚本临时生成 C 程序与 `.croft/launch.json`，启动最新�
 8. 在该暂停会话中用命令面板 `Debug: Add Logpoint` 在 `return 0;` 行添加
    日志断点；外部 GDB 拒绝日志断点时返回带 `source` 的 `verified:false`
    报告，编辑器 gutter 该行显示未验证空心圆 `○`。随后 Shift+F5 停止并退出。
+9. 选择 `Local GDB string args launch`（`"args": "one two three=xc"`），
+   验证字符串形式的 args 按空格拆分成独立参数：停到 `main` 后在调试
+   控制台求值 `argc` 为 `4`，`argv[1..3]` 分别为 `one`、`two`、`three=xc`。
 
 场景 B（本机 attach、暂停与 pickProcess）：
 1. 脚本启动一个调用 `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` 循环调用
@@ -144,8 +147,9 @@ int main(int argc, char **argv) {
     for (int j = 0; j < 5000; ++j) {
         printf("burst %03d 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\\n", j);
     }
-    printf("argc=%d argv1=%s env=%s cwd=%s done %d\\n",
-           argc, argc > 1 ? argv[1] : "-", env ? env : "-", marker, counter);
+    printf("argc=%d argv1=%s argv2=%s argv3=%s env=%s cwd=%s done %d\\n",
+           argc, argc > 1 ? argv[1] : "-", argc > 2 ? argv[2] : "-",
+           argc > 3 ? argv[3] : "-", env ? env : "-", marker, counter);
     // 运行时拼出 marker，避免编辑器源码本身出现与 Debug Console 相同的字符串。
     printf("tail-%s\\n", "marker");
     return 0;
@@ -548,6 +552,15 @@ def run_launch_scenario() -> None:
                             "program": "${workspaceFolder}/build/app",
                             "cwd": "${workspaceFolder}",
                         },
+                        {
+                            "name": "Local GDB string args launch",
+                            "type": "gdb",
+                            "request": "launch",
+                            "program": "${workspaceFolder}/build/app",
+                            "cwd": "${workspaceFolder}",
+                            "args": "one two three=xc",
+                            "stopOnEntry": True,
+                        },
                     ],
                 },
                 indent=2,
@@ -865,6 +878,46 @@ def run_launch_scenario() -> None:
                 "本机 GDB：Shift+F5 未停止调试",
                 timeout=8.0,
             )
+
+            # 9) 字符串 args 按空格拆分为独立参数：`args: "one two three=xc"`
+            #    应传成 argc=4，argv[1..3] 分别是 one / two / three=xc。
+            select_config(tui, "Local GDB string args launch")
+            wait_screen(
+                tui,
+                "Paused (",
+                "本机 GDB：字符串 args 配置启动后未暂停",
+                timeout=15.0,
+            )
+            wait_screen(
+                tui,
+                "main main.c:",
+                "本机 GDB：字符串 args 配置 stopOnEntry 未停在 main",
+                timeout=8.0,
+            )
+            tui.send(CTRL_SHIFT_D, settle=0.25)
+            for expr, expected in (
+                ("p argc", "= 4"),
+                ("p argv[1]", '"one"'),
+                ("p argv[2]", '"two"'),
+                ("p argv[3]", '"three=xc"'),
+            ):
+                send_text(tui, expr, per_char=0.008)
+                tui.send(ENTER, settle=0.4)
+                wait_screen(tui, f"❯ {expr}", f"本机 GDB：调试控制台未回显 {expr}")
+                wait_screen(
+                    tui,
+                    expected,
+                    f"本机 GDB：字符串 args 未拆分传递给程序（{expr} 未得到 {expected}）",
+                    timeout=6.0,
+                )
+            click_editor(tui)
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(
+                tui,
+                "Debug session stopped",
+                "本机 GDB：字符串 args 会话 Shift+F5 未停止调试",
+                timeout=8.0,
+            )
             rc = quit_tui(tui)
             assert rc == 0, f"本机 GDB：croft 退出码应为 0，实际 {rc}"
         finally:
@@ -873,7 +926,7 @@ def run_launch_scenario() -> None:
         "PASS GDB PTY 场景 A：launch/stopOnEntry/args/env/cwd/退出前突发输出/"
         "断点/F10/F11/Shift+F11/求值/易误判表达式/寄存器/直接输入 GDB 指令/"
         "危险命令拒绝/OUTPUT 命令日志/移除断点/条件断点/命中次数/x86_64-gdb/"
-        "未验证日志断点/Shift+F5"
+        "未验证日志断点/Shift+F5/字符串 args 按空格拆分"
     )
 
 

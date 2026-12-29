@@ -2158,3 +2158,69 @@ fn gdb_mi_configs_resolve_native_and_arm_fields() {
     assert!(rc.pick_process);
     assert_eq!(rc.process_id, None);
 }
+
+/// launch.json 的 `args` 也可以是按空白拆分的字符串：支持
+/// `"args": "arg1 arg2 arg3=xc"`、引号内保留空格、变量替换后再拆分；
+/// 数组形式继续原样保留，空字符串不产生空参数，未闭合引号给出配置错误。
+#[test]
+fn resolve_args_accepts_whitespace_split_string_and_keeps_array_form() {
+    let rc = resolve(
+        &config(
+            r#"[{"name":"str","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":"arg1 arg2 arg3=xc"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.args, ["arg1", "arg2", "arg3=xc"]);
+    assert_eq!(
+        base_arguments(&rc)["args"],
+        json!(["arg1", "arg2", "arg3=xc"])
+    );
+
+    let rc = resolve(
+        &config(
+            r#"[{"name":"quoted","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":"--port 8000 \"a b\" 'c d'"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.args, ["--port", "8000", "a b", "c d"]);
+
+    // 字符串中的变量先替换，再按空白拆成独立参数。
+    let rc = resolve(
+        &config(
+            r#"[{"name":"vars","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":"--dir ${workspaceFolder} tail"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.args, ["--dir", "/work/proj", "tail"]);
+
+    let rc = resolve(
+        &config(
+            r#"[{"name":"empty","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":"  \t "}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert!(rc.args.is_empty());
+
+    // 数组形式继续原样保留带空格参数。
+    let rc = resolve(
+        &config(
+            r#"[{"name":"array","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":["two words","a=b"]}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap();
+    assert_eq!(rc.args, ["two words", "a=b"]);
+
+    let err = resolve(
+        &config(
+            r#"[{"name":"bad","type":"gdb","request":"launch","program":"${workspaceFolder}/app","args":"--x \"open"}]"#,
+        ),
+        &ctx(),
+    )
+    .unwrap_err();
+    assert!(err.contains("Unclosed quote"), "{err}");
+}
