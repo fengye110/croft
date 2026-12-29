@@ -303,6 +303,8 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
         raw_obj.remove("processId");
     }
     let raw = Value::Object(raw_obj);
+    let raw = directives::apply_value(&raw, &cfg.directive_answers)
+        .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
     let raw = substitute_value(&raw, ctx).map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
     let obj = raw.as_object().expect("substitution preserves the object");
 

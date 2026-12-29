@@ -94,6 +94,7 @@ pub fn parse_launch_json(text: &str, source: &'static str) -> Vec<DebugConfig> {
                 presentation: parse_presentation(obj),
                 inputs: inputs.clone(),
                 answers: BTreeMap::new(),
+                directive_answers: BTreeMap::new(),
                 root: None,
                 raw: obj.clone(),
             })

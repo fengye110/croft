@@ -1,0 +1,1 @@
+feature: launch.json（`.croft/launch.json` 与 `.vscode/launch.json`）支持 `$(getstring "提示" timeout=秒 default="默认值")` 与 `$(choice "提示" "opt1 | opt2 | opt3" timeout=秒 default="...")` 用户输入指令；启动配置或 compound 时把所有指令去重收集到同一个 `Launch Inputs` 页面，支持文本输入、方向键选择、Esc 取消和超时自动采用默认值（choice 未写 default 取第一项，全部字段超时默认完成后自动继续启动），提交后把答案填回配置。

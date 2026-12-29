@@ -41,6 +41,13 @@ ARM 调试前，由用户启动探针对应的 GDB Server。建议使用 `-mcpu=
 
 本机示例可用 `gcc -g -O0 hello.c -o build/app` 编译。启动时工作目录默认是工程根目录，也可用 `cwd` 指定；`args` 与 `env` 会传给被调试程序。Linux 本机启动与 PID 附加需要系统允许 ptrace（Yama `ptrace_scope=1` 时，目标进程需要允许附加，例如设置 `PR_SET_PTRACER`，或由用户放宽设置）。`launch` 模式使用独立伪终端转发程序输出，不支持交互式输入；`attach` 模式保留原终端。
 
+launch.json 的配置字符串字段（如 `args`、`env`）还支持启动时向用户收集输入的指令：
+
+- `$(getstring "提示" timeout=秒 default="默认值")`：文本输入，`timeout` 与 `default` 可选；字符串有空格时用单/双引号，否则可不加引号。
+- `$(choice "提示" "opt1 | opt2 | opt3" timeout=秒 default="opt2")`：单选，选项用 `|` 分割，`timeout` 与 `default` 可选；未写 `default` 时超时采用第一项。
+
+启动配置（或 compound 的所有成员）时，配置中出现的全部指令会去重收集到同一个 `Launch Inputs` 页面：`Tab`/`↑`/`↓` 切换字段，`←`/`→` 选择选项，`Enter` 提交，`Esc` 取消；有 `timeout` 的字段到期后自动采用默认值，全部字段都按超时默认完成时自动继续启动。提交后答案按指令原文填回并替换到配置中，`args` 字符串形式再按空格拆分成独立参数。
+
 仅使用可信的配置、ELF、GDB 和远端地址。GDB 表达式及断点条件可能改变目标状态或读取外设；Rust 后端的内存保护开关不适用于外部 GDB。
 
 ## 调试功能
@@ -78,6 +85,7 @@ cargo test --locked -p croft-cortex-m3-debug
 cargo build --locked --bin croft
 MODES=local python3 crates/croft-gdb-mi/tests/smoke.py target/debug/croft debug-adapter gdb-mi --stdio
 python3 docs/gdb_debug_pty_test.py
+python3 docs/launch_inputs_pty_test.py
 python3 docs/gdb_console_commands_pty_test.py
 python3 docs/cortex_m3_debug_pty_test.py
 python3 docs/cortex_m3_gdb_console_pty_test.py
@@ -91,6 +99,7 @@ python3 docs/output_panel_select_copy_pty_test.py
 - `docs/cortex_m3_gdb_console_pty_test.py` 在真实 PTY 中验证内置 Cortex-M3 控制台的 GDB 语法：视图卡片与帮助摘要、表达式/类型转换/值历史/`x` 与 `set` 写、`info` 系列、`list` 定位/翻页/越界与 `disassemble`/`disas`/`disasm`、`bt`/`frame`/`up`/`down`、`si`/`s`/`n`/`ni`/`finish`（含临时断点与最外层报错）、F9 编辑器断点与 `break`/`condition`/`ignore`/`clear`/`delete` 双向同步、`watch`/`rwatch`/`awatch`/`watch -l` 与 WATCH 行 ✕/运行中 `Debug: Remove All Watch Expressions` 删除同步（含暂停即发与运行中排队后在 F6 停机发送 `z` 报文）、逃逸命令拒绝及 OUTPUT 的 Debug Console 通道输出。
 - `smoke.py` 的 `MODES=local` 模式使用真实本机 `gcc`/`gdb` 验证 launch、断点、求值、单步、`/gdb` 与直接输入的 GDB 指令、危险命令拒绝、断开日志刷新、内存/反汇编边界；设置 `TEST_REMOTE_INTERRUPT=1` 可额外验证运行中暂停。
 - `docs/gdb_debug_pty_test.py` 在真实 PTY 中验证本机启动（含数组与字符串形式的 `args`、`env`/`cwd`、`stopOnEntry`、F9 断点、F5/F10/F11/Shift+F11、求值与易误判表达式、Registers、直接输入 GDB 指令、危险命令拒绝、OUTPUT 命令日志、移除断点、`x86_64-gdb`、Shift+F5；字符串 `args` 按空格拆分后验证调试器收到的 `argc` 与 `argv`）、PID attach、`${command:pickProcess}` 和 ARM GDB 的 pickProcess 拒绝路径。若找到 `arm-none-eabi-gcc` 与 `arm-none-eabi-gdb`（也可用环境变量 `ARM_GCC`/`ARM_GDB` 指定路径），场景 C 会启动真实 `arm-none-eabi-gdb` 连接本地最小 RSP 模拟服务器，验证 ELF 加载段写入目标内存、初始 SP 与入口 PC 写入、OUTPUT 显示 `target remote`/`load`/`set $pc` 命令、`stopAtEntry: true` 停在入口、`stopAtEntry: false` 自动继续并进入 `Running`、`loadOnAttach: false` 只读附加（无内存/寄存器写入）、控制台 `awatch`/`watch -l`/`watch` 同步 WATCH（含 `-location` 前缀剥离）、在 WATCH 面板删除后 `info watch` 为 `No watchpoints.`，以及 detach；缺少 ARM 工具链时该场景打印 SKIP。
+- `docs/launch_inputs_pty_test.py` 在真实 PTY 中验证 launch.json 的 `$(getstring ...)` / `$(choice ...)` 输入页面：getstring 与 choice 同页收集、默认值整段选中后输入替换、Tab/Down/Up/BackTab 切字段与 Home/End/←/→/Space/数字键选择、Enter 提交后参数按空格传给程序、`timeout`（含 getstring 的 `default` 与 choice 未写 `default` 时取第一项）自动提交继续启动，以及 Esc 取消不启动调试。
 - `docs/gdb_console_commands_pty_test.py` 在真实 PTY 中验证 DEBUG CONSOLE 直接输入 GDB 指令：`list`、`next`/`n`/`step`/`s`/`finish`/`continue`/`c`、`break`/`delete` 同步 BREAKPOINTS；`watch`/`rwatch`/`awatch`（含 `wa`/`rw`/`aw` 缩写、`watch -l` 前缀剥离、同一表达式多个编号）同步 WATCH，以及 `delete`/无参数 `delete`、WATCH 面板 ✕、右键 Edit Expression、键盘 Delete 与 `Debug: Remove All Watch Expressions` 删除/编辑/清空后同步删 GDB watchpoint（`info watch` 不再残留）。
 - `docs/debug_console_panel_pty_test.py` 在真实 PTY 中验证底部宽面板 DEBUG CONSOLE：启动调试自动显示标签且左侧 Run and Debug 面板不再绘制控制台、输出区占满剩余高度并贴底跟随、命令面板 `View: Show Debug Console` 和标签切换、点击输入行输入调试命令、滚轮与滚动条查看更早输出、隐藏后重显保留输出与滚动位置；鼠标拖选高亮与 Ctrl+C 复制、选区右键 `Copy` / 无选区右键 `Select All`、跨行与软换行复制、空闲保留控制台的拖选复制，以及 `Copy on Selection` 松手自动复制与单击不复制。
 - `docs/output_panel_select_copy_pty_test.py` 在真实 PTY 中验证 OUTPUT 面板的日志选择与右键复制：`Messages` 通道拖选高亮与 Ctrl+C（不含级别标签）、选区右键 `Copy` / 无选区右键 `Select All`、全选复制多行；GDB 调试产生 `Debug Console` 通道输出后经工具栏下拉切换通道并清除旧选区，滚轮滚动到历史输出后拖选复制、跨行复制、全选复制含寄存器与程序输出；`Copy on Selection` 松手自动复制与单击不复制；工具栏与滚动条列右键不弹日志菜单。

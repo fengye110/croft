@@ -23,6 +23,7 @@ use crate::dap::session::AdapterKind;
 mod add_configuration;
 mod compounds;
 mod debug_test;
+mod directives;
 mod discovery;
 mod env_files;
 mod go;
@@ -44,6 +45,8 @@ pub use compounds::resolve_compound;
 use compounds::*;
 pub use debug_test::debug_test_config;
 pub use debug_test::with_debug_test_config;
+pub use directives::Directive;
+pub use directives::DirectiveKind;
 #[cfg(test)]
 use debug_test::*;
 pub use discovery::discover_compounds;
@@ -128,6 +131,9 @@ pub struct DebugConfig {
     /// The answers given for this launch, by input id; filled in once the
     /// user has answered every input the configuration uses.
     pub answers: BTreeMap<String, String>,
+    /// 配置里 `$(getstring ...)` / `$(choice ...)` 指令的回答，按指令原文
+    /// 记录；启动前收集并一次性询问，再把答案填回配置。
+    pub directive_answers: BTreeMap<String, String>,
     /// The workspace folder this configuration belongs to when it is not
     /// the active one: a compound member named with `"folder"` (#1425)
     /// resolves `${workspaceFolder}` against its own folder.

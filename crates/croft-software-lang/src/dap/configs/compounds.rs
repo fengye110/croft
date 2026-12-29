@@ -77,6 +77,8 @@ pub struct Compound {
     /// The answers given for this launch to its members' `${input:…}`
     /// variables (#1424).
     pub answers: BTreeMap<String, String>,
+    /// 启动 compound 时所有成员 `$(...)` 指令的统一回答，按指令原文记录。
+    pub directive_answers: BTreeMap<String, String>,
 }
 
 /// Parse the `compounds` array of a launch.json body. Sibling key of
@@ -211,6 +213,7 @@ pub fn parse_compounds(text: &str, source: &'static str) -> Vec<Compound> {
                 unsupported_keys,
                 stop_all,
                 answers: BTreeMap::new(),
+                directive_answers: BTreeMap::new(),
             })
         })
         .collect()

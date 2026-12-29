@@ -167,9 +167,14 @@ impl App {
         }
         if self.input_prompt.is_none()
             && self.list_picker.is_none()
+            && self.input_form.is_none()
             && let Some(ed) = self.settings_editor.as_mut()
         {
             ed.type_query_text(&text);
+            return true;
+        }
+        if self.input_form.is_some() {
+            self.insert_input_form_text(s);
             return true;
         }
         if let Some(prompt) = self.input_prompt.as_mut() {

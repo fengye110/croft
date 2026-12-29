@@ -188,6 +188,17 @@ impl App {
     /// behind its `preLaunchTask`.
     pub(in crate::app) fn launch_debug_config(&mut self, cfg: &crate::dap::configs::DebugConfig) {
         use crate::dap::configs;
+        // 先收集并询问配置里的 `$(getstring ...)` / `$(choice ...)` 指令；
+        // 用户提交（或全部字段按 timeout 默认完成）后带着答案重入，再继续
+        // 原有的 `${input:...}` 逐项询问与启动流程。
+        match self.ask_launch_directives(cfg) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                self.debug_error(format!("config \"{}\": {e}", cfg.name));
+                return;
+            }
+        }
         // Asked before anything running is stopped, so Esc on a question
         // leaves the current session alone (#1424).
         let mut refs = cfg.input_refs();

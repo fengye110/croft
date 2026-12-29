@@ -1,0 +1,556 @@
+//! `launch.json` 中 `$(getstring ...)` / `$(choice ...)` 形式的用户输入指令。
+//!
+//! 指令直接写在配置字符串里，例如：
+//!
+//! ```text
+//! "$(getstring "serial" timeout=4 default="11")"
+//! "$(choice "mode" "opt1 | opt2 | opt3")"
+//! ```
+//!
+//! 启动配置前先把一条配置里所有指令收集起来交给用户一次性输入，再把答案
+//! 填回原来的位置。指令按原文去重：同一个表达式出现多次只问一次，答案会
+//! 替换到它出现的每一处。
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use super::*;
+
+/// 一条解析后的用户输入指令；`raw` 是配置里完整的 `$(...)` 原文，作为
+/// 收集与回答映射的稳定键。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    pub raw: String,
+    pub kind: DirectiveKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectiveKind {
+    GetString {
+        prompt: String,
+        default: Option<String>,
+        timeout: Option<Duration>,
+    },
+    Choice {
+        prompt: String,
+        options: Vec<String>,
+        default: Option<String>,
+        timeout: Option<Duration>,
+    },
+}
+
+impl Directive {
+    pub fn prompt(&self) -> &str {
+        match &self.kind {
+            DirectiveKind::GetString { prompt, .. } | DirectiveKind::Choice { prompt, .. } => {
+                prompt
+            }
+        }
+    }
+
+    pub fn timeout(&self) -> Option<Duration> {
+        match &self.kind {
+            DirectiveKind::GetString { timeout, .. } | DirectiveKind::Choice { timeout, .. } => {
+                *timeout
+            }
+        }
+    }
+}
+
+impl DebugConfig {
+    /// 当前配置里所有尚未排除元字段的 `$(...)` 指令，按出现顺序去重。
+    pub fn directives(&self) -> Result<Vec<Directive>, String> {
+        let mut out = Vec::new();
+        for (key, value) in &self.raw {
+            // name/type/request 在解析配置时已经固定，不参与 raw 替换。
+            if matches!(key.as_str(), "name" | "type" | "request") {
+                continue;
+            }
+            collect_in_value(value, &mut out)?;
+        }
+        Ok(out)
+    }
+}
+
+/// 递归收集 `value` 里所有字符串中的指令；同一原文只保留首次出现。
+pub fn collect_in_value(value: &Value, out: &mut Vec<Directive>) -> Result<(), String> {
+    match value {
+        Value::String(text) => collect_in_str(text, out),
+        Value::Array(items) => {
+            for item in items {
+                collect_in_value(item, out)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_in_value(item, out)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 递归把 `value` 里所有指令替换成 `answers` 中的答案。
+pub fn apply_value(value: &Value, answers: &BTreeMap<String, String>) -> Result<Value, String> {
+    Ok(match value {
+        Value::String(text) => Value::String(apply_in_str(text, answers)?),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| apply_value(item, answers))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| Ok((key.clone(), apply_value(item, answers)?)))
+                .collect::<Result<Map<String, Value>, String>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+fn collect_in_str(text: &str, out: &mut Vec<Directive>) -> Result<(), String> {
+    let mut rest = text;
+    while let Some(start) = rest.find("$(") {
+        let after = &rest[start + 2..];
+        let end = directive_end(after)?;
+        let raw = &rest[start..start + 2 + end + 1];
+        let directive = parse_directive(raw)?;
+        if !out.iter().any(|existing| existing.raw == directive.raw) {
+            out.push(directive);
+        }
+        rest = &rest[start + 2 + end + 1..];
+    }
+    Ok(())
+}
+
+fn apply_in_str(text: &str, answers: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("$(") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = directive_end(after)?;
+        let raw = &rest[start..start + 2 + end + 1];
+        let answer = answers
+            .get(raw)
+            .ok_or_else(|| format!("{raw}: no answer for this input directive"))?;
+        out.push_str(answer);
+        rest = &rest[start + 2 + end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// 找到 `$(` 对应的 `)`（相对于开括号之后的字节位置），跳过引号内的内容。
+fn directive_end(after_open: &str) -> Result<usize, String> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in after_open.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                ')' => return Ok(i),
+                _ => {}
+            },
+        }
+    }
+    Err(String::from("unclosed $( input directive"))
+}
+
+/// 把指令内部按空白切成参数；单/双引号包住的字符串保留其中的空白，并
+/// 允许用反斜杠转义引号或反斜杠。`key="value"` 这种写法会拼成一个参数。
+fn tokenize(body: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        if next == q || next == '\\' {
+                            cur.push(next);
+                        } else {
+                            cur.push('\\');
+                            cur.push(next);
+                        }
+                    } else {
+                        cur.push('\\');
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    in_token = true;
+                } else if c.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                } else {
+                    cur.push(c);
+                    in_token = true;
+                }
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err(String::from("unclosed quote in input directive"));
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+    Ok(tokens)
+}
+
+fn parse_directive(raw: &str) -> Result<Directive, String> {
+    let body = &raw[2..raw.len().saturating_sub(1)];
+    let tokens = tokenize(body)?;
+    let Some((command, args)) = tokens.split_first() else {
+        return Err(String::from("empty $( input directive"));
+    };
+    let kind = match command.as_str() {
+        "getstring" => parse_getstring(args)?,
+        "choice" => parse_choice(args)?,
+        other => return Err(format!("unknown input directive \"{other}\"")),
+    };
+    Ok(Directive {
+        raw: raw.to_string(),
+        kind,
+    })
+}
+
+fn parse_getstring(args: &[String]) -> Result<DirectiveKind, String> {
+    let Some(prompt) = args.first() else {
+        return Err(String::from("getstring expects a prompt string"));
+    };
+    let mut default = None;
+    let mut timeout = None;
+    for token in &args[1..] {
+        if let Some(value) = token.strip_prefix("timeout=") {
+            timeout = Some(parse_timeout(value)?);
+        } else if let Some(value) = token.strip_prefix("default=") {
+            default = Some(value.to_string());
+        } else {
+            return Err(format!("getstring: unexpected argument \"{token}\""));
+        }
+    }
+    Ok(DirectiveKind::GetString {
+        prompt: prompt.clone(),
+        default,
+        timeout,
+    })
+}
+
+fn parse_choice(args: &[String]) -> Result<DirectiveKind, String> {
+    let Some(prompt) = args.first() else {
+        return Err(String::from("choice expects a prompt string"));
+    };
+    let mut option_parts = Vec::new();
+    let mut default = None;
+    let mut timeout = None;
+    for token in &args[1..] {
+        if let Some(value) = token.strip_prefix("timeout=") {
+            timeout = Some(parse_timeout(value)?);
+        } else if let Some(value) = token.strip_prefix("default=") {
+            default = Some(value.to_string());
+        } else {
+            option_parts.push(token.clone());
+        }
+    }
+    let mut options = Vec::new();
+    for option in option_parts.join("|").split('|') {
+        let option = option.trim();
+        if !option.is_empty() {
+            options.push(option.to_string());
+        }
+    }
+    if options.is_empty() {
+        return Err(String::from("choice expects at least one option"));
+    }
+    if let Some(default) = &default
+        && !options.iter().any(|option| option == default)
+    {
+        return Err(format!(
+            "choice: default \"{default}\" is not one of \"{}\"",
+            options.join(" | ")
+        ));
+    }
+    Ok(DirectiveKind::Choice {
+        prompt: prompt.clone(),
+        options,
+        default,
+        timeout,
+    })
+}
+
+fn parse_timeout(value: &str) -> Result<Duration, String> {
+    let secs: f64 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid timeout \"{value}\""))?;
+    if !secs.is_finite() || secs < 0.0 || secs > u64::MAX as f64 {
+        return Err(format!("invalid timeout \"{value}\""));
+    }
+    Ok(Duration::from_secs_f64(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dap::configs::{parse_launch_json, resolve, SubstCtx};
+
+    fn config_with_args(args: &str) -> DebugConfig {
+        let text = serde_json::json!({
+            "configurations": [{
+                "name": "t",
+                "type": "gdb",
+                "request": "launch",
+                "program": "app",
+                "args": args,
+            }]
+        })
+        .to_string();
+        parse_launch_json(&text, ".croft/launch.json")
+            .into_iter()
+            .next()
+            .expect("config")
+    }
+
+    fn ctx() -> SubstCtx {
+        SubstCtx {
+            workspace_folder: PathBuf::from("/work/proj"),
+            file: None,
+            inputs: BTreeMap::new(),
+            folders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parses_getstring_and_choice_with_quoted_bare_and_option_fields() {
+        let cfg = config_with_args(r#"$(getstring "hello" timeout=4 default="11")"#);
+        let directives = cfg.directives().unwrap();
+        assert_eq!(directives.len(), 1);
+        assert_eq!(
+            directives[0].raw,
+            r#"$(getstring "hello" timeout=4 default="11")"#
+        );
+        assert_eq!(directives[0].prompt(), "hello");
+        assert_eq!(directives[0].timeout(), Some(Duration::from_secs(4)));
+        assert_eq!(
+            directives[0].kind,
+            DirectiveKind::GetString {
+                prompt: String::from("hello"),
+                default: Some(String::from("11")),
+                timeout: Some(Duration::from_secs(4)),
+            }
+        );
+
+        let cfg = config_with_args(
+            r#"$(choice "mode" "opt1 | opt2 | opt3" timeout=2.5 default="opt2")"#,
+        );
+        let directives = cfg.directives().unwrap();
+        assert_eq!(
+            directives[0].kind,
+            DirectiveKind::Choice {
+                prompt: String::from("mode"),
+                options: vec![
+                    String::from("opt1"),
+                    String::from("opt2"),
+                    String::from("opt3"),
+                ],
+                default: Some(String::from("opt2")),
+                timeout: Some(Duration::from_secs_f64(2.5)),
+            }
+        );
+
+        // 字符串可以不加引号；有空格时必须用单/双引号。choice 剩余参数
+        // 可以合成一个带竖线的字符串，也可以拆成多个参数。
+        let cfg =
+            config_with_args("$(getstring hello default=11 timeout=0) $(choice '选择模式' fast safe default=safe)");
+        let directives = cfg.directives().unwrap();
+        assert_eq!(directives.len(), 2);
+        assert_eq!(
+            directives[0].kind,
+            DirectiveKind::GetString {
+                prompt: String::from("hello"),
+                default: Some(String::from("11")),
+                timeout: Some(Duration::ZERO),
+            }
+        );
+        assert_eq!(
+            directives[1].kind,
+            DirectiveKind::Choice {
+                prompt: String::from("选择模式"),
+                options: vec![String::from("fast"), String::from("safe")],
+                default: Some(String::from("safe")),
+                timeout: None,
+            }
+        );
+
+        // 引号内的转义引号与空格保留。
+        let mut out = Vec::new();
+        collect_in_value(
+            &Value::String(String::from(
+                r#"$(getstring "say \"hi\"" default='a b')"#,
+            )),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            out[0].kind,
+            DirectiveKind::GetString {
+                prompt: String::from("say \"hi\""),
+                default: Some(String::from("a b")),
+                timeout: None,
+            }
+        );
+
+        // 多个带竖线的参数都按 | 分割并去掉空白。
+        let cfg = config_with_args(r#"$(choice "m" "a | b" "c | d")"#);
+        let directives = cfg.directives().unwrap();
+        assert_eq!(
+            directives[0].kind,
+            DirectiveKind::Choice {
+                prompt: String::from("m"),
+                options: vec![
+                    String::from("a"),
+                    String::from("b"),
+                    String::from("c"),
+                    String::from("d"),
+                ],
+                default: None,
+                timeout: None,
+            }
+        );
+    }
+
+    #[test]
+    fn collects_nested_directives_in_order_deduplicates_and_skips_meta_fields() {
+        let cfg = parse_launch_json(
+            r#"{ "configurations": [{
+                "name": "$(choice \"meta\" \"x | y\")",
+                "type": "gdb",
+                "request": "launch",
+                "program": "${workspaceFolder}/app",
+                "args": [
+                    "$(getstring \"a\" default=\"1\")",
+                    "prefix $(getstring \"a\" default=\"1\") suffix",
+                    "$(choice \"m\" \"x | y\")"
+                ],
+                "env": { "A": "$(getstring \"b\")" }
+            }] }"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let directives = cfg.directives().unwrap();
+        let prompts: Vec<&str> = directives.iter().map(Directive::prompt).collect();
+        assert_eq!(prompts, ["a", "m", "b"]);
+    }
+
+    #[test]
+    fn resolve_applies_answers_to_args_env_and_preserves_array_arguments() {
+        // env 里重复出现同一 getstring：只收集一次，替换时得到同一答案。
+        let text = serde_json::json!({
+            "configurations": [{
+                "name": "t", "type": "gdb", "request": "launch",
+                "program": "${workspaceFolder}/app",
+                "args": "-l $(getstring \"serial\" default=\"11\") $(choice \"mode\" \"opt1 | opt2 | opt3\" default=\"opt2\")",
+                "env": { "SERIAL": "$(getstring \"serial\" default=\"11\")" }
+            }]
+        });
+        let mut cfg =
+            parse_launch_json(&text.to_string(), ".croft/launch.json").remove(0);
+        let directives = cfg.directives().unwrap();
+        assert_eq!(directives.len(), 2);
+        cfg.directive_answers
+            .insert(directives[0].raw.clone(), String::from("22"));
+        cfg.directive_answers
+            .insert(directives[1].raw.clone(), String::from("opt3"));
+        let rc = resolve(&cfg, &ctx()).unwrap();
+        assert_eq!(rc.args, ["-l", "22", "opt3"]);
+        assert_eq!(rc.env.get("SERIAL").map(String::as_str), Some("22"));
+
+        // 数组元素的答案保留内部空格，不按 args 字符串的空白再拆分。
+        let mut cfg = parse_launch_json(
+            r#"{ "configurations": [{
+                "name": "t", "type": "gdb", "request": "launch", "program": "app",
+                "args": ["$(getstring \"x\")"],
+                "env": { "P": "prefix $(getstring \"x\") suffix" }
+            }] }"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let raw = cfg.directives().unwrap()[0].raw.clone();
+        cfg.directive_answers
+            .insert(raw, String::from("two words"));
+        let rc = resolve(&cfg, &ctx()).unwrap();
+        assert_eq!(rc.args, ["two words"]);
+        assert_eq!(rc.env.get("P").map(String::as_str), Some("prefix two words suffix"));
+
+        // 指令答案先替换，随后仍会按原有 `${...}` 规则展开变量。
+        let mut cfg = config_with_args(r#"$(getstring "dir" default="${workspaceFolder}")"#);
+        let raw = cfg.directives().unwrap()[0].raw.clone();
+        cfg.directive_answers
+            .insert(raw, String::from("${workspaceFolder}"));
+        let rc = resolve(&cfg, &ctx()).unwrap();
+        assert_eq!(rc.args, ["/work/proj"]);
+    }
+
+    #[test]
+    fn resolve_without_an_answer_names_the_unanswered_directive() {
+        let cfg = config_with_args(r#"$(getstring "serial" default="11")"#);
+        assert!(cfg.directives().unwrap().len() == 1);
+        let err = resolve(&cfg, &ctx()).unwrap_err();
+        assert!(err.contains("no answer for this input directive"), "{err}");
+        assert!(err.contains("$(getstring"), "{err}");
+    }
+
+    #[test]
+    fn malformed_directives_report_clear_errors() {
+        for (args, expected) in [
+            (r#"$(foo "x")"#, "unknown input directive"),
+            ("$(  )", "empty $( input directive"),
+            ("$(getstring)", "getstring expects a prompt string"),
+            (r#"$(getstring "x" timeout=abc)"#, "invalid timeout"),
+            (r#"$(getstring "x" timeout=-1)"#, "invalid timeout"),
+            (r#"$(getstring "x" extra)"#, "unexpected argument"),
+            (r#"$(choice "p")"#, "choice expects at least one option"),
+            (r#"$(choice "p" " |  | ")"#, "choice expects at least one option"),
+            (
+                r#"$(choice "p" "a | b" default="c")"#,
+                "not one of",
+            ),
+            (r#"$(getstring "x""#, "unclosed $( input directive"),
+            (r#"$(getstring "x" default="a)"#, "unclosed $( input directive"),
+        ] {
+            let cfg = config_with_args(args);
+            let err = cfg.directives().unwrap_err();
+            assert!(
+                err.contains(expected),
+                "args={args:?}: expected {expected:?} in {err:?}"
+            );
+        }
+    }
+}

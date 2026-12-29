@@ -51,6 +51,7 @@ pub(super) enum Popup {
     BranchPicker,
     SettingsEditor,
     InputPrompt,
+    InputForm,
     ListPicker,
     /// COMMITS 的分支过滤弹层（Filter Branches）。
     CommitFilter,
@@ -71,7 +72,7 @@ pub(super) enum Popup {
 impl Popup {
     /// Every pop-up, in the order the frame paints them. Nothing reads the
     /// order yet.
-    pub(super) const ALL: [Popup; 34] = [
+    pub(super) const ALL: [Popup; 35] = [
         Popup::Prompt,
         Popup::LocalOpenConfirm,
         Popup::DiscardConfirm,
@@ -97,6 +98,7 @@ impl Popup {
         Popup::BranchPicker,
         Popup::SettingsEditor,
         Popup::InputPrompt,
+        Popup::InputForm,
         Popup::ListPicker,
         Popup::CommitFilter,
         Popup::CommitBranch,
@@ -136,6 +138,7 @@ impl Popup {
             Popup::BranchPicker => app.branch_picker.is_some(),
             Popup::SettingsEditor => app.settings_editor.is_some(),
             Popup::InputPrompt => app.input_prompt.is_some(),
+            Popup::InputForm => app.input_form.is_some(),
             Popup::ListPicker => app.list_picker.is_some(),
             Popup::CommitFilter => app.commit_filter.is_some(),
             Popup::CommitBranch => app.commit_branch_popup.is_some(),
@@ -187,6 +190,7 @@ impl Popup {
             | Popup::UnsavedConfirm
             | Popup::LossySaveConfirm
             | Popup::SettingsEditor
+            | Popup::InputForm
             | Popup::Approval
             | Popup::ShortcutCapture
             | Popup::TerminalWarning

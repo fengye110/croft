@@ -53,6 +53,15 @@ impl App {
         // Every `${input:…}` the members and the compound's task use is asked
         // once, up front, and shared (#1424).
         if let Ok(members) = crate::dap::configs::resolve_compound(compound, &all, &folders) {
+            // 成员里的 `$(...)` 输入指令先统一收集到一个页面；提交后重入。
+            match self.ask_compound_directives(compound, &members) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => {
+                    self.debug_error(format!("compound \"{}\": {e}", compound.name));
+                    return;
+                }
+            }
             let mut refs = Vec::new();
             let mut defs = Vec::new();
             for m in &members {
@@ -158,6 +167,8 @@ impl App {
             Ok(members) if members.len() == 1 => {
                 let mut cfg = members[0].clone();
                 cfg.answers.extend(compound.answers.clone());
+                cfg.directive_answers
+                    .extend(compound.directive_answers.clone());
                 // One member has no siblings to stop, so its `stopAll` is set
                 // false rather than inherited from whatever ran before.
                 self.debug.stop_all = false;
@@ -185,6 +196,8 @@ impl App {
                     .into_iter()
                     .map(|mut m| {
                         m.answers.extend(compound.answers.clone());
+                        m.directive_answers
+                            .extend(compound.directive_answers.clone());
                         m
                     })
                     .collect();

@@ -424,9 +424,10 @@ impl App {
     pub(super) fn quick_input_owns_caret(&self) -> bool {
         // The one-line input prompt hands the terminal's caret to its field
         // on every theme; the other quick inputs only on a `surfaces` one.
-        self.input_prompt
-            .as_ref()
-            .is_some_and(|p| p.last_caret.is_some())
+        self.input_form.is_some()
+            || self.input_prompt
+                .as_ref()
+                .is_some_and(|p| p.last_caret.is_some())
             || (self.theme.surfaces().is_some()
                 && (self.command_palette.is_some()
                     || self.file_finder.is_some()
@@ -439,6 +440,9 @@ impl App {
     /// prompt, palette, finder), as its last render placed it. `None` on a
     /// boxed theme, whose quick inputs paint their own caret block.
     pub(super) fn quick_input_caret(&self) -> Option<(u16, u16)> {
+        if let Some(form) = &self.input_form {
+            return form.last_caret;
+        }
         if let Some(p) = &self.list_picker {
             return p.last_caret;
         }
@@ -2996,6 +3000,7 @@ impl App {
             || self.commit_branch_popup.is_some()
             || self.settings_editor.is_some()
             || self.input_prompt.is_some()
+            || self.input_form.is_some()
             || self.list_picker.is_some()
             || self.shortcuts_modal.is_some()
             || self.shortcut_capture.is_some()
@@ -3071,6 +3076,7 @@ impl App {
         // Below the input prompt: Enter on a number or text setting opens
         // the prompt over the editor, and drawn after it the editor hid it.
         self.render_settings_editor(frame);
+        self.render_input_form(frame);
         self.render_input_prompt(frame);
         self.render_list_picker(frame);
         if caption_over_list_picker {
@@ -3457,6 +3463,26 @@ impl App {
                 "Keyboard Shortcuts",
                 &[row],
                 &[tr("Arrows, scroll. Escape or F1, close")],
+            ));
+        }
+        if let Some(form) = &self.input_form {
+            let body: Vec<String> = form
+                .focused_field()
+                .map(|field| {
+                    vec![format!(
+                        "Field {} of {}: {}",
+                        form.focus.min(form.fields.len().saturating_sub(1)) + 1,
+                        form.fields.len(),
+                        field.prompt
+                    )]
+                })
+                .unwrap_or_default();
+            return Some(said(
+                "Launch Inputs",
+                &body,
+                &[tr(
+                    "Tab or arrows switch fields. Enter submits. Escape cancels",
+                )],
             ));
         }
         // The field's own instruction ("Remote URL") is read with the keys,

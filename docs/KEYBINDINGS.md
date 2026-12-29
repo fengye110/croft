@@ -1116,7 +1116,7 @@ croft reads **debug configurations** from `.vscode/launch.json` (JSONC) and `.cr
 Mapped fields: `name`, `type` (`python`/`debugpy`, `lldb`/`cppdbg`, `node`/`pwa-node`, `chrome`/`pwa-chrome`, `msedge`/`pwa-msedge`), `request` (`launch`/`attach`), `program`, `module`, `args`, `env`, `envFile`, `cwd`, `preLaunchTask`, `stopOnEntry`, `port` (node and python attach), `processId` (lldb attach), and `breakpoints`. Every other field passes through to the adapter.
 
 * `args` 可以是字符串数组（`["arg1", "two words"]`），也可以写成按空白拆分的字符串（`"arg1 arg2 arg3=xc"`），字符串中可用单/双引号保留参数内空格；未闭合引号会导致配置解析失败。
-
+* 配置字符串（如 `args`、`env`）支持启动时向用户收集输入的 `$(...)` 指令：`$(getstring "提示" timeout=秒 default="默认值")` 取字符串，`$(choice "提示" "opt1 | opt2 | opt3" timeout=秒 default="opt2")` 单选（选项用 `|` 分割，字符串有空格时用单/双引号）。启动配置或 compound 时所有指令去重收集到同一个 `Launch Inputs` 页面；`Tab`/`↑`/`↓` 切字段，`←`/`→` 切选项，`Enter` 提交，`Esc` 取消。`timeout` 到期采用 `default`（choice 未写则第一项），全部字段都按超时默认完成时自动继续启动。
 * `preLaunchTask` matches a Tasks: Run Task label. The launch waits for exit 0, or, for an `"isBackground": true` watch task, for its first build to end with no errors.
 
 * `breakpoints` 在配置启动时设置断点：`"main"`（函数入口）、`"board.c:1777"`（文件第 1777 行）、`"board.c:fun1"`（`board.c` 中 `fun1` 函数起始位置）、`"fun1():11"` 或 `"fun1:11"`（`fun1` 第 11 行，函数名所在行算第 1 行），以及带文件限定的 `"board.c:fun1():11"` / `"board.c:fun1:11"`。不含 `.` 或路径分隔符的 `名字:行号` 按函数相对行解析（`file:line` 请写成 `board.c:1777`、`src/board:1777` 这类路径形式；无扩展名的文件写成 `./Makefile:10` 或带目录路径）。只写文件名（不带目录）时在整个工作区查找；不带文件的函数先查已打开编辑器，再查工作区。解析成功的条目会加入 BREAKPOINTS 列表（包括函数断点），行为与手动设置的断点一致；成功应用的条目与无法解析的条目（以及适配器报告未绑定的函数断点）都会在调试控制台点名提示，且无法解析的条目不阻止启动。

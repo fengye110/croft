@@ -26,6 +26,7 @@ pub mod header_pill;
 pub mod history_popup;
 pub mod hover;
 pub mod hover_popup;
+pub mod input_form;
 pub mod input_prompt;
 pub use crate::line_edit;
 pub mod list_picker;

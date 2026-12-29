@@ -9733,3 +9733,457 @@ fn debug_console_copy_on_select_and_idle_retained_selection() {
         Some("idle")
     );
 }
+
+/// launch.json 的 `$(getstring ...)` / `$(choice ...)` 指令测试工作区：
+/// 每个配置带一个永远等待完成的 preLaunchTask，提交输入页面后停在已解析
+/// 配置上，便于检查传入的参数而不需要真实适配器。
+fn launch_directives_workspace() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".vscode")).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".croft")).unwrap();
+    std::fs::write(
+        tmp.path().join(".vscode/tasks.json"),
+        r#"{ "version": "2.0.0", "tasks": [
+            { "label": "build", "type": "shell", "command": "true" }
+        ]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join(".croft/launch.json"),
+        r#"{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Directives launch",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "preLaunchTask": "build",
+      "args": "-l $(getstring \"serial\" default=\"11\") $(choice \"mode\" \"opt1 | opt2 | opt3\")"
+    },
+    {
+      "name": "Directives timeout",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "preLaunchTask": "build",
+      "args": "$(getstring \"token\" timeout=1 default=\"auto11\") $(choice \"mode\" \"opt1 | opt2 | opt3\" timeout=1 default=\"opt2\")"
+    },
+    {
+      "name": "Directives cancel",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "preLaunchTask": "build",
+      "args": "$(getstring \"cancel\" default=\"no\")"
+    },
+    {
+      "name": "Directives with input",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "preLaunchTask": "build",
+      "args": ["$(getstring \"serial\" default=\"11\")", "${input:who}"]
+    },
+    {
+      "name": "Bad directive",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "args": "$(getstring \"bad\" timeout=oops)"
+    },
+    {
+      "name": "Compound A",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/a.py",
+      "args": ["$(getstring \"alpha\")"]
+    },
+    {
+      "name": "Compound B",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/b.py",
+      "args": ["$(choice \"beta\" \"x | y\")"]
+    }
+  ],
+  "inputs": [
+    { "id": "who", "type": "promptString", "description": "Who", "default": "world" }
+  ],
+  "compounds": [
+    { "name": "Directives compound", "configurations": ["Directives launch"] },
+    { "name": "Directives two members", "configurations": ["Compound A", "Compound B"] },
+    { "name": "Directives broken", "configurations": ["Bad directive"] }
+  ]
+}"#,
+    )
+    .unwrap();
+    tmp
+}
+
+/// 同一配置里的 getstring / choice 收集到一个页面；输入、选择后提交，
+/// 答案按指令原文填回配置并进入原来的 preLaunchTask 启动路径。
+#[test]
+fn launch_directives_open_one_page_and_feed_answers_into_args() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives launch");
+    let form = app.input_form.as_ref().expect("统一输入页面打开");
+    assert_eq!(form.fields.len(), 2);
+    assert_eq!(form.fields[0].prompt, "serial");
+    assert_eq!(form.fields[1].prompt, "mode");
+    assert!(app.pending_debug_launch.is_none(), "提交前不启动");
+
+    // 默认 11 整段选中，输入 22 替换；Tab 到 choice，右键选 opt2，Enter 提交。
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Char('2'), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none(), "提交后页面关闭");
+    let pending = app
+        .pending_debug_launch
+        .as_ref()
+        .unwrap_or_else(|| panic!("launch parks behind preLaunchTask: {}", app.status));
+    let PendingLaunchStep::Resolved(rc) = &pending.step else {
+        panic!("a resolved config waits on the task");
+    };
+    assert_eq!(rc.args, ["-l", "22", "opt2"]);
+
+    // 非法的指令参数在启动前报配置错误，不打开页面。
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Bad directive");
+    assert!(app.input_form.is_none());
+    assert!(app.pending_debug_launch.is_none());
+    assert!(app.run_debug.feedback_is_error);
+    assert!(
+        app.status.contains("invalid timeout") && app.status.contains("Bad directive"),
+        "{}",
+        app.status
+    );
+}
+
+/// Esc 取消输入页面：不启动调试、不留下错误提示。
+#[test]
+fn launch_directives_escape_cancels_without_launching_or_error() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives cancel");
+    assert!(app.input_form.is_some());
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none());
+    assert!(app.pending_debug_launch.is_none());
+    assert!(app.debug.sessions.is_empty());
+    assert!(!app.run_debug.feedback_is_error, "{}", app.status);
+    assert!(!app.status.contains("no answer"));
+}
+
+/// 所有字段都有 timeout 时，到期自动采用默认值（getstring 的 default 与
+/// choice 的 default）并自动提交，页面关闭后继续启动。
+#[test]
+fn launch_directives_timeout_auto_submits_getstring_and_choice_defaults() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives timeout");
+    let form = app.input_form.as_ref().expect("输入页面打开");
+    assert_eq!(form.fields.len(), 2);
+    assert_eq!(form.fields[0].timeout, Some(std::time::Duration::from_secs(1)));
+    assert_eq!(form.fields[1].timeout, Some(std::time::Duration::from_secs(1)));
+    let due = form
+        .fields
+        .iter()
+        .filter_map(|f| f.deadline)
+        .min()
+        .expect("timeout 设置截止时间");
+    assert!(
+        app.next_idle_wait(0) <= std::time::Duration::from_secs(1),
+        "主循环的下一次唤醒不能晚于输入页面的超时"
+    );
+    assert!(app.tick_input_form(due));
+    assert!(app.input_form.is_none(), "所有字段超时完成后自动提交");
+    let pending = app
+        .pending_debug_launch
+        .as_ref()
+        .unwrap_or_else(|| panic!("超时后继续启动并停在 preLaunchTask: {}", app.status));
+    let PendingLaunchStep::Resolved(rc) = &pending.step else {
+        panic!("a resolved config waits on the task");
+    };
+    assert_eq!(rc.args, ["auto11", "opt2"]);
+}
+
+/// `$()` 页面先于原有 `${input:...}` 逐项询问；两者答案都进入同一个配置。
+#[test]
+fn launch_directives_then_existing_inputs_feed_the_same_launch() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives with input");
+    assert!(app.input_form.is_some());
+    assert!(app.input_prompt.is_none(), "$() 页面先打开");
+    // 直接 Enter 采用预填的 serial 默认值 11。
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none());
+    let prompt = app.input_prompt.as_ref().expect("随后询问 ${input:who}");
+    assert_eq!(prompt.title, "Who");
+    app.input_prompt.as_mut().unwrap().value = String::from("bob");
+    app.submit_input_prompt();
+    let pending = app
+        .pending_debug_launch
+        .as_ref()
+        .unwrap_or_else(|| panic!("launch waits on task: {}", app.status));
+    let PendingLaunchStep::Resolved(rc) = &pending.step else {
+        panic!("a resolved config waits on the task");
+    };
+    assert_eq!(rc.args, ["11", "bob"]);
+}
+
+/// compound 的所有成员配置共享同一个页面；答案按成员注入并继续启动。
+#[test]
+fn compound_directives_collect_all_members_and_feed_members_answers() {
+    let tmp = launch_directives_workspace();
+
+    // 多成员 compound：两个成员的 prompt/choice 都出现在同一页；Esc 取消。
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let compounds = crate::dap::configs::discover_compounds(tmp.path());
+    let two = compounds
+        .iter()
+        .find(|c| c.name == "Directives two members")
+        .unwrap();
+    app.launch_compound(two);
+    let form = app.input_form.as_ref().expect("compound 收集页面打开");
+    assert_eq!(form.fields.len(), 2);
+    assert_eq!(form.fields[0].prompt, "alpha");
+    assert_eq!(form.fields[1].prompt, "beta");
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none());
+
+    // 单成员 compound：提交后的答案要传给成员配置，并停在其 preLaunchTask。
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let compounds = crate::dap::configs::discover_compounds(tmp.path());
+    let one = compounds
+        .iter()
+        .find(|c| c.name == "Directives compound")
+        .unwrap();
+    app.launch_compound(one);
+    let form = app.input_form.as_ref().expect("compound 输入页面打开");
+    assert_eq!(form.fields.len(), 2);
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Char('2'), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(app.input_form.is_none());
+    let pending = app
+        .pending_debug_launch
+        .as_ref()
+        .unwrap_or_else(|| panic!("member launch parks behind its task: {}", app.status));
+    let PendingLaunchStep::Resolved(rc) = &pending.step else {
+        panic!("the member's resolved config waits on its task");
+    };
+    assert_eq!(rc.args, ["-l", "22", "opt2"]);
+}
+
+/// 输入页面的按键分派：文本编辑（Ctrl/Super 忽略、选中清除、移动/退格/删除、
+/// 多字节输入、粘贴换行/制表压空格）、choice（Home/End/左右环绕/数字键/Space/
+/// 普通字符忽略）与 Tab/Down/BackTab/Up 字段切换。
+#[test]
+fn launch_directives_key_branches_edit_text_and_choose_options() {
+    use crate::widgets::input_form::FormValue;
+
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives launch");
+    assert!(app.input_form.is_some());
+
+    let text_state = |app: &App| match &app.input_form.as_ref().expect("form").fields[0].value {
+        FormValue::Text {
+            value,
+            cursor,
+            selected,
+        } => (value.clone(), *cursor, *selected),
+        _ => panic!("first field is text"),
+    };
+    let choice_selected = |app: &App| {
+        match &app.input_form.as_ref().expect("form").fields[1].value {
+            FormValue::Choice { selected, .. } => *selected,
+            _ => panic!("second field is choice"),
+        }
+    };
+
+    // 默认值 11 整段选中；Ctrl/Super 修饰的字符被忽略，不清掉选中状态。
+    app.handle_key(key(KeyCode::Char('2'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('3'), KeyModifiers::SUPER))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("11"), 2, true));
+    // 选中状态 Backspace 清空整个字段；空字段 Delete 无变化。
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::new(), 0, false));
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::new(), 0, false));
+
+    // 输入、移动光标、退格、删除与多字节字符。
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("b"), 0, false));
+    app.handle_key(key(KeyCode::Char('参'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("参b"), 1, false));
+    app.handle_key(key(KeyCode::End, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE))
+        .unwrap();
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("参"), 1, false));
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("参"), 1, false));
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE))
+        .unwrap();
+    // 粘贴的换行与制表符压成空格。
+    app.handle_paste("x\ny\tz");
+    assert_eq!(text_state(&app), (String::from("x y z参"), 5, false));
+
+    // Down 从文本字段切到 choice。
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+    assert_eq!(app.input_form.as_ref().unwrap().focus, 1);
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE)).unwrap();
+    assert_eq!(choice_selected(&app), 0);
+    app.handle_key(key(KeyCode::End, KeyModifiers::NONE)).unwrap();
+    assert_eq!(choice_selected(&app), 2);
+    app.handle_key(key(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+    assert_eq!(choice_selected(&app), 1);
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+    assert_eq!(choice_selected(&app), 2);
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 0, "Space 切到下一项并环绕");
+    app.handle_key(key(KeyCode::Char('2'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 1);
+    app.handle_key(key(KeyCode::Char('3'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 2);
+    app.handle_key(key(KeyCode::Char('0'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 2, "0 不是选项编号");
+    app.handle_key(key(KeyCode::Char('9'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 2, "越界数字夹到最后一项");
+    app.handle_key(key(KeyCode::Char('q'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(choice_selected(&app), 2, "choice 字段忽略普通字符");
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+    assert_eq!(choice_selected(&app), 0, "Right 从最后一项环绕到第一项");
+
+    // BackTab 回到文本，Tab 回到 choice；Up/BackTab 从首个字段环绕。
+    app.handle_key(key(KeyCode::BackTab, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(app.input_form.as_ref().unwrap().focus, 0);
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+    assert_eq!(app.input_form.as_ref().unwrap().focus, 1);
+    app.handle_key(key(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+    assert_eq!(app.input_form.as_ref().unwrap().focus, 0, "Up 从首个字段环绕");
+    app.handle_key(key(KeyCode::BackTab, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        app.input_form.as_ref().unwrap().focus,
+        1,
+        "BackTab 从首个字段环绕"
+    );
+    let answers = app.input_form.as_ref().unwrap().answers();
+    assert_eq!(answers[r#"$(getstring "serial" default="11")"#], "x y z参");
+    assert_eq!(answers[r#"$(choice "mode" "opt1 | opt2 | opt3")"#], "opt1");
+}
+
+/// compound 成员的指令有错时在启动前报 compound 错误，不打开输入页面。
+#[test]
+fn launch_directives_compound_invalid_member_reports_error_without_form() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    let broken = crate::dap::configs::discover_compounds(tmp.path())
+        .into_iter()
+        .find(|c| c.name == "Directives broken")
+        .unwrap();
+    app.launch_compound(&broken);
+    assert!(app.input_form.is_none());
+    assert!(app.pending_debug_launch.is_none());
+    assert!(app.run_debug.feedback_is_error);
+    assert!(
+        app.status.contains("compound \"Directives broken\"")
+            && app.status.contains("invalid timeout"),
+        "{}",
+        app.status
+    );
+}
+
+/// 输入页面与设置编辑器叠在一起时，粘贴进入输入页面且不穿透到设置查询。
+#[test]
+fn launch_directives_paste_does_not_leak_to_settings_editor() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives launch");
+    assert!(app.input_form.is_some());
+    app.open_settings_editor();
+    assert!(app.settings_editor.is_some());
+    app.handle_paste("pasted\nvalue");
+    let answers = app.input_form.as_ref().unwrap().answers();
+    assert_eq!(
+        answers
+            .get(r#"$(getstring "serial" default="11")"#)
+            .map(String::as_str),
+        Some("pasted value")
+    );
+    assert!(
+        app.settings_editor.as_ref().unwrap().query.is_empty(),
+        "粘贴不应穿透到设置编辑器查询"
+    );
+}
+
+/// 输入页面拥有终端 caret 和屏幕阅读器播报，choice 字段聚焦时不绘制文本光标。
+#[test]
+fn launch_directives_own_modal_a11y_and_caret() {
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    launch_named_1424(&mut app, "Directives launch");
+    let (title, body) = app.modal_a11y().expect("input form a11y");
+    assert!(title.contains("Launch Inputs"), "{title}");
+    assert!(body.contains("Field 1 of 2: serial"), "{body}");
+    assert!(body.contains("Enter submits"), "{body}");
+    assert!(app.quick_input_owns_caret());
+
+    let mut term =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(
+        app.quick_input_caret().is_some(),
+        "文本字段聚焦时应把 caret 交给表单"
+    );
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE))
+        .unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert_eq!(app.quick_input_caret(), None, "choice 字段没有文本 caret");
+    let (_, body) = app.modal_a11y().expect("input form a11y");
+    assert!(body.contains("Field 2 of 2: mode"), "{body}");
+}

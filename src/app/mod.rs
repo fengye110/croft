@@ -45,6 +45,7 @@ mod host_integration;
 mod hover;
 mod icon_strips;
 mod inline_images;
+mod input_form;
 mod key_input;
 mod language_servers;
 mod memory_report;
@@ -3819,6 +3820,10 @@ pub struct App {
     /// Single-line input modal for SCM ops that need a typed value
     /// (clone URL, branch rename, remote name/URL, tag name).
     pub input_prompt: Option<crate::widgets::input_prompt::InputPrompt>,
+    /// launch.json `$(getstring ...)` / `$(choice ...)` 指令的统一输入页面。
+    pub input_form: Option<crate::widgets::input_form::InputForm>,
+    /// 输入页面提交后继续的启动目标（配置或 compound）。
+    input_form_then: Option<input_form::InputFormThen>,
     /// Single-choice picker for SCM ops that act on one of a git-owned list
     /// (apply/pop/drop a stash, delete a tag, remove/push-to a remote).
     pub list_picker: Option<crate::widgets::list_picker::ListPicker>,
@@ -5138,6 +5143,8 @@ impl App {
             branch_purpose: BranchPurpose::Checkout,
             blocked_switch: None,
             input_prompt: None,
+            input_form: None,
+            input_form_then: None,
             list_picker: None,
             session_channel: crate::session_host::InnerChannel::from_env(),
             session_participants: Vec::new(),
@@ -6944,6 +6951,9 @@ impl App {
         }
         if let Some(until) = self.zen_hint_until {
             cap(until);
+        }
+        if let Some(due) = self.input_form_deadline() {
+            cap(due);
         }
         if let Some(leader) = &self.cmd_k_leader {
             cap(leader.at + CMD_K_LEADER_TIMEOUT);

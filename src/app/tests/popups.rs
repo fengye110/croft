@@ -149,6 +149,18 @@ pub(super) fn open(app: &mut App, p: Popup) -> Option<std::os::unix::net::UnixSt
                 "line number",
             ));
         }
+        Popup::InputForm => {
+            app.input_form = Some(crate::widgets::input_form::InputForm::new(
+                "Demo",
+                vec![crate::widgets::input_form::InputFormField::text(
+                    "$(getstring \"value\")",
+                    "value",
+                    Some("11"),
+                    None,
+                )],
+                std::time::Instant::now(),
+            ));
+        }
         Popup::ListPicker => {
             app.list_picker = Some(crate::widgets::list_picker::ListPicker::new(
                 crate::widgets::list_picker::ListPurpose::ReviewPullRequest,
@@ -281,6 +293,10 @@ pub(super) fn close(app: &mut App, p: Popup) {
         Popup::BranchPicker => app.branch_picker = None,
         Popup::SettingsEditor => app.settings_editor = None,
         Popup::InputPrompt => app.input_prompt = None,
+        Popup::InputForm => {
+            app.input_form = None;
+            app.input_form_then = None;
+        }
         Popup::ListPicker => app.list_picker = None,
         Popup::CommitFilter => app.close_commit_filter_popup(),
         Popup::CommitBranch => app.close_commit_branch_popup(),
@@ -481,6 +497,7 @@ fn painter(p: Popup) -> &'static str {
         Popup::BranchPicker => "render_branch_picker",
         Popup::SettingsEditor => "render_settings_editor",
         Popup::InputPrompt => "render_input_prompt",
+        Popup::InputForm => "render_input_form",
         Popup::ListPicker => "render_list_picker",
         Popup::CommitFilter => "render_commit_filter_popup",
         Popup::CommitBranch => "render_commit_branch_popup",
@@ -811,6 +828,15 @@ fn typed_text(app: &App) -> Vec<(&'static str, Option<String>)> {
         (
             "input box",
             app.input_prompt.as_ref().map(|p| p.value.clone()),
+        ),
+        (
+            "input form",
+            app.input_form.as_ref().map(|form| {
+                form.answers()
+                    .into_values()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
         ),
         (
             "list picker",
