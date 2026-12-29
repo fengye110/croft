@@ -88,6 +88,89 @@ fn write_disasm_instruction(
     Ok(())
 }
 
+/// 某个源文件对应的全部函数反汇编（只依赖 ELF 的 DWARF 行表与函数符号）：
+/// 输出函数标签、`@ 文件名:行号` 注释与 `地址:  机器码  指令` 行。
+/// 仅把源码行表匹配、且确实有代码字节的函数纳入结果；没有任何指令时
+/// 返回错误，避免打开空汇编标签并绕过调用方回退。
+fn source_disasm_text_for_image(img: &Image, path: &str) -> Result<String> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let function_end = |start: u32, size: u64| -> u32 {
+        if size > 0 {
+            start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX))
+        } else {
+            img.funcs
+                .range(start.saturating_add(1)..)
+                .next()
+                .map(|(&next, _)| next)
+                .unwrap_or(u32::MAX)
+        }
+    };
+    let mut starts = BTreeSet::new();
+    for (&start, (_, size)) in &img.funcs {
+        let end = function_end(start, *size);
+        if img.lines.range(start..end).any(|(_, v)| {
+            v.as_ref()
+                .is_some_and(|(f, _)| f.as_path() == target.as_path())
+        }) {
+            starts.insert(start);
+        }
+    }
+    // 符号大小缺失或函数无符号时，按源码行地址反查所属函数起点。
+    for (&pc, v) in &img.lines {
+        if v.as_ref()
+            .is_none_or(|(f, _)| f.as_path() != target.as_path())
+            || !img.code.contains_key(&pc)
+        {
+            continue;
+        }
+        if let Some((&start, (_, size))) = img.funcs.range(..=pc).next_back() {
+            let end = function_end(start, *size);
+            if pc >= start && (pc < end || (end == start && pc == start)) {
+                starts.insert(start);
+            }
+        }
+    }
+    ensure!(!starts.is_empty(), "no disassembly for {path}");
+    let mut out = String::new();
+    let mut total = 0usize;
+    let mut sources = SourceLines::default();
+    for start in starts {
+        let (name, size) = img
+            .funcs
+            .get(&start)
+            .cloned()
+            .unwrap_or_else(|| (format!("{start:08x}"), 0));
+        let end = function_end(start, size);
+        // DWARF 行表/函数符号存在但代码区无字节时跳过，不输出只有函数
+        // 标签的空段落；最终一条指令都没有则返回错误。
+        if img.code.range(start..end).next().is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "{name}:")?;
+        let mut last_source = None;
+        for (&pc, bytes) in img.code.range(start..end) {
+            if total >= MAX_SOURCE_DISASM_INSTRUCTIONS {
+                out.push_str("@ disassembly truncated\n");
+                return Ok(out);
+            }
+            write_disasm_instruction(
+                img,
+                &mut out,
+                pc,
+                bytes,
+                &mut last_source,
+                &mut sources,
+            )?;
+            total += 1;
+        }
+    }
+    ensure!(total > 0, "no disassembly for {path}");
+    Ok(out)
+}
+
 impl Session {
     /// 函数的结束地址（exclusive）：符号大小优先，其次下一个函数起点。
     fn function_end(&self, start: u32, size: u64) -> u32 {
@@ -107,66 +190,7 @@ impl Session {
     /// 函数标签、`@ 文件名:行号` 注释与 `地址:  机器码  指令` 行。
     /// 只读 ELF 镜像，不访问目标内存，目标运行中也能生成。
     pub(super) fn source_disasm_text(&self, path: &str) -> Result<String> {
-        let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-        let mut starts = BTreeSet::new();
-        for (&start, (_, size)) in &self.img.funcs {
-            let end = self.function_end(start, *size);
-            if self.img.lines.range(start..end).any(|(_, v)| {
-                v.as_ref()
-                    .is_some_and(|(f, _)| f.as_path() == target.as_path())
-            }) {
-                starts.insert(start);
-            }
-        }
-        // 符号大小缺失或函数无符号时，按源码行地址反查所属函数起点。
-        for (&pc, v) in &self.img.lines {
-            if v.as_ref()
-                .is_none_or(|(f, _)| f.as_path() != target.as_path())
-                || !self.img.code.contains_key(&pc)
-            {
-                continue;
-            }
-            if let Some((&start, (_, size))) = self.img.funcs.range(..=pc).next_back() {
-                let end = self.function_end(start, *size);
-                if pc >= start && (pc < end || (end == start && pc == start)) {
-                    starts.insert(start);
-                }
-            }
-        }
-        ensure!(!starts.is_empty(), "no disassembly for {path}");
-        let mut out = String::new();
-        let mut total = 0usize;
-        let mut sources = SourceLines::default();
-        for start in starts {
-            let (name, size) = self
-                .img
-                .funcs
-                .get(&start)
-                .cloned()
-                .unwrap_or_else(|| (format!("{start:08x}"), 0));
-            let end = self.function_end(start, size);
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            writeln!(out, "{name}:")?;
-            let mut last_source = None;
-            for (&pc, bytes) in self.img.code.range(start..end) {
-                if total >= MAX_SOURCE_DISASM_INSTRUCTIONS {
-                    out.push_str("@ disassembly truncated\n");
-                    return Ok(out);
-                }
-                write_disasm_instruction(
-                    &self.img,
-                    &mut out,
-                    pc,
-                    bytes,
-                    &mut last_source,
-                    &mut sources,
-                )?;
-                total += 1;
-            }
-        }
-        Ok(out)
+        source_disasm_text_for_image(&self.img, path)
     }
 
     /// 某个地址所属函数的反汇编文本（含函数标签与跳转目标注释），返回
@@ -440,5 +464,44 @@ mod tests {
         )
         .unwrap();
         assert!(!out.contains("@ -> "), "非分支指令不应附目标注释: {out:?}");
+    }
+
+    #[test]
+    fn source_disasm_text_uses_dwarf_lines_for_asm_sources_and_rejects_empty_code() {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let map = serde_json::json!({"/fixture": tests.display().to_string()});
+        let fw_elf = tests.join("fw.elf");
+        let mut img = Image::load(fw_elf.to_str().unwrap(), &map).unwrap();
+
+        // 用 `.S` 汇编源路径替换 inc 函数的 DWARF 行表，验证现有行表路径
+        // （不依赖 .symtab STT_FILE）能把汇编源文件映射到对应函数。
+        let asm_path = "/fixture/context_gcc.S";
+        let inc_start = 0x0800_0000u32;
+        let inc_end = 0x0800_0018u32;
+        for (_, v) in img.lines.range_mut(inc_start..inc_end) {
+            if let Some((file, line)) = v.as_mut()
+                && file.file_name().and_then(|n| n.to_str()) == Some("fw.c")
+            {
+                *file = PathBuf::from(asm_path);
+                *line = (*line).min(3);
+            }
+        }
+        let out = source_disasm_text_for_image(&img, asm_path).unwrap();
+        assert!(out.contains("inc:"), "output={out}");
+        assert!(out.contains("08000000:"), "output={out}");
+        assert!(out.contains("@ context_gcc.S:"), "output={out}");
+        assert!(!out.contains("start:"), "不应混入其他源文件的函数:\n{out}");
+
+        // 代码字节缺失的函数必须跳过，避免输出只有 `name:` 的空标签；全部
+        // 没有指令时返回错误供调用方回退。
+        let fw_c = tests.join("fw.c");
+        let mut img = Image::load(fw_elf.to_str().unwrap(), &map).unwrap();
+        img.code.retain(|addr, _| !(inc_start..inc_end).contains(addr));
+        let out = source_disasm_text_for_image(&img, fw_c.to_str().unwrap()).unwrap();
+        assert!(!out.contains("inc:"), "无代码函数的空标签不应输出:\n{out}");
+        assert!(out.contains("start:"), "仍有代码的函数应正常输出:\n{out}");
+        img.code.clear();
+        let err = source_disasm_text_for_image(&img, fw_c.to_str().unwrap()).unwrap_err();
+        assert!(format!("{err}").contains("no disassembly"), "{err}");
     }
 }

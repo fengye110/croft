@@ -302,6 +302,21 @@ impl App {
         })
     }
 
+    /// 当前聚焦调试会话是否为内置 Cortex-M3 适配器。
+    pub(super) fn focused_is_cortex_m3(&self) -> bool {
+        self.debug
+            .sessions
+            .focused()
+            .is_some_and(|session| session.is_cortex_m3())
+    }
+
+    /// 停止跨源时是否应同步已打开的汇编视图：只有 Cortex-M3 会话打开的
+    /// 汇编才对应其 PC 与源码；普通 GDB/C 调试结束后残留的旧汇编标签不能
+    /// 参与跨源切换。
+    pub(super) fn can_sync_stop_disasm(&self) -> bool {
+        self.focused_is_cortex_m3() && self.has_open_disasm_view()
+    }
+
     fn group_shows_plain_source(&self, group: &EditorTabs) -> bool {
         let Some(path) = group.path.as_ref() else {
             return false;
@@ -912,6 +927,15 @@ impl App {
         pc: Option<u32>,
         keep_disasm_active: bool,
     ) {
+        if self
+            .debug
+            .sessions
+            .focused()
+            .is_some_and(|session| !session.is_cortex_m3())
+        {
+            self.reveal_debug_location(source, line);
+            return;
+        }
         self.cancel_pending_disasm_jump();
         let was_asm = keep_disasm_active && self.active_is_disasm();
         let previous_asm = if was_asm {
@@ -963,7 +987,6 @@ impl App {
                 request_seq,
                 source: source.to_path_buf(),
                 pc,
-                keep_disasm_active: was_asm,
             });
         } else {
             let name = display_file_name(source);
@@ -972,7 +995,8 @@ impl App {
     }
 
     /// 停止跨源码同步的 `croft/disassembleSource` 响应到达：在当前/旁侧
-    /// 汇编分屏打开并定位目标源码汇编，保持源码切换结果。
+    /// 汇编分屏打开并定位目标源码汇编，并按响应到达时的活动视图决定保持
+    /// 汇编还是切回源码（用户在请求在途时切到源码分屏则不再抢回焦点）。
     pub(super) fn apply_stop_source_disasm(
         &mut self,
         pending: PendingStopDisasm,
@@ -988,9 +1012,12 @@ impl App {
             return;
         }
         let label = disasm_label_for_source(&current_path);
+        // 以响应到达时的活动视图为准：请求在途期间用户若已切回源码分屏，
+        // 更新旁侧汇编后应保持源码活动，不能按发起时的状态把焦点抢回汇编。
+        let keep_disasm_active = self.active_is_disasm();
         let dest_dfs = if let Some((dfs, _)) = self.find_tab_location(&label) {
             Some(dfs)
-        } else if pending.keep_disasm_active && self.active_is_disasm() {
+        } else if keep_disasm_active {
             Some(self.editor_layout.active_dfs_index())
         } else {
             self.primary_disasm_group()
@@ -1004,7 +1031,7 @@ impl App {
             self.record_disasm_source(&label, &current_path);
         }
         let pc = current_pc.or(pending.pc);
-        if pending.keep_disasm_active {
+        if keep_disasm_active {
             self.sync_stop_lines(
                 Some((current_path.as_path(), current_line)),
                 pc,
@@ -2232,7 +2259,6 @@ board_remap:
             request_seq: 43,
             source: other,
             pc: Some(0x0800_0000),
-            keep_disasm_active: true,
         });
         app.debug.jump_address_seq = Some(7);
         app.cancel_pending_disasm_jump();

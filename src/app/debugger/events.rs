@@ -562,28 +562,34 @@ impl App {
                     changed = true;
                 }
                 let cross_source_stop = if has_source {
-                    loc.as_ref().filter(|loc| {
-                        self.debug.revealed_stop.as_ref() != Some(*loc)
-                            && self.has_open_disasm_view()
-                            && self.stop_source_differs(&loc.0)
-                    })
-                    .cloned()
+                    loc.as_ref()
+                        .filter(|loc| {
+                            self.debug.revealed_stop.as_ref() != Some(*loc)
+                                && self.stop_source_differs(&loc.0)
+                        })
+                        .cloned()
                 } else {
                     None
                 };
                 if let Some(loc) = cross_source_stop {
                     // 停止位置换到另一 C 源文件：打开并切换到对应源码；若
-                    // 汇编视图已打开，也同步切到该源码对应的汇编。原先活动
+                    // 当前是 Cortex-M3 会话且已打开汇编视图，也同步切到该
+                    // 源码对应的汇编。普通 GDB/C 调试遇到残留的旧汇编标签
+                    // 时只按源码定位，不能拿旧 ARM 汇编参与切换。原先活动
                     // 在汇编分屏时保持汇编活动，继续按指令粒度 F10/F11。
                     let keep_disasm_active = self.active_is_disasm();
                     let pc = self.stop_pc_for_source(&loc.0, loc.1);
                     self.debug.revealed_stop = Some(loc.clone());
-                    self.sync_stop_disasm_source(
-                        &loc.0,
-                        loc.1,
-                        pc,
-                        keep_disasm_active,
-                    );
+                    if self.can_sync_stop_disasm() {
+                        self.sync_stop_disasm_source(
+                            &loc.0,
+                            loc.1,
+                            pc,
+                            keep_disasm_active,
+                        );
+                    } else {
+                        self.reveal_debug_location(&loc.0, loc.1);
+                    }
                     self.refresh_inline_values();
                     changed = true;
                 } else if self.active_is_disasm() {

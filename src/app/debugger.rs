@@ -82,9 +82,6 @@ pub(super) struct PendingStopDisasm {
     pub(super) request_seq: i64,
     pub(super) source: PathBuf,
     pub(super) pc: Option<u32>,
-    /// 停止前活动视图是汇编：响应到达后继续保持目标汇编视图活动，便于
-    /// 后续 F10/F11 继续按指令粒度单步；否则更新汇编后切回目标源码标签。
-    pub(super) keep_disasm_active: bool,
 }
 
 /// Run and Debug's own state outside its view: the debug sessions and the

@@ -783,7 +783,7 @@ impl App {
                 if let Some((path, line)) = loc {
                     self.debug.revealed_stop = Some((path.clone(), line));
                     self.clear_inline_values();
-                    if self.has_open_disasm_view() && self.stop_source_differs(&path) {
+                    if self.can_sync_stop_disasm() && self.stop_source_differs(&path) {
                         let pc = self.stop_pc_for_source(&path, line);
                         self.sync_stop_disasm_source(&path, line, pc, false);
                     } else {

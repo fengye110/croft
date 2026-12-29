@@ -6425,6 +6425,154 @@ third:
     app.debug_stop();
 }
 
+/// 跨源停止的源码反汇编响应在途时用户切回源码分屏：响应到达后更新旁侧
+/// 汇编标签，但保持用户当前所在的源码分屏活动，不把焦点抢回汇编。
+#[test]
+fn asm_stop_response_keeps_user_switched_source_active() {
+    if !has_python3() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main.c");
+    let other = tmp.path().join("other.c");
+    std::fs::write(&main, "void inc(void) {\n  counter = x + 1;\n}\n").unwrap();
+    std::fs::write(
+        &other,
+        "/* 注释 */\n\nunsigned board_remap(unsigned x) {\n  unsigned y = x ^ 0x55;\n  return y + 3;\n}\n",
+    )
+    .unwrap();
+    let main_asm = "@ main.c:1\ninc:\n08000000:  81b0      sub sp, sp, 0x4\n";
+    let other_asm = "\
+board_remap:
+@ other.c:3: unsigned board_remap(unsigned x) {
+0800003c:  82b0      sub sp, sp, 0x8
+@ other.c:4: unsigned y = x ^ 0x55;
+0800003e:  0090      str r0, [sp, 0x4]
+";
+    let session = cortex_stop_adapter(tmp.path(), &main, &[(other.clone(), other_asm.to_owned())]);
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&main).unwrap();
+    app.debug.sessions.push("M3", session);
+    poll_until(&mut app, |a| {
+        a.debug.sessions.focused().is_some_and(|s| {
+            s.phase == crate::dap::session::SessionPhase::Stopped
+                && !s.stack_frames.is_empty()
+        })
+    });
+    app.open_source_disasm_result(&main, main_asm);
+    let main_label = app.editor.path.clone().expect("main.c 汇编标签");
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        let id = s.stack_frames[0].id;
+        s.stack_frames[0].name = String::from("board_remap");
+        s.stack_frames[0].path = Some(other.clone());
+        s.stack_frames[0].line = 3;
+        s.stack_frames[0].instruction = Some(0x0800_003e);
+        s.selected_frame = Some(id);
+        s.current_location = Some((other.clone(), 3));
+    }
+    app.poll_dap();
+    assert!(app.debug.pending_stop_disasm.is_some());
+    assert_eq!(app.editor.path, Some(main_label.clone()));
+
+    // 请求在途：用户切到左侧源码分屏，响应到达后不得把活动标签抢回汇编。
+    app.refocus_editor_group(0);
+    assert_eq!(app.editor.path.as_deref(), Some(other.as_path()));
+    poll_until(&mut app, |a| {
+        a.debug.pending_stop_disasm.is_none()
+            && a.editor_layout
+                .inactive_groups()
+                .next()
+                .and_then(|group| group.path.clone())
+                .is_some_and(|path| path != main_label)
+    });
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(other.as_path()),
+        "响应后应保持用户已切换到的源码分屏活动"
+    );
+    assert!(!app.editor.read_only);
+    assert_eq!(app.editor.cursor_row, 2);
+    assert_eq!(app.editor.stop_line, Some((other.clone(), 3)));
+    let right = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("右侧汇编分屏");
+    assert!(right.read_only);
+    let other_label = right.path.clone().expect("other.c 汇编标签");
+    assert_ne!(other_label, main_label);
+    assert_eq!(right.cursor_row, 4);
+    assert_eq!(right.stop_line, Some((other_label, 5)));
+
+    app.debug_stop();
+}
+
+/// 调试结束后残留的旧汇编分屏不应参与普通 GDB/C 调试的跨源停止同步：
+/// 非 Cortex-M3 会话只打开并切换目标源码，不请求 M3 汇编也不误切旧标签。
+#[test]
+fn non_cortex_stop_cross_source_ignores_stale_asm_views() {
+    if !has_python3() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.debug
+        .sessions
+        .push("P", stop_adapter(tmp.path(), false));
+    poll_until(&mut app, |a| {
+        a.debug.sessions.focused().is_some_and(|s| {
+            s.phase == crate::dap::session::SessionPhase::Stopped
+                && !s.stack_frames.is_empty()
+        })
+    });
+    let app_py = tmp.path().join("app.py");
+    let helper_py = tmp.path().join("helper.py");
+    std::fs::write(&helper_py, "x = 1\ny = 2\n").unwrap();
+    let stale_label = PathBuf::from("disasm/old/context.s");
+    app.open_disasm_view_split(
+        stale_label.clone(),
+        "08000000:  81b0      sub sp, sp, 0x4\n",
+    );
+    app.refocus_editor_group(0);
+    assert_eq!(app.editor.path.as_deref(), Some(app_py.as_path()));
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        let id = s.stack_frames[0].id;
+        s.stack_frames[0].name = String::from("helper");
+        s.stack_frames[0].path = Some(helper_py.clone());
+        s.stack_frames[0].line = 2;
+        s.stack_frames[0].instruction = None;
+        s.selected_frame = Some(id);
+        s.current_location = Some((helper_py.clone(), 2));
+    }
+    app.poll_dap();
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(helper_py.as_path()),
+        "非 Cortex-M3 跨源停止应正常切换到目标源码"
+    );
+    assert!(!app.editor.read_only);
+    assert_eq!(app.editor.stop_line, Some((helper_py, 2)));
+    assert!(
+        !app.status.contains("Could not request assembly"),
+        "非 Cortex-M3 不应进入 M3 汇编请求错误路径: {}",
+        app.status
+    );
+    let right = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("旧汇编分屏");
+    assert_eq!(
+        right.path,
+        Some(stale_label),
+        "旧汇编标签不应被误当成目标源码汇编切换"
+    );
+
+    app.debug_stop();
+}
+
 /// #1547: in screen reader mode, every breakpoint/step/continue stop is read
 /// with file, line and text (even on the same line), sourceless frames name
 /// the frame instead of a stale file, and pauses with screen reader off are
