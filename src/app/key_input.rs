@@ -1052,39 +1052,39 @@ impl App {
             self.finish_tour();
             return Ok(());
         }
-        if self.file_finder.is_some() {
+        if self.file_finder.is_some() && self.input_form.is_none() {
             self.handle_file_finder_key(key);
             return Ok(());
         }
-        if self.command_palette.is_some() {
+        if self.command_palette.is_some() && self.input_form.is_none() {
             self.handle_command_palette_key(key);
             return Ok(());
         }
-        if self.workspace_symbols.is_some() {
+        if self.workspace_symbols.is_some() && self.input_form.is_none() {
             self.handle_workspace_symbols_key(key);
             return Ok(());
         }
-        if self.go_to_symbol.is_some() {
+        if self.go_to_symbol.is_some() && self.input_form.is_none() {
             self.handle_go_to_symbol_key(key);
             return Ok(());
         }
-        if self.process_picker.is_some() {
+        if self.process_picker.is_some() && self.input_form.is_none() {
             self.handle_process_picker_key(key);
             return Ok(());
         }
-        if self.zoxide_jump.is_some() {
+        if self.zoxide_jump.is_some() && self.input_form.is_none() {
             self.handle_zoxide_jump_key(key);
             return Ok(());
         }
-        if self.path_picker.is_some() {
+        if self.path_picker.is_some() && self.input_form.is_none() {
             self.handle_path_picker_key(key);
             return Ok(());
         }
-        if self.command_history_popup.is_some() {
+        if self.command_history_popup.is_some() && self.input_form.is_none() {
             self.handle_command_history_key(key);
             return Ok(());
         }
-        if self.branch_picker.is_some() {
+        if self.branch_picker.is_some() && self.input_form.is_none() {
             self.handle_branch_picker_key(key);
             return Ok(());
         }

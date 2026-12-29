@@ -1022,6 +1022,76 @@ fn stacked_settings_editor_and_input_form_route_keys_and_paste_together() {
             "paste={paste} 时按键/粘贴都不应进入 Settings 查询"
         );
         assert_eq!(app.editor.lines.join("\n"), "keep");
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(
+            app.input_form.is_none(),
+            "paste={paste} 时 Esc 应关闭输入页面"
+        );
+        assert!(
+            app.settings_editor.is_some(),
+            "paste={paste} 时 Esc 不应关闭下层 Settings 编辑器"
+        );
+    }
+}
+
+/// 输入页面与渲染在它下方的弹窗（Quick Open、命令面板、符号选择等）叠在
+/// 一起时，按键、粘贴与 Esc 都必须落在最上层的输入页面，不能穿透到下层弹窗。
+#[test]
+fn stacked_lower_popups_and_input_form_route_keys_paste_and_esc_together() {
+    let lower = [
+        (Popup::FileFinder, "Quick Open"),
+        (Popup::CommandPalette, "palette"),
+        (Popup::GoToSymbol, "Go to Symbol"),
+        (Popup::WorkspaceSymbols, "workspace symbols"),
+        (Popup::PathPicker, "path picker"),
+        (Popup::CommandHistory, "command history"),
+        (Popup::BranchPicker, "branch picker"),
+    ];
+    for (popup, place) in lower {
+        for paste in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut app = paste_app(tmp.path(), Pane::Editor);
+            let _hooks = [open(&mut app, popup), open(&mut app, Popup::InputForm)];
+            assert!(popup.is_open(&app), "{popup:?} must count as open");
+            assert!(Popup::InputForm.is_open(&app));
+            let value_of = |text: Vec<(&'static str, Option<String>)>, name: &str| {
+                text.into_iter()
+                    .find(|(place, _)| *place == name)
+                    .and_then(|(_, value)| value)
+            };
+            let lower_before = value_of(typed_text(&app), place)
+                .unwrap_or_else(|| panic!("{popup:?} should have a text field"));
+            if paste {
+                app.handle_paste("zx");
+            } else {
+                for c in "zx".chars() {
+                    app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE))
+                        .unwrap();
+                }
+            }
+            let text = typed_text(&app);
+            assert_eq!(
+                value_of(text.clone(), "input form").as_deref(),
+                Some("zx"),
+                "{popup:?} paste={paste} 时按键/粘贴应进入输入页面"
+            );
+            assert_eq!(
+                value_of(text, place).as_deref(),
+                Some(lower_before.as_str()),
+                "{popup:?} paste={paste} 时下层弹窗查询不应收到按键/粘贴"
+            );
+            app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE))
+                .unwrap();
+            assert!(
+                app.input_form.is_none(),
+                "{popup:?} paste={paste} 时 Esc 应关闭输入页面"
+            );
+            assert!(
+                popup.is_open(&app),
+                "{popup:?} paste={paste} 时 Esc 不应关闭下层弹窗"
+            );
+        }
     }
 }
 

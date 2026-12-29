@@ -44,10 +44,10 @@ ARM 调试前，由用户启动探针对应的 GDB Server。建议使用 `-mcpu=
 launch.json 的 `env` 与配置字符串里的 `$(...)` 指令：
 
 - `env` 对象中的键值除传给被调试程序外，还可作为 `${键名}`（或 `${env:键名}`）在配置其他字段和 `env` 值中引用；查找时 launch.json 的 `env` 优先于 shell 环境变量，未定义时回退到 shell 环境变量（`${键名:-默认值}`/`${键名-默认值}` 等 bash 写法同样适用）。`env` 的值可以引用另一个 `env` 键（与声明顺序无关），循环依赖会在启动前报错；键值引用同名键（如 `"PATH": "${PATH}:/opt"`）时回退到 shell 中的同名变量。`env` 里同样支持下面的 `$(...)` 指令。
-- `$(getstring "提示" timeout=秒 default="默认值")`：文本输入，`timeout` 与 `default` 可选；字符串有空格时用单/双引号，否则可不加引号。
-- `$(choice "提示" "opt1 | opt2 | opt3" timeout=秒 default="opt2")`：单选，选项用 `|` 分割，`timeout` 与 `default` 可选；未写 `default` 时超时采用第一项。
+- `$(getstring "提示" timeout=秒 default="默认值")`：文本输入，`timeout` 与 `default` 可选；`timeout` 为秒（可小数，最大 86400 秒）；字符串有空格时用单/双引号，否则可不加引号。
+- `$(choice "提示" "opt1 | opt2 | opt3" timeout=秒 default="opt2")`：单选，选项用 `|` 分割，`timeout` 与 `default` 可选（`timeout` 上限同样为 86400 秒）；未写 `default` 时超时采用第一项。
 - `$(readfile 路径 default="回退")`：启动解析配置时读取 UTF-8 文本（相对路径以工作区根目录为基准，路径参数可含 `${...}` 变量），裁掉内容末尾换行；读取失败时使用 `default`，未写 `default` 报配置错误。
-- `$(shell "命令" timeout=秒 default="回退")`：启动解析配置时在工作区目录用 `sh -c`（Windows 为 `cmd /C`）执行命令，取 stdout 并裁掉末尾换行；`timeout` 为秒（可小数，未写默认 10 秒），超时、非零退出、无法启动或 stdout/stderr 合计超过 1 MiB 时终止整个命令组并使用 `default`，未写 `default` 报配置错误。命令含空格时必须用单/双引号包住；命令里的 `${...}` 只有 Croft 支持的变量（内建变量如 `${workspaceFolder}`、`${input:...}`、`${env:键名}`、多根 `${workspaceFolder:名称}`，以及 launch.json `env` 中定义的键和命中配置 `env` 的 `${键名:-默认值}`）在执行前展开，其余 `${...}`（如 shell 自身的 `${HOME}`、`${#PATH}`、`${PATH#*:}`、`${1:-x}`、`${IFS}`）和 `$变量` 原样交给 shell 处理。
+- `$(shell "命令" timeout=秒 default="回退")`：启动解析配置时在工作区目录用 `sh -c`（Windows 为 `cmd /C`）执行命令，取 stdout 并裁掉末尾换行；`timeout` 为秒（可小数，未写默认 10 秒，最大 86400 秒），超时、非零退出、无法启动或 stdout/stderr 合计超过 1 MiB 时终止整个命令组并使用 `default`，未写 `default` 报配置错误。命令含空格时必须用单/双引号包住；命令里的 `${...}` 只有 Croft 支持的变量（内建变量如 `${workspaceFolder}`、`${input:...}`、`${env:键名}`、多根 `${workspaceFolder:名称}`，以及 launch.json `env` 中定义的键和命中配置 `env` 的 `${键名:-默认值}`）在执行前展开，其余 `${...}`（如 shell 自身的 `${HOME}`、`${#PATH}`、`${PATH#*:}`、`${1:-x}`、`${IFS}`）和 `$变量` 原样交给 shell 处理。
 
 `getstring` / `choice` 会在启动配置（或 compound 的所有成员）时去重收集到同一个 `Launch Inputs` 页面：`Tab`/`Shift+Tab`/`↑`/`↓` 切换字段，`←`/`→`/`Home`/`End` 选择选项，`Space`/数字键直接选选项，`Enter` 提交，`Esc` 取消；编辑带 `timeout` 的字段会取消该字段的超时；到期且未编辑的字段自动采用默认值（choice 未写 `default` 时采用第一项），只有全部字段都按超时默认完成时才自动继续启动，存在无 `timeout` 字段时仍等待输入并手动提交。提交后答案按指令原文填回并替换到配置中，`args` 字符串形式再按空格拆分成独立参数。`readfile` / `shell` 自动求值，不进入输入页面；配置里没有 `getstring`/`choice` 时直接求值并启动。同一次启动解析中，展开后命令/路径、超时和默认值相同的自动指令只求值一次；同一原文在不同 `env` 上下文展开出不同命令时分别求值。
 

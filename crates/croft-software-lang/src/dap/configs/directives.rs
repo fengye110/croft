@@ -366,15 +366,24 @@ fn parse_shell(args: &[String]) -> Result<DirectiveKind, String> {
     })
 }
 
+/// `timeout=` 的合理上限：一天。既避免 `Duration` 溢出，也保证
+/// `Instant::checked_add` 在所有平台都能表示该截止时间。
+const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn parse_timeout(value: &str) -> Result<Duration, String> {
     let secs: f64 = value
         .trim()
         .parse()
         .map_err(|_| format!("invalid timeout \"{value}\""))?;
-    if !secs.is_finite() || secs < 0.0 || secs > u64::MAX as f64 {
+    if !secs.is_finite() || secs < 0.0 {
         return Err(format!("invalid timeout \"{value}\""));
     }
-    Ok(Duration::from_secs_f64(secs))
+    let timeout =
+        Duration::try_from_secs_f64(secs).map_err(|_| format!("invalid timeout \"{value}\""))?;
+    if timeout > MAX_TIMEOUT {
+        return Err(format!("invalid timeout \"{value}\""));
+    }
+    Ok(timeout)
 }
 
 #[cfg(test)]
@@ -679,6 +688,13 @@ mod tests {
             ("$(getstring)", "getstring expects a prompt string"),
             (r#"$(getstring "x" timeout=abc)"#, "invalid timeout"),
             (r#"$(getstring "x" timeout=-1)"#, "invalid timeout"),
+            (
+                r#"$(getstring "x" timeout=18446744073709551616)"#,
+                "invalid timeout",
+            ),
+            (r#"$(getstring "x" timeout=86401)"#, "invalid timeout"),
+            (r#"$(getstring "x" timeout=NaN)"#, "invalid timeout"),
+            (r#"$(getstring "x" timeout=inf)"#, "invalid timeout"),
             (r#"$(getstring "x" extra)"#, "unexpected argument"),
             (r#"$(choice "p")"#, "choice expects at least one option"),
             (
@@ -701,6 +717,11 @@ mod tests {
             (r#"$(shell "")"#, "shell expects a command"),
             (r#"$(shell "echo a" timeout=abc)"#, "invalid timeout"),
             (r#"$(shell "echo a" timeout=-1)"#, "invalid timeout"),
+            (
+                r#"$(shell "echo a" timeout=18446744073709551616)"#,
+                "invalid timeout",
+            ),
+            (r#"$(shell "echo a" timeout=1e19)"#, "invalid timeout"),
             (r#"$(shell "echo a" extra)"#, "shell: unexpected argument"),
             (r#"$(shell echo a)"#, "shell: unexpected argument"),
         ] {
@@ -710,6 +731,23 @@ mod tests {
                 err.contains(expected),
                 "args={args:?}: expected {expected:?} in {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn timeout_parse_accepts_limit_and_rejects_overflowing_or_non_finite_values() {
+        assert_eq!(parse_timeout("86400").unwrap(), MAX_TIMEOUT);
+        for value in [
+            "18446744073709551616",
+            "1e19",
+            "1e309",
+            "inf",
+            "NaN",
+            "-1",
+            "86400.1",
+        ] {
+            let err = parse_timeout(value).unwrap_err();
+            assert!(err.contains("invalid timeout"), "value={value:?}: {err:?}");
         }
     }
 }

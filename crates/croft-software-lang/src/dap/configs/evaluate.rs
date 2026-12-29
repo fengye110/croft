@@ -291,6 +291,9 @@ fn output_limit_error() -> String {
 }
 
 fn run_shell(command: &str, timeout: Duration, cwd: &Path) -> Result<String, String> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| format!("shell timeout {}s is too large", format_secs(timeout)))?;
     let mut cmd = shell_command(command);
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
@@ -319,7 +322,6 @@ fn run_shell(command: &str, timeout: Duration, cwd: &Path) -> Result<String, Str
         Arc::clone(&exceeded),
     );
     let stderr = start_pipe_reader(child.stderr.take(), total, Arc::clone(&exceeded));
-    let deadline = Instant::now().checked_add(timeout);
     let status = loop {
         if exceeded.load(Ordering::SeqCst) {
             kill_shell_tree(&mut child);
@@ -328,7 +330,7 @@ fn run_shell(command: &str, timeout: Duration, cwd: &Path) -> Result<String, Str
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                if Instant::now() >= deadline {
                     kill_shell_tree(&mut child);
                     return Err(format!(
                         "shell command timed out after {}s",
@@ -728,6 +730,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_rejects_timeout_that_instant_cannot_add() {
+        let ws = tempdir().unwrap();
+        let marker = ws.path().join("should-not-run");
+        let err = run_shell(
+            &format!("echo ran > {}", marker.display()),
+            Duration::MAX,
+            ws.path(),
+        )
+        .unwrap_err();
+        assert!(err.contains("timeout"), "{err}");
+        assert!(
+            !marker.exists(),
+            "Instant 无法表示的 timeout 必须在启动子进程前报错"
         );
     }
 
