@@ -178,8 +178,10 @@ impl App {
                 // 停止行（与 find_source_tab 的排除规则一致）。
                 let plain_tab = ed.diff.is_none() && ed.symbol_view.is_none();
                 let target = ed.path.as_ref().and_then(|path| {
-                    if plain_tab
-                        && let Some((spath, line)) = source
+                    if !plain_tab {
+                        return None;
+                    }
+                    if let Some((spath, line)) = source
                         && same_file_path(path, spath)
                     {
                         return Some((path.clone(), line));
@@ -693,13 +695,30 @@ inc:
 
         // Thumb PC 最低位为 1 时按 `& !1` 匹配偶数指令地址行。
         assert!(app.sync_stop_lines(Some((other.as_path(), 1)), Some(0x0800_0003), false));
-        let asm_tab = app
+        let asm_idx = app
             .editor
             .editors
             .iter()
-            .find(|e| e.path.as_deref() == Some(label.as_path()))
+            .position(|e| e.path.as_deref() == Some(label.as_path()))
             .expect("汇编标签");
-        assert_eq!(asm_tab.stop_line, Some((label.clone(), 3)));
+        assert_eq!(app.editor.editors[asm_idx].stop_line, Some((label.clone(), 3)));
+
+        // 汇编伪路径上的 symbol 局部标签即使地址表命中 PC 也不跟随停止行。
+        let asm_lines = app.editor.editors[asm_idx].lines.join("\n");
+        let asm_last = app.editor.editors[asm_idx].lines.len().saturating_sub(1);
+        app.editor.editors[asm_idx].symbol_view = Some(crate::symbol_range::SymbolView::new(
+            String::from("inc"),
+            asm_lines,
+            0,
+            asm_last,
+            app.editor.editors[asm_idx].edit_seq,
+            None,
+        ));
+        assert!(app.sync_stop_lines(Some((src.as_path(), 2)), Some(0x0800_0003), false));
+        assert_eq!(
+            app.editor.editors[asm_idx].stop_line, None,
+            "汇编伪路径的 symbol 标签同样不跟随停止行"
+        );
     }
 
     #[test]
