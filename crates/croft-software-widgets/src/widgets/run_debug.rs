@@ -40,6 +40,11 @@ const DBG_CURSOR_BG: Color = Color::Rgb(0x26, 0x4f, 0x78);
 const DBG_FIELD_BG: Color = Color::Rgb(0x0d, 0x11, 0x17); // REPL input field fill
 const DBG_PLACEHOLDER: Color = Color::Rgb(0x4b, 0x55, 0x63); // ghost hint text
 
+/// DEBUG CONSOLE 输出区未拖拽时的最大显示行数（内容少时按实际行数收缩）。
+const CONSOLE_DEFAULT_MAX_H: u16 = 6;
+/// DEBUG CONSOLE 输出区的最小高度（至少保留一行输出）。
+const CONSOLE_MIN_H: u16 = 1;
+
 /// One button of the debug toolbar (#1545): VS Code's debug toolbar,
 /// docked at the top of the Run and Debug panel while a session is live,
 /// so a session can be driven by mouse when the F-keys never arrive.
@@ -637,6 +642,27 @@ pub struct RunDebugPanel {
     /// Tail of the debug console (program output + REPL echoes/results), set by
     /// the app each refresh; rendered below the variables tree.
     pub console_tail: Vec<crate::ansi_text::AnsiLine>,
+    /// 用户拖拽分隔条后的 DEBUG CONSOLE 输出区高度；`None` 时按内容自动增长
+    /// （最多 [`CONSOLE_DEFAULT_MAX_H`] 行）。
+    pub console_height: Option<u16>,
+    /// 点击 "DEBUG CONSOLE" 标题折叠/展开输出区（标题与输入框保留）。
+    pub console_collapsed: bool,
+    /// 输出区滚动偏移（从换行后第一行算起的行数）与是否跟随最新输出。
+    console_scroll: usize,
+    console_follow: bool,
+    /// 本帧控制台输出区、它的滚动条与可拖拽分隔条的屏幕命中区。
+    pub last_console_area: Rect,
+    pub last_console_scrollbar: Rect,
+    pub last_console_splitter: Rect,
+    /// 本帧 "DEBUG CONSOLE" 标题行，点击折叠/展开。
+    pub last_console_label: Rect,
+    /// 本帧控制台输出区实际高度与该面板下可拖到的最大高度。
+    pub last_console_height: u16,
+    pub last_console_max_height: u16,
+    /// 本帧换行后的总行数与可见行数，供滚动条拖动使用。
+    last_console_total_rows: usize,
+    last_console_view_h: u16,
+    last_console_max_scroll: usize,
     /// Current REPL input line, rendered as a `❯` prompt at the panel bottom.
     pub repl_input: String,
     repl: repl::ReplState,
@@ -691,6 +717,19 @@ impl RunDebugPanel {
             last_scrollbar: Rect::default(),
             replaced_debug_rows: None,
             console_tail: Vec::new(),
+            console_height: None,
+            console_collapsed: false,
+            console_scroll: 0,
+            console_follow: true,
+            last_console_area: Rect::default(),
+            last_console_scrollbar: Rect::default(),
+            last_console_splitter: Rect::default(),
+            last_console_label: Rect::default(),
+            last_console_height: 0,
+            last_console_max_height: 0,
+            last_console_total_rows: 0,
+            last_console_view_h: 0,
+            last_console_max_scroll: 0,
             repl_input: String::new(),
             repl: repl::ReplState::default(),
             repl_caret: None,
@@ -1115,6 +1154,79 @@ impl RunDebugPanel {
         rows
     }
 
+    /// All console tail rows wrapped to `width`, oldest first, each with
+    /// whether its line is a REPL echo (`❯ expr`). The active panel slices
+    /// this window by `console_scroll` so the vertical scrollbar can reach
+    /// every line instead of only the newest six.
+    fn console_all_rows(&self, width: usize) -> Vec<(ConsoleRow, bool)> {
+        let mut rows = Vec::new();
+        for line in &self.console_tail {
+            let echo = line.text.starts_with('❯');
+            for row in wrap_console_line_tail(line, width, usize::MAX) {
+                rows.push((row, echo));
+            }
+        }
+        rows
+    }
+
+    /// 新会话或清空控制台时回到最新输出并取消滚动位置。
+    pub fn reset_console_view(&mut self) {
+        self.console_scroll = 0;
+        self.console_follow = true;
+    }
+
+    /// 鼠标滚轮滚 DEBUG CONSOLE 输出区；向下滚到底恢复自动跟随新输出。
+    pub fn scroll_console_by(&mut self, rows: isize) {
+        if self.last_console_max_scroll == 0 {
+            return;
+        }
+        if rows < 0 {
+            self.console_follow = false;
+        }
+        let next = self
+            .console_scroll
+            .saturating_add_signed(rows)
+            .min(self.last_console_max_scroll);
+        self.console_scroll = next;
+        if next >= self.last_console_max_scroll {
+            self.console_follow = true;
+        }
+    }
+
+    /// 点击/拖动控制台滚动条到屏幕行 `y`。
+    pub fn scroll_console_to_bar_y(&mut self, y: u16) {
+        if let Some(bar) = scrollbar::vertical_metrics(
+            self.last_console_scrollbar,
+            self.last_console_total_rows,
+            self.last_console_view_h as usize,
+            self.console_scroll,
+        ) {
+            let target = scrollbar::scroll_for_y(bar, y);
+            self.console_scroll = target;
+            self.console_follow = target >= self.last_console_max_scroll;
+        }
+    }
+
+    /// 切换 DEBUG CONSOLE 输出区的折叠状态（输入框与标题保留）。
+    pub fn toggle_console_collapsed(&mut self) {
+        self.console_collapsed = !self.console_collapsed;
+        self.hint_revision = self.hint_revision.wrapping_add(1);
+    }
+
+    /// 点击是否落在 "DEBUG CONSOLE" 标题行上（折叠/展开）。
+    pub fn console_label_at(&self, x: u16, y: u16) -> bool {
+        self.debug_active && crate::widgets::hover::contains(self.last_console_label, Some((x, y)))
+    }
+
+    /// 拖动分隔条：指针相对按下点每上移一行，输出区高度增加一行。
+    pub fn drag_console_height(&mut self, start_rows: u16, press_row: u16, row: u16) {
+        let max = self.last_console_max_height.max(CONSOLE_MIN_H);
+        let delta = i32::from(press_row) - i32::from(row);
+        let raw = i32::from(start_rows) + delta;
+        let h = raw.clamp(i32::from(CONSOLE_MIN_H), i32::from(max)) as u16;
+        self.console_height = Some(h);
+    }
+
     /// Render the paused-state tree (Variant A / Darcula): a status pill, the
     /// call-stack + variables tree with type-coloured values, then the console
     /// and a REPL bar pinned to the bottom. Records `last_debug_row_y0` /
@@ -1178,25 +1290,72 @@ impl RunDebugPanel {
 
         // Reserve the bottom for the console + the REPL input area. The input
         // area is 2 rows: a "DEBUG CONSOLE" label and the filled input field.
-        // The console is sized to its actual row count (capped at 6) so the
-        // newest line sits directly above the label and output grows UPWARD,
-        // like a terminal — never floating at the top of a fixed-height box.
+        // 控制台输出区默认按实际行数向上生长（最多 6 行），拖拽分隔条后固定为
+        // 用户高度；内容超出时右侧画垂直滚动条并按滚动位置切片显示。
         // Lines wrap to the panel's width rather than clip at its edge (#867).
         let bottom = inner.y + inner.height;
         let input_h: u16 = 2;
+        let field_y = bottom.saturating_sub(1);
+        let label_y = bottom.saturating_sub(2);
+        // 控制台与输入区之外至少给调试树留 1 行；显示分隔条时也占这 2 行预算
+        // 中的 1 行，因此默认 6 行高度与原来一致。
         let console_avail = bottom.saturating_sub(y).saturating_sub(input_h + 2);
-        let console_w = inner.width.saturating_sub(2);
+        let base_w = inner.width.saturating_sub(2);
         // Completion choices temporarily take the console rows. They never
         // cover debug controls or become click targets in the tree.
         let choices = self.repl.items.len().min(6).min(console_avail as usize);
-        let console_rows = if choices > 0 {
+        let mut console_w = base_w;
+        let mut console_lines = if choices > 0 || self.console_collapsed {
             Vec::new()
         } else {
-            self.console_rows(console_w as usize, console_avail.min(6) as usize)
+            self.console_all_rows(base_w as usize)
         };
-        let console_h = console_rows.len().max(choices) as u16;
-        let rows_bottom = bottom.saturating_sub(input_h + console_h);
+        let console_h = if choices > 0 {
+            choices as u16
+        } else if console_lines.is_empty() || console_avail == 0 {
+            0
+        } else {
+            match self.console_height {
+                Some(h) => h.clamp(CONSOLE_MIN_H, console_avail),
+                None => (console_lines.len().min(CONSOLE_DEFAULT_MAX_H as usize) as u16)
+                    .min(console_avail),
+            }
+        };
+        let mut show_console_bar = console_h > 0 && console_lines.len() > console_h as usize;
+        if show_console_bar && base_w > 1 {
+            // 预留最右 1 列给滚动条，按更窄的内容宽度重新换行。
+            console_w = base_w - 1;
+            console_lines = self.console_all_rows(console_w as usize);
+            show_console_bar = console_lines.len() > console_h as usize;
+        } else if base_w <= 1 {
+            show_console_bar = false;
+        }
+        let console_total = console_lines.len();
+        let console_shown = choices == 0 && console_h > 0;
+        let console_max_scroll = if console_shown {
+            console_total.saturating_sub(console_h as usize)
+        } else {
+            0
+        };
+        if console_shown {
+            if self.console_follow {
+                self.console_scroll = console_max_scroll;
+            } else {
+                self.console_scroll = self.console_scroll.min(console_max_scroll);
+            }
+        }
+        let console_visible =
+            (console_h as usize).min(console_total.saturating_sub(self.console_scroll));
+        let console_y0 = label_y.saturating_sub(console_h);
+        let show_splitter = choices == 0 && console_h > 0;
+        let rows_bottom = if show_splitter {
+            console_y0.saturating_sub(1)
+        } else {
+            console_y0
+        };
         let rows_area_h = rows_bottom.saturating_sub(y) as usize;
+        self.last_console_height = console_h;
+        self.last_console_max_height = console_avail;
         // A resize, arriving console output or a collapsed subtree can
         // change the last page without any navigation (#962).
         self.last_debug_row_y0 = y;
@@ -1578,35 +1737,81 @@ impl RunDebugPanel {
             scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
         }
 
+        if show_splitter {
+            // 调试树与 DEBUG CONSOLE 输出区之间的分隔条：拖动调整输出区高度。
+            let splitter = Rect {
+                x: inner.x,
+                y: rows_bottom,
+                width: inner.width,
+                height: 1,
+            };
+            let hovered = crate::widgets::hover::contains(splitter, cx.pointer);
+            let style = Style::default().fg(if hovered {
+                cx.theme.ui(Color::Rgb(0x6e, 0x86, 0xa8))
+            } else {
+                cx.theme.ui(Color::Rgb(0x40, 0x48, 0x58))
+            });
+            for x in inner.x..inner.x + inner.width {
+                buf.set_string(x, rows_bottom, "─", style);
+            }
+            self.last_console_splitter = splitter;
+        }
+
+        // 控制台输出区：固定高度的滚动窗口，内容底部贴住 "DEBUG CONSOLE" 标签。
+        if choices == 0 && console_h > 0 {
+            let console_draw_y = console_y0 + console_h.saturating_sub(console_visible as u16);
+            for (i, (row, echo)) in console_lines
+                .iter()
+                .skip(self.console_scroll)
+                .take(console_visible)
+                .enumerate()
+            {
+                let style = if *echo {
+                    Style::default().fg(cx.theme.ui(DBG_ACCENT))
+                } else {
+                    Style::default().fg(cx.theme.ui(DBG_LOC))
+                };
+                put_console_row(
+                    cx,
+                    buf,
+                    inner.x + 1,
+                    console_draw_y + i as u16,
+                    row,
+                    console_w,
+                    style,
+                );
+            }
+            self.last_console_area = Rect::new(inner.x, console_y0, inner.width, console_h);
+            self.last_console_total_rows = console_total;
+            self.last_console_view_h = console_h;
+            self.last_console_max_scroll = console_max_scroll;
+            if show_console_bar
+                && let Some(bar) = scrollbar::vertical_metrics(
+                    Rect::new(right - 1, console_y0, 1, console_h),
+                    console_total,
+                    console_h as usize,
+                    self.console_scroll,
+                )
+            {
+                self.last_console_scrollbar = bar.area;
+                scrollbar::render_vertical_on_chrome(buf, bar, cx.focused, cx.theme);
+            }
+        }
+
         // Bottom-up: the input field is the last row, the "DEBUG CONSOLE" label
         // the row above it, and any console output sits above that.
-        let field_y = bottom - 1;
         self.last_prompt_area = Rect {
             x: inner.x,
             y: field_y,
             width: inner.width,
             height: 1,
         };
-        let label_y = bottom - 2;
-
-        // Console: program output + REPL echoes, above the label.
-        let console_y0 = label_y.saturating_sub(console_h);
-        for (i, (row, echo)) in console_rows.iter().enumerate() {
-            let style = if *echo {
-                Style::default().fg(cx.theme.ui(DBG_ACCENT))
-            } else {
-                Style::default().fg(cx.theme.ui(DBG_LOC))
-            };
-            put_console_row(
-                cx,
-                buf,
-                inner.x + 1,
-                console_y0 + i as u16,
-                row,
-                console_w,
-                style,
-            );
-        }
+        self.last_console_label = Rect {
+            x: inner.x,
+            y: label_y,
+            width: inner.width,
+            height: 1,
+        };
 
         let label = if choices > 0 {
             self.render_repl_completions(
@@ -1620,7 +1825,14 @@ impl RunDebugPanel {
                 self.repl.items.len()
             )
         } else {
-            String::from("DEBUG CONSOLE")
+            format!(
+                "{} DEBUG CONSOLE",
+                if self.console_collapsed {
+                    "\u{25b8}"
+                } else {
+                    "\u{25be}"
+                }
+            )
         };
         // "DEBUG CONSOLE" label above the field.
         put_clipped(
@@ -1772,6 +1984,15 @@ impl RunDebugPanel {
         self.last_debug_rows_shown = 0;
         self.repl.area = Rect::default();
         self.last_scrollbar = Rect::default();
+        self.last_console_area = Rect::default();
+        self.last_console_scrollbar = Rect::default();
+        self.last_console_splitter = Rect::default();
+        self.last_console_label = Rect::default();
+        self.last_console_height = 0;
+        self.last_console_max_height = 0;
+        self.last_console_total_rows = 0;
+        self.last_console_view_h = 0;
+        self.last_console_max_scroll = 0;
         if inner.height == 0 || inner.width == 0 {
             return;
         }
@@ -3248,6 +3469,191 @@ mod tests {
                 panel.set_active_file(Some(PathBuf::from("/work/run_me.rs")));
                 let area = Rect::new(0, 0, width, height);
                 panel.draw(&ViewCx::default(), area, &mut Buffer::empty(area));
+            }
+        }
+    }
+
+    /// DEBUG CONSOLE 输出区：内容超出 6 行时画出分隔条与滚动条，滚轮/滚动条
+    /// 可查看更早行；高度可拖拽调整并夹在 [1, 最大可用高度]。
+    #[test]
+    fn debug_console_splits_resizes_and_scrolls() {
+        let area = Rect::new(0, 0, 40, 24);
+        let mut panel = RunDebugPanel::new();
+        panel.debug_active = true;
+        panel.debug_status = String::from("Paused");
+        panel.debug_rows = vec![DebugRow {
+            indent: 0,
+            kind: DebugRowKind::Header {
+                title: "VARIABLES".into(),
+                open: true,
+            },
+        }];
+        panel.console_tail = plain_lines((0..30).map(|i| format!("line {i:02}")));
+
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("▾ DEBUG CONSOLE"), "{dump}");
+        assert_eq!(panel.last_console_height, 6, "默认最多 6 行");
+        assert_eq!(panel.last_console_area.height, 6);
+        assert_eq!(
+            panel.last_console_splitter.y + 1,
+            panel.last_console_area.y,
+            "分隔条紧贴输出区上方"
+        );
+        let bar = panel.last_console_scrollbar;
+        assert_eq!(bar.width, 1);
+        assert_eq!(bar.height, 6);
+        assert_eq!(bar.x, area.x + area.width - 2, "滚动条在面板右侧内沿");
+        assert_eq!(bar.y, panel.last_console_area.y);
+        assert!(dump.contains("line 29"), "默认贴底显示最新行：\n{dump}");
+        assert!(!dump.contains("line 23"), "默认只显示最后 6 行：\n{dump}");
+
+        // 滚轮向上滚 6 行：内容上移，最新行滚出视口。
+        panel.scroll_console_by(-6);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 18"), "{dump}");
+        assert!(!dump.contains("line 29"), "{dump}");
+
+        // 滚动条点击顶部/底部：到第一行与最后一行。
+        panel.scroll_console_to_bar_y(bar.y);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 00"), "{dump}");
+        assert!(!dump.contains("line 18"), "{dump}");
+        panel.scroll_console_to_bar_y(bar.y + bar.height - 1);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 29"), "{dump}");
+
+        // 向上滚动后新输出到来保持原位置；滚回底部恢复自动跟随新行。
+        panel.scroll_console_by(-6);
+        panel.console_tail.push(AnsiLine::plain("line 30"));
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 18"), "{dump}");
+        assert!(
+            !dump.contains("line 30"),
+            "未回到底部不跳转到新输出：\n{dump}"
+        );
+        panel.scroll_console_by(1000);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 30"), "滚到底部恢复跟随新输出：\n{dump}");
+
+        // 拖拽分隔条：向上 4 行 -> 10 行；向下越界夹到 1 行；向上越界夹到最大值 16。
+        panel.drag_console_height(6, 14, 10);
+        assert_eq!(panel.console_height, Some(10));
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 10);
+        panel.drag_console_height(10, 10, 30);
+        assert_eq!(panel.console_height, Some(1));
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 1);
+        panel.drag_console_height(1, 30, 0);
+        assert_eq!(panel.console_height, Some(panel.last_console_max_height));
+        assert_eq!(panel.last_console_max_height, 16);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 16);
+
+        // 标题折叠：输出区、分隔条、滚动条全部隐藏；展开恢复固定的 10 行。
+        panel.console_height = Some(10);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        panel.toggle_console_collapsed();
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("▸ DEBUG CONSOLE"), "{dump}");
+        assert!(!dump.contains("line 29"), "{dump}");
+        assert_eq!(panel.last_console_height, 0);
+        assert_eq!(panel.last_console_area, Rect::default());
+        assert_eq!(panel.last_console_splitter, Rect::default());
+        assert_eq!(panel.last_console_scrollbar, Rect::default());
+        panel.toggle_console_collapsed();
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("▾ DEBUG CONSOLE"), "{dump}");
+        assert_eq!(panel.last_console_height, 10, "展开保持拖拽后的高度");
+        assert!(dump.contains("line 29"), "{dump}");
+
+        // 新会话重置回底部跟随；标题命中只在调试会话激活时生效。
+        panel.scroll_console_by(-100);
+        panel.reset_console_view();
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("line 30"), "重置后回到最新输出：\n{dump}");
+        let label = panel.last_console_label;
+        assert!(panel.console_label_at(label.x + 1, label.y));
+        panel.debug_active = false;
+        assert!(!panel.console_label_at(label.x + 1, label.y));
+    }
+
+    /// 控制台自动高度仍按内容收缩（内容少于 6 行时不占满 6 行），固定高度
+    /// 在内容变少时保持用户设定的高度。
+    #[test]
+    fn debug_console_auto_height_shrinks_and_fixed_height_holds() {
+        let area = Rect::new(0, 0, 40, 24);
+        let mut panel = RunDebugPanel::new();
+        panel.debug_active = true;
+        panel.debug_status = String::from("Paused");
+        panel.console_tail = plain_lines(["one", "two"]);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 2);
+        assert_eq!(
+            panel.last_console_scrollbar,
+            Rect::default(),
+            "未溢出无滚动条"
+        );
+
+        // 无溢出时滚轮滚动不改变任何可见内容。
+        panel.scroll_console_by(-3);
+        panel.scroll_console_by(3);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 2);
+
+        panel.console_height = Some(4);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 4);
+        assert_eq!(panel.last_console_scrollbar, Rect::default());
+    }
+
+    /// 调试活动态（含高输出、固定高度、折叠）在极小尺寸下也不能 panic。
+    #[test]
+    fn rendering_debug_console_at_narrow_widths_does_not_panic() {
+        for width in 1u16..40 {
+            for height in 1u16..30 {
+                for (fixed, collapsed) in [(None, false), (Some(8), false), (None, true)] {
+                    let mut panel = RunDebugPanel::new();
+                    panel.debug_active = true;
+                    panel.debug_status = String::from("Paused");
+                    panel.debug_rows = vec![DebugRow {
+                        indent: 0,
+                        kind: DebugRowKind::Header {
+                            title: "VARIABLES".into(),
+                            open: true,
+                        },
+                    }];
+                    panel.console_tail = plain_lines((0..20).map(|i| format!("console {i:02}")));
+                    panel.console_height = fixed;
+                    panel.console_collapsed = collapsed;
+                    let area = Rect::new(0, 0, width, height);
+                    panel.draw(&ViewCx::default(), area, &mut Buffer::empty(area));
+                }
             }
         }
     }

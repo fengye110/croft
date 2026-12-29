@@ -8533,3 +8533,129 @@ fn f5_on_a_rust_file_builds_it_off_the_ui_thread() {
         );
     });
 }
+
+/// DEBUG CONSOLE 输出区：拖拽分隔条调整高度、控制台独立滚轮与滚动条滚动、
+/// 点击标题折叠/展开（展开保留调整后的高度），以及鼠标悬停提示。
+#[test]
+fn debug_console_splitter_wheel_scrollbar_and_fold() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_debug_rows(tmp.path());
+    app.run_debug.console_tail = (0..30)
+        .map(|i| crate::ansi_text::AnsiLine::plain(format!("log {i:02}")))
+        .collect();
+    draw(&mut app, 120, 40);
+    assert_eq!(app.run_debug.last_console_height, 6);
+
+    let splitter = app.run_debug.last_console_splitter;
+    let bar = app.run_debug.last_console_scrollbar;
+    let area = app.run_debug.last_console_area;
+    assert!(splitter.width > 1 && splitter.height == 1);
+    assert_eq!(splitter.y + 1, area.y);
+    assert_eq!(bar.width, 1);
+    assert_eq!(bar.height, 6);
+    assert_eq!(
+        app.ui_tooltip_at(splitter.x + 2, splitter.y),
+        Some("Drag to resize")
+    );
+    let label = app.run_debug.last_console_label;
+    assert_eq!(
+        app.ui_tooltip_at(label.x + 2, label.y),
+        Some("Collapse Debug Console")
+    );
+
+    // 控制台区滚轮只滚动控制台，不滚动调试树。
+    let tree_scroll = app.run_debug.debug_scroll;
+    wheel(&mut app, MouseEventKind::ScrollUp, area.x + 1, area.y);
+    assert_eq!(app.run_debug.debug_scroll, tree_scroll);
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(screen.contains("log 21"), "{screen}");
+    assert!(!screen.contains("log 29"), "{screen}");
+    for _ in 0..12 {
+        wheel(&mut app, MouseEventKind::ScrollDown, area.x + 1, area.y);
+    }
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(screen.contains("log 29"), "{screen}");
+
+    // 拖动分隔条向上 4 行：高度 6 -> 10。
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y,
+    ));
+    assert_eq!(
+        app.gesture,
+        Some(Gesture::Splitter(SplitterDrag::RunDebugConsole {
+            press_row: splitter.y,
+            start_rows: 6,
+        }))
+    );
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y - 4,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        splitter.x + 2,
+        splitter.y - 4,
+    ));
+    draw(&mut app, 120, 40);
+    assert_eq!(app.run_debug.console_height, Some(10));
+    assert_eq!(app.run_debug.last_console_height, 10);
+
+    // 点击标题折叠/展开：展开保持拖拽后的高度。
+    let label = app.run_debug.last_console_label;
+    left_click(&mut app, label.x + 2, label.y);
+    draw(&mut app, 120, 40);
+    assert!(app.run_debug.console_collapsed);
+    assert_eq!(app.run_debug.last_console_height, 0);
+    assert_eq!(app.run_debug.last_console_splitter, Rect::default());
+    assert_eq!(app.run_debug.last_console_scrollbar, Rect::default());
+    let label = app.run_debug.last_console_label;
+    assert_eq!(
+        app.ui_tooltip_at(label.x + 2, label.y),
+        Some("Expand Debug Console")
+    );
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(screen.contains("▸ DEBUG CONSOLE"), "{screen}");
+    assert!(!screen.contains("log 29"), "{screen}");
+
+    left_click(&mut app, label.x + 2, label.y);
+    draw(&mut app, 120, 40);
+    assert!(!app.run_debug.console_collapsed);
+    assert_eq!(app.run_debug.last_console_height, 10);
+
+    // 控制台滚动条：点击顶部回到第一行，拖到底部回到最新行。
+    let bar = app.run_debug.last_console_scrollbar;
+    left_click(&mut app, bar.x, bar.y);
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bar.y));
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(screen.contains("log 00"), "{screen}");
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), bar.x, bar.y));
+    assert_eq!(app.gesture, Some(Gesture::Scrollbar(Bar::RunDebugConsole)));
+    let bottom = bar.y + bar.height - 1;
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        bar.x,
+        bottom,
+    ));
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bottom));
+    let screen = draw_screen(&mut app, 120, 40);
+    assert!(screen.contains("log 29"), "{screen}");
+}
+
+/// 调试控制台尾部保留 200 行，寄存器列表等长输出向上滚动仍能看到更早输出。
+#[test]
+fn debug_console_tail_keeps_200_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = app_with_debug_rows(tmp.path());
+    app.debug.console = (0..250)
+        .map(|i| crate::ansi_text::AnsiLine::plain(format!("console {i:03}")))
+        .collect();
+    app.run_debug.session_ended = true;
+    app.refresh_debug_panel();
+    assert_eq!(app.run_debug.console_tail.len(), 200);
+    assert_eq!(app.run_debug.console_tail[0].text, "console 050");
+    assert_eq!(app.run_debug.console_tail[199].text, "console 249");
+}

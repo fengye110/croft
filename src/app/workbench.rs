@@ -548,6 +548,12 @@ pub(super) enum SplitterDrag {
     /// Dragging the top edge of Source Control's COMMITS graph: the pointer
     /// row sets how many rows the graph keeps at the bottom of the side bar.
     ScmCommits,
+    /// 拖动 Run & Debug 面板中调试树与 DEBUG CONSOLE 输出区之间的分隔条：
+    /// 指针相对按下点每上移一行，控制台输出区增高一行。
+    RunDebugConsole {
+        press_row: u16,
+        start_rows: u16,
+    },
 }
 
 /// State for an in-progress drag inside the explorer pane. The drag is only
@@ -668,6 +674,8 @@ pub(super) enum Bar {
     Search,
     SourceControl,
     RunDebug,
+    /// Run & Debug 面板里 DEBUG CONSOLE 输出区的滚动条（与调试树分开）。
+    RunDebugConsole,
     Testing,
     CommitGraph,
     Problems,
@@ -2346,6 +2354,13 @@ impl App {
                     .max(floor);
                 self.commit_graph.pinned_height =
                     Some(bottom.saturating_sub(row).clamp(floor, max));
+            }
+            SplitterDrag::RunDebugConsole {
+                press_row,
+                start_rows,
+            } => {
+                self.run_debug
+                    .drag_console_height(*start_rows, *press_row, row);
             }
         }
     }

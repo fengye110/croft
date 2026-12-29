@@ -393,6 +393,10 @@ impl App {
     /// Rebuild the Run & Debug panel's paused-state tree from the session, or
     /// deactivate it when not paused. Cheap; called after each `poll_dap`.
     pub(in crate::app) fn refresh_debug_panel(&mut self) {
+        /// 调试面板保留的控制台尾部行数；向上滚动、拖高输出区时仍能看到更早
+        /// 的输出，同时避免每帧换行过多行。
+        const CONSOLE_TAIL_LINES: usize = 200;
+        let was_active = self.run_debug.debug_active;
         let (active, status, rows) = self.build_debug_view();
         self.run_debug.debug_active = active;
         self.run_debug.debug_paused = self
@@ -401,21 +405,27 @@ impl App {
             .focused()
             .is_some_and(|s| s.phase == crate::dap::session::SessionPhase::Stopped);
         if active {
+            if !was_active {
+                self.run_debug.reset_console_view();
+            }
             self.run_debug.debug_status = status;
             self.run_debug.replace_rows(rows);
             // Show the console tail (most recent output / REPL lines).
             let n = self.debug.console.len();
-            self.run_debug.console_tail = self.debug.console[n.saturating_sub(50)..].to_vec();
+            self.run_debug.console_tail =
+                self.debug.console[n.saturating_sub(CONSOLE_TAIL_LINES)..].to_vec();
         } else {
             self.run_debug.debug_rows.clear();
             self.run_debug.debug_scroll = 0;
             self.run_debug.row_cursor = None;
             self.run_debug.clear_repl();
+            self.run_debug.reset_console_view();
             // Retain the just-ended session's console output until the next run;
             // otherwise the idle Run panel shows nothing.
             if self.run_debug.session_ended && !self.debug.console.is_empty() {
                 let n = self.debug.console.len();
-                self.run_debug.console_tail = self.debug.console[n.saturating_sub(50)..].to_vec();
+                self.run_debug.console_tail =
+                    self.debug.console[n.saturating_sub(CONSOLE_TAIL_LINES)..].to_vec();
             } else {
                 self.run_debug.console_tail.clear();
             }
@@ -1022,6 +1032,7 @@ impl App {
         self.debug.console.clear();
         self.debug.ever_stopped = false;
         self.run_debug.session_ended = false;
+        self.run_debug.reset_console_view();
         self.show_tree = true;
         self.set_sidebar_view(SidebarView::RunDebug);
         self.focus_pane(Pane::Tree);

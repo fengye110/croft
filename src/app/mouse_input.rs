@@ -228,6 +228,17 @@ impl App {
         }
     }
 
+    /// Run & Debug 内的鼠标滚轮：指针在 DEBUG CONSOLE 输出区时滚动控制台，
+    /// 其余位置滚动调试树。控制台向上滚动后不再跟随新输出。
+    fn wheel_run_debug_at(&mut self, col: u16, row: u16, rows: isize) {
+        if self.run_debug.debug_active && rect_contains(self.run_debug.last_console_area, col, row)
+        {
+            self.run_debug.scroll_console_by(rows);
+        } else {
+            self.run_debug.scroll_by(rows);
+        }
+    }
+
     /// Source Control 内的鼠标滚轮：指针在 COMMIT 消息框（工作区提交输入
     /// 或历史详情只读消息）上时滚动消息本身；在 COMMITS 图上滚动提交图；
     /// 其余位置滚动 CHANGES 列表。
@@ -460,6 +471,16 @@ impl App {
             SidebarView::RunDebug if self.run_debug.debug_active => {
                 if let Some(control) = self.run_debug.debug_control_painted_at(col, row) {
                     return Some(control.tooltip());
+                }
+                if rect_contains(self.run_debug.last_console_splitter, col, row) {
+                    return Some("Drag to resize");
+                }
+                if rect_contains(self.run_debug.last_console_label, col, row) {
+                    return Some(if self.run_debug.console_collapsed {
+                        "Expand Debug Console"
+                    } else {
+                        "Collapse Debug Console"
+                    });
                 }
             }
             SidebarView::Explorer => {
@@ -1577,6 +1598,9 @@ impl App {
             }
             Bar::RunDebug => {
                 self.run_debug.scroll_to_bar_y(row);
+            }
+            Bar::RunDebugConsole => {
+                self.run_debug.scroll_console_to_bar_y(row);
             }
             Bar::Testing => {
                 self.testing.scroll_to_bar_y(row);
@@ -3513,6 +3537,23 @@ impl App {
                         return;
                     }
                     if self.run_debug.debug_active
+                        && rect_contains(self.run_debug.last_console_splitter, m.column, m.row)
+                    {
+                        let start_rows = self.run_debug.last_console_height;
+                        self.gesture = Some(Gesture::Splitter(SplitterDrag::RunDebugConsole {
+                            press_row: m.row,
+                            start_rows,
+                        }));
+                        return;
+                    }
+                    if self.run_debug.debug_active
+                        && rect_contains(self.run_debug.last_console_scrollbar, m.column, m.row)
+                    {
+                        self.run_debug.scroll_console_to_bar_y(m.row);
+                        self.gesture = Some(Gesture::Scrollbar(Bar::RunDebugConsole));
+                        return;
+                    }
+                    if self.run_debug.debug_active
                         && rect_contains(self.run_debug.last_scrollbar, m.column, m.row)
                     {
                         self.run_debug.scroll_to_bar_y(m.row);
@@ -3526,6 +3567,8 @@ impl App {
                     if self.run_debug.debug_active {
                         if let Some(control) = self.run_debug.debug_control_at(m.column, m.row) {
                             self.run_debug_control(control);
+                        } else if self.run_debug.console_label_at(m.column, m.row) {
+                            self.run_debug.toggle_console_collapsed();
                         } else if let Some(widx) =
                             self.run_debug
                                 .watch_remove_at(m.column, m.row, &self.watch_exprs)
@@ -4481,7 +4524,7 @@ impl App {
                             self.wheel_source_control_at(m.column, m.row, true);
                         }
                         SidebarView::Search => self.search.scroll_down(3),
-                        SidebarView::RunDebug => self.run_debug.scroll_by(3),
+                        SidebarView::RunDebug => self.wheel_run_debug_at(m.column, m.row, 3),
                         SidebarView::Extensions => self.extensions.scroll_down(3),
                         SidebarView::Testing => self.testing.scroll_down(3),
                         SidebarView::CodeQL => self.codeql.scroll_down(3),
@@ -4555,7 +4598,7 @@ impl App {
                             self.wheel_source_control_at(m.column, m.row, false);
                         }
                         SidebarView::Search => self.search.scroll_up(3),
-                        SidebarView::RunDebug => self.run_debug.scroll_by(-3),
+                        SidebarView::RunDebug => self.wheel_run_debug_at(m.column, m.row, -3),
                         SidebarView::Extensions => self.extensions.scroll_up(3),
                         SidebarView::Testing => self.testing.scroll_up(3),
                         SidebarView::CodeQL => self.codeql.scroll_up(3),
