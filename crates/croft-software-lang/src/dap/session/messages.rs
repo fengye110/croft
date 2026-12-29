@@ -74,8 +74,10 @@ impl DapSession {
         if msg.get("type").and_then(Value::as_str) == Some("response") {
             match msg.get("command").and_then(Value::as_str) {
                 Some("croft/disassembleSource") => {
-                    let req_seq = msg.get("request_seq").and_then(Value::as_i64);
-                    let Some(path) = req_seq.and_then(|s| self.pending_disasm.remove(&s)) else {
+                    let Some(request_seq) = msg.get("request_seq").and_then(Value::as_i64) else {
+                        return;
+                    };
+                    let Some(path) = self.pending_disasm.remove(&request_seq) else {
                         return;
                     };
                     let success = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
@@ -86,6 +88,7 @@ impl DapSession {
                             .unwrap_or("")
                             .to_string();
                         out.push(DapEvent::Disassembly {
+                            request_seq,
                             path,
                             text,
                             error: None,
@@ -97,6 +100,7 @@ impl DapSession {
                             .unwrap_or("adapter rejected disassembly")
                             .to_string();
                         out.push(DapEvent::Disassembly {
+                            request_seq,
                             path,
                             text: String::new(),
                             error: Some(error),
@@ -104,10 +108,10 @@ impl DapSession {
                     }
                 }
                 Some("croft/disassembleAddress") => {
-                    let req_seq = msg.get("request_seq").and_then(Value::as_i64);
-                    let Some(address) = req_seq
-                        .and_then(|s| self.pending_disasm_address.remove(&s))
-                    else {
+                    let Some(request_seq) = msg.get("request_seq").and_then(Value::as_i64) else {
+                        return;
+                    };
+                    let Some(address) = self.pending_disasm_address.remove(&request_seq) else {
                         return;
                     };
                     let success = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
@@ -133,6 +137,7 @@ impl DapSession {
                             Some((PathBuf::from(path), usize::try_from(line).ok()?))
                         });
                         out.push(DapEvent::DisassemblyAt {
+                            request_seq,
                             address,
                             start,
                             function,
@@ -147,6 +152,7 @@ impl DapSession {
                             .unwrap_or("adapter rejected disassembly")
                             .to_string();
                         out.push(DapEvent::DisassemblyAt {
+                            request_seq,
                             address,
                             start: address & !1,
                             function: String::new(),

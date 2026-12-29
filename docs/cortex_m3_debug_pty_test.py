@@ -72,7 +72,14 @@
 22. 使用 jump.elf（jump.c / jump_other.c 双 C 源文件）在汇编中真实点击跳转到
     另一个 C 源码文件的函数：打开并切换到目标 C 源码标签，光标定位到目标
     函数行，当前汇编分屏同步打开该源码对应的只读汇编并定位到目标指令，
-    左右分屏同时可见。
+    左右分屏同时可见；再从 jump_other.c.s 点击回跳 jump.c 的链接，验证
+    已打开的 jump.c.s 标签被激活定位、切回 jump.c 源码且分屏数量不增长。
+23. 调试停止跨源码变化（汇编/源码活动两种状态）：F11 单步进入
+    jump_other.c 时，左侧源码分屏自动打开/切换到 jump_other.c（并保留
+    jump.c 等已有标签），右侧汇编分屏同步切到 jump_other.c.s 并定位停止
+    指令；汇编活动时保持汇编焦点以便继续按指令粒度单步，源码活动时保持
+    源码焦点；同文件停止行变化不重复切标签；再次进入另一源文件时复用
+    已打开的对应源码/汇编标签，不新增第三分屏。
 
 用法（先构建最新二进制；默认 feature 已包含 cortex-m3-debug）：
     cargo build --bin croft
@@ -1989,6 +1996,14 @@ def run_assembly_view() -> None:
             assert "Read-only" not in scr, (
                 f"跨函数跳转后焦点应切到目标 C 源码标签:\n{scr}"
             )
+            # 目标源码 fw.c 第 2 行与当前停止行（第 7 行）不同：新打开的源码
+            # 标签先写入停止行后仍须把光标留在目标源码行，不能被下一帧停止
+            # 行同步拉回第 7 行。
+            wait_screen(
+                tui,
+                f"Ln {_source_line(FW_C, 'unsigned inc(unsigned x) {')}, Col 1",
+                "跨函数跳转后 C 源码光标被停止行同步拉回，未定位目标源码行",
+            )
 
             # 结束会话并退出
             tui.send(SHIFT_F5, settle=0.4)
@@ -2013,6 +2028,8 @@ def run_assembly_cross_source_jump() -> None:
     jump_needle = f"@ -> {board_addr:08x} <board_remap>"
     jumped_status = f"Jumped to {board_addr:#010x}"
     board_line = f"{board_addr:08x}:"
+    board_source_line = _source_line(JUMP_OTHER_C, "unsigned board_remap(unsigned x) {")
+    inc_source_line = _source_line(JUMP_C, "unsigned inc(unsigned x) {")
     server = MockRspServer(program=JUMP_ELF)
     with tempfile.TemporaryDirectory(prefix="croft-m3-pty-cross-source-") as tmp_str:
         ws = make_jump_workspace(Path(tmp_str), server.endpoint)
@@ -2082,7 +2099,7 @@ def run_assembly_cross_source_jump() -> None:
             )
             wait_screen(
                 tui,
-                "Ln 1, Col 1",
+                f"Ln {board_source_line}, Col 1",
                 "跨 C 源码跳转：目标 C 源码未定位到目标函数行",
             )
             assert "Read-only" not in scr, (
@@ -2103,6 +2120,54 @@ def run_assembly_cross_source_jump() -> None:
                 f"跨 C 源码跳转：目标源码与对应汇编未同时显示:\n{scr}"
             )
 
+            # 5) 连续跨 C 源码跳转：点击 jump_other.c.s 中 board_remap 调用 inc
+            #    的跳转链接，切回 jump.c 源码；右侧已打开的 jump.c.s 标签需被
+            #    激活并定位，左右分屏数量不增长（不残留旧源码/汇编第三列）。
+            back_needle = "@ -> 08000000 <inc>"
+            wait_screen(
+                tui,
+                back_needle,
+                "跨 C 源码跳转：jump_other.c.s 未显示回跳 jump.c 的链接",
+            )
+            click_needle(tui, back_needle, settle=0.45)
+            wait_screen(
+                tui,
+                "Jumped to 0x08000000",
+                "跨 C 源码跳转：回跳未定位目标地址",
+                timeout=8.0,
+            )
+            wait_screen(
+                tui,
+                "unsigned inc",
+                "跨 C 源码跳转：回跳未切换到 jump.c 目标 C 源码",
+                timeout=8.0,
+            )
+            wait_screen(
+                tui,
+                f"Ln {inc_source_line}, Col 1",
+                "跨 C 源码跳转：回跳未定位到 jump.c 目标函数行",
+            )
+            wait_screen(tui, "inc:", "跨 C 源码跳转：回跳后右侧未显示 jump.c 汇编")
+            wait_screen(
+                tui,
+                "08000000:",
+                "跨 C 源码跳转：回跳后 jump.c.s 未定位到目标地址",
+            )
+            scr = wait_screen(
+                tui,
+                "jump.c.s L",
+                "跨 C 源码跳转：回跳未激活已打开的 jump.c.s 汇编标签",
+            )
+            assert "board_remap:" not in scr, (
+                f"跨 C 源码跳转：回跳后右侧仍停留在旧汇编:\n{scr}"
+            )
+            assert "unsigned board_remap(unsigned x) {" not in scr, (
+                f"跨 C 源码跳转：回跳后左侧仍停留在旧源码或新增了第三分屏:\n{scr}"
+            )
+            assert "unsigned inc" in scr and "08000000:" in scr, (
+                f"跨 C 源码跳转：回跳后目标源码与对应汇编未同时显示:\n{scr}"
+            )
+
             tui.send(SHIFT_F5, settle=0.4)
             wait_screen(tui, "Debug session stopped", "跨 C 源码跳转：Shift+F5 未停止调试")
             server.wait_for("D", timeout=5.0)
@@ -2114,6 +2179,202 @@ def run_assembly_cross_source_jump() -> None:
     print(
         "PASS Cortex-M3 PTY 跨 C 源码跳转：打开并切换目标 C 源码，"
         "同步打开该源码对应的只读汇编并定位目标指令"
+    )
+
+
+def run_assembly_stop_follows_source_change() -> None:
+    """真实 PTY：调试停止跨 C 源文件时自动打开/切换对应源码，汇编模式已
+    打开时同步切到该源码对应的汇编并定位；同源变化保持当前汇编焦点。"""
+    board_addr = _elf_symbol_address(JUMP_ELF, "board_remap") & ~1
+    board_line = f"{board_addr:08x}:"
+    same_file_line = f"{board_addr + 8:08x}:"
+    server = MockRspServer(program=JUMP_ELF)
+    with tempfile.TemporaryDirectory(prefix="croft-m3-pty-stop-source-") as tmp_str:
+        ws = make_jump_workspace(Path(tmp_str), server.endpoint)
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=ws / "jump.c",
+            zen=False,
+            cols=240,
+            rows=46,
+            env_overrides={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=10.0)
+            tui.wait_contains("jump.c", timeout=6.0)
+            # 预先把 jump_other.c 打开为同组标签，再切回 jump.c：复现
+            # 用户截图中目标源码已在左侧标签栏打开的路径。
+            tui.ex("e jump_other.c", wait=0.35)
+            wait_screen(tui, "unsigned board_remap", "停止跨源码：未打开 jump_other.c", timeout=6.0)
+            tui.ex("bp", wait=0.35)
+            wait_screen(
+                tui,
+                "counter = x + 1",
+                "停止跨源码：未切回 jump.c 标签",
+                timeout=6.0,
+            )
+            select_m3_config(tui)
+            wait_screen(
+                tui,
+                "Globals / Statics",
+                "停止跨源码：未显示 Globals / Statics",
+                timeout=10.0,
+            )
+
+            # 1) 右键 jump.c -> Open Assembly，右侧打开 jump.c.s 且焦点在汇编。
+            scr = tui.screen_text()
+            row = col = None
+            for idx, line in enumerate(scr.splitlines(), start=1):
+                if "counter = x + 1" in line:
+                    row = idx
+                    col = line.find("counter") + 1
+                    break
+            assert row is not None, f"停止跨源码：找不到 jump.c 的 counter 行:\n{scr}"
+            tui.send(f"\x1b[<2;{col};{row}M\x1b[<2;{col};{row}m", settle=0.3)
+            wait_screen(
+                tui,
+                "Open Assembly",
+                "停止跨源码：右键菜单缺少 Open Assembly",
+                timeout=5.0,
+            )
+            click_needle(tui, "Open Assembly")
+            wait_screen(tui, "jump.c.s L", "停止跨源码：未打开 jump.c 汇编", timeout=8.0)
+            wait_screen(tui, "Read-only", "停止跨源码：汇编打开后应聚焦只读汇编")
+            tui.send("G", settle=0.3)
+
+            # 2) F11 指令级单步进入 jump_other.c 的 board_remap（模拟当前
+            #    指令的前一条跳到函数入口）：源码分屏切到已打开的
+            #    jump_other.c 标签，右侧汇编同步切到 jump_other.c.s 并
+            #    停在入口指令；汇编保持活动（Read-only），继续支持指令步进。
+            server.pc = board_addr - 2
+            before = len(server.snapshot())
+            tui.send(F11, settle=0.5)
+            assert server.pc == board_addr, (
+                f"停止跨源码：F11 后 PC 应为 {board_addr:#x}，实际 {server.pc:#x}"
+            )
+            sent = server.snapshot()[before:]
+            assert "s" in sent, f"停止跨源码：汇编 F11 应发送指令单步 s: {sent}"
+            wait_for_text_stop_line(
+                tui,
+                "unsigned board_remap",
+                "停止跨源码：左侧源码分屏未切到 jump_other.c 并标记停止行",
+            )
+            wait_screen(
+                tui,
+                "jump_other.c.s L",
+                "停止跨源码：右侧汇编未同步切到 jump_other.c.s",
+                timeout=8.0,
+            )
+            wait_screen(tui, "board_remap:", "停止跨源码：目标汇编缺少 board_remap")
+            wait_for_stop_line(
+                tui,
+                board_line,
+                "停止跨源码：目标汇编未定位停止指令",
+            )
+            scr = tui.screen_text()
+            assert "Read-only" in scr, (
+                f"停止跨源码：汇编活动时跨源码停止后应保持汇编焦点:\n{scr}"
+            )
+            assert "unsigned board_remap" in scr and board_line in scr, (
+                f"停止跨源码：源码与对应汇编未同时显示:\n{scr}"
+            )
+            assert "counter = x + 1" not in scr, (
+                f"停止跨源码：左侧仍显示旧的 jump.c 内容:\n{scr}"
+            )
+
+            # 3) 同源码文件内 F11 到下一行：保持当前汇编标签，停止行在源码
+            #    和汇编同步移动，不切回旧文件也不新增分屏。
+            server.pc = board_addr + 6
+            tui.send(F11, settle=0.5)
+            assert server.pc == board_addr + 8, (
+                f"停止跨源码：同文件 F11 后 PC 应为 {board_addr + 8:#x}，实际 {server.pc:#x}"
+            )
+            wait_for_stop_line(
+                tui,
+                same_file_line,
+                "停止跨源码：同文件单步后汇编未定位新指令",
+            )
+            wait_for_text_stop_line(
+                tui,
+                "unsigned y = x ^ 0x55;",
+                "停止跨源码：同文件单步后源码未同步到新行",
+            )
+            scr = tui.screen_text()
+            assert "Read-only" in scr and "jump_other.c.s L" in scr, (
+                f"停止跨源码：同文件停止不应切走汇编视图:\n{scr}"
+            )
+            assert "unsigned board_remap" in scr and "board_remap:" in scr, (
+                f"停止跨源码：同文件停止后源码与汇编应同时可见:\n{scr}"
+            )
+
+            # 4) F11 再跨回 jump.c 的 inc：复用已打开的 jump.c 源码/汇编
+            #    标签并定位，仍为左右双分屏；不残留 jump_other 的内容。
+            server.pc = 0x07FFFFFE
+            tui.send(F11, settle=0.5)
+            assert server.pc == 0x08000000, (
+                f"停止跨源码：回跳 F11 后 PC 应为 0x08000000，实际 {server.pc:#x}"
+            )
+            wait_for_text_stop_line(
+                tui,
+                "unsigned inc",
+                "停止跨源码：回跳后左侧源码未切回 jump.c",
+            )
+            wait_for_stop_line(
+                tui,
+                "08000000:",
+                "停止跨源码：回跳后右侧汇编未切回 jump.c.s 并定位",
+            )
+            scr = tui.screen_text()
+            assert "jump.c.s L" in scr and "Read-only" in scr, (
+                f"停止跨源码：回跳后应激活已打开的 jump.c.s 汇编标签:\n{scr}"
+            )
+            assert "unsigned inc" in scr and "08000000:" in scr, (
+                f"停止跨源码：回跳后源码与对应汇编未同时显示:\n{scr}"
+            )
+            assert (
+                "unsigned board_remap(unsigned x) {" not in scr
+                and "board_remap:" not in scr
+            ), f"停止跨源码：回跳后仍残留 jump_other.c 内容:\n{scr}"
+
+            # 5) 切到左侧源码为活动视图，再跨回 jump_other.c：停止后源码
+            #    标签保持活动（非只读），右侧旁分的汇编同步切换并定位。
+            click_needle(tui, "unsigned inc", settle=0.35)
+            wait_screen(tui, "Read-only", "停止跨源码：应能切回源码活动视图", absent=True)
+            server.pc = board_addr - 2
+            tui.send(F11, settle=0.5)
+            assert server.pc == board_addr
+            wait_for_text_stop_line(
+                tui,
+                "unsigned board_remap",
+                "停止跨源码：源码活动时跨源停止未切换左侧源码",
+            )
+            wait_for_stop_line(
+                tui,
+                board_line,
+                "停止跨源码：源码活动时跨源停止未定位右侧汇编",
+            )
+            scr = tui.screen_text()
+            assert "Read-only" not in scr, (
+                f"停止跨源码：源码活动时跨源停止不应把焦点切到只读汇编:\n{scr}"
+            )
+            assert "unsigned board_remap" in scr and board_line in scr, (
+                f"停止跨源码：源码活动时源码与旁侧汇编未同时显示:\n{scr}"
+            )
+            assert "counter = x + 1" not in scr, (
+                f"停止跨源码：源码活动时跨源停止后左侧仍显示旧源码:\n{scr}"
+            )
+
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(tui, "Debug session stopped", "停止跨源码：Shift+F5 未停止调试")
+            server.wait_for("D", timeout=5.0)
+            rc = quit_tui(tui)
+            assert rc == 0, f"停止跨源码：croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server.close()
+    print(
+        "PASS Cortex-M3 PTY 停止跨源码：自动打开/切换对应源码与只读汇编并定位停止行"
     )
 
 
@@ -2744,6 +3005,14 @@ def run_button_target() -> None:
     print("PASS Cortex-M3 PTY Run and Debug 主按钮：默认配置自动选中、点击启动、active file 回退")
 
 
+def _source_line(path: Path, needle: str) -> int:
+    """返回源文件中包含 `needle` 的第一行行号（1-based）。"""
+    for idx, line in enumerate(path.read_text().splitlines(), start=1):
+        if needle in line:
+            return idx
+    raise AssertionError(f"{path} 中找不到源码行 {needle!r}")
+
+
 def _elf_symbol_address(path: Path, name: str) -> int:
     """读取 ELF32 小端 `.symtab` 中符号 `name` 的原始 st_value。"""
     data = path.read_bytes()
@@ -2962,6 +3231,7 @@ if __name__ == "__main__":
     run_editor_context_menu()
     run_assembly_view()
     run_assembly_cross_source_jump()
+    run_assembly_stop_follows_source_change()
     run_editor_watch_member_path()
     run_launch_breakpoints()
     run_watch_edit_and_array_decl()

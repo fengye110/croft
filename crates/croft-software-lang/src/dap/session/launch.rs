@@ -261,37 +261,29 @@ impl DapSession {
     }
 
     /// 请求 Cortex-M3 适配器生成 `path` 对应源文件的反汇编文本。结果以
-    /// [`DapEvent::Disassembly`] 到达。返回是否成功发出请求。
-    pub fn disassemble_source(&mut self, path: &Path) -> bool {
+    /// [`DapEvent::Disassembly`] 到达。成功发出时返回请求序号。
+    pub fn disassemble_source(&mut self, path: &Path) -> Option<i64> {
         let req = json!({
             "type": "request",
             "command": "croft/disassembleSource",
             "arguments": { "path": path.to_string_lossy() }
         });
-        match self.active().send(req) {
-            Ok(seq) => {
-                self.pending_disasm.insert(seq, path.to_path_buf());
-                true
-            }
-            Err(_) => false,
-        }
+        let seq = self.active().send(req).ok()?;
+        self.pending_disasm.insert(seq, path.to_path_buf());
+        Some(seq)
     }
 
     /// 请求 Cortex-M3 适配器生成 `address` 所在函数的反汇编文本。结果以
-    /// [`DapEvent::DisassemblyAt`] 到达。返回是否成功发出请求。
-    pub fn disassemble_address(&mut self, address: u32) -> bool {
+    /// [`DapEvent::DisassemblyAt`] 到达。成功发出时返回请求序号。
+    pub fn disassemble_address(&mut self, address: u32) -> Option<i64> {
         let req = json!({
             "type": "request",
             "command": "croft/disassembleAddress",
             "arguments": { "address": address }
         });
-        match self.active().send(req) {
-            Ok(seq) => {
-                self.pending_disasm_address.insert(seq, address);
-                true
-            }
-            Err(_) => false,
-        }
+        let seq = self.active().send(req).ok()?;
+        self.pending_disasm_address.insert(seq, address);
+        Some(seq)
     }
 
     /// Ask the adapter to disconnect and terminate the debuggee. Sent to both the

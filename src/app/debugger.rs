@@ -65,12 +65,26 @@ pub(super) struct ReplResult {
 /// 响应到达后据此同步打开该源码对应的汇编并定位目标地址，再打开/切换
 /// 目标 C 源码。
 pub(super) struct PendingSourceJump {
+    /// 对应的 `croft/disassembleSource` 请求序号，用于匹配响应并丢弃被
+    /// 新操作覆盖的旧请求。
+    pub(super) request_seq: i64,
     pub(super) source: PathBuf,
     pub(super) line: usize,
     pub(super) address: u32,
     /// 源码反汇编失败时回退到目标函数只读汇编标签所需的
     /// `(start, function, function_text)`（来自 `croft/disassembleAddress`）。
     pub(super) fallback: (u32, String, String),
+}
+
+/// 调试停止/调用栈切换跨源码时等待 `croft/disassembleSource` 响应的状态：
+/// 响应到达后把已打开的汇编视图切换到目标源码对应的汇编并定位停止 PC。
+pub(super) struct PendingStopDisasm {
+    pub(super) request_seq: i64,
+    pub(super) source: PathBuf,
+    pub(super) pc: Option<u32>,
+    /// 停止前活动视图是汇编：响应到达后继续保持目标汇编视图活动，便于
+    /// 后续 F10/F11 继续按指令粒度单步；否则更新汇编后切回目标源码标签。
+    pub(super) keep_disasm_active: bool,
 }
 
 /// Run and Debug's own state outside its view: the debug sessions and the
@@ -177,9 +191,21 @@ pub(super) struct DebugState {
     /// （函数标签、注释与空行为 `None`）。用于停止时按 PC 定位汇编行，以及
     /// 判断活动标签是否应按指令粒度步进。
     pub(super) disasm_views: std::collections::HashMap<PathBuf, Vec<Option<u32>>>,
+    /// 汇编伪路径标签对应的 C 源码路径，用于判断跳转目标是否与当前
+    /// 汇编视图同源。
+    pub(super) disasm_sources: std::collections::HashMap<PathBuf, PathBuf>,
     /// 汇编跳转到其他 C 源码函数时在途的源码反汇编请求（见
     /// [`PendingSourceJump`]）。
     pub(super) pending_source_jump: Option<PendingSourceJump>,
+    /// 调试停止跨源码切换对应汇编时在途的源码反汇编请求（见
+    /// [`PendingStopDisasm`]）。
+    pub(super) pending_stop_disasm: Option<PendingStopDisasm>,
+    /// 最近一次汇编跳转 `croft/disassembleAddress` 请求序号；只接受该
+    /// 序号对应的响应，丢弃过期结果。
+    pub(super) jump_address_seq: Option<i64>,
+    /// 已被新操作取消的在途 `croft/disassembleSource` 跳转请求序号；
+    /// 对应响应到达时忽略，不误走普通 Open Assembly 路径。
+    pub(super) stale_source_jumps: std::collections::HashSet<i64>,
 }
 
 impl DebugState {
@@ -210,7 +236,11 @@ impl DebugState {
             ever_stopped: false,
             console_watchpoints: std::collections::HashMap::new(),
             disasm_views: std::collections::HashMap::new(),
+            disasm_sources: std::collections::HashMap::new(),
             pending_source_jump: None,
+            pending_stop_disasm: None,
+            jump_address_seq: None,
+            stale_source_jumps: std::collections::HashSet::new(),
         }
     }
 }

@@ -245,16 +245,33 @@ impl App {
                     // variables, watches, and inline values so UI stays live.
                     self.refresh_paused_inspection();
                 }
-                DapEvent::Disassembly { path, text, error } => {
+                DapEvent::Disassembly {
+                    request_seq,
+                    path,
+                    text,
+                    error,
+                } => {
+                    if self.debug.stale_source_jumps.remove(&request_seq) {
+                        // 已被新跳转/Open Assembly/停止操作取消的旧跳转请求。
+                        continue;
+                    }
                     let pending = if self
                         .debug
                         .pending_source_jump
                         .as_ref()
-                        .is_some_and(|pending| {
-                            super::disasm::same_file_path(&pending.source, &path)
-                        })
+                        .is_some_and(|pending| pending.request_seq == request_seq)
                     {
                         self.debug.pending_source_jump.take()
+                    } else {
+                        None
+                    };
+                    let pending_stop = if self
+                        .debug
+                        .pending_stop_disasm
+                        .as_ref()
+                        .is_some_and(|pending| pending.request_seq == request_seq)
+                    {
+                        self.debug.pending_stop_disasm.take()
                     } else {
                         None
                     };
@@ -267,13 +284,17 @@ impl App {
                                 self.open_jump_source_disasm_result(pending, &text)
                             }
                         }
+                    } else if let Some(pending) = pending_stop {
+                        match error {
+                            Some(error) => {
+                                self.stop_source_disasm_failed(pending, &error)
+                            }
+                            None => self.apply_stop_source_disasm(pending, &text),
+                        }
                     } else {
                         match error {
                             Some(error) => {
-                                let name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| path.display().to_string());
+                                let name = super::disasm::display_file_name(&path);
                                 self.status = format!("Cannot disassemble {name}: {error}");
                             }
                             None => self.open_source_disasm_result(&path, &text),
@@ -282,6 +303,7 @@ impl App {
                     changed = true;
                 }
                 DapEvent::DisassemblyAt {
+                    request_seq,
                     address,
                     start,
                     function,
@@ -289,6 +311,10 @@ impl App {
                     source,
                     error,
                 } => {
+                    if self.debug.jump_address_seq != Some(request_seq) {
+                        continue;
+                    }
+                    self.debug.jump_address_seq = None;
                     match error {
                         Some(error) => {
                             self.status = format!("Cannot disassemble {address:#010x}: {error}");
@@ -535,7 +561,32 @@ impl App {
                     self.announce_event(said);
                     changed = true;
                 }
-                if self.active_is_disasm() {
+                let cross_source_stop = if has_source {
+                    loc.as_ref().filter(|loc| {
+                        self.debug.revealed_stop.as_ref() != Some(*loc)
+                            && self.has_open_disasm_view()
+                            && self.stop_source_differs(&loc.0)
+                    })
+                    .cloned()
+                } else {
+                    None
+                };
+                if let Some(loc) = cross_source_stop {
+                    // 停止位置换到另一 C 源文件：打开并切换到对应源码；若
+                    // 汇编视图已打开，也同步切到该源码对应的汇编。原先活动
+                    // 在汇编分屏时保持汇编活动，继续按指令粒度 F10/F11。
+                    let keep_disasm_active = self.active_is_disasm();
+                    let pc = self.stop_pc_for_source(&loc.0, loc.1);
+                    self.debug.revealed_stop = Some(loc.clone());
+                    self.sync_stop_disasm_source(
+                        &loc.0,
+                        loc.1,
+                        pc,
+                        keep_disasm_active,
+                    );
+                    self.refresh_inline_values();
+                    changed = true;
+                } else if self.active_is_disasm() {
                     // 活动标签是汇编视图：按当前 PC 定位指令行并把停止行
                     // 同步到对应 C 源码标签/分屏，即使 PC 不在视图范围内也
                     // 不把编辑器切回 C 源码，保证后续 F10/F11 仍按指令粒度
@@ -566,6 +617,7 @@ impl App {
             Some(SessionPhase::Terminated) => {
                 self.debug.pause_reason = None;
                 self.debug.revealed_stop = None;
+                self.clear_disasm_jump_requests();
                 self.clear_all_stop_lines();
                 self.editor.unverified_breakpoints.clear();
                 self.broadcast_unverified_breakpoints_from_active();
@@ -670,6 +722,7 @@ impl App {
                 changed = true;
             }
             _ => {
+                self.cancel_pending_stop_disasm();
                 self.debug.revealed_stop = None;
                 if self.clear_all_stop_lines() {
                     // The trailers clear wherever the stop arrow clears

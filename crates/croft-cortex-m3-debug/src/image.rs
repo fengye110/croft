@@ -431,7 +431,7 @@ fn source_at_reports_dwarf_line_for_code_addresses() -> Result<()> {
         file.file_name().and_then(|n| n.to_str()),
         Some("jump_other.c")
     );
-    assert_eq!(line, 1);
+    assert_eq!(line, 3);
     let (file, line) = jump.source_at(0x0800_0000).context("main-file source line")?;
     assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("jump.c"));
     assert_eq!(line, 2);

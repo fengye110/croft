@@ -852,30 +852,44 @@ fn disassemble_source_request_and_event_parsing() {
     let good = tmp.path().join("fw.c");
     let bad = tmp.path().join("bad.c");
     assert!(!session.is_cortex_m3(), "fake adapter 不是 cortex-m3");
-    assert!(session.disassemble_source(&good));
-    assert!(session.disassemble_source(&bad));
+    let good_seq = session.disassemble_source(&good).expect("发出成功请求");
+    let bad_seq = session.disassemble_source(&bad).expect("发出失败请求");
 
     let mut events = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while events.len() < 2 && std::time::Instant::now() < deadline {
         for ev in session.poll() {
-            if let DapEvent::Disassembly { path, text, error } = ev {
-                events.push((path, text, error));
+            if let DapEvent::Disassembly {
+                request_seq,
+                path,
+                text,
+                error,
+            } = ev
+            {
+                events.push((request_seq, path, text, error));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(events.len(), 2, "应收到两条 Disassembly 事件");
-    let good_ev = events.iter().find(|(p, ..)| p == &good).expect("成功事件");
+    let good_ev = events
+        .iter()
+        .find(|(_, p, ..)| p == &good)
+        .expect("成功事件");
+    assert_eq!(good_ev.0, good_seq);
     assert_eq!(
-        good_ev.1,
+        good_ev.2,
         "@ fw.c:1: int inc(int x)\ninc:\n08000000:  81b0  sub sp, sp, 0x4\n"
     );
-    assert_eq!(good_ev.2, None);
-    let bad_ev = events.iter().find(|(p, ..)| p == &bad).expect("失败事件");
-    assert_eq!(bad_ev.1, "");
+    assert_eq!(good_ev.3, None);
+    let bad_ev = events
+        .iter()
+        .find(|(_, p, ..)| p == &bad)
+        .expect("失败事件");
+    assert_eq!(bad_ev.0, bad_seq);
+    assert_eq!(bad_ev.2, "");
     let expected_error = format!("no debug info for {}", bad.display());
-    assert_eq!(bad_ev.2.as_deref(), Some(expected_error.as_str()));
+    assert_eq!(bad_ev.3.as_deref(), Some(expected_error.as_str()));
 
     let reqs = requests(&log);
     let disasm_reqs: Vec<_> = reqs
@@ -910,14 +924,19 @@ fn disassemble_address_request_and_event_parsing() {
     );
     let tmp = tempfile::tempdir().unwrap();
     let (log, mut session) = launch_fake_dap_paused(tmp.path(), &script);
-    assert!(session.disassemble_address(0x0800_0000));
-    assert!(session.disassemble_address(0xdead_beef));
+    let ok_seq = session
+        .disassemble_address(0x0800_0000)
+        .expect("发出成功地址请求");
+    let bad_seq = session
+        .disassemble_address(0xdead_beef)
+        .expect("发出失败地址请求");
 
     let mut events = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while events.len() < 2 && std::time::Instant::now() < deadline {
         for ev in session.poll() {
             if let DapEvent::DisassemblyAt {
+                request_seq,
                 address,
                 start,
                 function,
@@ -926,7 +945,7 @@ fn disassemble_address_request_and_event_parsing() {
                 error,
             } = ev
             {
-                events.push((address, start, function, text, source, error));
+                events.push((request_seq, address, start, function, text, source, error));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -934,22 +953,24 @@ fn disassemble_address_request_and_event_parsing() {
     assert_eq!(events.len(), 2, "应收到两条 DisassemblyAt 事件");
     let ok = events
         .iter()
-        .find(|(address, ..)| *address == 0x0800_0000)
+        .find(|(_, address, ..)| *address == 0x0800_0000)
         .expect("成功事件");
-    assert_eq!(ok.1, 0x0800_0000);
-    assert_eq!(ok.2, "inc");
-    assert_eq!(ok.3, "inc:\n08000000:  81b0      sub sp, sp, 0x4\n");
-    assert_eq!(ok.4, Some((std::path::PathBuf::from("/tmp/fw.c"), 2)));
-    assert_eq!(ok.5, None);
+    assert_eq!(ok.0, ok_seq);
+    assert_eq!(ok.2, 0x0800_0000);
+    assert_eq!(ok.3, "inc");
+    assert_eq!(ok.4, "inc:\n08000000:  81b0      sub sp, sp, 0x4\n");
+    assert_eq!(ok.5, Some((std::path::PathBuf::from("/tmp/fw.c"), 2)));
+    assert_eq!(ok.6, None);
     let bad = events
         .iter()
-        .find(|(address, ..)| *address == 0xdead_beef)
+        .find(|(_, address, ..)| *address == 0xdead_beef)
         .expect("失败事件");
-    assert_eq!(bad.1, 0xdead_beef & !1);
-    assert!(bad.2.is_empty());
+    assert_eq!(bad.0, bad_seq);
+    assert_eq!(bad.2, 0xdead_beef & !1);
     assert!(bad.3.is_empty());
-    assert_eq!(bad.4, None);
-    assert_eq!(bad.5.as_deref(), Some("no function at 0xdeadbeef"));
+    assert!(bad.4.is_empty());
+    assert_eq!(bad.5, None);
+    assert_eq!(bad.6.as_deref(), Some("no function at 0xdeadbeef"));
 
     let reqs = requests(&log);
     let addresses: Vec<_> = reqs

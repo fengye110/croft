@@ -783,7 +783,12 @@ impl App {
                 if let Some((path, line)) = loc {
                     self.debug.revealed_stop = Some((path.clone(), line));
                     self.clear_inline_values();
-                    self.reveal_debug_location(&path, line);
+                    if self.has_open_disasm_view() && self.stop_source_differs(&path) {
+                        let pc = self.stop_pc_for_source(&path, line);
+                        self.sync_stop_disasm_source(&path, line, pc, false);
+                    } else {
+                        self.reveal_debug_location(&path, line);
+                    }
                     self.refresh_inline_values();
                 }
             }
@@ -1104,13 +1109,33 @@ impl App {
             self.editor = self.editor_layout.refocus_to_dfs(current, dfs);
             self.editor.select(tab_idx);
             self.sync_focus_flags();
-        } else if self.editor.open_preview(path).is_ok() {
-            self.sync_open_file_poll_mtime();
         } else {
-            // Unreadable or synthetic source path (e.g. `<frozen importlib>`):
-            // keep the active buffer untouched and still record `stop_line`.
-            self.editor.stop_line = Some((path.to_path_buf(), line));
-            return;
+            // 目标源码尚未打开：活动标签是汇编视图时不要把源码塞进汇编
+            // 分屏；优先复用已有普通源码分屏，没有则在左侧拆出源码分屏
+            // 并保留右侧汇编视图。
+            if self.active_is_disasm() && path.is_file() {
+                if let Some(dfs) = self.find_plain_source_group() {
+                    let current = std::mem::take(&mut self.editor);
+                    self.editor = self.editor_layout.refocus_to_dfs(current, dfs);
+                    self.sync_focus_flags();
+                } else if !self.active_group_has_plain_source() {
+                    let existing = std::mem::replace(&mut self.editor, EditorTabs::default());
+                    self.editor_layout.split_active(
+                        existing,
+                        crate::app::editor_layout::SplitDir::Horizontal,
+                        false,
+                    );
+                    self.sync_focus_flags();
+                }
+            }
+            if self.editor.open_preview(path).is_ok() {
+                self.sync_open_file_poll_mtime();
+            } else {
+                // Unreadable or synthetic source path (e.g. `<frozen importlib>`):
+                // keep the active buffer untouched and still record `stop_line`.
+                self.editor.stop_line = Some((path.to_path_buf(), line));
+                return;
+            }
         }
         // A freshly opened or not-yet-rendered tab has an empty `last_inner`;
         // inherit the destination group's rendered viewport before centering

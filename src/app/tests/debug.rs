@@ -5876,6 +5876,99 @@ fn has_python3() -> bool {
         .is_ok()
 }
 
+/// 带 `cortex-m3` adapterID 的假 DAP 适配器：启动即停在 `main_src:1`
+/// （PC 0x08000000），对 `croft/disassembleSource` 按路径返回给定的源码
+/// 反汇编文本。用于单元测试调试停止跨源码后的异步汇编切换。
+fn cortex_stop_adapter(
+    dir: &Path,
+    main_src: &Path,
+    disasm: &[(PathBuf, String)],
+) -> crate::dap::session::DapSession {
+    let src_json = serde_json::to_string(&main_src.display().to_string()).unwrap();
+    let map: std::collections::BTreeMap<String, String> = disasm
+        .iter()
+        .map(|(path, text)| (path.display().to_string(), text.clone()))
+        .collect();
+    let disasm_json = serde_json::to_string(&map).unwrap();
+    let script = r#"
+import json, sys
+seq = [1000]
+SRC = __SRC__
+DISASM = __DISASM__
+def read():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+def send(msg):
+    seq[0] += 1
+    msg["seq"] = seq[0]
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+def reply(req, body=None):
+    send({"type": "response", "request_seq": req["seq"], "success": True,
+          "command": req["command"], "body": body or {}})
+def stop(reason):
+    send({"type": "event", "event": "stopped", "body": {"reason": reason, "threadId": 1}})
+while True:
+    req = read()
+    if req is None:
+        break
+    c = req["command"]
+    if c == "initialize":
+        reply(req)
+        send({"type": "event", "event": "initialized"})
+    elif c == "configurationDone":
+        reply(req)
+        stop("breakpoint")
+    elif c == "threads":
+        reply(req, {"threads": [{"id": 1, "name": "Cortex-M3"}]})
+    elif c == "stackTrace":
+        reply(req, {"stackFrames": [{"id": 1, "name": "main", "line": 1,
+                                     "column": 1, "source": {"path": SRC},
+                                     "instructionPointerReference": "0x08000000"}],
+                    "totalFrames": 1})
+    elif c == "croft/disassembleSource":
+        path = req["arguments"]["path"]
+        if path in DISASM:
+            reply(req, {"text": DISASM[path]})
+        else:
+            send({"type": "response", "request_seq": req["seq"], "success": False,
+                  "command": c, "message": "no disassembly"})
+    elif c == "disconnect":
+        reply(req)
+        break
+    else:
+        reply(req)
+"#
+    .replace("__SRC__", &src_json)
+    .replace("__DISASM__", &disasm_json);
+    let path = dir.join("debug-adapter");
+    std::fs::write(&path, script).unwrap();
+    // python3 以 `debug-adapter cortex-m3` 启动同目录脚本：launch_with 看到
+    // 首个参数为 `debug-adapter`，会把 initialize 的 adapterID 设为
+    // `cortex-m3`，使 session.is_cortex_m3() 成立。
+    crate::dap::session::DapSession::launch_with(
+        "python3",
+        &[
+            String::from("debug-adapter"),
+            String::from("cortex-m3"),
+        ],
+        dir,
+        serde_json::json!({"type": "request", "command": "launch", "arguments": {}}),
+        std::collections::BTreeMap::new(),
+    )
+    .expect("python3 spawns")
+}
+
 /// Poll the adapter until screen reader mode has a new event past `seen`,
 /// and return it.
 fn await_a11y_event(app: &mut App, seen: Option<u64>) -> String {
@@ -6090,6 +6183,244 @@ asm:
     app.poll_dap();
     assert_eq!(app.editor.path, Some(label.clone()));
     assert_eq!(app.editor.stop_line, Some((label.clone(), 4)));
+
+    app.debug_stop();
+}
+
+/// 调试停止位置换到另一个 C 源文件时：自动打开/切换对应源码，并在有汇编
+/// 视图时请求/切换该源码对应的只读汇编。活动是汇编时保持汇编活动；活动
+/// 是源码时保持源码活动且旁侧汇编同步定位。
+#[test]
+fn asm_stop_cross_source_requests_and_applies_source_disassembly() {
+    if !has_python3() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main.c");
+    let other = tmp.path().join("other.c");
+    let third = tmp.path().join("third.c");
+    std::fs::write(&main, "void inc(void) {\n  counter = x + 1;\n}\n").unwrap();
+    std::fs::write(
+        &other,
+        "/* 另一个 C 源文件 */\n\nunsigned board_remap(unsigned x) {\n  unsigned y = x ^ 0x55;\n  return y + 3;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(&third, "void third(void) {\n  unsigned z = 1;\n}\n").unwrap();
+    let main_asm = "@ main.c:1\ninc:\n08000000:  81b0      sub sp, sp, 0x4\n";
+    let other_asm = "\
+board_remap:
+@ other.c:3: unsigned board_remap(unsigned x) {
+0800003c:  82b0      sub sp, sp, 0x8
+@ other.c:4: unsigned y = x ^ 0x55;
+0800003e:  0090      str r0, [sp, 0x4]
+";
+    let third_asm = "\
+third:
+@ third.c:2: unsigned z = 1;
+08000040:  0090      str r0, [sp, 0x4]
+";
+    let session = cortex_stop_adapter(
+        tmp.path(),
+        &main,
+        &[
+            (other.clone(), other_asm.to_owned()),
+            (third.clone(), third_asm.to_owned()),
+        ],
+    );
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.editor.open_pinned(&main).unwrap();
+    app.debug.sessions.push("M3", session);
+    poll_until(&mut app, |a| {
+        a.debug.sessions.focused().is_some_and(|s| {
+            s.phase == crate::dap::session::SessionPhase::Stopped
+                && !s.stack_frames.is_empty()
+        })
+    });
+    assert!(
+        app.debug.sessions.focused().is_some_and(|s| s.is_cortex_m3()),
+        "假适配器应被识别为 Cortex-M3 会话"
+    );
+    // 初始停在 main.c:1：打开汇编分屏，右侧汇编成为活动视图。
+    app.open_source_disasm_result(&main, main_asm);
+    let main_label = app.editor.path.clone().expect("main.c 汇编标签");
+    assert!(app.editor.read_only);
+    assert_eq!(app.editor_layout.leaf_count(), 2);
+
+    // 1) 停止位置跨到 other.c（PC 0800003e），活动为汇编：自动把左侧源码
+    //    切到 other.c，并异步请求 other.c 的源码反汇编；响应到达后在右侧
+    //    汇编分屏打开并定位，同时保持汇编视图活动。
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        let id = s.stack_frames[0].id;
+        s.stack_frames[0].name = String::from("board_remap");
+        s.stack_frames[0].path = Some(other.clone());
+        s.stack_frames[0].line = 3;
+        s.stack_frames[0].instruction = Some(0x0800_003e);
+        s.selected_frame = Some(id);
+        s.current_location = Some((other.clone(), 3));
+    }
+    app.poll_dap();
+    assert!(
+        app.debug.pending_stop_disasm.is_some(),
+        "跨源停止应发出源码反汇编请求"
+    );
+    assert_eq!(
+        app.editor.path,
+        Some(main_label.clone()),
+        "请求在途时原汇编分屏保持活动"
+    );
+    let left = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("左侧源码分屏");
+    assert_eq!(left.path, Some(other.clone()), "源码分屏已切到目标源码");
+    assert_eq!(left.stop_line, Some((other.clone(), 3)));
+
+    poll_until(&mut app, |a| {
+        a.debug.pending_stop_disasm.is_none()
+            && a.editor.read_only
+            && a.editor.path.as_deref() != Some(main_label.as_path())
+    });
+    assert!(
+        app.debug.pending_stop_disasm.is_none(),
+        "源码反汇编响应应被处理并清空在途状态"
+    );
+    assert_eq!(app.editor_layout.leaf_count(), 2, "保持左右双分屏");
+    assert!(
+        app.editor.read_only,
+        "原先活动在汇编时应保持目标汇编视图活动"
+    );
+    let other_label = app.editor.path.clone().expect("目标源码汇编标签");
+    assert_ne!(other_label, main_label);
+    assert_eq!(
+        app.editor.cursor_row, 4,
+        "目标汇编应定位到 0800003e 行"
+    );
+    assert_eq!(
+        app.editor.stop_line,
+        Some((other_label.clone(), 5)),
+        "目标汇编应带停止行"
+    );
+    let left = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("左侧源码分屏");
+    assert_eq!(left.path, Some(other.clone()), "左侧保持目标源码标签");
+    assert_eq!(left.cursor_row, 2, "源码定位到停止行");
+    assert_eq!(left.stop_line, Some((other.clone(), 3)));
+    assert_eq!(left.tab_count(), 2, "源码与汇编各自新增一个标签");
+
+    // 2) 切到左侧源码为活动视图，再停止到 third.c：自动打开 third.c 并
+    //    请求 third.c 的汇编；响应到达后切回目标源码，旁侧汇编分屏同步
+    //    切到 third.c.s 并定位停止指令。
+    app.refocus_editor_group(0);
+    assert_eq!(app.editor.path.as_deref(), Some(other.as_path()));
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        s.stack_frames[0].name = String::from("third");
+        s.stack_frames[0].path = Some(third.clone());
+        s.stack_frames[0].line = 2;
+        s.stack_frames[0].instruction = Some(0x0800_0040);
+        s.selected_frame = Some(1);
+        s.current_location = Some((third.clone(), 2));
+    }
+    app.poll_dap();
+    assert!(
+        app.debug.pending_stop_disasm.is_some(),
+        "源码活动时跨源停止也应发出源码反汇编请求"
+    );
+    poll_until(&mut app, |a| {
+        a.debug.pending_stop_disasm.is_none() && a.editor.path.as_deref() == Some(third.as_path())
+    });
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(third.as_path()),
+        "原先活动在源码时响应后仍保持源码活动"
+    );
+    assert!(!app.editor.read_only);
+    assert_eq!(app.editor.cursor_row, 1);
+    assert_eq!(app.editor.stop_line, Some((third.clone(), 2)));
+    assert_eq!(app.editor_layout.leaf_count(), 2, "不新增第三个分屏");
+    let right = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("右侧汇编分屏");
+    assert!(right.read_only);
+    let third_label = right.path.clone().expect("third.c 汇编标签");
+    assert_ne!(third_label, other_label);
+    assert_ne!(third_label, main_label);
+    assert_eq!(right.cursor_row, 2, "旁侧汇编应定位到 08000040 行");
+    assert_eq!(right.stop_line, Some((third_label, 3)));
+    assert_eq!(right.tab_count(), 3, "复用汇编分屏并追加目标源码汇编标签");
+
+    // 3) 源码活动时停止回已打开的 main.c（汇编标签已在旁侧分屏）：直接
+    //    激活并定位已有的 main.c 汇编，不请求源码反汇编，最终保持源码活动。
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        s.stack_frames[0].name = String::from("inc");
+        s.stack_frames[0].path = Some(main.clone());
+        s.stack_frames[0].line = 1;
+        s.stack_frames[0].instruction = Some(0x0800_0000);
+        s.selected_frame = Some(1);
+        s.current_location = Some((main.clone(), 1));
+    }
+    app.poll_dap();
+    assert!(
+        app.debug.pending_stop_disasm.is_none(),
+        "目标源码汇编已打开且含 PC 时不应再发请求"
+    );
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(main.as_path()),
+        "源码活动时应保持源码活动标签"
+    );
+    assert_eq!(app.editor.cursor_row, 0);
+    assert_eq!(app.editor.stop_line, Some((main.clone(), 1)));
+    let right = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("右侧汇编分屏");
+    assert_eq!(right.path, Some(main_label.clone()), "复用已打开 main.c.s 标签");
+    assert_eq!(right.cursor_row, 2, "定位到 08000000 指令行");
+    assert_eq!(right.stop_line, Some((main_label.clone(), 3)));
+
+    // 4) 源码反汇编请求失败：保留已切换的目标源码并报告错误，不破坏
+    //    已有汇编分屏。
+    let missing = tmp.path().join("missing.c");
+    std::fs::write(&missing, "void missing(void) {}\n").unwrap();
+    {
+        let s = app.debug.sessions.focused_mut().unwrap();
+        s.stack_frames[0].name = String::from("missing");
+        s.stack_frames[0].path = Some(missing.clone());
+        s.stack_frames[0].line = 1;
+        s.stack_frames[0].instruction = Some(0x0800_0050);
+        s.selected_frame = Some(1);
+        s.current_location = Some((missing.clone(), 1));
+    }
+    app.poll_dap();
+    assert!(app.debug.pending_stop_disasm.is_some());
+    poll_until(&mut app, |a| a.debug.pending_stop_disasm.is_none());
+    assert_eq!(app.debug.pending_stop_disasm.is_none(), true);
+    assert_eq!(
+        app.editor.path.as_deref(),
+        Some(missing.as_path()),
+        "源码反汇编失败后仍保留已切换的目标源码"
+    );
+    assert_eq!(app.editor.stop_line, Some((missing.clone(), 1)));
+    assert_eq!(
+        app.status,
+        "Cannot disassemble missing.c: no disassembly"
+    );
+    let right = app
+        .editor_layout
+        .inactive_groups()
+        .next()
+        .expect("右侧汇编分屏");
+    assert_eq!(right.path, Some(main_label), "失败不应替换已有汇编标签");
 
     app.debug_stop();
 }

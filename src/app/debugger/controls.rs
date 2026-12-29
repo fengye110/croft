@@ -250,6 +250,7 @@ impl App {
             named.session.disconnect();
         }
         self.debug.sessions.clear();
+        self.clear_disasm_jump_requests();
         // A `cargo` build still running for a launch (#1392) must not start
         // its debuggee after the user stopped debugging, nor a launch
         // waiting for its debugger to be set up (#2803).

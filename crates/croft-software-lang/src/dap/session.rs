@@ -162,16 +162,19 @@ pub enum DapEvent {
     /// `goto`), so execution stayed where it was (#1403).
     GotoRejected { line: u32 },
     /// `croft/disassembleSource` 响应：源文件的反汇编文本（成功），或适配器
-    /// 给出的失败原因。前端把文本打开为汇编编辑标签。
+    /// 给出的失败原因。前端把文本打开为汇编编辑标签。`request_seq` 用于
+    /// 匹配被新操作取消的旧跳转请求。
     Disassembly {
+        request_seq: i64,
         path: PathBuf,
         text: String,
         error: Option<String>,
     },
     /// `croft/disassembleAddress` 响应：跳转目标地址所在函数的反汇编文本、
     /// 函数名、函数起点与目标地址对应的源码位置（适配器提供时），或适配器
-    /// 给出的失败原因。
+    /// 给出的失败原因。`request_seq` 供前端丢弃过期跳转响应。
     DisassemblyAt {
+        request_seq: i64,
         address: u32,
         start: u32,
         function: String,
