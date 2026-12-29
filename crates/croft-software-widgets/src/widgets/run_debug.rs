@@ -226,6 +226,129 @@ fn wrap_console_line_tail(
     rows.into()
 }
 
+/// 统计一行在 `width` 列下软换行后的行数，不构造任何行字符串。换行规则与
+/// [`wrap_console_line_tail`] 完全一致（tab 按 4 个空格、宽字符不跨行、空
+/// 行占 1 行、宽度下限 1），用于先算出总行数再只物化可视窗口，避免超长
+/// 单行每帧生成大量换行行与堆分配。
+fn wrap_console_line_count(line: &str, width: usize) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let width = width.max(1);
+    let mut rows = 1usize;
+    let mut used = 0usize;
+    let mut nonempty = false;
+    for c in line.chars() {
+        let (c, n) = if c == '\t' { (' ', 4) } else { (c, 1) };
+        let w = c.width().unwrap_or(0);
+        for _ in 0..n {
+            if used + w > width && nonempty {
+                rows += 1;
+                used = 0;
+            }
+            used += w;
+            nonempty = true;
+        }
+    }
+    rows
+}
+
+/// 一次扫描同时统计一行在 `wide` 与 `narrow` 两种列宽下软换行后的行数
+/// （不构造行字符串）。仅在 `wide`/`narrow` 不同时分别维护两组计数。
+fn wrap_console_line_count_pair(line: &str, wide: usize, narrow: usize) -> (usize, usize) {
+    use unicode_width::UnicodeWidthChar;
+    if wide == narrow {
+        let rows = wrap_console_line_count(line, wide);
+        return (rows, rows);
+    }
+    let wide = wide.max(1);
+    let narrow = narrow.max(1);
+    let mut wide_rows = 1usize;
+    let mut narrow_rows = 1usize;
+    let mut wide_used = 0usize;
+    let mut narrow_used = 0usize;
+    let mut wide_nonempty = false;
+    let mut narrow_nonempty = false;
+    for c in line.chars() {
+        let (c, n) = if c == '\t' { (' ', 4) } else { (c, 1) };
+        let w = c.width().unwrap_or(0);
+        for _ in 0..n {
+            if wide_used + w > wide && wide_nonempty {
+                wide_rows += 1;
+                wide_used = 0;
+            }
+            wide_used += w;
+            wide_nonempty = true;
+            if narrow_used + w > narrow && narrow_nonempty {
+                narrow_rows += 1;
+                narrow_used = 0;
+            }
+            narrow_used += w;
+            narrow_nonempty = true;
+        }
+    }
+    (wide_rows, narrow_rows)
+}
+
+/// 返回一行软换行结果中从 `skip` 开始的 `keep` 行（旧到新），风格与
+/// [`wrap_console_line_tail`] 相同。窗口之外的换行行只推进计数，不分配任何
+/// 字符串；凑齐窗口后立即停止扫描，所以超长单行只物化 `keep` 行。
+fn wrap_console_line_window(
+    line: &crate::ansi_text::AnsiLine,
+    width: usize,
+    skip: usize,
+    keep: usize,
+) -> Vec<ConsoleRow> {
+    use unicode_width::UnicodeWidthChar;
+    if keep == 0 {
+        return Vec::new();
+    }
+    let width = width.max(1);
+    let end = skip.saturating_add(keep);
+    let mut rows: Vec<ConsoleRow> = Vec::with_capacity(keep.min(16));
+    let mut row = ConsoleRow::new();
+    let mut used = 0usize;
+    let mut nonempty = false;
+    let mut row_index = 0usize;
+    let mut span = 0;
+    let in_window = |idx: usize| idx >= skip && idx < end;
+    for (at, c) in line.text.char_indices() {
+        while line.spans.get(span).is_some_and(|s| s.end <= at) {
+            span += 1;
+        }
+        let style = line
+            .spans
+            .get(span)
+            .filter(|s| s.start <= at)
+            .map(|s| s.style)
+            .unwrap_or_default();
+        let (c, n) = if c == '\t' { (' ', 4) } else { (c, 1) };
+        let w = c.width().unwrap_or(0);
+        for _ in 0..n {
+            if used + w > width && nonempty {
+                if in_window(row_index) {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row_index += 1;
+                if row_index >= end {
+                    return rows;
+                }
+                used = 0;
+            }
+            if in_window(row_index) {
+                match row.last_mut() {
+                    Some((text, st)) if *st == style => text.push(c),
+                    _ => row.push((c.to_string(), style)),
+                }
+            }
+            used += w;
+            nonempty = true;
+        }
+    }
+    if in_window(row_index) {
+        rows.push(row);
+    }
+    rows
+}
+
 /// Paint one wrapped console row at (`x`, `y`), at most `width` columns,
 /// each run in `base` overlaid with its own colours.
 fn put_console_row(
@@ -1154,16 +1277,59 @@ impl RunDebugPanel {
         rows
     }
 
-    /// All console tail rows wrapped to `width`, oldest first, each with
-    /// whether its line is a REPL echo (`❯ expr`). The active panel slices
-    /// this window by `console_scroll` so the vertical scrollbar can reach
-    /// every line instead of only the newest six.
-    fn console_all_rows(&self, width: usize) -> Vec<(ConsoleRow, bool)> {
-        let mut rows = Vec::new();
+    /// 一次扫描同时得到每条 console_tail 行在宽/窄两种列宽下的行数。
+    fn console_line_counts_pair(&self, wide: usize, narrow: usize) -> (Vec<usize>, Vec<usize>) {
+        let mut wide_counts = Vec::with_capacity(self.console_tail.len());
+        let mut narrow_counts = Vec::with_capacity(self.console_tail.len());
         for line in &self.console_tail {
-            let echo = line.text.starts_with('❯');
-            for row in wrap_console_line_tail(line, width, usize::MAX) {
-                rows.push((row, echo));
+            let (wide_rows, narrow_rows) = wrap_console_line_count_pair(&line.text, wide, narrow);
+            wide_counts.push(wide_rows);
+            narrow_counts.push(narrow_rows);
+        }
+        (wide_counts, narrow_counts)
+    }
+
+    /// 只物化换行结果中 `[start, start+take)` 的行（旧到新），并带上每行
+    /// 是否为 REPL 回显（`❯ expr`）的标记。超长单行跳过窗口以前的行时不
+    /// 构造任何字符串，未落入窗口的源行直接跳过。
+    fn console_window_rows(
+        &self,
+        width: usize,
+        counts: &[usize],
+        start: usize,
+        take: usize,
+    ) -> Vec<(ConsoleRow, bool)> {
+        if take == 0 {
+            return Vec::new();
+        }
+        let end = start.saturating_add(take);
+        let mut rows = Vec::with_capacity(take);
+        let mut first = 0usize;
+        for (line, &count) in self.console_tail.iter().zip(counts.iter()) {
+            let next = first.saturating_add(count);
+            if next <= start {
+                first = next;
+                continue;
+            }
+            if first >= end {
+                break;
+            }
+            let skip = start.saturating_sub(first);
+            let local_take = count
+                .saturating_sub(skip)
+                .min(take.saturating_sub(rows.len()));
+            if local_take > 0 {
+                let echo = line.text.starts_with('❯');
+                for row in wrap_console_line_window(line, width, skip, local_take) {
+                    rows.push((row, echo));
+                    if rows.len() >= take {
+                        break;
+                    }
+                }
+            }
+            first = next;
+            if rows.len() >= take {
+                break;
             }
         }
         rows
@@ -1304,33 +1470,34 @@ impl RunDebugPanel {
         // Completion choices temporarily take the console rows. They never
         // cover debug controls or become click targets in the tree.
         let choices = self.repl.items.len().min(6).min(console_avail as usize);
-        let mut console_w = base_w;
-        let mut console_lines = if choices > 0 || self.console_collapsed {
-            Vec::new()
+        // 先按宽/窄两种内容宽度一次扫描计数（都不构造行文本），再按是否
+        // 溢出决定是否预留最右 1 列给滚动条，避免对超长单行重复扫描。
+        let narrow_w = if base_w > 1 { base_w - 1 } else { base_w };
+        let (wide_counts, narrow_counts) = if choices > 0 || self.console_collapsed {
+            (Vec::new(), Vec::new())
         } else {
-            self.console_all_rows(base_w as usize)
+            self.console_line_counts_pair(base_w as usize, narrow_w as usize)
         };
+        let wide_total: usize = wide_counts.iter().sum();
+        let narrow_total: usize = narrow_counts.iter().sum();
         let console_h = if choices > 0 {
             choices as u16
-        } else if console_lines.is_empty() || console_avail == 0 {
+        } else if wide_total == 0 || console_avail == 0 {
             0
         } else {
             match self.console_height {
                 Some(h) => h.clamp(CONSOLE_MIN_H, console_avail),
-                None => (console_lines.len().min(CONSOLE_DEFAULT_MAX_H as usize) as u16)
-                    .min(console_avail),
+                None => (wide_total.min(CONSOLE_DEFAULT_MAX_H as usize) as u16).min(console_avail),
             }
         };
-        let mut show_console_bar = console_h > 0 && console_lines.len() > console_h as usize;
-        if show_console_bar && base_w > 1 {
-            // 预留最右 1 列给滚动条，按更窄的内容宽度重新换行。
-            console_w = base_w - 1;
-            console_lines = self.console_all_rows(console_w as usize);
-            show_console_bar = console_lines.len() > console_h as usize;
-        } else if base_w <= 1 {
-            show_console_bar = false;
-        }
-        let console_total = console_lines.len();
+        let show_console_bar = console_h > 0 && base_w > 1 && wide_total > console_h as usize;
+        let (console_w, console_counts, console_total): (u16, Vec<usize>, usize) =
+            if show_console_bar {
+                // 预留最右 1 列给滚动条，使用更窄宽度下的换行行数。
+                (narrow_w, narrow_counts, narrow_total)
+            } else {
+                (base_w, wide_counts, wide_total)
+            };
         let console_shown = choices == 0 && console_h > 0;
         let console_max_scroll = if console_shown {
             console_total.saturating_sub(console_h as usize)
@@ -1346,6 +1513,17 @@ impl RunDebugPanel {
         }
         let console_visible =
             (console_h as usize).min(console_total.saturating_sub(self.console_scroll));
+        // 只物化当前视口内的换行行；超长单行的其余行不生成字符串。
+        let console_rows = if console_shown {
+            self.console_window_rows(
+                console_w as usize,
+                &console_counts,
+                self.console_scroll,
+                console_visible,
+            )
+        } else {
+            Vec::new()
+        };
         let console_y0 = label_y.saturating_sub(console_h);
         let show_splitter = choices == 0 && console_h > 0;
         let rows_bottom = if show_splitter {
@@ -1760,12 +1938,7 @@ impl RunDebugPanel {
         // 控制台输出区：固定高度的滚动窗口，内容底部贴住 "DEBUG CONSOLE" 标签。
         if choices == 0 && console_h > 0 {
             let console_draw_y = console_y0 + console_h.saturating_sub(console_visible as u16);
-            for (i, (row, echo)) in console_lines
-                .iter()
-                .skip(self.console_scroll)
-                .take(console_visible)
-                .enumerate()
-            {
+            for (i, (row, echo)) in console_rows.iter().enumerate() {
                 let style = if *echo {
                     Style::default().fg(cx.theme.ui(DBG_ACCENT))
                 } else {
@@ -2720,6 +2893,19 @@ mod tests {
         for line in &lines {
             for width in [0, 1, 3, 8, 25] {
                 let whole = wrap_console_line(line, width);
+                assert_eq!(
+                    wrap_console_line_count(line, width),
+                    whole.len(),
+                    "{line:?} count at {width}"
+                );
+                let narrow = width.saturating_sub(1);
+                let pair = wrap_console_line_count_pair(line, width, narrow);
+                assert_eq!(pair.0, whole.len(), "{line:?} wide count at {width}");
+                assert_eq!(
+                    pair.1,
+                    wrap_console_line(line, narrow).len(),
+                    "{line:?} narrow count at {width}"
+                );
                 for keep in 0..=whole.len() + 2 {
                     let tail = &whole[whole.len().saturating_sub(keep)..];
                     assert_eq!(
@@ -2730,6 +2916,23 @@ mod tests {
                         tail,
                         "{line:?} at {width} keeping {keep}"
                     );
+                    for skip in 0..=whole.len() + 1 {
+                        let end = skip.saturating_add(keep).min(whole.len());
+                        let expected = if skip < end { &whole[skip..end] } else { &[] };
+                        assert_eq!(
+                            wrap_console_line_window(
+                                &AnsiLine::plain(line.as_str()),
+                                width,
+                                skip,
+                                keep
+                            )
+                            .iter()
+                            .map(row_text)
+                            .collect::<Vec<_>>(),
+                            expected,
+                            "{line:?} at {width} window {skip}+{keep}"
+                        );
+                    }
                 }
             }
         }
@@ -2754,6 +2957,46 @@ mod tests {
         panel.console_tail = plain_lines([format!("❯ {}", "e".repeat(20))]);
         let rows = panel.console_rows(10, 6);
         assert!(rows.len() > 1 && rows.iter().all(|(_, echo)| *echo));
+    }
+
+    /// 超长单行只计数并物化可视线窗口：调试面板绘制 2M 字符的单行时不生成
+    /// 数万行字符串，总行数、尾部最新行与滚动窗口都正确。
+    #[test]
+    fn debug_console_materializes_only_the_visible_window_of_a_huge_line() {
+        let huge = "a".repeat(2_000_000) + "THE END";
+        let mut panel = RunDebugPanel::new();
+        panel.debug_active = true;
+        panel.debug_status = String::from("Paused");
+        panel.console_tail = plain_lines([String::from("before"), huge.clone()]);
+
+        let area = Rect::new(0, 0, 40, 24);
+        let mut buf = Buffer::empty(area);
+        panel.draw(&ViewCx::default(), area, &mut buf);
+        assert_eq!(panel.last_console_height, 6);
+        // 内容宽度 = 内宽 38 - 2 边距 - 1 滚动条 = 35 列；before 占 1 行。
+        let line_rows = huge.chars().count().div_ceil(35);
+        assert_eq!(panel.last_console_total_rows, 1 + line_rows);
+        let dump = buffer_to_string(&buf);
+        assert!(dump.contains("THE E"), "{dump}");
+        assert!(dump.contains("ND"), "{dump}");
+        assert_eq!(panel.last_console_area.height, 6);
+
+        // 窗口在中间/顶部时也只取对应切片。
+        let counts = panel.console_line_counts_pair(35, 35).0;
+        assert_eq!(counts, vec![1, line_rows]);
+        let mid = panel.console_window_rows(35, &counts, 1000, 3);
+        assert_eq!(mid.len(), 3);
+        assert!(
+            mid.iter()
+                .all(|(row, echo)| !echo && row_text(row) == "a".repeat(35))
+        );
+        let top = panel.console_window_rows(35, &counts, 0, 2);
+        assert_eq!(row_text(&top[0].0), "before");
+        assert_eq!(row_text(&top[1].0), "a".repeat(35));
+        let tail = panel.console_window_rows(35, &counts, 1 + line_rows - 2, 2);
+        assert_eq!(tail.len(), 2);
+        let joined: String = tail.iter().map(|(row, _)| row_text(row)).collect();
+        assert!(joined.ends_with("THE END"), "{joined:?}");
     }
 
     #[test]
