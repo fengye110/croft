@@ -363,10 +363,18 @@ impl App {
                     {
                         self.message_card = None;
                     }
-                    // 清掉上次暂停文案，让侧栏在 Running 时不继续显示
-                    // “Paused (breakpoint)”；新的暂停事件会重新写入。
-                    self.run_debug.feedback = None;
-                    self.run_debug.feedback_is_error = false;
+                    // 仅清掉上次暂停文案（“Paused (...)”），让侧栏在 Running
+                    // 时不继续显示旧暂停状态；compound/build 等运行中摘要和
+                    // 错误提示保留，新的暂停事件会重新写入暂停文案。
+                    if self
+                        .run_debug
+                        .feedback
+                        .as_deref()
+                        .is_some_and(|f| f.starts_with("Paused ("))
+                    {
+                        self.run_debug.feedback = None;
+                        self.run_debug.feedback_is_error = false;
+                    }
                     self.clear_debug_handles();
                     self.refresh_add_watch_completions();
                     if self.list_picker.as_ref().is_some_and(|p| {

@@ -311,5 +311,12 @@ fn load_segments_and_entry() -> Result<()> {
 fn thumb() {
     assert_eq!(width(&[0, 0xf0]), 4);
     assert_eq!(width(&[0, 0xbf]), 2);
+    assert_eq!(instruction_len(&[]), 0);
+    assert_eq!(instruction_len(&[0]), 1);
+    assert_eq!(instruction_len(&[0, 0xbf]), 2);
+    assert_eq!(instruction_len(&[0, 0xf0]), 2);
+    assert_eq!(instruction_len(&[0, 0xf0, 0, 0]), 4);
     assert!(dis(&[0, 0xbf]).contains("nop"));
+    assert_eq!(dis(&[]), "<unknown>");
+    assert_eq!(dis(&[0]), "<unknown>");
 }

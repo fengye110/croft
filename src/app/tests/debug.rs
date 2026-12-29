@@ -6068,6 +6068,49 @@ fn compound_member_ending_updates_report_for_background_and_focused_member() {
     app.debug_stop();
 }
 
+/// `Continued` 只清除 `Paused (...)` 文案，保留 compound 的运行中摘要与
+/// 错误提示，避免多会话摘要被成员继续事件抹掉。
+#[test]
+fn continued_clears_paused_feedback_but_keeps_compound_summary() {
+    use crate::dap::session::DapEvent;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.debug.sessions.push("A", stub_member(false));
+    app.run_debug.feedback = Some(String::from("Debugging compound Stack: A, B"));
+    {
+        let (_, named) = app.debug.sessions.iter_named_mut_indexed().next().unwrap();
+        named.backlog.push(DapEvent::Continued);
+    }
+    app.poll_dap();
+    assert_eq!(
+        app.run_debug.feedback.as_deref(),
+        Some("Debugging compound Stack: A, B"),
+        "Continued 不应清掉 compound 摘要"
+    );
+    assert!(!app.run_debug.feedback_is_error);
+
+    app.run_debug.feedback = Some(String::from("Paused (breakpoint)"));
+    {
+        let (_, named) = app.debug.sessions.iter_named_mut_indexed().next().unwrap();
+        named.backlog.push(DapEvent::Continued);
+    }
+    app.poll_dap();
+    assert_eq!(
+        app.run_debug.feedback, None,
+        "旧的 Paused 文案仍应在 Continued 后清除"
+    );
+
+    app.run_debug.feedback = Some(String::from("Debugging failed"));
+    app.run_debug.feedback_is_error = true;
+    {
+        let (_, named) = app.debug.sessions.iter_named_mut_indexed().next().unwrap();
+        named.backlog.push(DapEvent::Continued);
+    }
+    app.poll_dap();
+    assert_eq!(app.run_debug.feedback.as_deref(), Some("Debugging failed"));
+    assert!(app.run_debug.feedback_is_error);
+}
+
 /// #611, #939: function breakpoints deduplicate, carry over to every newly
 /// adopted session (both Replace and compound Add), and clear cleanly.
 #[test]

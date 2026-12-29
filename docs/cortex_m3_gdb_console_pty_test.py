@@ -20,7 +20,12 @@
    无参数 `delete`，WATCH 面板同一表达式只一行；暂停与运行中通过 WATCH 行
    ✕ 删除时分别立即/在下次停机同步发送 RSP `z` 报文；
 8. 全部控制台输出可在 OUTPUT 面板的 Debug Console 通道查看，逃逸到本机
-   shell/脚本解释器的命令被拒绝。
+   shell/脚本解释器的命令被拒绝；
+9. `memoryRegions` 将 RAM 标记为 executable 时，控制台 `watch` 与 DAP
+   `Break When Value Changes` 仍能设置 watchpoint，而 `set` 写可执行 RAM
+   依旧被拒绝；
+10. compound 多会话的 `Debugging compound ...` 摘要在成员触发 `Continued`
+    事件（控制台 `continue`）后仍保留，旧暂停文案仍会被清除。
 
 用法（先构建最新二进制；默认 feature 已包含 cortex-m3-debug）：
     cargo build --locked --bin croft
@@ -30,6 +35,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import sys
@@ -224,13 +230,19 @@ def step_and_wait(tui: vt.RealCroftPty, server: MockServer, cmd: str) -> None:
 
 
 @contextmanager
-def session(server: MockServer, *, rows: int = 190, cols: int = 180):
+def session(
+    server: MockServer, *, rows: int = 190, cols: int = 180, exec_ram: bool = False
+):
     with tempfile.TemporaryDirectory(prefix="croft-m3-gdb-console-") as tmp:
         ws = m3.make_workspace(Path(tmp), server.endpoint)
         launch = ws / ".croft" / "launch.json"
         cfg = json.loads(launch.read_text())
         cfg["configurations"][0]["allowRegisterWrite"] = True
         cfg["configurations"][0]["allowMemoryWrite"] = True
+        if exec_ram:
+            for region in cfg["configurations"][0]["memoryRegions"]:
+                if region.get("kind") == "ram":
+                    region["executable"] = True
         launch.write_text(json.dumps(cfg, indent=2))
         tui = vt.RealCroftPty(
             vt.find_croft_bin(),
@@ -331,6 +343,14 @@ def run_expressions_and_memory() -> None:
             "x 0x20001000 4",
             "0x20001000: 0x0b 0x00 0x00 0x00",
         )
+        # 无格式 `x + 1` 按 GDB 地址表达式 `+ 1` 解释，不再被旧兼容分支
+        # 误拆成“地址 `+` + 字节数 1”；`x + 0x20001000` 的地址是 0x20001000。
+        submit_expect(tui, "x + 1", "memory denied 0x1")
+        submit_expect(
+            tui,
+            "x + 0x20001000",
+            "0x20001000: 0x0000000b 0x00000000 0x00000000 0x00000000",
+        )
         submit_expect(
             tui,
             "x/4i $pc",
@@ -341,6 +361,14 @@ def run_expressions_and_memory() -> None:
         submit(tui, "set {int}0x20000000 = 0x00414243")
         submit_expect(tui, "x/s 0x20000000", '0x20000000: "CBA"')
         submit_expect(tui, "p/s (char*)0x20000000", '= "CBA"')
+        # 两个相邻 C 字符串：`x/2s` 按 NUL 结尾递增地址输出两个字符串。
+        submit(tui, "set {int}0x20000004 = 0x00004241")
+        submit_expect(
+            tui,
+            "x/2s 0x20000000",
+            '0x20000000: "CBA"',
+            '0x20000004: "AB"',
+        )
         submit(tui, "set {int}0x20000008 = 0x3f800000")
         submit_expect(tui, "x/1fw 0x20000008", "0x20000008: 1")
         submit(tui, "set {int}0x20000000 = 0x11223344")
@@ -481,6 +509,22 @@ def run_info_commands() -> None:
         submit_expect(tui, "info watch", "No watchpoints.")
         submit_expect(tui, "monitor version", "monitor is disabled")
         submit_expect(tui, "set args foo", "unsupported setting")
+        # `cd` 不得修改整个 Croft 进程的工作目录；`cd /tmp` 也不能被 `/` 误判成表达式。
+        cwd_before = os.readlink(f"/proc/{tui.proc.pid}/cwd")
+        submit_expect(
+            tui,
+            "cd /tmp",
+            "command not supported in Cortex-M3 attach session: cd",
+        )
+        submit_expect(
+            tui,
+            "pwd",
+            "command not supported in Cortex-M3 attach session: pwd",
+        )
+        cwd_after = os.readlink(f"/proc/{tui.proc.pid}/cwd")
+        assert cwd_after == cwd_before, (
+            f"cd 不应修改 Croft 进程工作目录：{cwd_before!r} -> {cwd_after!r}"
+        )
         submit_expect(tui, "shell ls", "command not allowed")
         submit_expect(tui, "!ls", "command not allowed")
         submit_expect(tui, "python 1+1", "command not allowed")
@@ -778,7 +822,7 @@ def run_breakpoints_and_watches() -> None:
         submit_expect(
             tui,
             "watch *(int*)0x10000000",
-            "outside non-executable RAM",
+            "outside RAM",
         )
 
         # 7) watch / rwatch / awatch / watch -l：WATCH 一行、info 列出各编号。
@@ -916,12 +960,211 @@ def run_breakpoints_and_watches() -> None:
     print("PASS Cortex-M3 GDB PTY 断点/条件/ignore 与 watchpoint 面板同步")
 
 
+def run_watch_in_executable_ram() -> None:
+    """可执行 SRAM（kind=ram executable=true）中可设置 watchpoint。"""
+    server = MockServer()
+    with session(server, exec_ram=True) as (tui, _):
+        # 1) 控制台符号 watch 与表达式 watch 都允许可执行 RAM，并安装 RSP Z2。
+        base = len(server.snapshot())
+        sec = submit_expect(tui, "watch counter", "Hardware watchpoint", ": counter")
+        watch_num_in(sec)
+        wait_until(
+            tui,
+            lambda: any(q == "Z2,8020048,4" for q in server.snapshot()[base:]),
+            "可执行 RAM 中 watch counter 未发送 Z2,8020048,4",
+        )
+        wait_until(
+            tui,
+            lambda: (region := watch_region_text(tui)) is not None
+            and "counter = 0x00000007" in region,
+            "可执行 RAM 中 watch counter 后 WATCH 未显示 counter 值",
+        )
+        submit_expect(
+            tui,
+            "watch *(int*)0x20001000",
+            "Hardware watchpoint",
+            "*(int*)0x20001000",
+        )
+        wait_until(
+            tui,
+            lambda: any(q == "Z2,20001000,4" for q in server.snapshot()[base:]),
+            "可执行 RAM 中 watch *(int*)0x20001000 未发送 Z2,20001000,4",
+        )
+        submit_expect(
+            tui,
+            "info watch",
+            "hw watchpoint",
+            "counter",
+            "*(int*)0x20001000",
+        )
+        # 2) 写保护不应被放宽：可执行 RAM 仍拒绝 set 写入。
+        submit_expect(
+            tui,
+            "set *(int*)0x20001000 = 1",
+            "memory writes allowed only in non-executable RAM",
+        )
+        submit(tui, "delete")
+        wait_until(
+            tui,
+            lambda: any(q == "z2,20001000,4" for q in server.snapshot()[base:]),
+            "delete 未卸载可执行 RAM 中的 watchpoint",
+        )
+        submit_expect(tui, "info watch", "No watchpoints.")
+
+        # 3) DAP 数据断点（dataBreakpointInfo -> watch_id 路径）同样允许可执行 RAM。
+        m3.click_needle(tui, "CALL STACK")
+        m3.wait_screen(tui, "▸ CALL STACK", "未折叠 CALL STACK")
+        m3.click_needle(tui, "Registers")
+        m3.wait_screen(tui, "▸ Registers", "未折叠 Registers")
+        m3.click_needle(tui, "Globals / Statics")
+        m3.wait_screen(tui, "▾ Globals / Statics", "未展开 Globals / Statics")
+        m3.wait_screen(
+            tui,
+            "counter = 0x00000007",
+            "Globals / Statics 未显示 counter",
+            timeout=10.0,
+        )
+        base = len(server.snapshot())
+        tui.send(m3.CTRL_SHIFT_P, settle=0.25)
+        m3.wait_screen(tui, "Command Palette", "Ctrl+Shift+P 未打开命令面板")
+        m3.send_text(tui, "Break When Value Changes", per_char=0.006)
+        m3.wait_screen(
+            tui,
+            "Debug: Break When Value Changes",
+            "命令面板未显示 Break When Value Changes",
+        )
+        tui.send(ENTER, settle=0.35)
+        m3.wait_screen(
+            tui,
+            "Break when this variable changes",
+            "未打开 Break when this variable changes 输入提示",
+        )
+        m3.wait_screen(
+            tui,
+            "Enter to pause when this variable",
+            "未显示数据断点弹窗提示",
+        )
+        m3.send_text(tui, "counter", per_char=0.008)
+        tui.send(ENTER, settle=0.35)
+        m3.wait_screen(tui, "Pausing when", "未显示数据断点状态")
+        wait_until(
+            tui,
+            lambda: any(q == "Z2,8020048,4" for q in server.snapshot()[base:]),
+            "可执行 RAM 中 Break When Value Changes 未发送 Z2,8020048,4",
+        )
+        base = len(server.snapshot())
+        tui.send(m3.CTRL_SHIFT_P, settle=0.25)
+        m3.wait_screen(tui, "Command Palette", "Ctrl+Shift+P 未打开命令面板")
+        m3.send_text(tui, "Remove All Data Breakpoints", per_char=0.006)
+        m3.wait_screen(
+            tui,
+            "Debug: Remove All Data Breakpoints",
+            "命令面板未显示 Remove All Data Breakpoints",
+        )
+        tui.send(ENTER, settle=0.35)
+        wait_until(
+            tui,
+            lambda: any(q == "z2,8020048,4" for q in server.snapshot()[base:]),
+            "Remove All Data Breakpoints 未发送 z2,8020048,4",
+        )
+    print("PASS Cortex-M3 GDB PTY 可执行 RAM watch 与控制台/DAP 数据断点")
+
+
+def run_compound_continued_feedback() -> None:
+    """compound 摘要不被成员 `Continued` 事件清空。"""
+    server_a = MockServer()
+    server_b = MockServer()
+    with tempfile.TemporaryDirectory(prefix="croft-m3-compound-") as tmp:
+        ws = m3.make_workspace(Path(tmp), server_a.endpoint)
+        launch = ws / ".croft" / "launch.json"
+        cfg = json.loads(launch.read_text())
+        base = cfg["configurations"][0]
+        a = dict(base, name="A", target=server_a.endpoint)
+        b = dict(base, name="B", target=server_b.endpoint)
+        for c in (a, b):
+            # 使用默认内存范围（ram exec）并让成员加载后自动继续，从而在
+            # compound 摘要已写入后发出 DAP continued 事件。
+            c.pop("memoryRegions", None)
+            c.pop("loadOnAttach", None)
+            c["stopAtEntry"] = False
+            c["allowRegisterWrite"] = True
+            c["allowMemoryWrite"] = True
+        cfg["configurations"] = [a, b]
+        cfg["compounds"] = [
+            {"name": "Pair", "configurations": ["A", "B"], "stopAll": True}
+        ]
+        launch.write_text(json.dumps(cfg, indent=2))
+        server_a.continue_mode = "wait_pause"
+        server_b.continue_mode = "wait_pause"
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=ws / "fw.c",
+            zen=False,
+            cols=180,
+            rows=190,
+            env_overrides={
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "LC_MESSAGES": "C.UTF-8",
+            },
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=10.0)
+            tui.wait_contains("fw.c", timeout=6.0)
+            tui.send(m3.CTRL_SHIFT_P, settle=0.25)
+            m3.wait_screen(tui, "Command Palette", "compound：未打开命令面板")
+            m3.send_text(tui, "Select and Start Debugging", per_char=0.008)
+            m3.wait_screen(
+                tui,
+                "Debug: Select and Start Debugging",
+                "compound：命令面板未显示选择配置命令",
+            )
+            tui.send(ENTER, settle=0.25)
+            m3.wait_screen(tui, "Debug Configuration", "compound：未打开配置选择器")
+            m3.send_text(tui, "Pair", per_char=0.008)
+            m3.wait_screen(tui, "Pair", "compound：配置选择器未列出 Pair")
+            tui.send(ENTER, settle=0.5)
+            # 两个成员自动继续后各自发出 DAP continued 事件；侧栏顶部的运行
+            # 状态仍应是 compound 摘要，不能退回成 Running。
+            wait_until(
+                tui,
+                lambda: "c" in server_a.snapshot() and "c" in server_b.snapshot(),
+                "compound 成员未自动继续（未发送 c）",
+                timeout=15.0,
+            )
+            tui.pump(0.5)
+
+            def sidebar_has_debug() -> bool:
+                return any(
+                    "Debuggi" in line.split("▕", 1)[0]
+                    for line in tui.screen_text().splitlines()
+                )
+
+            wait_until(
+                tui,
+                sidebar_has_debug,
+                "Continued 事件清掉了 compound 摘要（侧栏应继续显示 Debugging...）",
+            )
+            tui.send(SHIFT_F5, settle=0.4)
+            m3.wait_screen(tui, "Debug session stopped", "compound Shift+F5 未停止调试")
+            rc = m3.quit_tui(tui)
+            assert rc == 0, f"croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server_a.close()
+            server_b.close()
+    print("PASS Cortex-M3 GDB PTY compound 摘要不被 Continued 事件清空")
+
+
 def main() -> None:
     run_expressions_and_memory()
     run_info_commands()
     run_source_list_and_disassemble()
     run_frames_and_stepping()
     run_breakpoints_and_watches()
+    run_watch_in_executable_ram()
+    run_compound_continued_feedback()
     print("CORTEX_M3_GDB_CONSOLE_PTY_OK")
 
 

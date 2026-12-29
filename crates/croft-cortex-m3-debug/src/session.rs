@@ -294,6 +294,17 @@ impl Session {
                 .iter()
                 .any(|r| r.ram && !r.exec && r.start <= p && p as u64 + n as u64 <= r.end)
     }
+    /// watchpoint 只观察不写目标，可执行 SRAM 也应允许设置观察点；
+    /// 写路径的 `safe_ram`（排除可执行区）不适用于 watch。
+    fn watch_ram(&self, p: u32, n: usize) -> bool {
+        n > 0
+            && n <= 4
+            && p as u64 + n as u64 <= 0xe0000000
+            && self
+                .map
+                .iter()
+                .any(|r| r.ram && r.start <= p && p as u64 + n as u64 <= r.end)
+    }
     fn watch_id(&self, name: &str) -> Result<(u32, u32)> {
         let &[(p, n)] = self
             .img
@@ -305,7 +316,7 @@ impl Session {
             bail!("ambiguous data symbol")
         };
         ensure!(
-            matches!(n, 1 | 2 | 4) && p % n as u32 == 0 && self.safe_ram(p, n as usize),
+            matches!(n, 1 | 2 | 4) && p % n as u32 == 0 && self.watch_ram(p, n as usize),
             "need aligned 1/2/4 byte RAM object"
         );
         Ok((p, n as u32))

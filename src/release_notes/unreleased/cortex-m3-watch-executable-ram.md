@@ -1,0 +1,1 @@
+fix: Cortex-M3 调试控制台的 `watch`/`rwatch`/`awatch` 与 DAP `Break When Value Changes` 允许为 `memoryRegions` 中标记为可执行（`executable: true`）的 SRAM 对象设置 watchpoint，不再误报 `outside non-executable RAM`；`set`/`writeMemory` 等写路径仍拒绝可执行 RAM。

@@ -258,6 +258,11 @@ fn looks_like_gdb_command(input: &str) -> bool {
         return false;
     }
     let tail = &input[cut..];
+    // `cd` 会改变 Croft 进程工作目录，不在调试会话内执行；但 `cd /tmp` 以 `/`
+    // 开头，不能落入格式/表达式过滤被误当表达式，统一识别为命令后明确拒绝。
+    if matches!(base, "cd" | "pwd") {
+        return true;
+    }
     if let Some(format_tail) = tail.strip_prefix('/') {
         if !FORMAT_GDB_COMMANDS.contains(&base) {
             return false;
@@ -418,16 +423,6 @@ impl Session {
             "set" => Ok((self.cmd_set(rest, frame)?, false)),
             "help" | "h" => Ok((self.cmd_help(rest)?, false)),
             "monitor" | "mo" => Ok((self.cmd_monitor(rest)?, false)),
-            "pwd" => Ok((format!("{}\n", std::env::current_dir()?.display()), false)),
-            "cd" => {
-                let dir = rest.trim();
-                ensure!(!dir.is_empty(), "cd requires a directory");
-                std::env::set_current_dir(dir)?;
-                Ok((
-                    format!("Working directory {}\n", std::env::current_dir()?.display()),
-                    false,
-                ))
-            }
             "shell" | "!" | "python" | "python-interactive" | "pi" | "py" | "source" | "so"
             | "eval" | "ev" | "define" | "document" | "doc" | "commands" | "compile" | "guile"
             | "guile-repl" | "if" | "while" => bail!(
@@ -437,7 +432,7 @@ impl Session {
             | "add-symbol-file" | "load" | "kill" | "k" | "quit" | "q" | "detach" | "core-file"
             | "generate-core-file" | "signal" | "jump" | "j" | "return" | "rn" | "call"
             | "printf" | "display" | "undisplay" | "disable" | "enable" | "dprintf" | "until"
-            | "u" | "advance" => {
+            | "u" | "advance" | "cd" | "pwd" => {
                 bail!("command not supported in Cortex-M3 attach session: {word}")
             }
             _ => bail!("unsupported GDB command: {word}"),
@@ -484,7 +479,8 @@ impl Session {
             }
             "x" | "examine" => {
                 "Examine memory: x/[COUNT][FORMAT][UNIT] ADDRESS\n\
-                 formats: x d u o t a c s i; units: b h w g.\n"
+                 formats: x d u o t a c s i; units: b h w g.\n\
+                 x/COUNTs ADDRESS reads COUNT NUL-terminated C strings.\n"
             }
             "set" => {
                 "Modify state: set $REG = VALUE; set {TYPE}ADDRESS = VALUE;\n\
@@ -678,10 +674,12 @@ impl Session {
         size * 8
     }
 
-    fn read_cstring(&mut self, addr: u32, max: usize) -> Result<String> {
+    /// 读取一个 C 字符串，返回文本和下一个字符串的起始地址（包含结尾 NUL）。
+    fn read_cstring(&mut self, addr: u32, max: usize) -> Result<(String, u32)> {
         let max = max.clamp(1, 4096);
         let mut out = Vec::with_capacity(max.min(256));
         let mut p = addr;
+        let mut next = addr;
         while out.len() < max {
             let want = (max - out.len()).min(64);
             let chunk = match self.read(p, want, false, false) {
@@ -690,14 +688,19 @@ impl Session {
             };
             if let Some(pos) = chunk.iter().position(|&b| b == 0) {
                 out.extend_from_slice(&chunk[..pos]);
+                next = p
+                    .checked_add(pos as u32)
+                    .and_then(|a| a.checked_add(1))
+                    .context("string address overflow")?;
                 break;
             }
             out.extend_from_slice(&chunk);
             p = p
                 .checked_add(chunk.len() as u32)
                 .context("string address overflow")?;
+            next = p;
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok((String::from_utf8_lossy(&out).into_owned(), next))
     }
 
     fn default_value_text(
@@ -762,7 +765,7 @@ impl Session {
             } else {
                 item.addr.context("expression is not a string address")?
             };
-            let text = self.read_cstring(addr, 256)?;
+            let (text, _) = self.read_cstring(addr, 256)?;
             return Ok(format!("\"{}\"", escape_c_string(&text)));
         }
         let numeric = self.numeric(item);
@@ -837,10 +840,40 @@ impl Session {
             let (count, fmt, unit) = parse_x_spec(spec)?;
             (fmt, unit, count, addr_expr)
         } else {
-            // 兼容旧用法 `x ADDRESS [BYTES]`：只有恰好两个空白分隔 token 且
-            // 末项是数字时才把末项当作字节数。
+            // 兼容旧用法 `x ADDRESS [BYTES]`：只有恰好两个空白分隔 token、
+            // 首项不是独立运算符（如 `x + 1` 的 `+`）且末项是数字时，才把
+            // 末项当作字节数；否则整体按地址表达式交给 GDB `x` 命令语义。
             let toks: Vec<&str> = s.split_whitespace().collect();
+            let operator = matches!(
+                toks[0],
+                "=" | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "&"
+                    | "|"
+                    | "^"
+                    | "~"
+                    | "<"
+                    | ">"
+                    | "!"
+                    | "?"
+                    | ":"
+                    | "["
+                    | "("
+                    | "{"
+                    | "&&"
+                    | "||"
+                    | "=="
+                    | "!="
+                    | "<="
+                    | ">="
+                    | "<<"
+                    | ">>"
+            );
             if toks.len() == 2
+                && !operator
                 && let Ok(n) = toks[1].parse::<usize>()
             {
                 ensure!((1..=256).contains(&n), "invalid x count");
@@ -853,8 +886,16 @@ impl Session {
         let addr = self.address_expr(addr_expr, frame)?;
         let mut out = String::new();
         if fmt == 's' {
-            let text = self.read_cstring(addr, 256)?;
-            writeln!(out, "0x{addr:08x}: \"{}\"", escape_c_string(&text))?;
+            // 与 GDB `x/COUNTs ADDR` 一致：按 NUL 结尾依次读取 COUNT 个字符串。
+            let mut p = addr;
+            for _ in 0..count {
+                let (text, next) = self.read_cstring(p, 256)?;
+                writeln!(out, "0x{p:08x}: \"{}\"", escape_c_string(&text))?;
+                if next <= p {
+                    break;
+                }
+                p = next;
+            }
             return Ok(out);
         }
         if fmt == 'i' {
@@ -1253,7 +1294,7 @@ impl Session {
             return None;
         };
         let n = usize::try_from(n).ok()?;
-        (matches!(n, 1 | 2 | 4) && p % n as u32 == 0 && self.safe_ram(p, n)).then_some((p, n))
+        (matches!(n, 1 | 2 | 4) && p % n as u32 == 0 && self.watch_ram(p, n)).then_some((p, n))
     }
 
     fn watch_span(&mut self, expr: &str, frame: usize) -> Result<(u32, usize)> {
@@ -1263,7 +1304,7 @@ impl Session {
             && let Some(size) = self.img.locals.ty(item.ty).map(|t| t.size)
             && matches!(size, 1 | 2 | 4)
             && addr % size as u32 == 0
-            && self.safe_ram(addr, size)
+            && self.watch_ram(addr, size)
         {
             return Ok((addr, size));
         }
@@ -1291,8 +1332,8 @@ impl Session {
             "cannot watch `{expr}`: unaligned address {addr:#x}"
         );
         ensure!(
-            self.safe_ram(addr, size),
-            "cannot watch `{expr}`: address {addr:#x} is outside non-executable RAM"
+            self.watch_ram(addr, size),
+            "cannot watch `{expr}`: address {addr:#x} is outside RAM"
         );
         Ok((addr, size))
     }
@@ -2295,6 +2336,9 @@ mod tests {
             ("info registers", Some("info registers")),
             ("info b", Some("info b")),
             ("monitor version", Some("monitor version")),
+            ("cd", Some("cd")),
+            ("cd /tmp", Some("cd /tmp")),
+            ("pwd", Some("pwd")),
         ] {
             let actual = console_line(input).unwrap();
             assert_eq!(actual.as_deref(), expected, "{input}");
@@ -2363,6 +2407,8 @@ mod tests {
         assert_eq!(parse_x_spec("2dw").unwrap(), (2, 'd', 4));
         assert_eq!(parse_x_spec("4i").unwrap(), (4, 'i', 2));
         assert_eq!(parse_x_spec("s").unwrap(), (1, 's', 1));
+        assert_eq!(parse_x_spec("4s").unwrap(), (4, 's', 1));
+        assert_eq!(parse_x_spec("2sb").unwrap(), (2, 's', 1));
         assert_eq!(parse_x_spec("xh").unwrap(), (4, 'x', 2));
         assert_eq!(parse_x_spec("16").unwrap(), (16, 'x', 4));
         assert_eq!(parse_x_spec("6cb").unwrap(), (6, 'c', 1));

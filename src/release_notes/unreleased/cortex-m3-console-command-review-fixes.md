@@ -1,0 +1,1 @@
+fix: Cortex-M3 调试控制台修正 `x` 与目录命令边界：`x/[COUNT]s` 按数量读取多个 C 字符串，`x + 1` 按 GDB 地址表达式执行而不是被旧 `ADDRESS BYTES` 兼容分支拆开，`cd`/`pwd` 明确返回不支持且不再修改整个 Croft 进程工作目录；`Continued` 事件只清除 `Paused (...)` 文案，保留 compound 多会话摘要与错误提示。
