@@ -1279,6 +1279,8 @@ impl App {
             }
             // The lane press owns its gesture: no selection drag (#1544).
             Gesture::BreakpointLane => Some(Gesture::BreakpointLane),
+            // OUTPUT 面板工具栏/下拉的按下一直归面板所有，直到松开。
+            Gesture::OutputPanelClick => Some(Gesture::OutputPanelClick),
             Gesture::Scrollbar(bar) => {
                 self.drag_scrollbar(bar, row);
                 Some(Gesture::Scrollbar(bar))
@@ -1582,7 +1584,8 @@ impl App {
             | Gesture::BreakpointLane
             | Gesture::Scrub
             | Gesture::EditorTab(_)
-            | Gesture::TerminalPane(_) => {}
+            | Gesture::TerminalPane(_)
+            | Gesture::OutputPanelClick => {}
         }
     }
 
@@ -3093,6 +3096,10 @@ impl App {
                         return;
                     }
                     if self.output.click(m.column, m.row) {
+                        // 工具栏按钮/通道下拉消费了这次按下；标记手势让
+                        // 随后的左键松开也停在 OUTPUT 面板，不落入下方隐藏
+                        // 终端的释放逻辑（copy-on-select、脱敏悬停、方向键）。
+                        self.gesture = Some(Gesture::OutputPanelClick);
                         return;
                     }
                     self.focus_pane(Pane::Terminal);

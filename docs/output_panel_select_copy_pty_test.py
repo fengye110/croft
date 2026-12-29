@@ -11,7 +11,9 @@
 3. `Debug Console` 通道：滚轮滚动到最早输出后拖选复制（坐标映射随滚动
    变化），跨行拖选含换行，全选复制该通道过滤后的全部日志；
 4. 开启 Copy on Selection 后拖选松手自动复制，单击不复制；
-5. 滚动条列/工具栏上的右键不弹日志菜单（不误触选择菜单）。
+5. 隐藏终端保留旧选区时，点击 OUTPUT 工具栏（通道下拉 / clear）松手不得
+   落入隐藏终端释放逻辑（不得用终端旧选区覆盖剪贴板）；
+6. 滚动条列/工具栏上的右键不弹日志菜单（不误触选择菜单）。
 
 依赖环境：`gcc`、`gdb`。脚本启动最新编译的 `croft` 二进制，在真实 PTY 中
 通过 SGR 鼠标字节流与键盘事件走真实用户路径。
@@ -134,6 +136,21 @@ def find_row(tui: vt.RealCroftPty, needle: str) -> tuple[int, int]:
         if col >= 0:
             return col, row
     raise AssertionError(f"屏幕上找不到 {needle!r}:\n{tui.screen_text()}")
+
+
+def find_last_text(
+    tui: vt.RealCroftPty, needle: str
+) -> tuple[int, int, str]:
+    """返回屏幕文本中最后一次出现 `needle` 的 (列, 行, 该行文本)。"""
+    found: list[tuple[int, int, str]] = []
+    for row in range(tui.rows):
+        line = row_text(tui, row)
+        col = line.rfind(needle)
+        if col >= 0:
+            found.append((col, row, line))
+    if not found:
+        raise AssertionError(f"屏幕上找不到 {needle!r}:\n{tui.screen_text()}")
+    return found[-1]
 
 
 def bottom_tab_row(tui: vt.RealCroftPty) -> int:
@@ -264,6 +281,14 @@ def select_channel_via_dropdown(tui: vt.RealCroftPty, channel: str) -> None:
 def click_menu_item(tui: vt.RealCroftPty, label: str, *, settle: float = 0.35) -> None:
     col, row = find_row(tui, label)
     click(tui, col + 1, row, settle=settle)
+
+
+def click_tab(tui: vt.RealCroftPty, label: str) -> None:
+    strip = bottom_tab_row(tui)
+    line = row_text(tui, strip)
+    col = line.find(label)
+    assert col >= 0, f"标签栏找不到 {label!r}: {line!r}"
+    click(tui, col + 1, strip, settle=0.4)
 
 
 def main() -> None:
@@ -540,6 +565,27 @@ def run_copy_on_select_scenario(ws: Path, src: Path) -> None:
             "copy_on_select 场景保存后状态栏未显示 Saved",
         )
         tui.pump(0.3)
+
+        # 在真实终端中输出一行文本并拖选：Copy on Selection 松手后终端保留
+        # 该旧选区，为后面点击 OUTPUT 工具栏的回归断言做准备。
+        marker = "TERM_OLD_SELECTION_MARK"
+        click_tab(tui, "TERMINAL")
+        tui.pump(0.5)
+        tui.send(f"echo {marker}\r".encode(), settle=0.6)
+        wait_until(
+            tui,
+            lambda: tui.screen_text().count(marker) >= 2,
+            "TERMINAL 未执行 echo 输出测试标记",
+        )
+        tcol, trow, _ = find_last_text(tui, marker)
+        drag_select(tui, tcol, trow, tcol + len(marker), trow)
+        tui.pump(0.4)
+        assert last_osc52_text(tui) == marker, (
+            f"终端拖选松手应自动复制 {marker}，实际 {last_osc52_text(tui)!r}"
+        )
+        terminal_copy_count = osc52_count(tui)
+
+        # 切到 OUTPUT 面板（键盘命令路径；终端旧选区被隐藏但保留）。
         run_palette_command(tui, "Show Output", "View: Show Output")
         toolbar, top, bottom, left = output_layout(tui)
         assert "Messages" in row_text(tui, toolbar) or "Debug Console" in row_text(
@@ -565,6 +611,38 @@ def run_copy_on_select_scenario(ws: Path, src: Path) -> None:
         tui.pump(0.35)
         assert tui.cell_style(col, row)[1] == before_bg, "单击应清除选区高亮"
         assert osc52_count(tui) == count_after_drag, "单击未拖选不应再次复制"
+
+        # 隐藏终端仍保留旧选区：点击 OUTPUT 工具栏的通道下拉、松手关闭下拉
+        # 以及点击 clear 按钮，都不能落入隐藏终端的释放逻辑而复制旧选区。
+        assert osc52_count(tui) >= terminal_copy_count
+        assert last_osc52_text(tui) == "Saved", last_osc52_text(tui)
+        toolbar, _, _, left = output_layout(tui)
+        before = osc52_count(tui)
+        click(tui, left + 2, toolbar)
+        tui.pump(0.3)
+        assert tui.screen_text().count("Messages") >= 2, (
+            f"点击 OUTPUT 工具栏通道名应打开通道下拉：\n{tui.screen_text()}"
+        )
+        assert osc52_count(tui) == before, (
+            "打开 OUTPUT 通道下拉后松手不应复制隐藏终端的旧选区"
+        )
+        assert last_osc52_text(tui) == "Saved", last_osc52_text(tui)
+        click(tui, left + 2, toolbar)
+        tui.pump(0.3)
+        assert osc52_count(tui) == before, (
+            "关闭 OUTPUT 通道下拉后松手不应复制隐藏终端的旧选区"
+        )
+        toolbar, _, _, _ = output_layout(tui)
+        clear_col = row_text(tui, toolbar).find("clear")
+        assert clear_col >= 0, f"OUTPUT 工具栏找不到 clear：{row_text(tui, toolbar)!r}"
+        click(tui, clear_col + 1, toolbar)
+        tui.pump(0.3)
+        assert osc52_count(tui) == before, (
+            "点击 OUTPUT clear 后松手不应复制隐藏终端的旧选区"
+        )
+        assert last_osc52_text(tui) != marker, (
+            f"点击 OUTPUT 工具栏不应复制隐藏终端旧选区：{last_osc52_text(tui)!r}"
+        )
     finally:
         tui.send(b"\x03", settle=0.15)
         tui.pump(0.2)

@@ -651,6 +651,9 @@ pub(super) enum Gesture {
     TerminalSelect {
         autoscroll: Option<TerminalSelectAutoScroll>,
     },
+    /// OUTPUT 面板工具栏或通道下拉消费的按下：松开不再落入隐藏终端的
+    /// 释放逻辑（避免用终端旧选区覆盖剪贴板、误弹脱敏悬停或写入方向键）。
+    OutputPanelClick,
 }
 
 /// Which view's vertical scrollbar a [`Gesture::Scrollbar`] drags.

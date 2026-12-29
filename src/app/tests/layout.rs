@@ -3514,8 +3514,13 @@ fn output_scrollbar_scrolls_log_and_yields_to_open_channel_dropdown() {
 
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), bar.x, bar.y));
     assert!(!app.output.dropdown_open());
-    assert!(app.gesture.is_none());
+    assert_eq!(
+        app.gesture,
+        Some(Gesture::OutputPanelClick),
+        "面板消费的按下由 OUTPUT 手势接管到松开，不启动滚动条拖动"
+    );
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bar.x, bar.y));
+    assert!(app.gesture.is_none());
 }
 
 /// #2068: the row under the mouse in PROBLEMS, OUTPUT, PORTS and CAPTURES
@@ -3811,4 +3816,126 @@ fn output_panel_selection_ctrl_c_copy_on_select_and_menus() {
     app.handle_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!app.output.has_selection());
+}
+
+/// OUTPUT 面板工具栏/通道下拉消费的按下：对应的左键松开必须停在该面板，
+/// 不能落入隐藏终端的释放逻辑（否则会复制终端旧选区、弹脱敏悬停或写方向键）。
+#[test]
+fn output_toolbar_click_release_does_not_reach_hidden_terminal() {
+    use crate::output::OutputLevel;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.set_bottom_panel_tab(BottomPanelTab::Terminal);
+    draw(&mut app, 120, 40);
+    app.terminals[0].feed_bytes_for_test(b"\x1b[2J\x1b[Hterminal-secret-text\r\n");
+    let inner = app.terminals[0].last_inner;
+    app.terminals[0].start_selection_at(inner.x, inner.y);
+    app.terminals[0].extend_selection_to(inner.x + 8, inner.y);
+    assert!(
+        app.terminals[0].selection().is_some_and(|s| s.has_area()),
+        "precondition: 隐藏前终端保留有内容选区"
+    );
+    assert!(
+        !app.terminals[0].selection_text().is_empty(),
+        "precondition: 终端选区文本非空"
+    );
+    app.copy_on_select = true;
+
+    let channel = "Output Toolbar Click Unit";
+    let other_channel = "Output Toolbar Click Other";
+    crate::output::push(channel, OutputLevel::Info, "output line");
+    crate::output::push(other_channel, OutputLevel::Info, "other output line");
+    app.output.sync();
+    assert!(app.output.select_by_name(channel));
+    app.set_bottom_panel_tab(BottomPanelTab::Output);
+    draw(&mut app, 120, 40);
+    let area = app.output.last_area;
+
+    // 点 OUTPUT 工具栏的通道下拉打开列表后松手：不能触发隐藏终端的
+    // Copy on Selection 覆盖剪贴板。
+    crate::clipboard::test_clip::mock_write("sentinel");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    assert!(app.output.dropdown_open(), "通道下拉已打开");
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("sentinel"),
+        "点击 OUTPUT 通道下拉后松手不应复制隐藏终端的旧选区"
+    );
+    assert!(
+        app.terminals[0].selection().is_some_and(|s| s.has_area()),
+        "隐藏终端的选区不应被 OUTPUT 点击结束"
+    );
+
+    // 下拉列表里点击另一个通道（切换通道）后松手同样不得触发终端旧选区复制。
+    let buf = draw_buffer(&mut app, 120, 40);
+    let needle: Vec<char> = other_channel.chars().collect();
+    let (ox, oy) = (0..40u16)
+        .find_map(|y| {
+            let cells: Vec<char> = (0..120u16)
+                .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                .collect();
+            cells
+                .windows(needle.len())
+                .position(|w| w == needle.as_slice())
+                .map(|x| (x as u16, y))
+        })
+        .expect("通道下拉应列出另一个通道");
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), ox + 1, oy));
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), ox + 1, oy));
+    assert_eq!(
+        app.output.selected_name().as_deref(),
+        Some(other_channel),
+        "点击下拉列表项应切换通道"
+    );
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("sentinel"),
+        "下拉列表切换通道后松手不应复制隐藏终端的旧选区"
+    );
+    assert!(
+        app.terminals[0].selection().is_some_and(|s| s.has_area()),
+        "切换通道不应结束隐藏终端选区"
+    );
+
+    // 点击当前通道的 clear 按钮（同样被面板消费）也不得触发终端旧选区复制。
+    let buf = draw_buffer(&mut app, 120, 40);
+    let header: Vec<String> = (area.x..area.right())
+        .map(|x| buf[(x, area.y)].symbol().to_string())
+        .collect();
+    let clear_at = (0..header.len().saturating_sub(5))
+        .find(|&i| header[i..i + 5].concat() == "clear")
+        .expect("OUTPUT 工具栏绘制 clear 按钮");
+    let (clear_x, clear_y) = (area.x + clear_at as u16 + 1, area.y);
+    crate::clipboard::test_clip::mock_write("sentinel");
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        clear_x,
+        clear_y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        clear_x,
+        clear_y,
+    ));
+    assert_eq!(
+        crate::clipboard::test_clip::mock_read().as_deref(),
+        Some("sentinel"),
+        "点击 OUTPUT clear 后松手不应复制隐藏终端的旧选区"
+    );
+    assert!(
+        app.terminals[0].selection().is_some_and(|s| s.has_area()),
+        "隐藏终端的选区应保持不变"
+    );
+    assert!(app.hover.popup.is_none(), "不应弹出隐藏终端的脱敏悬停");
 }
