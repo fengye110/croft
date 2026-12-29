@@ -115,7 +115,7 @@ fn disasm_label_for_source(path: &Path) -> PathBuf {
 
 /// 两个路径是否指向同一文件：先按字面比较，不同时再按规范化路径比较
 /// （兼容相对路径、符号链接以及 DWARF 与编辑器打开路径写法不同的情况）。
-fn same_file_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -228,9 +228,49 @@ impl App {
     /// 打开或刷新汇编编辑标签。`label` 是用于标题与高亮的伪路径，`text`
     /// 是反汇编文本（可含 `M3 | asm ...` 头行）。
     pub(in crate::app) fn open_disasm_view(&mut self, label: PathBuf, text: &str) {
+        self.open_disasm_view_with(label, text, false);
+    }
+
+    /// 以 `:vsp` 一样的效果在右侧新分屏打开只读汇编视图：原分屏保留
+    /// C 源码；该汇编标签已打开时聚焦并原地刷新，不重复分屏。
+    pub(in crate::app) fn open_disasm_view_split(&mut self, label: PathBuf, text: &str) {
+        if self.editor.find_tab_with_path(&label).is_some() {
+            self.open_disasm_view_with(label, text, false);
+            return;
+        }
+        if let Some((dfs, idx)) = (0..self.editor_layout.leaf_count()).find_map(|dfs| {
+            self.editor_layout
+                .group_ref_at_dfs(dfs)?
+                .find_tab_with_path(&label)
+                .map(|idx| (dfs, idx))
+        }) {
+            self.refocus_editor_group(dfs);
+            self.editor.select(idx);
+            self.open_disasm_view_with(label, text, false);
+            return;
+        }
+        self.open_disasm_view_with(label, text, true);
+    }
+
+    fn open_disasm_view_with(&mut self, label: PathBuf, text: &str, split: bool) {
         let display = prepare_disasm_text(text);
         let mut addresses = parse_line_addresses(&display);
-        if self.editor.open_read_only_buffer(&label, &display).is_err() {
+        if split {
+            // `:vsp` 一样：在右侧新建只包含汇编视图的编辑器分屏，触发
+            // Open Assembly 的 C 源码留在原分屏。
+            let mut group = EditorTabs::default();
+            if group.open_read_only_buffer(&label, &display).is_err() {
+                self.status = format!("Could not open assembly {}", label.display());
+                return;
+            }
+            let existing = std::mem::replace(&mut self.editor, group);
+            self.editor_layout.split_active(
+                existing,
+                crate::app::editor_layout::SplitDir::Horizontal,
+                true,
+            );
+            self.focus_pane(Pane::Editor);
+        } else if self.editor.open_read_only_buffer(&label, &display).is_err() {
             self.status = format!("Could not open assembly {}", label.display());
             return;
         }
@@ -296,15 +336,240 @@ impl App {
         }
     }
 
-    /// `croft/disassembleSource` 返回后打开对应的汇编标签。
+    /// `croft/disassembleSource` 返回后以 `:vsp` 效果分屏打开对应的汇编
+    /// 标签（C 源码保留在原分屏，右侧显示汇编）。
     pub(super) fn open_source_disasm_result(&mut self, path: &Path, text: &str) {
         let label = disasm_label_for_source(path);
-        self.open_disasm_view(label, text);
+        self.open_disasm_view_split(label, text);
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
         self.status = format!("Opened assembly for {name}");
+    }
+
+    /// 打开（复用已打开标签）并聚焦 `path`，把光标放到 1-based `line` 并
+    /// 居中。返回是否成功。
+    fn open_source_location(&mut self, path: &Path, line: usize) -> bool {
+        let row = line.saturating_sub(1);
+        if let Some(idx) = self.editor.find_source_tab(path) {
+            if !self.activate_editor_tab(idx) {
+                return false;
+            }
+        } else if let Some((dfs, idx)) = (0..self.editor_layout.leaf_count()).find_map(|dfs| {
+            self.editor_layout
+                .group_ref_at_dfs(dfs)?
+                .find_source_tab(path)
+                .map(|idx| (dfs, idx))
+        }) {
+            self.refocus_editor_group(dfs);
+            if !self.activate_editor_tab(idx) {
+                return false;
+            }
+        } else if let Err(e) = self.open_at(path, row, 0) {
+            self.status = format!("Open failed: {e}");
+            return false;
+        }
+        self.place_caret_at(row, 0);
+        true
+    }
+
+    /// 把目标 C 源码打开并切换到合适的源码分屏：优先已打开该源码的
+    /// 标签组，其次非活动分屏中的普通源码组，最后（只有当前汇编分屏时）
+    /// 在左侧新建源码分屏、保留右侧汇编分屏。返回是否成功。
+    fn open_jump_source_panel(&mut self, path: &Path, line: usize) -> bool {
+        let opened = self.editor.find_source_tab(path).is_some()
+            || self
+                .editor_layout
+                .inactive_groups()
+                .any(|group| group.find_source_tab(path).is_some());
+        if opened {
+            return self.open_source_location(path, line);
+        }
+        if !path.is_file() {
+            // 目标源码未打开且磁盘上不可读：不拆空白分屏，交给调用方回退
+            // 到目标函数的只读汇编标签。
+            self.status = format!("Open failed: {}", path.display());
+            return false;
+        }
+        let mut source_dfs = None;
+        let mut fallback_dfs = None;
+        for dfs in 0..self.editor_layout.leaf_count() {
+            let Some(group) = self.editor_layout.group_ref_at_dfs(dfs) else {
+                continue;
+            };
+            if fallback_dfs.is_none() {
+                fallback_dfs = Some(dfs);
+            }
+            let has_source = group.editors.iter().any(|ed| {
+                ed.diff.is_none()
+                    && ed.symbol_view.is_none()
+                    && !ed.read_only
+                    && ed.path.as_ref().is_some_and(|p| {
+                        !self.debug.disasm_views.contains_key(p)
+                    })
+            });
+            if has_source {
+                source_dfs = Some(dfs);
+                break;
+            }
+        }
+        if let Some(dfs) = source_dfs.or(fallback_dfs) {
+            self.refocus_editor_group(dfs);
+            return self.open_source_location(path, line);
+        }
+        let existing = std::mem::replace(&mut self.editor, EditorTabs::default());
+        self.editor_layout.split_active(
+            existing,
+            crate::app::editor_layout::SplitDir::Horizontal,
+            false,
+        );
+        self.focus_pane(Pane::Editor);
+        self.open_source_location(path, line)
+    }
+
+    /// 若 `label` 已在某个分屏打开且地址表包含 `address`，把该标签的光标
+    /// 与滚动居中到目标指令行，但不切换活动标签/焦点。返回是否定位成功。
+    fn center_disasm_in_open_tab(&mut self, label: &Path, address: u32) -> bool {
+        let address = address & !1;
+        let Some(addresses) = self.debug.disasm_views.get(label) else {
+            return false;
+        };
+        let Some(line0) = addresses
+            .iter()
+            .position(|a| *a == Some(address))
+            .or_else(|| {
+                addresses
+                    .iter()
+                    .position(|a| a.is_some_and(|a| a & !1 == address))
+            })
+        else {
+            return false;
+        };
+        let mut found = false;
+        for group in self.editor_layout.all_groups_mut(&mut self.editor) {
+            for ed in &mut group.editors {
+                if ed.path.as_deref() == Some(label) {
+                    ed.clear_selection();
+                    ed.collapse_carets();
+                    ed.cursor_col = 0;
+                    ed.goto_line_centered(line0);
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
+    /// `croft/disassembleAddress` 返回后处理跳转目标：目标有源码位置时
+    /// 打开并切换到对应 C 源码，同时请求/定位该源码对应的汇编；无源码
+    /// 位置时退回打开目标函数的只读汇编标签。
+    pub(super) fn open_jump_target_result(
+        &mut self,
+        address: u32,
+        start: u32,
+        function: &str,
+        text: &str,
+        source: Option<(PathBuf, usize)>,
+    ) {
+        let address = address & !1;
+        if let Some((path, line)) = source {
+            let label = disasm_label_for_source(&path);
+            if self.center_disasm_in_open_tab(&label, address) {
+                if self.open_jump_source_panel(&path, line) {
+                    self.status = format!("Jumped to {address:#010x}");
+                } else {
+                    self.status = format!("Could not open source for {address:#010x}");
+                }
+                return;
+            }
+            let requested = self
+                .debug
+                .sessions
+                .focused_mut()
+                .filter(|session| session.is_cortex_m3())
+                .is_some_and(|session| session.disassemble_source(&path));
+            if requested {
+                self.debug.pending_source_jump = Some(PendingSourceJump {
+                    source: path,
+                    line,
+                    address,
+                    fallback: (start, function.to_owned(), text.to_owned()),
+                });
+                self.status = format!("Loading assembly at {address:#010x}...");
+                return;
+            }
+            // 无法请求源码汇编时仍尝试切换到 C 源码，并退回目标函数只读
+            // 汇编标签。
+            let switched = self.open_jump_source_panel(&path, line);
+            self.open_address_disasm_result(address, start, function, text);
+            if !switched {
+                self.status = format!("Could not open source for {address:#010x}");
+            }
+            return;
+        }
+        self.open_address_disasm_result(address, start, function, text);
+    }
+
+    /// 跳转目标 C 源码的 `croft/disassembleSource` 响应到达：先在当前
+    /// 汇编分屏打开并定位该源码对应的只读汇编，再把目标 C 源码打开/切换
+    /// 到旁边的源码分屏并定位目标指令对应的源码行。
+    pub(super) fn open_jump_source_disasm_result(
+        &mut self,
+        pending: PendingSourceJump,
+        text: &str,
+    ) {
+        let address = pending.address & !1;
+        let label = disasm_label_for_source(&pending.source);
+        let exists = self.editor.find_tab_with_path(&label).is_some()
+            || self
+                .editor_layout
+                .inactive_groups()
+                .any(|group| group.find_tab_with_path(&label).is_some());
+        if exists {
+            // 已打开的源码汇编标签（可能在当前组或其他分屏）：刷新并
+            // 定位，不新增重复标签。
+            self.open_disasm_view_split(label, text);
+        } else {
+            // 当前汇编分屏原地切换到目标源码的汇编标签；随后源码会打开
+            // 在旁边的分屏，而不是再拆出第三个窗格。
+            self.open_disasm_view(label, text);
+        }
+        let located = self.locate_disasm_address(address);
+        if self.open_jump_source_panel(&pending.source, pending.line) {
+            self.status = if located {
+                format!("Jumped to {address:#010x}")
+            } else {
+                format!("Opened assembly at {address:#010x}")
+            };
+            return;
+        }
+        self.open_address_disasm_result(
+            address,
+            pending.fallback.0,
+            &pending.fallback.1,
+            &pending.fallback.2,
+        );
+    }
+
+    /// 跳转目标源码汇编请求失败：回退打开目标函数的只读汇编标签。
+    pub(super) fn open_jump_source_disasm_failed(
+        &mut self,
+        pending: PendingSourceJump,
+        error: &str,
+    ) {
+        self.open_address_disasm_result(
+            pending.address & !1,
+            pending.fallback.0,
+            &pending.fallback.1,
+            &pending.fallback.2,
+        );
+        let name = pending
+            .source
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| pending.source.display().to_string());
+        self.status = format!("Cannot disassemble {name}: {error}");
     }
 
     /// 在当前活动汇编标签里按指令地址定位目标行并居中；返回是否找到。
@@ -336,6 +601,19 @@ impl App {
         if self.locate_disasm_address(address) {
             return;
         }
+        // 有 Cortex-M3 会话时先向适配器解析目标地址对应的源码位置，以便
+        // 打开并切换到对应 C 源码、同步打开该源码的汇编；无会话或非
+        // Cortex-M3 时才退回为切换到当前组里其他已打开的汇编标签。
+        let requested = self
+            .debug
+            .sessions
+            .focused_mut()
+            .filter(|session| session.is_cortex_m3())
+            .is_some_and(|session| session.disassemble_address(address));
+        if requested {
+            self.status = format!("Loading assembly at {address:#010x}...");
+            return;
+        }
         let open_tabs: Vec<PathBuf> = self
             .editor
             .iter_tabs()
@@ -360,11 +638,8 @@ impl App {
             self.status = String::from("Assembly jump is only available for Cortex-M3 debugging");
             return;
         }
-        if session.disassemble_address(address) {
-            self.status = format!("Loading assembly at {address:#010x}...");
-        } else {
-            self.status = format!("Could not request assembly at {address:#010x}");
-        }
+        // Cortex-M3 会话存在但 `croft/disassembleAddress` 请求发送失败。
+        self.status = format!("Could not request assembly at {address:#010x}");
     }
 
     /// `croft/disassembleAddress` 返回后打开目标函数汇编标签并定位到
@@ -377,7 +652,22 @@ impl App {
         text: &str,
     ) {
         let label = disasm_function_label(start, function);
-        if let Some(idx) = self.editor.find_any_tab_with_path(&label) {
+        let existing = self
+            .editor
+            .find_any_tab_with_path(&label)
+            .map(|idx| (None, idx))
+            .or_else(|| {
+                (0..self.editor_layout.leaf_count()).find_map(|dfs| {
+                    let group = self.editor_layout.group_ref_at_dfs(dfs)?;
+                    group
+                        .find_any_tab_with_path(&label)
+                        .map(|idx| (Some(dfs), idx))
+                })
+            });
+        if let Some((dfs, idx)) = existing {
+            if let Some(dfs) = dfs {
+                self.refocus_editor_group(dfs);
+            }
             if self.activate_editor_tab(idx) {
                 self.locate_disasm_address(address);
             } else {
@@ -621,6 +911,104 @@ inc:
     }
 
     #[test]
+    fn address_disasm_result_reuses_function_label_in_other_split() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("main.c");
+        std::fs::write(&src, "void start(void) {}\n").unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.editor.open_pinned(&src).unwrap();
+        app.split_editor();
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        let label = PathBuf::from("disasm/08000000/inc.s");
+        let asm = "\
+inc:
+08000000:  81b0      sub sp, sp, 0x4
+08000002:  0090      str r0, [sp]
+";
+        app.open_disasm_view(label.clone(), asm);
+        let other_dfs = (0..app.editor_layout.leaf_count())
+            .find(|&dfs| app.editor_layout.group_ref_at_dfs(dfs).is_some())
+            .expect("另一个源码分屏");
+        app.refocus_editor_group(other_dfs);
+        assert_eq!(app.editor.path.as_deref(), Some(src.as_path()));
+
+        // 函数只读汇编标签已在另一个分屏打开：跨分屏切过去并定位，不在
+        // 当前源码组重复创建同路径标签。
+        app.open_address_disasm_result(0x0800_0002, 0x0800_0000, "inc", asm);
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        assert_eq!(app.editor.path, Some(label.clone()));
+        assert_eq!(app.editor.cursor_row, 2);
+        assert_eq!(
+            app.editor
+                .editors
+                .iter()
+                .filter(|ed| ed.path.as_deref() == Some(label.as_path()))
+                .count(),
+            1,
+            "复用已有函数标签不重复新增"
+        );
+    }
+
+    #[test]
+    fn open_source_disasm_result_splits_like_vsp_and_reuses_existing() {
+        use crate::app::editor_layout::SplitDir;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("fw.c");
+        std::fs::write(&src, "void inc(void) {}\n").unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.editor.open_pinned(&src).unwrap();
+        let asm = "\
+inc:
+08000000:  81b0      sub sp, sp, 0x4
+";
+        app.open_source_disasm_result(&src, asm);
+        let label = disasm_label_for_source(&src);
+        assert_eq!(app.editor_layout.leaf_count(), 2, "Open Assembly 应像 :vsp 一样分屏");
+        assert_eq!(
+            app.editor_layout.root_split_dir(),
+            Some(SplitDir::Horizontal),
+            "Open Assembly 应左右并排分屏"
+        );
+        assert_eq!(app.editor.path, Some(label.clone()), "右侧新分屏聚焦汇编标签");
+        assert_eq!(app.editor.tab_count(), 1, "新分屏只打开汇编标签，不复制 C 源码");
+        assert!(app.editor.read_only);
+        let left = app
+            .editor_layout
+            .group_ref_at_dfs(0)
+            .expect("左侧 C 源码分屏");
+        assert_eq!(left.path.as_deref(), Some(src.as_path()));
+        assert_eq!(left.tab_count(), 1);
+
+        // 切回左侧 C 源码再触发 Open Assembly：复用右侧已有汇编分屏并
+        // 聚焦刷新，不再新增分屏或重复标签。
+        app.refocus_editor_group(0);
+        assert_eq!(app.editor.path.as_deref(), Some(src.as_path()));
+        app.open_source_disasm_result(&src, asm);
+        assert_eq!(app.editor_layout.leaf_count(), 2, "已有汇编分屏不应重复分屏");
+        assert_eq!(app.editor.path, Some(label.clone()));
+        assert_eq!(app.editor.tab_count(), 1);
+        let left = app
+            .editor_layout
+            .group_ref_at_dfs(0)
+            .expect("左侧 C 源码分屏");
+        assert_eq!(left.path.as_deref(), Some(src.as_path()));
+
+        // 当前组已把同一汇编作为标签打开时，聚焦刷新已有标签，不再分屏。
+        let mut app2 = App::new(tmp.path().to_path_buf()).unwrap();
+        app2.editor.open_pinned(&src).unwrap();
+        app2.open_disasm_view(label.clone(), asm);
+        assert_eq!(app2.editor_layout.leaf_count(), 1);
+        app2.open_source_disasm_result(&src, asm);
+        assert_eq!(
+            app2.editor_layout.leaf_count(),
+            1,
+            "当前组已有汇编标签时不重复分屏"
+        );
+        assert_eq!(app2.editor.path, Some(label.clone()));
+        assert_eq!(app2.editor.tab_count(), 2);
+    }
+
+    #[test]
     fn disasm_label_is_stable_and_uses_asm_extension() {
         let a = disasm_label_for_source(Path::new("/w/fw.c"));
         let b = disasm_label_for_source(Path::new("/w/fw.c"));
@@ -748,5 +1136,332 @@ inc:
             }
         }
         assert_eq!(marked, 2, "两个分屏组都应标记同一源码文档");
+    }
+
+    #[test]
+    fn jump_target_with_open_source_and_source_disasm_reuses_split_and_switches_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other.c");
+        std::fs::write(
+            &other,
+            "unsigned board_remap(unsigned x) {\n  unsigned y = x ^ 0x55;\n  return y + 3;\n}\n",
+        )
+        .unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.editor.open_pinned(&other).unwrap();
+        let asm = "\
+board_remap:
+@ other.c:1: unsigned board_remap(unsigned x) {
+0800003c:  82b0      sub sp, sp, 0x8
+@ other.c:2: unsigned y = x ^ 0x55;
+0800003e:  0090      str r0, [sp, 0x4]
+";
+        app.open_source_disasm_result(&other, asm);
+        let label = disasm_label_for_source(&other);
+        assert_eq!(app.editor.path, Some(label.clone()));
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+
+        // 目标 C 源码与对应的源码汇编都已打开：直接同步定位并切到 C 源码，
+        // 不新增分屏或标签，也不向适配器发请求。
+        app.open_jump_target_result(
+            0x0800_003e,
+            0x0800_003c,
+            "board_remap",
+            asm,
+            Some((other.clone(), 2)),
+        );
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        assert_eq!(
+            app.editor.path.as_deref(),
+            Some(other.as_path()),
+            "应切换到目标 C 源码标签"
+        );
+        assert_eq!(app.editor.cursor_row, 1, "源码定位到目标行");
+        let right = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("右侧汇编分屏");
+        assert_eq!(right.path, Some(label));
+        assert_eq!(right.tab_count(), 1, "复用已有源码汇编标签不重复新增");
+        assert_eq!(right.cursor_row, 4, "源码汇编定位到目标指令 0800003e");
+        assert_eq!(app.status, "Jumped to 0x0800003e");
+    }
+
+    #[test]
+    fn jump_source_disasm_result_keeps_two_panes_and_reopens_existing_source_disasm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main.c");
+        let other = tmp.path().join("other.c");
+        std::fs::write(&main, "void inc(void) {\n  counter = x + 1;\n}\n").unwrap();
+        std::fs::write(
+            &other,
+            "unsigned board_remap(unsigned x) {\n  unsigned y = x ^ 0x55;\n  return y + 3;\n}\n",
+        )
+        .unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.editor.open_pinned(&main).unwrap();
+        let main_asm = "inc:\n08000000:  81b0      sub sp, sp, 0x4\n";
+        app.open_source_disasm_result(&main, main_asm);
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        assert_eq!(app.editor.path, Some(disasm_label_for_source(&main)));
+
+        let other_asm = "\
+board_remap:
+@ other.c:1: unsigned board_remap(unsigned x) {
+0800003c:  82b0      sub sp, sp, 0x8
+@ other.c:2: unsigned y = x ^ 0x55;
+0800003e:  0090      str r0, [sp, 0x4]
+";
+        let label = disasm_label_for_source(&other);
+        let pending = |line: usize, address: u32| PendingSourceJump {
+            source: other.clone(),
+            line,
+            address,
+            fallback: (0x0800_003c, "board_remap".into(), other_asm.into()),
+        };
+
+        // 跨 C 源文件跳转：当前汇编分屏原地切到目标源码汇编并定位，目标
+        // C 源码打开在左侧源码分屏并成为活动标签。
+        app.open_jump_source_disasm_result(pending(2, 0x0800_003c), other_asm);
+        assert_eq!(app.editor_layout.leaf_count(), 2, "应保持左右双分屏");
+        assert_eq!(
+            app.editor.path.as_deref(),
+            Some(other.as_path()),
+            "活动标签应切到目标 C 源码"
+        );
+        assert_eq!(app.editor.cursor_row, 1);
+        let right = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("右侧汇编分屏");
+        assert_eq!(right.path, Some(label.clone()));
+        assert!(right.read_only);
+        assert_eq!(right.cursor_row, 2, "目标指令 0800003c 在第 3 行");
+        assert_eq!(right.tab_count(), 2, "当前汇编分屏新增目标源码汇编标签");
+        assert_eq!(app.status, "Jumped to 0x0800003c");
+
+        // 再次跳转到同一 C 源码：复用右侧已打开的源码汇编标签并刷新定位，
+        // 不新增分屏或标签；源码分屏定位到新的目标行。
+        app.open_jump_source_disasm_result(pending(3, 0x0800_003e), other_asm);
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        assert_eq!(app.editor.path.as_deref(), Some(other.as_path()));
+        assert_eq!(app.editor.cursor_row, 2);
+        let right = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("右侧汇编分屏");
+        assert_eq!(right.path, Some(label));
+        assert_eq!(right.cursor_row, 4, "复用标签后仍定位新目标地址");
+        assert_eq!(right.tab_count(), 2, "复用已打开源码汇编标签不重复新增");
+        assert_eq!(app.status, "Jumped to 0x0800003e");
+    }
+
+    #[test]
+    fn jump_source_disasm_result_splits_single_pane_with_source_on_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other.c");
+        std::fs::write(
+            &other,
+            "unsigned board_remap(unsigned x) {\n  unsigned y = x ^ 0x55;\n  return y + 3;\n}\n",
+        )
+        .unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        // 单分屏只打开了旧汇编（如控制台 `asm`），跨 C 源码跳转要拆出源码分屏。
+        app.open_disasm_view(
+            PathBuf::from("asm.s"),
+            "08000000:  81b0      sub sp, sp, 0x4\n",
+        );
+        let asm = "\
+board_remap:
+0800003c:  82b0      sub sp, sp, 0x8
+0800003e:  0090      str r0, [sp, 0x4]
+";
+        let label = disasm_label_for_source(&other);
+        app.open_jump_source_disasm_result(
+            PendingSourceJump {
+                source: other.clone(),
+                line: 2,
+                address: 0x0800_003e,
+                fallback: (0x0800_003c, "board_remap".into(), asm.into()),
+            },
+            asm,
+        );
+        assert_eq!(app.editor_layout.leaf_count(), 2, "单分屏应拆出源码分屏");
+        assert_eq!(
+            app.editor_layout.root_split_dir(),
+            Some(crate::app::editor_layout::SplitDir::Horizontal)
+        );
+        assert_eq!(
+            app.editor.path.as_deref(),
+            Some(other.as_path()),
+            "左侧新分屏显示目标 C 源码"
+        );
+        assert_eq!(app.editor.cursor_row, 1);
+        let right = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("右侧原汇编分屏");
+        assert_eq!(right.path, Some(label));
+        assert!(right.read_only);
+        assert_eq!(right.cursor_row, 2, "目标指令 0800003e 在第 3 行");
+        assert_eq!(right.tab_count(), 2, "原汇编标签保留并新增目标源码汇编");
+        assert_eq!(app.status, "Jumped to 0x0800003e");
+    }
+
+    #[test]
+    fn jump_target_without_source_or_session_falls_back_and_failure_reports_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        let asm = "\
+board_remap:
+0800003c:  82b0      sub sp, sp, 0x8
+0800003e:  0090      str r0, [sp, 0x4]
+";
+        // 目标地址没有 DWARF 源码位置：退回目标函数只读汇编标签。
+        app.open_jump_target_result(0x0800_003e, 0x0800_003c, "board_remap", asm, None);
+        let func_label = PathBuf::from("disasm/0800003c/board_remap.s");
+        assert_eq!(app.editor.path, Some(func_label.clone()));
+        assert!(app.editor.read_only);
+        assert_eq!(app.editor.cursor_row, 2);
+        assert_eq!(app.status, "Jumped to 0x0800003e");
+
+        // 源码汇编请求失败：回退目标函数标签并保留错误提示。
+        let other = tmp.path().join("other.c");
+        std::fs::write(&other, "unsigned board_remap(unsigned x) { return x; }\n").unwrap();
+        app.open_jump_source_disasm_failed(
+            PendingSourceJump {
+                source: other,
+                line: 1,
+                address: 0x0800_003e,
+                fallback: (0x0800_003c, "board_remap".into(), asm.into()),
+            },
+            "no disassembly for other.c",
+        );
+        assert_eq!(app.editor.path, Some(func_label));
+        assert_eq!(app.editor.cursor_row, 2);
+        assert_eq!(
+            app.status,
+            "Cannot disassemble other.c: no disassembly for other.c"
+        );
+    }
+
+    #[test]
+    fn jump_source_disasm_result_uses_existing_non_source_split_instead_of_third_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other.c");
+        std::fs::write(
+            &other,
+            "unsigned board_remap(unsigned x) {\n  return x ^ 0x55;\n}\n",
+        )
+        .unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        // 左右两个分屏都只显示汇编，没有普通 C 源码标签。
+        app.open_disasm_view(
+            PathBuf::from("asm.s"),
+            "08000000:  81b0      sub sp, sp, 0x4\n",
+        );
+        app.split_editor();
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        let asm = "\
+board_remap:
+0800003c:  82b0      sub sp, sp, 0x8
+";
+        let label = disasm_label_for_source(&other);
+        app.open_jump_source_disasm_result(
+            PendingSourceJump {
+                source: other.clone(),
+                line: 2,
+                address: 0x0800_003c,
+                fallback: (0x0800_003c, "board_remap".into(), asm.into()),
+            },
+            asm,
+        );
+        assert_eq!(
+            app.editor_layout.leaf_count(),
+            2,
+            "应复用已有分屏而不是新增第三个窗格"
+        );
+        assert_eq!(app.editor.path.as_deref(), Some(other.as_path()));
+        assert_eq!(app.editor.cursor_row, 1);
+        let right = app
+            .editor_layout
+            .inactive_groups()
+            .next()
+            .expect("右侧汇编分屏");
+        assert_eq!(right.path, Some(label));
+        assert!(right.read_only);
+        assert_eq!(right.cursor_row, 1, "目标指令 0800003c 在第 2 行");
+        assert_eq!(right.tab_count(), 2, "原汇编标签保留并打开目标源码汇编");
+        assert_eq!(app.status, "Jumped to 0x0800003c");
+    }
+
+    #[test]
+    fn jump_target_with_missing_source_reports_could_not_open_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        let missing = tmp.path().join("missing.c");
+        let asm = "\
+board_remap:
+0800003c:  82b0      sub sp, sp, 0x8
+";
+        app.open_jump_target_result(
+            0x0800_003c,
+            0x0800_003c,
+            "board_remap",
+            asm,
+            Some((missing, 1)),
+        );
+        // 缺失的源码不拆空白分屏，退回目标函数只读汇编标签并报告源码打开失败。
+        assert_eq!(app.editor_layout.leaf_count(), 1);
+        assert_eq!(
+            app.editor.path,
+            Some(PathBuf::from("disasm/0800003c/board_remap.s"))
+        );
+        assert_eq!(app.editor.cursor_row, 1);
+        assert_eq!(app.status, "Could not open source for 0x0800003c");
+    }
+
+    #[test]
+    fn jump_target_with_source_but_no_session_opens_source_then_function_disasm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main.c");
+        let other = tmp.path().join("other.c");
+        std::fs::write(&main, "void start(void) {}\n").unwrap();
+        std::fs::write(
+            &other,
+            "unsigned board_remap(unsigned x) {\n  return x + 1;\n}\n",
+        )
+        .unwrap();
+        let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+        app.editor.open_pinned(&main).unwrap();
+        let asm = "\
+board_remap:
+0800003c:  82b0      sub sp, sp, 0x8
+0800003e:  0090      str r0, [sp, 0x4]
+";
+        // 没有调试会话无法请求目标 C 源码反汇编：仍打开/切换到目标源码，
+        // 并退回目标函数的只读汇编标签。
+        app.open_jump_target_result(
+            0x0800_003e,
+            0x0800_003c,
+            "board_remap",
+            asm,
+            Some((other.clone(), 2)),
+        );
+        assert_eq!(app.editor_layout.leaf_count(), 2);
+        assert_eq!(
+            app.editor.path,
+            Some(PathBuf::from("disasm/0800003c/board_remap.s"))
+        );
+        assert!(
+            app.editor.find_source_tab(&other).is_some(),
+            "目标 C 源码应已在分屏中打开"
+        );
+        assert_eq!(app.editor.cursor_row, 2);
+        assert_eq!(app.status, "Jumped to 0x0800003e");
     }
 }

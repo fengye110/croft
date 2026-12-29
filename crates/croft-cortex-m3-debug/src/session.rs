@@ -908,8 +908,12 @@ impl Session {
                 v => u32::try_from(v.as_u64().context("missing address")?)
                     .context("address overflow")?,
             };
-            let (text, function, start) = self.address_disasm_text(addr)?;
-            return Ok(json!({"text": text, "function": function, "start": start}));
+            let (text, function, start, source) = self.address_disasm_text(addr)?;
+            let mut body = json!({"text": text, "function": function, "start": start});
+            if let Some((path, line)) = source {
+                body["source"] = json!({"path": path.to_string_lossy(), "line": line});
+            }
+            return Ok(body);
         }
         if cmd == "threads" {
             return Ok(json!({"threads":[{"id":1,"name":"Cortex-M3"}]}));

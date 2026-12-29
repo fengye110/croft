@@ -170,9 +170,12 @@ impl Session {
     }
 
     /// 某个地址所属函数的反汇编文本（含函数标签与跳转目标注释），返回
-    /// `(文本, 函数名, 函数起点)`。地址不在符号函数内时从该地址起反汇编
-    /// 一段指令，供跳转目标视图使用。
-    pub(super) fn address_disasm_text(&self, address: u32) -> Result<(String, String, u32)> {
+    /// `(文本, 函数名, 函数起点, 目标地址对应的源码位置)`。地址不在符号函数
+    /// 内时从该地址起反汇编一段指令，供跳转目标视图使用。
+    pub(super) fn address_disasm_text(
+        &self,
+        address: u32,
+    ) -> Result<(String, String, u32, Option<(PathBuf, usize)>)> {
         let pc = address & !1;
         let found = self
             .img
@@ -210,7 +213,11 @@ impl Session {
             total += 1;
         }
         ensure!(total > 0, "no disassembly at {pc:#010x}");
-        Ok((out, name, start))
+        let source = self
+            .img
+            .source_at(pc)
+            .or_else(|| self.img.source_at(start));
+        Ok((out, name, start, source))
     }
 
     pub(super) fn view(&mut self, command: &str) -> Result<String> {

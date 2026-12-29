@@ -315,6 +315,12 @@ impl Image {
     pub fn line(&self, pc: u32) -> Option<&(PathBuf, u64)> {
         self.lines.range(..=pc).next_back()?.1.as_ref()
     }
+    /// 指令地址对应的源码位置（1-based 行号）；无调试行信息返回 `None`。
+    pub fn source_at(&self, pc: u32) -> Option<(PathBuf, usize)> {
+        let (path, line) = self.line(pc)?;
+        let line = usize::try_from(*line).ok().filter(|line| *line > 0)?;
+        Some((path.clone(), line))
+    }
     /// `pc` 所在函数的符号名与函数内偏移；不在任何符号函数内返回 `None`。
     pub fn function_at(&self, pc: u32) -> Option<(&str, u32)> {
         let (&start, (name, len)) = self.funcs.range(..=pc).next_back()?;
@@ -403,6 +409,32 @@ fn function_at_reports_symbol_and_offset() -> Result<()> {
     assert_eq!(img.function_at(0x0800_0018), Some(("start", 0)));
     assert_eq!(img.function_at(0x0800_0028), Some(("start", 0x10)));
     assert_eq!(img.function_at(0xdead_beef), None);
+    Ok(())
+}
+
+#[test]
+fn source_at_reports_dwarf_line_for_code_addresses() -> Result<()> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fw.elf");
+    let img = Image::load(path, &serde_json::json!({}))?;
+    let (file, line) = img.source_at(0x0800_0000).context("source line")?;
+    assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("fw.c"));
+    assert_eq!(line, 2);
+    assert_eq!(img.source_at(0xdead_beef), None);
+
+    // 双 C 源文件夹具：目标函数位于另一个源文件时也能给出对应文件与行号。
+    let jump_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jump.elf");
+    let jump = Image::load(jump_path, &serde_json::json!({}))?;
+    let (file, line) = jump
+        .source_at(0x0800_003c)
+        .context("cross-file source line")?;
+    assert_eq!(
+        file.file_name().and_then(|n| n.to_str()),
+        Some("jump_other.c")
+    );
+    assert_eq!(line, 1);
+    let (file, line) = jump.source_at(0x0800_0000).context("main-file source line")?;
+    assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("jump.c"));
+    assert_eq!(line, 2);
     Ok(())
 }
 

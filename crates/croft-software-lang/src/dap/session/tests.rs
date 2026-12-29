@@ -902,7 +902,7 @@ fn disassemble_address_request_and_event_parsing() {
     elif c == "croft/disassembleAddress":
         addr = req["arguments"]["address"]
         if addr == 134217728:
-            reply(req, {"text": "inc:\n08000000:  81b0      sub sp, sp, 0x4\n", "function": "inc", "start": 134217728})
+            reply(req, {"text": "inc:\n08000000:  81b0      sub sp, sp, 0x4\n", "function": "inc", "start": 134217728, "source": {"path": "/tmp/fw.c", "line": 2}})
         else:
             send({"type": "response", "request_seq": req["seq"], "success": False,
                   "command": c, "message": "no function at 0xdeadbeef"})
@@ -922,10 +922,11 @@ fn disassemble_address_request_and_event_parsing() {
                 start,
                 function,
                 text,
+                source,
                 error,
             } = ev
             {
-                events.push((address, start, function, text, error));
+                events.push((address, start, function, text, source, error));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -938,7 +939,8 @@ fn disassemble_address_request_and_event_parsing() {
     assert_eq!(ok.1, 0x0800_0000);
     assert_eq!(ok.2, "inc");
     assert_eq!(ok.3, "inc:\n08000000:  81b0      sub sp, sp, 0x4\n");
-    assert_eq!(ok.4, None);
+    assert_eq!(ok.4, Some((std::path::PathBuf::from("/tmp/fw.c"), 2)));
+    assert_eq!(ok.5, None);
     let bad = events
         .iter()
         .find(|(address, ..)| *address == 0xdead_beef)
@@ -946,7 +948,8 @@ fn disassemble_address_request_and_event_parsing() {
     assert_eq!(bad.1, 0xdead_beef & !1);
     assert!(bad.2.is_empty());
     assert!(bad.3.is_empty());
-    assert_eq!(bad.4.as_deref(), Some("no function at 0xdeadbeef"));
+    assert_eq!(bad.4, None);
+    assert_eq!(bad.5.as_deref(), Some("no function at 0xdeadbeef"));
 
     let reqs = requests(&log);
     let addresses: Vec<_> = reqs

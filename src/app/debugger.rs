@@ -61,6 +61,18 @@ pub(super) struct ReplResult {
     pub(super) expanded: bool,
 }
 
+/// 汇编跳转到其他 C 源码函数时等待 `croft/disassembleSource` 响应的状态：
+/// 响应到达后据此同步打开该源码对应的汇编并定位目标地址，再打开/切换
+/// 目标 C 源码。
+pub(super) struct PendingSourceJump {
+    pub(super) source: PathBuf,
+    pub(super) line: usize,
+    pub(super) address: u32,
+    /// 源码反汇编失败时回退到目标函数只读汇编标签所需的
+    /// `(start, function, function_text)`（来自 `croft/disassembleAddress`）。
+    pub(super) fallback: (u32, String, String),
+}
+
 /// Run and Debug's own state outside its view: the debug sessions and the
 /// configs, compounds and setups they start from, the builds and tasks a
 /// launch waits on, the console, and what a stop last reported.
@@ -165,6 +177,9 @@ pub(super) struct DebugState {
     /// （函数标签、注释与空行为 `None`）。用于停止时按 PC 定位汇编行，以及
     /// 判断活动标签是否应按指令粒度步进。
     pub(super) disasm_views: std::collections::HashMap<PathBuf, Vec<Option<u32>>>,
+    /// 汇编跳转到其他 C 源码函数时在途的源码反汇编请求（见
+    /// [`PendingSourceJump`]）。
+    pub(super) pending_source_jump: Option<PendingSourceJump>,
 }
 
 impl DebugState {
@@ -195,6 +210,7 @@ impl DebugState {
             ever_stopped: false,
             console_watchpoints: std::collections::HashMap::new(),
             disasm_views: std::collections::HashMap::new(),
+            pending_source_jump: None,
         }
     }
 }

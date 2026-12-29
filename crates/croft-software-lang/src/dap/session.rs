@@ -169,12 +169,14 @@ pub enum DapEvent {
         error: Option<String>,
     },
     /// `croft/disassembleAddress` 响应：跳转目标地址所在函数的反汇编文本、
-    /// 函数名与函数起点，或适配器给出的失败原因。
+    /// 函数名、函数起点与目标地址对应的源码位置（适配器提供时），或适配器
+    /// 给出的失败原因。
     DisassemblyAt {
         address: u32,
         start: u32,
         function: String,
         text: String,
+        source: Option<(PathBuf, usize)>,
         error: Option<String>,
     },
 }

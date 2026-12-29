@@ -127,11 +127,17 @@ impl DapSession {
                             .and_then(Value::as_u64)
                             .and_then(|v| u32::try_from(v).ok())
                             .unwrap_or(address & !1);
+                        let source = msg.pointer("/body/source").and_then(|s| {
+                            let path = s.get("path").and_then(Value::as_str)?;
+                            let line = s.get("line").and_then(Value::as_u64)?;
+                            Some((PathBuf::from(path), usize::try_from(line).ok()?))
+                        });
                         out.push(DapEvent::DisassemblyAt {
                             address,
                             start,
                             function,
                             text,
+                            source,
                             error: None,
                         });
                     } else {
@@ -145,6 +151,7 @@ impl DapSession {
                             start: address & !1,
                             function: String::new(),
                             text: String::new(),
+                            source: None,
                             error: Some(error),
                         });
                     }

@@ -56,16 +56,23 @@
 20. 编辑器的数组声明行右键 `Add to Watch` 只加入变量名（`g_ports` 而非
     `g_ports[2]`）；WATCH 行右键菜单的 `Edit Expression` 预填原表达式，
     修改后原地替换并重新求值，Esc 取消保持原值。
-21. C 源码右键 `Open Assembly` 在编辑面板打开当前文件的汇编标签，启用
-    ARM 汇编语法高亮并按 PC 定位停止行；汇编标签标记为只读（标题锁标记、
-    状态栏 `Read-only`），`i`/`x`/`dd`/`p`、`:w` 与 `ZZ` 均拒绝修改并提示
-    只读；跳转/调用指令行尾显示目的地的绝对地址、函数与目标指令（`@ -> ...`），
-    点击（或 Ctrl+点击）即可跳转到目的地（目标不在当前标签时按地址反汇编并
-    打开目标函数的只读汇编标签定位）；汇编中调试时对应 C 源码标签/分屏也
-    同步显示停止行三角形（同一文档的多个分屏同样保留）；`:vsp`/`:sp` 等
-    Vim 分屏命令打开同一汇编的左右/上下视图，新视图保持只读并显示停止行；
-    在汇编标签中 F11 按指令单步（RSP `s`），F10 在 `bl` 上按指令级 step
-    over（安装临时硬件断点后继续到返回地址，不按 C 源码行跳过整个函数）。
+21. C 源码右键 `Open Assembly` 直接以 `:vsp` 一样的效果在右侧分屏打开当前
+    文件的只读汇编标签（C 源码保留在左侧分屏），启用 ARM 汇编语法高亮并按
+    PC 定位停止行；汇编标签标记为只读（标题锁标记、状态栏 `Read-only`），
+    `i`/`x`/`dd`/`p`、`:w` 与 `ZZ` 均拒绝修改并提示只读；跳转/调用指令行尾
+    显示目的地的绝对地址、函数与目标指令（`@ -> ...`），点击（或 Ctrl+点击）
+    即可跳转到目的地（目标不在当前标签时按地址解析：有 DWARF 源码位置则
+    打开并切换到目标 C 源码，同时当前汇编分屏同步打开该源码对应的只读汇编
+    并定位目标指令；无源码位置时按地址反汇编并打开目标函数的只读汇编标签
+    定位）；汇编中调试时对应 C 源码标签/分屏也同步显示停止行
+    三角形（同一文档的多个分屏同样保留）；`:vsp`/`:sp` 等 Vim 分屏命令
+    打开同一汇编的左右/上下视图，新视图保持只读并显示停止行；在汇编标签中
+    F11 按指令单步（RSP `s`），F10 在 `bl` 上按指令级 step over（安装临时
+    硬件断点后继续到返回地址，不按 C 源码行跳过整个函数）。
+22. 使用 jump.elf（jump.c / jump_other.c 双 C 源文件）在汇编中真实点击跳转到
+    另一个 C 源码文件的函数：打开并切换到目标 C 源码标签，光标定位到目标
+    函数行，当前汇编分屏同步打开该源码对应的只读汇编并定位到目标指令，
+    左右分屏同时可见。
 
 用法（先构建最新二进制；默认 feature 已包含 cortex-m3-debug）：
     cargo build --bin croft
@@ -94,6 +101,9 @@ FW_ELF = TESTS_DIR / "fw.elf"
 FW_C = TESTS_DIR / "fw.c"
 RICH_ELF = TESTS_DIR / "rich4.elf"
 RICH_C = TESTS_DIR / "rich.c"
+JUMP_ELF = TESTS_DIR / "jump.elf"
+JUMP_C = TESTS_DIR / "jump.c"
+JUMP_OTHER_C = TESTS_DIR / "jump_other.c"
 
 # 终端按键编码（xterm 标准序列 + kitty CSI-u）
 F5 = b"\x1b[15~"
@@ -492,6 +502,39 @@ def make_struct_workspace(tmp: Path, endpoint: str) -> Path:
                 "loadOnAttach": False,
                 "memoryRegions": [
                     {"kind": "flash", "start": "0x08000000", "length": "0x1000", "executable": True},
+                    {"kind": "ram", "start": "0x20000000", "length": "0x2000"},
+                ],
+            }
+        ],
+    }
+    (ws / ".croft" / "launch.json").write_text(json.dumps(config, indent=2))
+    return ws
+
+
+def make_jump_workspace(tmp: Path, endpoint: str) -> Path:
+    """创建包含 jump.c / jump_other.c 两个 C 源文件的双文件 ELF 工作区。"""
+    import json
+
+    ws = tmp / "jump"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / ".croft").mkdir(exist_ok=True)
+    (ws / "jump.c").write_text(JUMP_C.read_text())
+    (ws / "jump_other.c").write_text(JUMP_OTHER_C.read_text())
+    config = {
+        "version": "0.2.0",
+        "configurations": [
+            {
+                "name": "Cortex-M3 Firmware",
+                "type": "cortex-m3",
+                "request": "attach",
+                "program": str(JUMP_ELF),
+                "target": endpoint,
+                "registerProfile": "m3-lab-v1",
+                "sourceFileMap": {"/fixture": str(ws)},
+                "loadOnAttach": False,
+                "memoryRegions": [
+                    {"kind": "flash", "start": "0x08000000", "length": "0x1000", "executable": True},
+                    {"kind": "ram", "start": "0x08020048", "length": "4"},
                     {"kind": "ram", "start": "0x20000000", "length": "0x2000"},
                 ],
             }
@@ -989,21 +1032,6 @@ def click_needle(
             tui.send(f"\x1b[<{mods};{x};{row}M\x1b[<{mods};{x};{row}m", settle=settle)
             return
     raise AssertionError(f"屏幕上找不到 {needle!r}:\n{screen}")
-
-
-def close_tab_with_label(tui: vt.RealCroftPty, label: str, *, settle: float = 0.3) -> None:
-    """点击标签栏中标签 `label` 后的关闭按钮 ✕。"""
-    screen = tui.screen_text()
-    for row, line in enumerate(screen.splitlines(), start=1):
-        pos = line.find(label)
-        if pos < 0:
-            continue
-        close = line.find("\u2715", pos + len(label))
-        if close >= 0:
-            x = close + 1
-            tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m", settle=settle)
-            return
-    raise AssertionError(f"屏幕上找不到标签 {label!r} 或关闭按钮:\n{screen}")
 
 
 def next_nonempty_line(screen: str, needle: str) -> str:
@@ -1644,15 +1672,20 @@ def wait_for_stop_marks(
 def wait_for_text_stop_line(
     tui: vt.RealCroftPty, needle: str, label: str, timeout: float = 6.0
 ) -> str:
-    """等待包含 needle 的非内联注释编辑器行带停止箭头（C 源码同步停止行）。"""
+    """等待包含 needle 的编辑器窗格行带停止箭头。
+
+    并排分屏时同一终端行包含多个窗格（例如左侧 C 源码行带箭头、右侧
+    汇编的 `@ fw.c:` 注释在同一行），先按窗格竖边框切分再匹配。
+    """
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
         tui.pump(0.05)
         last = tui.screen_text()
         for line in last.splitlines():
-            if needle in line and "\u25b6" in line and "@ fw.c:" not in line:
-                return last
+            for seg in line.replace("\u258f", "\u2595").split("\u2595"):
+                if needle in seg and "\u25b6" in seg:
+                    return last
     raise AssertionError(f"{label}：{needle!r} 行未出现停止标记\n{last}")
 
 
@@ -1670,7 +1703,7 @@ def run_assembly_view() -> None:
             ws,
             open_file=ws / "fw.c",
             zen=False,
-            cols=160,
+            cols=240,
             rows=46,
             env_overrides={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"},
         )
@@ -1685,7 +1718,7 @@ def run_assembly_view() -> None:
                 timeout=10.0,
             )
 
-            # 1) 暂停中真实右键 C 源码 -> Open Assembly
+            # 1) 暂停中真实右键 C 源码 -> Open Assembly（以 :vsp 效果左右分屏）
             screen = tui.screen_text()
             row = col = None
             for idx, line in enumerate(screen.splitlines(), start=1):
@@ -1704,6 +1737,13 @@ def run_assembly_view() -> None:
             click_needle(tui, "Open Assembly")
             wait_screen(tui, "fw.c.s", "未打开当前 C 文件的汇编标签", timeout=8.0)
             wait_screen(tui, "ARM Assembly", "汇编标签未启用 ARM 汇编语法高亮")
+            # Open Assembly 直接像 :vsp 一样右侧分屏打开汇编：左侧 C 源码
+            # 分屏仍可见，并在当前调试行（初始 PC 对应 fw.c:2）带停止行三角形。
+            wait_for_text_stop_line(
+                tui,
+                "unsigned inc",
+                "Open Assembly 未像 :vsp 一样保留左侧 C 源码分屏与停止行三角形",
+            )
             wait_screen(tui, "inc:", "汇编标签缺少 inc 函数标签")
             wait_screen(tui, "08000000:", "汇编标签缺少地址列")
             wait_screen(tui, "sub sp, sp, 0x4", "汇编标签缺少 PC 处指令")
@@ -1772,8 +1812,11 @@ def run_assembly_view() -> None:
             )
             wait_screen(tui, "Ln 3, Col 1", "Ctrl+点击跳转后光标未落在目标指令行")
 
-            # 2) 初始 PC(0x08000000) 处有停止行箭头
+            # 2) 初始 PC(0x08000000) 处有停止行箭头，左侧 C 源码分屏同步
             screen = wait_for_stop_line(tui, "08000000:", "打开汇编后未定位当前 PC")
+            wait_for_text_stop_line(
+                tui, "unsigned inc", "初始 PC 停止行未同步到 C 源码分屏"
+            )
 
             # 3) 语法高亮：地址/机器码、助记符、寄存器与函数标签颜色互不相同
             lines = screen.splitlines()
@@ -1799,6 +1842,9 @@ def run_assembly_view() -> None:
             before = len(server.snapshot())
             tui.send(F11, settle=0.4)
             wait_for_stop_line(tui, "08000002:", "F11 未把停止行推进到下一条指令")
+            wait_for_text_stop_line(
+                tui, "unsigned inc", "F11 单步后 C 源码分屏停止行三角形消失"
+            )
             sent = server.snapshot()[before:]
             assert server.pc == 0x08000002, f"F11 后 PC 应为 0x08000002，实际 {server.pc:#x}"
             assert "s" in sent and "c" not in sent, f"汇编 F11 应发 RSP 单步 s: {sent}"
@@ -1811,12 +1857,22 @@ def run_assembly_view() -> None:
             server.pc = bl_addr
             tui.send(F6, settle=0.4)
             wait_for_stop_line(tui, "08000028:", "运行/暂停后未在汇编视图定位 bl 指令")
+            wait_for_text_stop_line(
+                tui,
+                "for (;;) inc",
+                "停在 bl 指令后 C 源码分屏未同步第 7 行停止行三角形",
+            )
 
             # 6) 汇编 F10 在 bl 上按指令级 step over：临时断点跳过调用并停在返回地址
             server.continue_mode = "to_bp"
             before = len(server.snapshot())
             tui.send(F10, settle=0.5)
             wait_for_stop_line(tui, "0800002c:", "汇编 F10 未停在 bl 的返回地址")
+            wait_for_text_stop_line(
+                tui,
+                "for (;;) inc",
+                "汇编 F10 停止后 C 源码分屏未同步第 7 行停止行三角形",
+            )
             sent = server.snapshot()[before:]
             assert server.pc == bl_return, (
                 f"汇编 F10 后 PC 应为返回地址 {bl_return:#x}，实际 {server.pc:#x}"
@@ -1825,8 +1881,9 @@ def run_assembly_view() -> None:
             assert "c" in sent, f"汇编 F10 未继续到返回地址: {sent}"
             assert "s" not in sent, f"汇编 F10 在 bl 上不应单步进函数: {sent}"
 
-            # 7) `:vsp` 左右分屏同一只读汇编视图：两个视口都显示同一指令与
-            # 停止行，新分屏仍只读，`:w` 被拒绝。
+            # 7) 在右侧汇编分屏上再 `:vsp`：两个汇编视口并排（左侧仍是
+            # C 源码分屏），两个汇编视口都显示同一指令与停止行，新分屏仍
+            # 只读，`:w` 被拒绝。
             tui.ex("vsp", wait=0.4)
             scr = wait_for_stop_marks(
                 tui, "0800002c:", 2, ":vsp 未打开两个并排的汇编视口"
@@ -1876,14 +1933,13 @@ def run_assembly_view() -> None:
                 tui, "Jumped to 0x08000000", "分屏汇编点击目的地未跳转到目标地址"
             )
 
-            # 8b) 汇编调试时对应 C 源码也要同步显示停止行三角形：把 fw.c 开进
-            # 新分屏后 C 源码分屏在第 7 行（for (;;) inc(counter);）显示箭头，
+            # 8b) 多开汇编分屏后，Open Assembly 留下的左侧 C 源码分屏仍在，
+            # 并在第 7 行（for (;;) inc(counter);）同步显示停止行三角形；
             # 点击汇编分屏行把焦点切回汇编继续调试时 C 源码箭头仍保持。
-            tui.ex("vsp fw.c", wait=0.45)
             wait_for_text_stop_line(
                 tui,
                 "for (;;) inc",
-                "C 源码分屏未同步显示当前调试行的停止行三角形",
+                "多分屏后 C 源码分屏停止行三角形消失",
             )
             click_needle(tui, "0800002c:", settle=0.4)
             wait_for_text_stop_line(
@@ -1896,11 +1952,13 @@ def run_assembly_view() -> None:
             )
 
             # 9) 跨标签跳转：控制台 `asm` 只打开目标地址附近的汇编片段，点击片段里
-            # `bl.w` 的目的地（不在当前标签内）会按地址反汇编目标函数并打开只读标签。
+            # `bl.w` 的目的地（不在当前标签内）会按地址反汇编目标函数，打开并
+            # 切换到目标函数所属 C 源码，同时同步打开该源码对应的只读汇编。
             tui.ex("only", wait=0.35)
-            # 关掉当前打开的 fw.c.s 标签，确保目标地址不在任何已打开的汇编标签里，
-            # 点击目的地址才会走 “按地址反汇编目标函数” 的跨标签路径。
-            close_tab_with_label(tui, "fw.c.s L")
+            # 仅剩的汇编分屏只有 fw.c.s 一个标签（单标签不显示 ✕），用 :bd
+            # 关闭它，确保目标地址不在任何已打开的汇编标签里，点击目的地址
+            # 才会走 “按地址反汇编目标函数” 的跨标签路径。
+            tui.ex("bd", wait=0.35)
             wait_screen(tui, "fw.c.s L", "关闭 fw.c.s 标签失败", absent=True)
             tui.send(CTRL_SHIFT_D, settle=0.3)
             send_text(tui, "asm 0x08000028 4")
@@ -1914,13 +1972,23 @@ def run_assembly_view() -> None:
             click_needle(tui, "@ -> 08000000", settle=0.45)
             wait_screen(
                 tui,
-                "inc.s L",
-                "跨函数跳转未打开目标函数的只读汇编标签",
+                "fw.c.s L",
+                "跨函数跳转未同步打开目标 C 源码对应的只读汇编标签",
                 timeout=8.0,
             )
             wait_screen(tui, "Jumped to 0x08000000", "跨函数跳转未定位目标地址")
             wait_screen(tui, "08000000:", "跨函数跳转标签缺少目标指令")
-            wait_screen(tui, "Read-only", "跨函数跳转标签未保持只读标记")
+            # 目标函数 inc 属于 fw.c：打开并切换到 C 源码分屏，状态栏不再
+            # 处于只读汇编标签。
+            scr = wait_screen(
+                tui,
+                "unsigned inc",
+                "跨函数跳转未打开并切换到目标 C 源码分屏",
+                timeout=8.0,
+            )
+            assert "Read-only" not in scr, (
+                f"跨函数跳转后焦点应切到目标 C 源码标签:\n{scr}"
+            )
 
             # 结束会话并退出
             tui.send(SHIFT_F5, settle=0.4)
@@ -1932,9 +2000,120 @@ def run_assembly_view() -> None:
             tui.close()
             server.close()
     print(
-        "PASS Cortex-M3 PTY 汇编视图：Open Assembly、ARM 汇编高亮、只读标记与拒绝编辑、"
-        "PC 定位、F10/F11 指令级步进、:vsp/:sp 分屏、跳转目的地点击跳转与"
-        "C 源码同步停止行"
+        "PASS Cortex-M3 PTY 汇编视图：Open Assembly（vsp 效果分屏）、ARM 汇编高亮、"
+        "只读标记与拒绝编辑、PC 定位、F10/F11 指令级步进、:vsp/:sp 分屏、"
+        "跳转目的地点击跳转与 C 源码同步停止行"
+    )
+
+
+def run_assembly_cross_source_jump() -> None:
+    """真实 PTY：汇编里跳转到另一个 C 源码文件的函数时，打开并切换到目标
+    C 源码，同时当前汇编分屏同步打开该源码对应的汇编并定位目标指令。"""
+    board_addr = _elf_symbol_address(JUMP_ELF, "board_remap") & ~1
+    jump_needle = f"@ -> {board_addr:08x} <board_remap>"
+    jumped_status = f"Jumped to {board_addr:#010x}"
+    board_line = f"{board_addr:08x}:"
+    server = MockRspServer(program=JUMP_ELF)
+    with tempfile.TemporaryDirectory(prefix="croft-m3-pty-cross-source-") as tmp_str:
+        ws = make_jump_workspace(Path(tmp_str), server.endpoint)
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=ws / "jump.c",
+            zen=False,
+            cols=240,
+            rows=46,
+            env_overrides={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=10.0)
+            tui.wait_contains("jump.c", timeout=6.0)
+            select_m3_config(tui)
+            wait_screen(
+                tui,
+                "Globals / Statics",
+                "跨 C 源码跳转：未显示 Globals / Statics",
+                timeout=10.0,
+            )
+
+            # 1) C 源码右键 Open Assembly 打开 jump.c 的左右分屏汇编。
+            screen = tui.screen_text()
+            row = col = None
+            for idx, line in enumerate(screen.splitlines(), start=1):
+                if "counter = x + 1" in line:
+                    row = idx
+                    col = line.find("counter") + 1
+                    break
+            assert row is not None, f"跨 C 源码跳转：找不到 jump.c 的 counter 行:\n{screen}"
+            tui.send(f"\x1b[<2;{col};{row}M\x1b[<2;{col};{row}m", settle=0.3)
+            wait_screen(
+                tui,
+                "Open Assembly",
+                "跨 C 源码跳转：右键菜单缺少 Open Assembly",
+                timeout=5.0,
+            )
+            click_needle(tui, "Open Assembly")
+            wait_screen(tui, "jump.c.s", "跨 C 源码跳转：未打开 jump.c 汇编", timeout=8.0)
+            # 聚焦右侧汇编分屏并滚到文件末尾，让 start 里的 bl.w 目标行可见。
+            click_needle(tui, "08000000:", settle=0.3)
+            tui.send("G", settle=0.35)
+            wait_screen(
+                tui,
+                jump_needle,
+                "跨 C 源码跳转：start 的 bl.w 未显示 jump_other.c 目标函数",
+                timeout=8.0,
+            )
+
+            # 2) 真实点击跨文件跳转目的地。
+            click_needle(tui, jump_needle, settle=0.45)
+            wait_screen(
+                tui,
+                jumped_status,
+                "跨 C 源码跳转：未定位目标地址",
+                timeout=8.0,
+            )
+            # 3) 目标 C 源码打开并成为活动标签，光标定位到目标源码行；
+            #    状态栏不应再有只读汇编的 Read-only 标记。
+            scr = wait_screen(
+                tui,
+                "unsigned board_remap",
+                "跨 C 源码跳转：未打开并切换到目标 C 源码",
+                timeout=8.0,
+            )
+            wait_screen(
+                tui,
+                "Ln 1, Col 1",
+                "跨 C 源码跳转：目标 C 源码未定位到目标函数行",
+            )
+            assert "Read-only" not in scr, (
+                f"跨 C 源码跳转：焦点应切到 C 源码而不是只读汇编:\n{scr}"
+            )
+            # 4) 当前汇编分屏同步打开并显示目标 C 源码对应的汇编，定位到
+            #    board_remap 入口；源码与汇编仍在左右分屏同时可见。
+            wait_screen(
+                tui,
+                "jump_other.c.s L",
+                "跨 C 源码跳转：未同步打开目标 C 源码对应的只读汇编",
+                timeout=8.0,
+            )
+            wait_screen(tui, "board_remap:", "跨 C 源码跳转：目标汇编缺少 board_remap")
+            wait_screen(tui, board_line, "跨 C 源码跳转：目标汇编未定位到目标地址")
+            scr = tui.screen_text()
+            assert "unsigned board_remap" in scr and board_line in scr, (
+                f"跨 C 源码跳转：目标源码与对应汇编未同时显示:\n{scr}"
+            )
+
+            tui.send(SHIFT_F5, settle=0.4)
+            wait_screen(tui, "Debug session stopped", "跨 C 源码跳转：Shift+F5 未停止调试")
+            server.wait_for("D", timeout=5.0)
+            rc = quit_tui(tui)
+            assert rc == 0, f"跨 C 源码跳转：croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server.close()
+    print(
+        "PASS Cortex-M3 PTY 跨 C 源码跳转：打开并切换目标 C 源码，"
+        "同步打开该源码对应的只读汇编并定位目标指令"
     )
 
 
@@ -2565,6 +2744,34 @@ def run_button_target() -> None:
     print("PASS Cortex-M3 PTY Run and Debug 主按钮：默认配置自动选中、点击启动、active file 回退")
 
 
+def _elf_symbol_address(path: Path, name: str) -> int:
+    """读取 ELF32 小端 `.symtab` 中符号 `name` 的原始 st_value。"""
+    data = path.read_bytes()
+    shoff = struct.unpack_from("<I", data, 32)[0]
+    shentsize = struct.unpack_from("<H", data, 46)[0]
+    shnum = struct.unpack_from("<H", data, 48)[0]
+    sections = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        fields = struct.unpack_from("<IIIIIIIIII", data, off)
+        sections.append(fields)
+    for _name, sh_type, _flags, _addr, sh_offset, sh_size, sh_link, _info, _align, sh_entsize in sections:
+        if sh_type != 2:  # SHT_SYMTAB
+            continue
+        str_offset = sections[sh_link][4]
+        entsize = sh_entsize or 16
+        for off in range(sh_offset, sh_offset + sh_size, entsize):
+            st_name, st_value, _size, _info, _other, _shndx = struct.unpack_from(
+                "<IIIBBH", data, off
+            )
+            if st_name == 0:
+                continue
+            end = data.find(b"\0", str_offset + st_name)
+            if data[str_offset + st_name : end].decode() == name:
+                return st_value
+    raise AssertionError(f"{path} 中找不到符号 {name}")
+
+
 def _elf_load_segments(path: Path) -> list[tuple[int, bytes]]:
     data = path.read_bytes()
     phoff = struct.unpack_from("<I", data, 28)[0]
@@ -2754,6 +2961,7 @@ if __name__ == "__main__":
     run_watch_member_completion()
     run_editor_context_menu()
     run_assembly_view()
+    run_assembly_cross_source_jump()
     run_editor_watch_member_path()
     run_launch_breakpoints()
     run_watch_edit_and_array_decl()

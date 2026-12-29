@@ -246,15 +246,38 @@ impl App {
                     self.refresh_paused_inspection();
                 }
                 DapEvent::Disassembly { path, text, error } => {
-                    match error {
-                        Some(error) => {
-                            let name = path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string());
-                            self.status = format!("Cannot disassemble {name}: {error}");
+                    let pending = if self
+                        .debug
+                        .pending_source_jump
+                        .as_ref()
+                        .is_some_and(|pending| {
+                            super::disasm::same_file_path(&pending.source, &path)
+                        })
+                    {
+                        self.debug.pending_source_jump.take()
+                    } else {
+                        None
+                    };
+                    if let Some(pending) = pending {
+                        match error {
+                            Some(error) => {
+                                self.open_jump_source_disasm_failed(pending, &error)
+                            }
+                            None => {
+                                self.open_jump_source_disasm_result(pending, &text)
+                            }
                         }
-                        None => self.open_source_disasm_result(&path, &text),
+                    } else {
+                        match error {
+                            Some(error) => {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                self.status = format!("Cannot disassemble {name}: {error}");
+                            }
+                            None => self.open_source_disasm_result(&path, &text),
+                        }
                     }
                     changed = true;
                 }
@@ -263,15 +286,16 @@ impl App {
                     start,
                     function,
                     text,
+                    source,
                     error,
                 } => {
                     match error {
                         Some(error) => {
                             self.status = format!("Cannot disassemble {address:#010x}: {error}");
                         }
-                        None => {
-                            self.open_address_disasm_result(address, start, &function, &text)
-                        }
+                        None => self.open_jump_target_result(
+                            address, start, &function, &text, source,
+                        ),
                     }
                     changed = true;
                 }
