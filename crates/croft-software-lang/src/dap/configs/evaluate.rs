@@ -434,14 +434,20 @@ mod tests {
             "args": ["${V2}", "${V3}", "${RAW}"]
         }));
         let directives = cfg.directives().unwrap();
-        let mut prompts: Vec<&str> = directives.iter().map(Directive::prompt).collect();
+        let mut prompts: Vec<&str> = directives
+            .iter()
+            .map(|directive| match &directive.kind {
+                DirectiveKind::GetString { prompt, .. } => prompt.as_str(),
+                other => panic!("expected getstring, got {other:?}"),
+            })
+            .collect();
         prompts.sort_unstable();
         assert_eq!(prompts, ["prompt", "two"]);
         for directive in &directives {
-            let answer = match directive.prompt() {
-                "prompt" => "hello",
-                _ => "a b",
+            let DirectiveKind::GetString { prompt, .. } = &directive.kind else {
+                panic!("expected getstring, got {:?}", directive.kind);
             };
+            let answer = if prompt == "prompt" { "hello" } else { "a b" };
             cfg.directive_answers
                 .insert(directive.raw.clone(), answer.to_string());
         }

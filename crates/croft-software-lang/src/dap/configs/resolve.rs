@@ -307,21 +307,15 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     let raw_env = raw_launch_env(&raw_obj);
     raw_obj.remove("env");
     let evaluator = super::evaluate::ConfigEvaluator::new(&cfg.directive_answers, ctx, raw_env);
-    let env = evaluator
+    let launch_env = evaluator
         .env_map()
         .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
-    let mut evaluated = evaluator
+    let evaluated = evaluator
         .eval_value(&Value::Object(raw_obj))
         .map_err(|e| format!("config \"{}\": {e}", cfg.name))?;
-    let env_obj = env
-        .into_iter()
-        .map(|(k, v)| (k, Value::String(v)))
-        .collect::<Map<String, Value>>();
     let obj = evaluated
-        .as_object_mut()
+        .as_object()
         .expect("evaluation preserves the object");
-    obj.insert(String::from("env"), Value::Object(env_obj));
-    let obj = &*obj;
 
     let get_str = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_string);
     let mut env: BTreeMap<String, String> = BTreeMap::new();
@@ -346,16 +340,9 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
             }
         }
     }
-    if let Some(map) = obj.get("env").and_then(Value::as_object) {
-        for (k, v) in map {
-            // VS Code allows non-string scalars here; stringify them.
-            let val = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            env.insert(k.clone(), val);
-        }
-    }
+    // launch.json 的 `env` 覆盖 envFile 与 cppdbg `environment`；值已在
+    // `ConfigEvaluator::env_map()` 中完成指令与变量展开。
+    env.extend(launch_env);
     let args = match obj.get("args") {
         Some(Value::Array(a)) => a
             .iter()

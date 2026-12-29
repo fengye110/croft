@@ -1,22 +1,27 @@
-//! `launch.json` 中 `$(getstring ...)` / `$(choice ...)` 形式的用户输入指令。
+//! `launch.json` 中的 `$(...)` 指令：`getstring` / `choice` 需要向用户收集输入，
+//! `readfile` / `shell` 在启动解析配置时自动求值。
 //!
 //! 指令直接写在配置字符串里，例如：
 //!
 //! ```text
 //! "$(getstring "serial" timeout=4 default="11")"
 //! "$(choice "mode" "opt1 | opt2 | opt3")"
+//! "$(readfile "data/version.txt" default="xx")"
+//! "$(shell "printf hi" timeout=10 default="yy")"
 //! ```
 //!
-//! 启动配置前先把一条配置里所有指令收集起来交给用户一次性输入，再把答案
-//! 填回原来的位置。指令按原文去重：同一个表达式出现多次只问一次，答案会
-//! 替换到它出现的每一处。
+//! 启动配置前把所有需要用户输入的指令收集起来交给用户一次性输入，再把
+//! 答案填回原来的位置；相同的交互指令按原文去重，只问一次并替换它出现的
+//! 每一处。`DebugConfig::directives()` 只返回这些输入指令，但会解析并校验
+//! 配置里所有 `$(...)` 指令的语法（包括自动求值的 `readfile` / `shell`）。
+//! `Directive::raw` 既作为交互指令的收集与回答键，也作为自动指令结果的缓存键。
 
 use std::time::Duration;
 
 use super::*;
 
-/// 一条解析后的用户输入指令；`raw` 是配置里完整的 `$(...)` 原文，作为
-/// 收集与回答映射的稳定键。
+/// 一条解析后的 `$(...)` 指令；`raw` 是配置里完整的 `$(...)` 原文，作为
+/// 交互指令的收集与回答键，也作为自动求值结果的缓存键。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directive {
     pub raw: String,
@@ -58,25 +63,6 @@ impl Directive {
             self.kind,
             DirectiveKind::GetString { .. } | DirectiveKind::Choice { .. }
         )
-    }
-
-    pub fn prompt(&self) -> &str {
-        match &self.kind {
-            DirectiveKind::GetString { prompt, .. } | DirectiveKind::Choice { prompt, .. } => {
-                prompt
-            }
-            DirectiveKind::ReadFile { path, .. } => path,
-            DirectiveKind::Shell { command, .. } => command,
-        }
-    }
-
-    pub fn timeout(&self) -> Option<Duration> {
-        match &self.kind {
-            DirectiveKind::GetString { timeout, .. }
-            | DirectiveKind::Choice { timeout, .. }
-            | DirectiveKind::Shell { timeout, .. } => *timeout,
-            DirectiveKind::ReadFile { .. } => None,
-        }
     }
 }
 
@@ -402,6 +388,15 @@ mod tests {
         }
     }
 
+    fn input_prompt(directive: &Directive) -> &str {
+        match &directive.kind {
+            DirectiveKind::GetString { prompt, .. } | DirectiveKind::Choice { prompt, .. } => {
+                prompt
+            }
+            other => panic!("expected an input directive, got {other:?}"),
+        }
+    }
+
     #[test]
     fn parses_getstring_and_choice_with_quoted_bare_and_option_fields() {
         let cfg = config_with_args(r#"$(getstring "hello" timeout=4 default="11")"#);
@@ -411,8 +406,6 @@ mod tests {
             directives[0].raw,
             r#"$(getstring "hello" timeout=4 default="11")"#
         );
-        assert_eq!(directives[0].prompt(), "hello");
-        assert_eq!(directives[0].timeout(), Some(Duration::from_secs(4)));
         assert_eq!(
             directives[0].kind,
             DirectiveKind::GetString {
@@ -520,7 +513,7 @@ mod tests {
         )
         .remove(0);
         let directives = cfg.directives().unwrap();
-        let prompts: Vec<&str> = directives.iter().map(Directive::prompt).collect();
+        let prompts: Vec<&str> = directives.iter().map(input_prompt).collect();
         assert_eq!(prompts, ["a", "m", "b"]);
         assert!(
             directives.iter().all(Directive::is_input),
@@ -539,7 +532,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].prompt(), "ask");
+        assert_eq!(input_prompt(&out[0]), "ask");
 
         let text =
             r#"$(readfile "data/version.txt") $(shell 'printf hi' timeout=2.5 default="yy")"#;
@@ -559,8 +552,6 @@ mod tests {
             }
         );
         assert!(!kinds[0].is_input());
-        assert_eq!(kinds[0].prompt(), "data/version.txt");
-        assert_eq!(kinds[0].timeout(), None);
         assert_eq!(
             kinds[1].kind,
             DirectiveKind::Shell {
@@ -570,8 +561,6 @@ mod tests {
             }
         );
         assert!(!kinds[1].is_input());
-        assert_eq!(kinds[1].prompt(), "printf hi");
-        assert_eq!(kinds[1].timeout(), Some(Duration::from_secs_f64(2.5)));
 
         // 无空白的裸参数可省略引号；自动指令同样不进入页面，但语法会被校验。
         let cfg = config_with_args(
