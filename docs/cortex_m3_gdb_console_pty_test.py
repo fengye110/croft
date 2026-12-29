@@ -1136,8 +1136,10 @@ def run_compound_continued_feedback() -> None:
             tui.pump(0.5)
 
             def sidebar_has_debug() -> bool:
+                # 只检查带分栏边界的侧栏列；底部状态栏（不含 `▕`）同样会显示
+                # `Debugging compound ...` 文案，不能拿来证明侧栏 feedback 未清空。
                 return any(
-                    "Debuggi" in line.split("▕", 1)[0]
+                    "▕" in line and "Debuggi" in line.split("▕", 1)[0]
                     for line in tui.screen_text().splitlines()
                 )
 
