@@ -986,6 +986,45 @@ fn paste_under_stacked_approval_reason_and_context_menu() {
     }
 }
 
+/// 输入页面与 Settings 编辑器叠在一起时，打字与粘贴都必须进入输入页面，
+/// 不能一个进表单、一个进设置查询。
+#[test]
+fn stacked_settings_editor_and_input_form_route_keys_and_paste_together() {
+    for paste in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = paste_app(tmp.path(), Pane::Editor);
+        let _ = open(&mut app, Popup::SettingsEditor);
+        let _ = open(&mut app, Popup::InputForm);
+        assert!(Popup::SettingsEditor.is_open(&app));
+        assert!(Popup::InputForm.is_open(&app));
+        if paste {
+            app.handle_paste("zx");
+        } else {
+            for c in "zx".chars() {
+                app.handle_key(key(KeyCode::Char(c), KeyModifiers::NONE))
+                    .unwrap();
+            }
+        }
+        let text = typed_text(&app);
+        let landing = |name: &str| {
+            text.iter()
+                .find(|(place, _)| *place == name)
+                .and_then(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            landing("input form"),
+            Some(String::from("zx")),
+            "paste={paste} 时打字与粘贴都应进入输入页面"
+        );
+        assert_eq!(
+            landing("Settings search"),
+            Some(String::new()),
+            "paste={paste} 时按键/粘贴都不应进入 Settings 查询"
+        );
+        assert_eq!(app.editor.lines.join("\n"), "keep");
+    }
+}
+
 /// #2678 review (Greptile): a pop-up that opens mid-drag takes the release.
 /// The drag ends there without its drop. Left live, the next release after
 /// the pop-up closed finished it and moved the file into the folder.

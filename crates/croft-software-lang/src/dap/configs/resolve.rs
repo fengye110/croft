@@ -289,9 +289,30 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     // `${command:pickProcess}` is not a substitution but a request for a
     // picker at launch (#250), so it is taken out before substitution would
     // reject it as an unknown variable.
-    if kind == AdapterKind::CortexM3 && (cfg.request != RequestKind::Attach ||
-        ["preLaunchTask","postDebugTask","envFile","env","processId","cwd","args","port","module"].iter().any(|key| cfg.raw.contains_key(*key))) {
-        return Err("Cortex-M3 accepts only direct firmware attach".into());
+    if kind == AdapterKind::CortexM3 {
+        if cfg.request != RequestKind::Attach
+            || [
+                "preLaunchTask",
+                "postDebugTask",
+                "envFile",
+                "env",
+                "processId",
+                "cwd",
+                "args",
+                "port",
+                "module",
+            ]
+            .iter()
+            .any(|key| cfg.raw.contains_key(*key))
+        {
+            return Err("Cortex-M3 accepts only direct firmware attach".into());
+        }
+        // M3 在通用求值前拒绝配置字符串里的 `$()` 指令：包括允许字段
+        // （target、program 等）里的 $(shell)/$(readfile) 等，防止外部动作
+        // 在检查之后被执行，也避免为 M3 配置弹出输入页面。
+        if cfg.raw.values().any(directives::contains_directive) {
+            return Err(directives::CORTEX_M3_DIRECTIVE_ERROR.into());
+        }
     }
     let mut raw_obj = cfg.raw.clone();
     let pick_process = raw_obj
@@ -306,6 +327,11 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
     // 供配置内引用；env 值可以互相依赖并包含 `$()` 指令，统一在这里求值。
     let raw_env = raw_launch_env(&raw_obj);
     raw_obj.remove("env");
+    // 与 `DebugConfig::directives()` 一致：name/type/request 在解析配置时
+    // 已经固定，不进入求值，避免其中文本误触发 `$()` 指令或变量展开。
+    raw_obj.remove("name");
+    raw_obj.remove("type");
+    raw_obj.remove("request");
     let evaluator = super::evaluate::ConfigEvaluator::new(&cfg.directive_answers, ctx, raw_env);
     let launch_env = evaluator
         .env_map()

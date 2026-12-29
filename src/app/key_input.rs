@@ -1013,6 +1013,7 @@ impl App {
         if self.settings_editor.is_some()
             && self.input_prompt.is_none()
             && self.list_picker.is_none()
+            && self.input_form.is_none()
         {
             self.handle_settings_editor_key(key);
             return Ok(());

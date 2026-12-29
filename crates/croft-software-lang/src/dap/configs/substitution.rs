@@ -166,6 +166,56 @@ fn expand_env(
         .ok_or_else(|| format!("${{{whole}}}: environment variable not set"))
 }
 
+/// 展开 `$(shell ...)` 命令里的 `${...}`：Croft 明确支持的变量（内建变量、
+/// `${input:...}`、`${env:...}`、多根 `${workspaceFolder:名称}`，以及配置
+/// `env` 中定义的键和命中配置 `env` 的 bash 默认语法）由 Croft 展开；其余
+/// 合法的 shell 参数展开（如 shell 环境变量 `${HOME}`、`${#PATH}`、
+/// `${PATH#*:}`、`${1:-x}`、`${IFS}`）原样留给 shell 自己处理。
+pub(super) fn substitute_shell_command(
+    input: &str,
+    ctx: &SubstCtx,
+    env_lookup: &EnvLookup<'_>,
+) -> Result<String, String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = closing_brace(after) else {
+            out.push_str(&rest[start..]);
+            return Ok(out);
+        };
+        let var = &after[..end];
+        if croft_shell_var(var, env_lookup)? {
+            out.push_str(&expand_variable(var, ctx, env_lookup)?);
+        } else {
+            out.push_str("${");
+            out.push_str(var);
+            out.push('}');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn croft_shell_var(var: &str, env_lookup: &EnvLookup<'_>) -> Result<bool, String> {
+    if is_builtin_var(var)
+        || var.starts_with("input:")
+        || var.starts_with("env:")
+        || (var.starts_with("workspaceFolder:") && env_default(var).is_none())
+    {
+        return Ok(true);
+    }
+    if env_lookup(var)?.is_some() {
+        return Ok(true);
+    }
+    if let Some((name, _, _)) = env_default(var) {
+        return Ok(env_lookup(name)?.is_some());
+    }
+    Ok(false)
+}
+
 pub(super) fn expand_variable(
     var: &str,
     ctx: &SubstCtx,

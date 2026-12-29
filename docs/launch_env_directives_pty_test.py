@@ -15,6 +15,10 @@
    超时都采用 `default`。
 4. 只有 `readfile` / `shell`、没有用户输入指令的配置不打开输入页面，直接
    求值并启动。
+5. `$(shell ...)` 中的 `${#x}`、`${p#*:}`、`${UNSET:-dflt}` 等 shell 参数
+   展开原样交给 shell，配置 `env` 中的 `${V}` 由 Croft 展开；同一 shell 指令
+   原文在 env 自引用上下文与另一上下文展开成不同命令时分别求值（缓存键区分
+   展开后的参数）；无限输出命令触发输出上限并立即使用 `default`。
 
 前提：Linux 系统的 PATH 中有 `gcc` 与真实 `gdb`（允许 ptrace）。
 """
@@ -47,6 +51,9 @@ int main(int argc, char **argv) {
         printf("a4=%s a5=%s a6=%s\\n", argv[4], argv[5], argv[6]);
         printf("a7=%s a8=%s a9=%s\\n", argv[7], argv[8], argv[9]);
         printf("a10=%s a11=%s\\n", argv[10], argv[11]);
+    } else if (argc == 8) {
+        printf("b1=%s b2=%s b3=%s b4=%s\\n", argv[1], argv[2], argv[3], argv[4]);
+        printf("b5=%s b6=%s b7=%s\\n", argv[5], argv[6], argv[7]);
     } else {
         for (int i = 1; i < argc; ++i) {
             printf("arg%d=%s\\n", i, argv[i]);
@@ -132,6 +139,28 @@ def write_workspace(root: Path) -> Path:
             ],
             "stopOnEntry": False,
         },
+        {
+            "name": "Env shell syntax cap",
+            "type": "gdb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/app",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "V": "verify",
+                "CROFT_CACHE_A": 'prefix-$(shell "printf %s ${CROFT_CACHE_A}")',
+                "COPY": '$(shell "printf %s ${CROFT_CACHE_A}")',
+            },
+            "args": [
+                "${CROFT_CACHE_A}",
+                "${COPY}",
+                "$(shell 'x=abcd; printf %s ${#x}' timeout=2)",
+                "$(shell 'p=/a/b:/c; printf %s ${p#*:}' timeout=2)",
+                "$(shell 'printf %s ${UNSET_CROFT_PTY_VAR:-dflt}' timeout=2)",
+                "$(shell 'printf %s ${V}' timeout=2)",
+                "$(shell 'while :; do printf \"%0500d\" 0; done' timeout=30 default=\"capped\")",
+            ],
+            "stopOnEntry": False,
+        },
     ]
     (root / ".croft/launch.json").write_text(
         json.dumps({"version": "0.2.0", "configurations": configs}, indent=2)
@@ -150,7 +179,11 @@ def run_env_scenario() -> None:
             zen=False,
             cols=160,
             rows=46,
-            env_overrides={**gdb.env_overrides(), "PROBE": "shell-value"},
+            env_overrides={
+                **gdb.env_overrides(),
+                "PROBE": "shell-value",
+                "CROFT_CACHE_A": "base",
+            },
         )
         try:
             gdb.wait_pty_ready(tui, "main.c")
@@ -213,13 +246,45 @@ def run_env_scenario() -> None:
             gdb.wait_screen(tui, "arg1=v1.2.3", "自动 readfile 结果不对", timeout=5.0)
             gdb.wait_screen(tui, "arg2=auto-ok", "自动 shell 结果不对", timeout=5.0)
 
+            # 3) shell 命令中的参数展开原样交给 shell，配置 env 键由 Croft
+            #    展开；同一 shell 指令原文在 env 自引用与其他上下文展开成不同
+            #    命令时分别求值；无限输出触发 1 MiB 上限并立即采用 default。
+            gdb.select_config(tui, "Env shell syntax cap")
+            assert "Launch Inputs" not in tui.screen_text(), "shell 语法配置不应打开输入页面"
+            gdb.wait_screen(
+                tui,
+                "Debug session ended",
+                "shell 语法/上限配置未运行结束",
+                timeout=15.0,
+            )
+            gdb.open_output_channel(tui, "Debug Console")
+            gdb.wait_screen(
+                tui,
+                "argc=8",
+                "shell 语法/上限配置参数数量不对（期望 argc=8）",
+                timeout=8.0,
+            )
+            gdb.wait_screen(
+                tui,
+                "b1=prefix-base b2=prefix-base b3=4 b4=/c",
+                "env 自引用缓存区分或 shell 参数展开（# / #*:）不正确",
+                timeout=5.0,
+            )
+            gdb.wait_screen(
+                tui,
+                "b5=dflt b6=verify b7=capped",
+                "shell 默认展开、配置 env 展开或输出上限 default 不正确",
+                timeout=5.0,
+            )
+
             rc = gdb.quit_tui(tui)
             assert rc == 0, f"croft 退出码应为 0，实际 {rc}"
         finally:
             tui.close()
     print(
         "PASS launch env/指令 PTY：env 引用与优先级、readfile/shell 成功与 "
-        "default、env 中 getstring 输入页面、无用户指令时直接自动求值"
+        "default、env 中 getstring 输入页面、无用户指令时直接自动求值、"
+        "shell 参数展开与输出上限、env 自引用缓存区分"
     )
 
 

@@ -14,14 +14,15 @@
 //! 答案填回原来的位置；相同的交互指令按原文去重，只问一次并替换它出现的
 //! 每一处。`DebugConfig::directives()` 只返回这些输入指令，但会解析并校验
 //! 配置里所有 `$(...)` 指令的语法（包括自动求值的 `readfile` / `shell`）。
-//! `Directive::raw` 既作为交互指令的收集与回答键，也作为自动指令结果的缓存键。
+//! `Directive::raw` 作为交互指令的收集与回答键，并用于报错时指明原文；
+//! 自动指令的结果按展开后的参数缓存（见 `evaluate.rs`）。
 
 use std::time::Duration;
 
 use super::*;
 
 /// 一条解析后的 `$(...)` 指令；`raw` 是配置里完整的 `$(...)` 原文，作为
-/// 交互指令的收集与回答键，也作为自动求值结果的缓存键。
+/// 交互指令的收集与回答键，并在自动求值失败时用于错误信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directive {
     pub raw: String,
@@ -69,8 +70,12 @@ impl Directive {
 impl DebugConfig {
     /// 当前配置里需要向用户询问的 `$(getstring ...)` / `$(choice ...)` 指令，
     /// 按出现顺序去重；同时校验配置里所有 `$(...)` 指令（包括自动求值的
-    /// `readfile` / `shell`）的语法。
+    /// `readfile` / `shell`）的语法。Cortex-M3 配置只允许 `${...}` 变量，
+    /// 任何 `$()` 指令在收集输入前直接拒绝，避免打开输入页面或触发自动动作。
     pub fn directives(&self) -> Result<Vec<Directive>, String> {
+        if self.type_name == "cortex-m3" && self.raw.values().any(contains_directive) {
+            return Err(CORTEX_M3_DIRECTIVE_ERROR.to_string());
+        }
         let mut out = Vec::new();
         for (key, value) in &self.raw {
             // name/type/request 在解析配置时已经固定，不参与 raw 替换。
@@ -102,6 +107,22 @@ pub fn collect_in_value(value: &Value, out: &mut Vec<Directive>) -> Result<(), S
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// Cortex-M3 配置里出现 `$()` 指令时的拒绝信息；输入收集与 `resolve` 的
+/// M3 早退检查共用。
+pub(super) const CORTEX_M3_DIRECTIVE_ERROR: &str =
+    "Cortex-M3 accepts only direct firmware attach (no $(...) directives in configuration strings)";
+
+/// 递归检查 `value` 的任意字符串中是否出现 `$(` 指令标记；不解析、不执行。
+/// Cortex-M3 在通用求值前用它在所有字段（含允许字段）拒绝 `$()` 指令。
+pub(super) fn contains_directive(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains("$("),
+        Value::Array(items) => items.iter().any(contains_directive),
+        Value::Object(map) => map.values().any(contains_directive),
+        _ => false,
     }
 }
 

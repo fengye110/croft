@@ -10176,6 +10176,40 @@ fn launch_directives_paste_does_not_leak_to_settings_editor() {
     );
 }
 
+/// 输入页面的 Ctrl+V / raw 0x16 / Shift+Insert 剪贴板粘贴按键分支：都把剪贴板
+/// 文本写入聚焦的文本字段（换行压成空格），不会作为普通字符插入。
+#[test]
+fn launch_directives_clipboard_paste_keys_insert_into_focused_text_field() {
+    use crate::widgets::input_form::FormValue;
+
+    let tmp = launch_directives_workspace();
+    let mut app = App::new(tmp.path().to_path_buf()).unwrap();
+    app.clipboard_reader = || Some(String::from("A\nB"));
+    launch_named_1424(&mut app, "Directives launch");
+    assert!(app.input_form.is_some());
+    let text_state = |app: &App| match &app.input_form.as_ref().expect("form").fields[0].value {
+        FormValue::Text {
+            value,
+            cursor,
+            selected,
+        } => (value.clone(), *cursor, *selected),
+        _ => panic!("first field is text"),
+    };
+
+    // 默认值整段选中，Ctrl+V 用剪贴板内容替换选中内容，换行压成空格。
+    app.handle_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("A B"), 3, false));
+    // Shift+Insert 与 raw 0x16（终端直接送来的 Ctrl+V）同样走剪贴板分支。
+    app.handle_key(key(KeyCode::Insert, KeyModifiers::SHIFT))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("A BA B"), 6, false));
+    app.handle_key(key(KeyCode::Char('\u{16}'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(text_state(&app), (String::from("A BA BA B"), 9, false));
+    assert!(app.input_form.is_some());
+}
+
 /// 输入页面拥有终端 caret 和屏幕阅读器播报，choice 字段聚焦时不绘制文本光标。
 #[test]
 fn launch_directives_own_modal_a11y_and_caret() {

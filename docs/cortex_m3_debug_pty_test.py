@@ -16,7 +16,8 @@
 6. Shift+F5 停止调试，确认发出断点清理与 `D` 脱离；
 7. 第二组用例使用 Fault 现场，验证 `fault` 卡片显示 CFSR/HFSR/BFAR
    与恢复的异常前 PC/SP；
-8. 第三组用例用非 `attach` 的 Cortex-M3 配置验证连接前拒绝；
+8. 第三组用例用非 `attach` 或字符串中含 `$()` 指令的 Cortex-M3 配置验证
+   连接/求值前拒绝（不执行 `$(shell)`、不打开输入页面）；
 9. 设置 `CROFT_NO_FEATURE_BIN` 时，用未启用 `cortex-m3-debug` 的二进制
    验证提示 `--features cortex-m3-debug` 且不回退 LLDB；
 10. 第四组用例验证默认 `loadOnAttach`/`allowMemoryWrite`/`stopAtEntry`、
@@ -842,6 +843,51 @@ def run_config_refusal() -> None:
             tui.close()
             server.close()
     print("PASS Cortex-M3 PTY 配置拒绝：非 attach 配置在连接前报错")
+
+
+def run_directive_refusal() -> None:
+    """配置字符串中的 $() 指令在通用求值前拒绝，不执行 shell/不弹输入页面。"""
+    import json
+
+    server = MockRspServer()
+    with tempfile.TemporaryDirectory(prefix="croft-m3-pty-directive-") as tmp_str:
+        ws = make_workspace(Path(tmp_str), server.endpoint)
+        marker = ws / "m3-directive-marker.txt"
+        launch = ws / ".croft" / "launch.json"
+        data = json.loads(launch.read_text())
+        cfg = data["configurations"][0]
+        cfg["program"] = '$(getstring "m3-program" default="fw.elf")'
+        cfg["target"] = f'$(shell "echo ran > {marker}")'
+        launch.write_text(json.dumps(data, indent=2))
+        tui = vt.RealCroftPty(
+            vt.find_croft_bin(),
+            ws,
+            open_file=ws / "fw.c",
+            zen=False,
+            cols=150,
+            rows=40,
+            env_overrides={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "LC_MESSAGES": "C.UTF-8"},
+        )
+        try:
+            tui.wait_ready("NORMAL", timeout=10.0)
+            tui.wait_contains("fw.c", timeout=6.0)
+            select_m3_config(tui)
+            # 错误信息较长，状态栏会中间省略；匹配尾部未被截断的指令拒绝说明。
+            wait_screen(
+                tui,
+                "no $(...) directives in configuration strings",
+                "含 $() 指令的 Cortex-M3 配置未被拒绝",
+            )
+            screen = tui.screen_text()
+            assert "Launch Inputs" not in screen, f"M3 拒绝前不应打开输入页面:\n{screen}"
+            assert not marker.exists(), "M3 配置拒绝前不得执行 $(shell)"
+            assert server.snapshot() == [], f"被拒绝的 M3 配置不应连接 Server: {server.snapshot()}"
+            rc = quit_tui(tui)
+            assert rc == 0, f"croft 退出码应为 0，实际 {rc}"
+        finally:
+            tui.close()
+            server.close()
+    print("PASS Cortex-M3 PTY 指令拒绝：配置字符串中的 $() 在求值前拒绝且不执行 shell")
 
 
 def run_no_feature(bin_path: str) -> None:
@@ -3224,6 +3270,7 @@ if __name__ == "__main__":
     run_target_env()
     run_fault()
     run_config_refusal()
+    run_directive_refusal()
     run_collapse()
     run_watch_menu()
     run_watch_completion()
