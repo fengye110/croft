@@ -1,6 +1,6 @@
 # 外部 GNU GDB 调试使用说明
 
-Croft 内置 `crates/croft-gdb-mi` 桥接，通过 GNU GDB 的 MI2 接口把 DAP 请求转发给外部 GDB，支持 Cortex-M3 的 `arm-none-eabi-gdb` 以及本机 x86-64 的 `gdb` / `x86_64-gdb`。两种 GDB 均从 `PATH` 查找，也可以在单项配置中用 `gdbPath` 指定可执行文件绝对路径；不需要另外安装 DAP 适配器。原有 `cortex-m3`（内置 Rust RSP 后端与 `/m3` 视图）保持不变，默认的 C/C++、Python、JS/TS、Go 调试适配器也保持不变。
+Croft 内置 `crates/croft-gdb-mi` 桥接，通过 GNU GDB 的 MI2 接口把 DAP 请求转发给外部 GDB，支持 Cortex-M3 的 `arm-none-eabi-gdb` 以及本机 x86-64 的 `gdb` / `x86_64-gdb`。两种 GDB 均从 `PATH` 查找，也可以在单项配置中用 `gdbPath` 指定可执行文件绝对路径；不需要另外安装 DAP 适配器。原有 `cortex-m3`（内置 Rust RSP 后端，支持无前缀视图命令与 GDB 控制台语法）保持不变，默认的 C/C++、Python、JS/TS、Go 调试适配器也保持不变。
 
 ## 构建与配置
 
@@ -17,7 +17,7 @@ cargo build --locked --bin croft
 | `gdb` 或 `x86_64-gdb` | `launch` | 启动系统 `gdb` 调试本机 x86-64 ELF。支持 `args` 数组、`env`、`envFile`、`cwd`；`stopOnEntry` 为 `true` 时停在 `main` |
 | `gdb` | `attach` | 用 `processId` 指定本机进程，或使用 `${command:pickProcess}` 进程选择器。`program` 与进程映像匹配；也可以省略 `program` 由 GDB 加载进程映像 |
 | `gdb` | `attach` | 用 `target` 指定远端 gdbserver 地址（如 `127.0.0.1:2345`），并提供本地匹配的 x86-64 ELF 作为 `program` |
-| `cortex-m3` | `attach` | 原有的原生 Rust RSP 客户端，不启动外部 GDB，提供 `/m3` 专用视图 |
+| `cortex-m3` | `attach` | 原有的原生 Rust RSP 客户端，不启动外部 GDB，提供无前缀视图命令并支持常用 GDB 控制台语法 |
 
 `arm-none-eabi-gdb` 只接受 `attach` + `target`，与 `cortex-m3` 一样；`${command:pickProcess}` 仅适用于本机 `gdb` 的 `attach`，ARM GDB 和 `launch` 配置会被拒绝并提示。
 

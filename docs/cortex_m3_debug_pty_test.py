@@ -8,12 +8,12 @@
 2. `Ctrl+Shift+P` 打开命令面板，执行 `Debug: Select and Start Debugging`，
    在配置选择器里选中的 `cortex-m3` attach 配置；
 3. attach 到本机模拟 GDB Server，Run and Debug 面板显示真实调用栈和寄存器；
-4. 在调试控制台输入 `/m3 regs`、`/m3 asm`、`/m3 mem sp 128`，验证居中
+4. 在调试控制台输入 `regs`、`asm`、`mem sp 128`，验证居中
    消息卡片、`1`/`3`/`R`/`Esc` 按键；
 5. F5 命中源码断点、F5 越断点继续后 F6 暂停、F10 源码单步，验证界面
    状态和 RSP 报文；
 6. Shift+F5 停止调试，确认发出断点清理与 `D` 脱离；
-7. 第二组用例使用 Fault 现场，验证 `/m3 fault` 卡片显示 CFSR/HFSR/BFAR
+7. 第二组用例使用 Fault 现场，验证 `fault` 卡片显示 CFSR/HFSR/BFAR
    与恢复的异常前 PC/SP；
 8. 第三组用例用非 `attach` 的 Cortex-M3 配置验证连接前拒绝；
 9. 设置 `CROFT_NO_FEATURE_BIN` 时，用未启用 `cortex-m3-debug` 的二进制
@@ -525,7 +525,7 @@ def assert_m3_card(
     screen = tui.screen_text()
     for fragment in expected_fragments:
         assert fragment in screen, f"{expected_title} 卡片缺少 {fragment!r}:\n{screen}"
-    footer = "[1] asm  [2] stack  [3] regs  [4] fault"
+    footer = "[1] asm  [2] mem  [3] regs  [4] fault"
     assert footer in screen, f"{expected_title} 卡片缺少底部按键提示:\n{screen}"
 
 
@@ -577,34 +577,34 @@ def run_main() -> None:
             ), f"Registers 的 xpsr 未显示三进制:\n{screen}"
             drag_sidebar(tui, origin_col + 1)
 
-            # 切到 Run and Debug 侧栏，确保焦点在侧栏后输入 /m3 命令。
+            # 切到 Run and Debug 侧栏，确保焦点在侧栏后输入无前缀命令。
             tui.send(CTRL_SHIFT_D, settle=0.25)
-            send_text(tui, "/m3 regs")
+            send_text(tui, "regs")
             tui.send(ENTER, settle=0.25)
             assert_m3_card(
                 tui,
-                "Cortex-M3  /m3 regs",
+                "Cortex-M3  regs",
                 ["M3 | regs", "r0", "pc", "xpsr", "msp", "psp", "[Esc] close", "[C]opy"],
             )
             # 1 -> 反汇编
             tui.send("1", settle=0.25)
             assert_m3_card(
                 tui,
-                "Cortex-M3  /m3 asm",
+                "Cortex-M3  asm",
                 ["M3 | asm", "08000000", "=>"],
             )
             # 2 -> 栈内存
             tui.send("2", settle=0.25)
             assert_m3_card(
                 tui,
-                "Cortex-M3  /m3 mem sp 128",
+                "Cortex-M3  mem sp 128",
                 ["M3 | mem", "20001000"],
             )
             # 3 -> 回到寄存器；R 原位刷新
             tui.send("3", settle=0.25)
-            assert_m3_card(tui, "Cortex-M3  /m3 regs", ["M3 | regs"])
+            assert_m3_card(tui, "Cortex-M3  regs", ["M3 | regs"])
             tui.send("R", settle=0.25)
-            assert_m3_card(tui, "Cortex-M3  /m3 regs", ["M3 | regs"])
+            assert_m3_card(tui, "Cortex-M3  regs", ["M3 | regs"])
             # Esc 关闭卡片
             tui.send(ESC, settle=0.3)
             wait_screen(tui, "[1] asm", "Esc 未关闭 M3 卡片", absent=True)
@@ -667,7 +667,7 @@ def run_main() -> None:
         finally:
             tui.close()
             server.close()
-    print("PASS Cortex-M3 PTY 主流程：attach/断点/继续/暂停/单步/停止与 /m3 卡片")
+    print("PASS Cortex-M3 PTY 主流程：attach/断点/继续/暂停/单步/停止与视图卡片")
 
 
 def run_fault() -> None:
@@ -689,11 +689,11 @@ def run_fault() -> None:
             select_m3_config(tui)
             wait_screen(tui, "CALL STACK", "Fault 场景 attach 后未显示调用栈", timeout=10.0)
             assert server.fault
-            send_text(tui, "/m3 fault")
+            send_text(tui, "fault")
             tui.send(ENTER, settle=0.25)
             assert_m3_card(
                 tui,
-                "Cortex-M3  /m3 fault",
+                "Cortex-M3  fault",
                 ["M3 | fault", "IPSR=3", "CFSR=0x00008200", "HFSR=0x40000000", "PRECISERR", "FORCED"],
             )
             # 卡片内容较长，滚动到底部验证 BFAR 与异常帧恢复信息。
@@ -711,7 +711,7 @@ def run_fault() -> None:
         finally:
             tui.close()
             server.close()
-    print("PASS Cortex-M3 PTY Fault 场景：/m3 fault 显示 CFSR/HFSR/BFAR 与异常现场")
+    print("PASS Cortex-M3 PTY Fault 场景：fault 显示 CFSR/HFSR/BFAR 与异常现场")
 
 
 def run_config_refusal() -> None:

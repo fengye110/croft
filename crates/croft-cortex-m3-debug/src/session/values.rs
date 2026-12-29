@@ -422,16 +422,14 @@ impl Session {
             .context("stale frame")? as usize;
         self.frame(frame)?;
         let s = field(a, "expression")?.trim();
+        if a["context"] == "repl" && views::is_view_command(s) {
+            let text = self.view(s)?;
+            return Ok(json!({"result":text,"variablesReference":0}));
+        }
         if a["context"] == "repl"
-            && (s.starts_with("/m3 ")
-                || matches!(s, "monitor version" | "fault" | "disasm")
-                || s.starts_with("x "))
+            && (matches!(s, "monitor version" | "fault" | "disasm") || s.starts_with("x "))
         {
-            let text = if let Some(cmd) = s.strip_prefix("/m3 ") {
-                self.view(cmd)?
-            } else {
-                self.evaluate(s, true)?
-            };
+            let text = self.evaluate(s, true)?;
             return Ok(json!({"result":text,"variablesReference":0}));
         }
         let item = self.expression(s, frame)?;

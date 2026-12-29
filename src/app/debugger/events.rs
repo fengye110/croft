@@ -192,7 +192,7 @@ impl App {
                     success,
                     variables_ref,
                 } if context == "repl" => {
-                    if success && expression.starts_with("/m3 ") && result.starts_with("M3 | ") {
+                    if success && result.starts_with("M3 | ") {
                         self.message_card = Some(crate::widgets::message_card::MessageCard::new(
                             &format!("Cortex-M3  {}", expression),
                             &result,
@@ -334,7 +334,7 @@ impl App {
                     if self
                         .message_card
                         .as_ref()
-                        .is_some_and(|c| c.title.starts_with("Cortex-M3  /m3 "))
+                        .is_some_and(|c| c.title.starts_with("Cortex-M3  "))
                     {
                         self.message_card = None;
                     }
@@ -359,7 +359,7 @@ impl App {
                     if self
                         .message_card
                         .as_ref()
-                        .is_some_and(|c| c.title.starts_with("Cortex-M3  /m3 "))
+                        .is_some_and(|c| c.title.starts_with("Cortex-M3  "))
                     {
                         self.message_card = None;
                     }

@@ -30,7 +30,7 @@ impl App {
         let shown = rows.len().min(room);
         card.view.set((shown, rows.len()));
         let start = card.scroll.min(rows.len().saturating_sub(shown));
-        let m3 = card.title.starts_with("Cortex-M3  /m3 ");
+        let m3 = card.title.starts_with("Cortex-M3  ");
         let accent = self.theme.ui(if m3 {
             Color::Cyan
         } else {
@@ -72,7 +72,7 @@ impl App {
             ];
             if m3 {
                 keys.push(Span::raw(
-                    "   [R] refresh   [1] asm  [2] stack  [3] regs  [4] fault",
+                    "   [R] refresh   [1] asm  [2] mem  [3] regs  [4] fault",
                 ));
             }
             if rows.len() > shown {
@@ -93,7 +93,7 @@ impl App {
         let Some(card) = self.message_card.as_mut() else {
             return;
         };
-        if let Some(command) = card.title.strip_prefix("Cortex-M3  /m3 ") {
+        if let Some(command) = card.title.strip_prefix("Cortex-M3  ") {
             let next = match key.code {
                 KeyCode::Char('r' | 'R') => Some(command),
                 KeyCode::Char('1') => Some("asm"),
@@ -104,7 +104,7 @@ impl App {
             };
             if let Some(next) = next {
                 if let Some(session) = self.debug.sessions.focused_mut() {
-                    session.evaluate(&format!("/m3 {next}"), "repl");
+                    session.evaluate(next, "repl");
                 }
                 return;
             }

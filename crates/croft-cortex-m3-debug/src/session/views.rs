@@ -1,5 +1,12 @@
 use super::*;
 use std::fmt::Write;
+/// Cortex-M3 专用视图命令（无需前缀，适配器已知目标就是 Cortex-M3）。
+pub(super) fn is_view_command(s: &str) -> bool {
+    matches!(
+        s.split_whitespace().next(),
+        Some("help" | "regs" | "asm" | "mem" | "fault" | "verify" | "svd")
+    )
+}
 impl Session {
     pub(super) fn view(&mut self, command: &str) -> Result<String> {
         let mut args = command.split_whitespace();
@@ -58,7 +65,7 @@ impl Session {
                 }
             }
             "mem" => {
-                let arg = args.next().context("/m3 mem ADDRESS [count]")?;
+                let arg = args.next().context("mem ADDRESS [count]")?;
                 let addr = if let Some(a) = self.regs.get(arg) {
                     *a
                 } else {
@@ -124,10 +131,19 @@ impl Session {
                 writeln!(out, "{count} code bytes match ELF (sample only)")?;
             }
             "help" => {
-                out.push_str("/m3 asm [address] [instructions]\n/m3 mem sp 128\n/m3 regs\n/m3 fault\n/m3 verify [address]\n/m3 svd [PERIPHERAL.REGISTER] [sample]\n1–4 switch views   R refresh   C copy   Esc close");
+                out.push_str(concat!(
+                    "regs                        show registers\n",
+                    "asm [address] [instructions] disassemble from PC/address (1-128)\n",
+                    "mem ADDRESS|REG [count]     read bytes (default 128, max 4096)\n",
+                    "fault                       show Cortex-M3 fault status\n",
+                    "verify [address]            compare up to 64 instructions with ELF\n",
+                    "svd [PERIPH.REG] [sample]   inspect CMSIS-SVD (needs svdFile)\n",
+                    "help                        show this help\n",
+                    "1-4 switch views   R refresh   C copy   Esc close",
+                ));
             }
             _ => {
-                bail!("use /m3 help")
+                bail!("use help")
             }
         }
         Ok(out)

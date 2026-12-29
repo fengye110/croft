@@ -118,8 +118,8 @@ def types(version):
     mode_result=b.ask('evaluate',expression=mode['evaluateName'],context='watch',frameId=frame)['result']
     assert int(mode_result.split()[0],0)==5,mode_result
     for v in ['asm','regs','mem 0x20000000 64','help','verify']:
-        assert b.ev('/m3 '+v)['result'].startswith('M3 |')
-    b.ev('/m3 mem 0x40000000 4',False)
+        assert b.ev(v)['result'].startswith('M3 |')
+    b.ev('mem 0x40000000 4',False)
     b.close()
     print('PASS DWARF',version,'struct, union, arrays, bitfields, pointers, enum, expressions, paging, views')
 if __name__=='__main__':
