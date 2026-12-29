@@ -1,5 +1,5 @@
 use super::*;
-use crate::locals::{Id, Location, Var};
+use crate::locals::{Id, Location, Type, Var};
 use gimli::{self as g, EvaluationResult as E};
 #[derive(Clone, Debug, Default)]
 pub(super) struct Item {
@@ -34,6 +34,37 @@ pub(super) fn key(n: u16) -> String {
         15 => "pc".into(),
         _ => format!("r{n}"),
     }
+}
+pub(super) fn reg_key(s: &str) -> String {
+    match s.to_ascii_lowercase().as_str() {
+        "r13" => "sp".into(),
+        "r14" => "lr".into(),
+        "r15" => "pc".into(),
+        x => x.to_owned(),
+    }
+}
+/// GDB 常见基础类型在 DWARF 缺少对应条目时的回退尺寸与符号性。
+fn builtin_type(name: &str) -> Option<(&'static str, usize, bool, bool)> {
+    Some(match name {
+        "char" => ("char", 1, true, false),
+        "signed char" => ("signed char", 1, true, false),
+        "unsigned char" => ("unsigned char", 1, false, false),
+        "short" | "short int" | "signed short" | "signed short int" => ("short", 2, true, false),
+        "unsigned short" | "unsigned short int" => ("unsigned short", 2, false, false),
+        "int" | "signed" | "signed int" => ("int", 4, true, false),
+        "unsigned" | "unsigned int" => ("unsigned int", 4, false, false),
+        "long" | "long int" | "signed long" | "signed long int" => ("long", 4, true, false),
+        "unsigned long" | "unsigned long int" => ("unsigned long", 4, false, false),
+        "long long" | "long long int" | "signed long long" | "signed long long int" => {
+            ("long long", 8, true, false)
+        }
+        "unsigned long long" | "unsigned long long int" => ("unsigned long long", 8, false, false),
+        "float" => ("float", 4, false, true),
+        "double" | "long double" => ("double", 8, false, true),
+        "bool" | "_Bool" => ("bool", 1, false, false),
+        "void" => ("void", 0, false, false),
+        _ => return None,
+    })
 }
 
 /// Registers 面板同时显示十六进制、十进制和按 4 位分组的 32 位二进制。
@@ -165,7 +196,19 @@ impl Session {
     pub(super) fn lookup(&mut self, s: &str, frame: usize) -> Result<Item> {
         let (pc, r) = self.frame(frame)?;
         if let Some(n) = s.strip_prefix('$') {
-            return Ok(Item::int(*r.get(n).context("register unavailable")? as u64));
+            if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+                let idx = n.parse::<usize>()?;
+                let v = idx
+                    .checked_sub(1)
+                    .and_then(|i| self.history.get(i))
+                    .copied()
+                    .flatten()
+                    .with_context(|| format!("value history ${n} unavailable"))?;
+                return Ok(Item::int(v));
+            }
+            return Ok(Item::int(
+                *r.get(&reg_key(n)).context("register unavailable")? as u64,
+            ));
         }
         let best = self
             .img
@@ -186,11 +229,27 @@ impl Session {
             ensure!(it.next().is_none(), "ambiguous symbol");
             return self.resolve(&v, frame);
         }
-        if let Some(n) = r.get(s) {
+        if let Some(n) = r.get(&reg_key(s)) {
             return Ok(Item::int(*n as u64));
         }
         if let Some(&[(p, n)]) = self.img.data.get(s).map(Vec::as_slice) {
-            return Ok(Item::int(self.fetch(p, n.try_into()?)?));
+            let raw = self.fetch(p, n.try_into()?)?;
+            return Ok(Item {
+                addr: Some(p),
+                raw: Some(raw),
+                ..Default::default()
+            });
+        }
+        let funcs: Vec<u32> = self
+            .img
+            .funcs
+            .iter()
+            .filter(|(_, v)| v.0 == s)
+            .map(|(p, _)| *p)
+            .collect();
+        if !funcs.is_empty() {
+            ensure!(funcs.len() == 1, "ambiguous function");
+            return Ok(Item::int(u64::from(funcs[0])));
         }
         let mut vals = self
             .img
@@ -203,6 +262,158 @@ impl Session {
         let a = vals.next().context("unknown identifier")?;
         ensure!(vals.all(|n| n == a), "ambiguous enumerator");
         Ok(Item::int(a as u64))
+    }
+    /// 解析 C 风格类型转换目标（基础类型、DWARF 类型/typedef、带 `*` 指针）。
+    pub(super) fn cast_type(&mut self, name: &str) -> Result<Id> {
+        let mut words: Vec<&str> = name.split_whitespace().collect();
+        let mut depth = 0usize;
+        while words.last() == Some(&"*") {
+            words.pop();
+            depth += 1;
+        }
+        let base = words.join(" ");
+        ensure!(!base.is_empty(), "missing cast type");
+        let (tag, short) = match words.as_slice() {
+            [tag @ ("struct" | "union" | "enum"), short] => (Some(*tag), *short),
+            _ => (None, base.as_str()),
+        };
+        let mut base_id = None;
+        if let Some(tag) = tag {
+            for (id, t) in &self.img.locals.types {
+                if t.pointer || t.array.is_some() {
+                    continue;
+                }
+                let ok = match tag {
+                    "enum" => !t.enums.is_empty(),
+                    _ => !t.members.is_empty(),
+                };
+                if ok && t.name == short {
+                    base_id = Some(*id);
+                    break;
+                }
+            }
+        } else {
+            for (id, t) in &self.img.locals.types {
+                if t.pointer || t.array.is_some() {
+                    continue;
+                }
+                if t.name == base
+                    && (t.alias
+                        || !t.members.is_empty()
+                        || !t.enums.is_empty()
+                        || t.signed
+                        || t.float
+                        || t.size > 0 && t.name != "array")
+                {
+                    base_id = Some(*id);
+                    break;
+                }
+            }
+        }
+        let mut cur = match base_id {
+            Some(id) => id,
+            None => {
+                let builtin = builtin_type(&base);
+                if let Some(tag) = tag {
+                    let _ = tag;
+                    let _ = builtin;
+                    bail!("unknown type `{base}`");
+                }
+                let (canon, size, signed, float) =
+                    builtin.with_context(|| format!("unknown type `{base}`"))?;
+                if depth == 0 && canon == "void" {
+                    bail!("cannot cast to void");
+                }
+                let id = self.alloc_type_id();
+                self.img.locals.types.insert(
+                    id,
+                    Type {
+                        name: canon.into(),
+                        size,
+                        signed,
+                        float,
+                        ..Default::default()
+                    },
+                );
+                id
+            }
+        };
+        for _ in 0..depth {
+            let existing = self
+                .img
+                .locals
+                .types
+                .iter()
+                .find(|(_, t)| t.pointer && t.child == cur && !t.alias)
+                .map(|(id, _)| *id);
+            cur = match existing {
+                Some(id) => id,
+                None => {
+                    let id = self.alloc_type_id();
+                    let base_name = self
+                        .img
+                        .locals
+                        .ty(cur)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_else(|| base.clone());
+                    self.img.locals.types.insert(
+                        id,
+                        Type {
+                            name: format!("{base_name} *"),
+                            size: 4,
+                            pointer: true,
+                            child: cur,
+                            ..Default::default()
+                        },
+                    );
+                    id
+                }
+            };
+        }
+        Ok(cur)
+    }
+    fn alloc_type_id(&mut self) -> Id {
+        loop {
+            let id = self.next_type_id;
+            self.next_type_id = self.next_type_id.wrapping_add(1);
+            if !self.img.locals.types.contains_key(&id) && id != 0 {
+                return id;
+            }
+        }
+    }
+    /// 执行表达式中的显式类型转换。
+    pub(super) fn cast(&mut self, name: &str, i: Item) -> Result<Item> {
+        let ty = self.cast_type(name)?;
+        let t = self
+            .img
+            .locals
+            .ty(ty)
+            .cloned()
+            .context("incomplete cast type")?;
+        ensure!(!t.float, "float casts are not supported");
+        let value = match self.numeric(&i) {
+            Ok(v) => v,
+            Err(e) => match i.addr {
+                Some(addr) => u64::from(addr),
+                None => return Err(e),
+            },
+        };
+        if t.pointer {
+            let child = t.child;
+            return Ok(Item {
+                ty,
+                raw: Some(value & 0xffff_ffff),
+                pointer_to: Some(child),
+                ..Default::default()
+            });
+        }
+        let size = self.img.locals.size(ty).context("incomplete cast type")?;
+        ensure!(size > 0 && size <= 8, "unsupported cast size");
+        Ok(Item {
+            ty,
+            raw: Some(value & mask(size * 8)),
+            ..Default::default()
+        })
     }
     pub(super) fn numeric(&mut self, i: &Item) -> Result<u64> {
         let n = if i.ty == 0 {
@@ -422,17 +633,33 @@ impl Session {
             .context("stale frame")? as usize;
         self.frame(frame)?;
         let s = field(a, "expression")?.trim();
-        if a["context"] == "repl" && views::is_view_command(s) {
+        let repl = a["context"] == "repl";
+        if repl && views::is_view_command(s) {
             let text = self.view(s)?;
             return Ok(json!({"result":text,"variablesReference":0}));
         }
-        if a["context"] == "repl"
-            && (matches!(s, "monitor version" | "fault" | "disasm") || s.starts_with("x "))
-        {
-            let text = self.evaluate(s, true)?;
-            return Ok(json!({"result":text,"variablesReference":0}));
+        if repl {
+            if self.last_request_frame != Some(frame) {
+                self.cli_frame = Some(frame);
+                self.last_request_frame = Some(frame);
+            }
+            if let Some(line) = gdb::console_line(s)? {
+                let running = self.gdb_command(&line, frame)?;
+                if running {
+                    return Ok(json!({"result":"","variablesReference":0,"running":true}));
+                }
+                return Ok(json!({"result":"","variablesReference":0}));
+            }
         }
-        let item = self.expression(s, frame)?;
+        let eval_frame = if repl {
+            self.cli_frame.unwrap_or(frame)
+        } else {
+            frame
+        };
+        if eval_frame != frame {
+            self.frame(eval_frame)?;
+        }
+        let item = self.expression(s, eval_frame)?;
         let mut v = self.show(s, item, None)?;
         v["result"] = v["value"].take();
         Ok(v)
@@ -448,7 +675,47 @@ fn missing(n: &str, eval: Option<&str>, e: anyhow::Error) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::register_value;
+    use super::{builtin_type, key, reg_key, register_value};
+
+    #[test]
+    fn builtin_types_and_register_aliases() {
+        for (name, size, signed, float) in [
+            ("char", 1, true, false),
+            ("unsigned char", 1, false, false),
+            ("short", 2, true, false),
+            ("unsigned short int", 2, false, false),
+            ("int", 4, true, false),
+            ("unsigned", 4, false, false),
+            ("long int", 4, true, false),
+            ("unsigned long", 4, false, false),
+            ("long long", 8, true, false),
+            ("unsigned long long", 8, false, false),
+            ("float", 4, false, true),
+            ("double", 8, false, true),
+            ("bool", 1, false, false),
+        ] {
+            let got = builtin_type(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!((got.1, got.2, got.3), (size, signed, float), "{name}");
+        }
+        assert_eq!(builtin_type("void").unwrap().1, 0);
+        assert!(builtin_type("struct foo").is_none());
+        assert!(builtin_type("not_a_type").is_none());
+        for (raw, alias) in [
+            ("r13", "sp"),
+            ("R13", "sp"),
+            ("r14", "lr"),
+            ("r15", "pc"),
+            ("SP", "sp"),
+            ("R0", "r0"),
+            ("xpsr", "xpsr"),
+        ] {
+            assert_eq!(reg_key(raw), alias, "{raw}");
+        }
+        assert_eq!(key(13), "sp");
+        assert_eq!(key(14), "lr");
+        assert_eq!(key(15), "pc");
+        assert_eq!(key(3), "r3");
+    }
 
     #[test]
     fn register_value_shows_hex_decimal_and_grouped_binary() {

@@ -363,6 +363,10 @@ impl App {
                     {
                         self.message_card = None;
                     }
+                    // 清掉上次暂停文案，让侧栏在 Running 时不继续显示
+                    // “Paused (breakpoint)”；新的暂停事件会重新写入。
+                    self.run_debug.feedback = None;
+                    self.run_debug.feedback_is_error = false;
                     self.clear_debug_handles();
                     self.refresh_add_watch_completions();
                     if self.list_picker.as_ref().is_some_and(|p| {

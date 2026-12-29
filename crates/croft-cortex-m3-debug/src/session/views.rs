@@ -2,10 +2,12 @@ use super::*;
 use std::fmt::Write;
 /// Cortex-M3 专用视图命令（无需前缀，适配器已知目标就是 Cortex-M3）。
 pub(super) fn is_view_command(s: &str) -> bool {
-    matches!(
-        s.split_whitespace().next(),
-        Some("help" | "regs" | "asm" | "mem" | "fault" | "verify" | "svd")
-    )
+    let mut it = s.split_whitespace();
+    match it.next() {
+        Some("help") => it.next().is_none(),
+        Some("regs" | "asm" | "mem" | "fault" | "verify" | "svd") => true,
+        _ => false,
+    }
 }
 impl Session {
     pub(super) fn view(&mut self, command: &str) -> Result<String> {
@@ -139,6 +141,9 @@ impl Session {
                     "verify [address]            compare up to 64 instructions with ELF\n",
                     "svd [PERIPH.REG] [sample]   inspect CMSIS-SVD (needs svdFile)\n",
                     "help                        show this help\n",
+                    "GDB commands: help CMD, info registers|breakpoints|watchpoints|locals,\n",
+                    "p EXPR / p/x EXPR, x/4wx ADDR, bt, list, disas, break/continue/step,\n",
+                    "watch EXPR, set $REG=VALUE; prefix /gdb or -exec when needed\n",
                     "1-4 switch views   R refresh   C copy   Esc close",
                 ));
             }

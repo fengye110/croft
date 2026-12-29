@@ -140,7 +140,10 @@ class MockRspServer:
         #   "hit"        —— 命中源码断点（PC 设为 LINE3_ADDR）
         #   "wait_pause" —— 保持运行，直到收到裸 0x03 后返回 S02
         #   "immediate"  —— 立即围绕当前 PC 继续（用于非断点场景）
+        #   "to_bp"      —— 运行到当前安装的下一个 Z1 硬件断点（若无则前进一条）
         self.continue_mode = "hit"
+        # 记录已安装的 Z1 硬件断点地址，供 "to_bp" 模式命中临时断点。
+        self.hw_bps: set[int] = set()
         self.port = socket.socket()
         self.port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.port.bind(("127.0.0.1", 0))
@@ -286,7 +289,20 @@ class MockRspServer:
             if addr == COUNTER_ADDR:
                 return "07000000"
             return self._read_memory(addr, length)
-        if q.startswith(("Z", "z", "D")):
+        if q.startswith(("Z", "z")):
+            parts = q[1:].split(",")
+            if parts and parts[0] == "1" and len(parts) > 1:
+                try:
+                    addr = int(parts[1], 16)
+                except ValueError:
+                    return "E01"
+                with self.lock:
+                    if q[0] == "Z":
+                        self.hw_bps.add(addr)
+                    else:
+                        self.hw_bps.discard(addr)
+            return "OK"
+        if q.startswith("D"):
             return "OK"
         if q.startswith("P"):
             # P<regnum>=<hex>，支持 loadOnAttach 设置的 PC/SP 等通用寄存器。
@@ -368,6 +384,11 @@ class MockRspServer:
                             continue
                         if mode == "hit":
                             self.pc = LINE3_ADDR
+                        elif mode == "to_bp" and self.hw_bps:
+                            with self.lock:
+                                ahead = sorted(a for a in self.hw_bps if a > self.pc)
+                                target = ahead[0] if ahead else min(self.hw_bps)
+                            self.pc = target
                         else:
                             self.pc = self._advance(self.pc)
                         self._send(conn, "T05thread:1;")

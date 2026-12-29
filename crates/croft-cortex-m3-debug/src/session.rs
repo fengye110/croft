@@ -2,6 +2,7 @@ mod breakpoints;
 pub(crate) mod ehabi;
 mod expr;
 mod frames;
+mod gdb;
 mod svd;
 mod values;
 mod views;
@@ -209,6 +210,8 @@ struct Plan {
     over: bool,
     left: u32,
     end: Instant,
+    /// 指令级单步（`nexti`）：只走一条，不按源码行继续过滤。
+    single: bool,
 }
 pub struct Session {
     svd: String,
@@ -238,13 +241,23 @@ pub struct Session {
     write_regs: bool,
     watch: BTreeSet<(u8, u32, u32)>,
     max_steps: u32,
+    /// `p` 命令的 `$1`、`$2`… 值历史（只有数字值可再次参与表达式）。
+    history: Vec<Option<u64>>,
+    /// 控制台 `frame` 选择的求值帧；前端切换选中帧时失效。
+    cli_frame: Option<usize>,
+    last_request_frame: Option<usize>,
+    cli_watches: Vec<breakpoints::CliWatch>,
+    dap_watch: BTreeSet<(u8, u32, u32)>,
+    pending_watch_delete: Vec<u32>,
+    list_cursor: Option<(std::path::PathBuf, u64)>,
+    next_type_id: usize,
+    program: String,
 
     pub c: Client,
     img: Image,
     map: Vec<Region>,
     regs: Regs,
     epoch: u32,
-    owners: BTreeMap<String, BTreeSet<(u32, u8)>>,
     installed: BTreeSet<(u32, u8)>,
     pub running: bool,
     resume_on_config_done: bool,
@@ -262,6 +275,9 @@ impl Session {
     fn invalidate(&mut self) -> Result<()> {
         self.frames.clear();
         self.children.clear();
+        self.cli_frame = None;
+        self.last_request_frame = None;
+        self.list_cursor = None;
         self.epoch = self
             .epoch
             .checked_add(1024)
@@ -293,40 +309,6 @@ impl Session {
             "need aligned 1/2/4 byte RAM object"
         );
         Ok((p, n as u32))
-    }
-    fn watches(&mut self, a: &Value) -> Result<Value> {
-        let mut keep = BTreeSet::new();
-        let mut out = vec![];
-        for b in a["breakpoints"].as_array().context("breakpoints")? {
-            let res = (|| -> Result<()> {
-                ensure!(
-                    b["condition"].is_null() && b["hitCondition"].is_null(),
-                    "conditions unsupported"
-                );
-                let (p, n) = self.watch_id(field(b, "dataId")?)?;
-                let t = match b["accessType"].as_str().unwrap_or("write") {
-                    "write" => 2,
-                    "read" => 3,
-                    "readWrite" => 4,
-                    _ => bail!("invalid watch type"),
-                };
-                if !self.watch.contains(&(t, p, n)) {
-                    self.c.ok(&format!("Z{t},{p:x},{n:x}"))?;
-                    self.watch.insert((t, p, n));
-                }
-                keep.insert((t, p, n));
-                Ok(())
-            })();
-            out.push(match res {
-                Ok(()) => json!({"verified":true}),
-                Err(e) => json!({"verified":false,"message":e.to_string()}),
-            });
-        }
-        for &(t, p, n) in self.watch.difference(&keep) {
-            self.c.ok(&format!("z{t},{p:x},{n:x}"))?;
-        }
-        self.watch = keep;
-        Ok(json!({"breakpoints":out}))
     }
     fn release_temp(&mut self) -> Result<()> {
         if let Some((addr, k)) = self.temp {
@@ -396,17 +378,22 @@ impl Session {
         self.resume(self.step)
     }
     fn plan(&mut self, cmd: &str, args: &Value) -> Result<Option<Plan>> {
+        let nexti = cmd == "next" && args["granularity"] == "instruction";
         if cmd == "continue" || cmd == "stepIn" && args["granularity"] == "instruction" {
             return Ok(None);
         }
         let start = self.pc();
         let mut until = None;
-        if cmd == "stepOut" {
+        if nexti {
+            // 指令级 next：只走一条；start_plan 若识别到 bl 会改用临时断点跳过调用。
+        } else if cmd == "stepOut" {
             let stack = self.stack()?;
-            until = Some(number(field(
-                &stack["stackFrames"][1],
-                "instructionPointerReference",
-            )?)?);
+            let frames = stack["stackFrames"].as_array().context("stack")?;
+            ensure!(
+                frames.len() >= 2,
+                "no caller frame (finish from outermost frame)"
+            );
+            until = Some(number(field(&frames[1], "instructionPointerReference")?)?);
         } else if self.img.line(start).is_none() {
             return Ok(None);
         }
@@ -414,9 +401,10 @@ impl Session {
         Ok(Some(Plan {
             start,
             until,
-            over: cmd == "next",
-            left: self.max_steps,
+            over: cmd == "next" && !nexti,
+            left: if nexti { 1 } else { self.max_steps },
             end: Instant::now() + Duration::from_secs(5),
+            single: nexti,
         }))
     }
     fn keep_stepping(&mut self, stop: &str) -> bool {
@@ -424,6 +412,9 @@ impl Session {
         let Some(plan) = self.plan.as_mut() else {
             return false;
         };
+        if plan.single {
+            return false;
+        }
         if self.deadline.is_some()
             || self.regs["xpsr"] & 511 != 0
             || self.installed.iter().any(|v| v.0 == pc)
@@ -668,6 +659,15 @@ impl Session {
                 );
             }
         }
+        let next_type_id = img
+            .locals
+            .types
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let program = program.to_string();
         Ok(Self {
             plan: None,
             step_end: None,
@@ -702,12 +702,20 @@ impl Session {
                 .as_u64()
                 .unwrap_or(4096)
                 .clamp(1, 65536) as u32,
+            history: Vec::new(),
+            cli_frame: None,
+            last_request_frame: None,
+            cli_watches: Vec::new(),
+            dap_watch: BTreeSet::new(),
+            pending_watch_delete: Vec::new(),
+            list_cursor: None,
+            next_type_id,
+            program,
             c,
             img,
             map,
             regs,
             epoch: 100,
-            owners: BTreeMap::new(),
             installed: BTreeSet::new(),
             running: false,
             resume_on_config_done: load_on_attach && !stop_at_entry,
@@ -758,8 +766,14 @@ impl Session {
         Ok(b)
     }
     fn prune(&mut self) -> Result<()> {
+        let needed: BTreeSet<u32> = self
+            .rules
+            .values()
+            .flatten()
+            .flat_map(|r| r.points.iter().copied())
+            .collect();
         for (p, k) in self.installed.clone() {
-            if !self.owners.values().any(|s| s.contains(&(p, k))) {
+            if !needed.contains(&p) {
                 self.c
                     .ok(&format!("z{},{p:x},{k}", self.bp_type))
                     .with_context(|| format!("breakpoint may remain at {p:#x}"))?;
@@ -871,40 +885,6 @@ impl Session {
         }
         Ok(s)
     }
-    fn evaluate(&mut self, expr: &str, repl: bool) -> Result<String> {
-        let s = expr.trim();
-        if s == "monitor version" && repl && self.monitor {
-            return self.c.version();
-        }
-        if s == "fault" && repl {
-            return self.fault();
-        }
-        if let Some(v) = self.regs.get(s.trim_start_matches('$')) {
-            return Ok(format!("{v:#010x}"));
-        }
-        if s == "disasm" && repl {
-            let mut pc = self.pc();
-            let mut out = String::new();
-            for _ in 0..12 {
-                if !self.img.code.contains_key(&pc) {
-                    break;
-                }
-                let b = self.instruction(pc)?;
-                out += &format!("{pc:#010x}  {}  {}\n", hex::encode(&b), image::dis(&b));
-                pc += b.len() as u32
-            }
-            return Ok(out);
-        }
-        if let Some(rest) = s.strip_prefix("x ")
-            && repl
-        {
-            let mut it = rest.split_whitespace();
-            let a = number(it.next().context("address")?)?;
-            let n = it.next().unwrap_or("16").parse()?;
-            return Ok(hex::encode(self.read(a, n, false, false)?));
-        }
-        bail!("unsupported console command")
-    }
     pub fn handle(&mut self, cmd: &str, a: &Value) -> Result<Value> {
         if cmd == "threads" {
             return Ok(json!({"threads":[{"id":1,"name":"Cortex-M3"}]}));
@@ -931,6 +911,24 @@ impl Session {
             )
         {
             return self.queue_bp(cmd, a);
+        }
+        // 前端从 WATCH 删除/编辑表达式时同步删除控制台创建的 watchpoint；
+        // 目标运行中先记下编号，等下次停机再卸载 RSP watchpoint。
+        if cmd == "croft/deleteBreakpoints" {
+            let ids: Vec<u32> = a["numbers"]
+                .as_array()
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if self.running {
+                self.pending_watch_delete.extend(ids);
+            } else {
+                self.remove_cli_watches_silent(&ids)?;
+            }
+            return Ok(json!({}));
         }
         ensure!(!self.running, "target running, pause first");
         match cmd {
@@ -1101,6 +1099,12 @@ impl Session {
         }
         let queued = !self.deferred.is_empty();
         self.flush_bp();
+        if !self.pending_watch_delete.is_empty() {
+            let ids = std::mem::take(&mut self.pending_watch_delete);
+            if let Err(e) = self.remove_cli_watches_silent(&ids) {
+                self.notice(&format!("watchpoint delete failed: {e}"));
+            }
+        }
         if !queued
             && transient.is_none()
             && !breakpoint
@@ -1122,7 +1126,7 @@ impl Session {
         if self
             .plan
             .as_ref()
-            .is_some_and(|p| p.left <= 1 || p.end <= Instant::now())
+            .is_some_and(|p| (!p.single && p.left <= 1) || p.end <= Instant::now())
         {
             self.notice("step budget reached");
         }
@@ -1155,8 +1159,8 @@ impl Session {
             while self.poll()?.is_none() {}
         }
         self.release_temp()?;
-        self.watches(&json!({"breakpoints":[]}))?;
-        self.owners.clear();
+        self.clear_watches()?;
+        self.rules.clear();
         self.prune()?;
         if !self.close_only {
             self.c.ok("D")?

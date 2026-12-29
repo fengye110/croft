@@ -24,7 +24,17 @@ pub struct Image {
 fn width(b: &[u8]) -> usize {
     if b[1] >> 3 >= 29 { 4 } else { 2 }
 }
+pub fn instruction_len(b: &[u8]) -> usize {
+    if b.len() < 2 {
+        b.len()
+    } else {
+        width(b).min(b.len())
+    }
+}
 pub fn dis(b: &[u8]) -> String {
+    if b.len() < 2 {
+        return "<unknown>".into();
+    }
     let mut reader = U8Reader::new(b);
     let result: Result<yaxpeax_arm::armv7::Instruction, _> =
         yaxpeax_arm::armv7::InstDecoder::default_thumb().decode(&mut reader);
