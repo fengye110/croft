@@ -65,6 +65,60 @@ fn resolved_config(ws: &Path, breakpoints: &[&str]) -> ResolvedConfig {
     resolve(&cfg, &ctx).expect("resolves")
 }
 
+/// 调试控制台中的配置断点应用结果（notes 与 warnings）直接显示内容本身，
+/// 不再加 `config "<配置名>": ` 前缀，避免长配置名挤占面板宽度。
+#[test]
+fn launch_console_breakpoint_messages_omit_config_name_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/board.c"), board_source()).unwrap();
+    std::fs::write(ws.join("app"), "#!/bin/sh\n").unwrap();
+    std::fs::create_dir_all(ws.join(".croft")).unwrap();
+    let launch = serde_json::json!({
+        "version": "0.2.0",
+        "configurations": [{
+            "name": "N20 Cortex-M3 (arm-none-eabi-gdb)",
+            "type": "x86_64-gdb",
+            "request": "launch",
+            "program": "${workspaceFolder}/app",
+            "breakpoints": ["main", "board.c:3", "missing.c:9"],
+        }]
+    });
+    std::fs::write(ws.join(".croft/launch.json"), launch.to_string()).unwrap();
+    let cfg = discover_configs(ws).into_iter().next().expect("one config");
+    let ctx = SubstCtx {
+        workspace_folder: ws.to_path_buf(),
+        file: None,
+        inputs: Default::default(),
+        folders: Vec::new(),
+    };
+    let rc = resolve(&cfg, &ctx).expect("resolves");
+    let mut app = App::new(ws.to_path_buf()).unwrap();
+    app.launch_resolved_config(rc);
+
+    let lines: Vec<&str> = app.debug.console.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        lines.iter().any(|l| *l == "function breakpoint main"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| *l == "breakpoint board.c:3"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("missing.c") && l.contains("file not found")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("config \"")),
+        "断点提示不应带冗长的 config 配置名前缀: {lines:?}"
+    );
+    app.debug_stop();
+}
+
 #[test]
 fn launch_breakpoints_apply_all_forms_to_editor_and_function_breakpoints() {
     let tmp = tempfile::tempdir().unwrap();

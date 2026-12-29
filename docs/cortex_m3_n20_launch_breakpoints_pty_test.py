@@ -210,6 +210,11 @@ def main() -> None:
                 "N20 真实配置：Debug Console 未报告函数断点",
                 timeout=8.0,
             )
+            screen = tui.screen_text()
+            assert 'config "' not in screen, (
+                "N20 真实配置：Debug Console 不应再输出冗长的 config 配置名前缀:\n"
+                f"{screen}"
+            )
             t.hide_bottom_panel(tui)
             # 焦点回到侧栏/编辑器，再继续执行。
             col = max(30, tui.cols // 2)

@@ -1650,6 +1650,7 @@ def run_launch_breakpoints() -> None:
             "fw.c:inc",     # 文件:函数 -> inc 函数名所在第 2 行
             "inc:2",        # 函数:相对行 -> inc 起始行(2)算第 2 行 = 第 3 行
             "start():2",    # start 起始行(6)算第 2 行 = 第 7 行
+            "missing.c:3",  # 不存在的文件 -> 解析警告，控制台提示（不带配置名前缀）
             "ghost",        # 不存在的函数 -> 适配器标记 unverified，控制台点名提示
         ]
         config_path.write_text(json.dumps(config, indent=2))
@@ -1723,6 +1724,16 @@ def run_launch_breakpoints() -> None:
                 "Function breakpoint ghost could not be bound",
                 "launch 断点测试：未提示无法绑定的函数断点 ghost",
                 timeout=5.0,
+            )
+            wait_screen(
+                tui,
+                "missing.c: file not found",
+                "launch 断点测试：未提示缺失文件的配置断点",
+                timeout=5.0,
+            )
+            screen = tui.screen_text()
+            assert 'config "' not in screen, (
+                f"launch 断点测试：断点提示不应再带冗长的 config 配置名前缀:\n{screen}"
             )
             hide_bottom_panel(tui)
 

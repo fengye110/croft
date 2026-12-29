@@ -632,10 +632,10 @@ impl App {
                     ));
                 }
                 for note in launch_bp_notes {
-                    self.debug_console_push(format!("config \"{name}\": {note}"));
+                    self.debug_console_push(note);
                 }
                 for warning in launch_bp_warnings {
-                    self.debug_console_push(format!("config \"{name}\": {warning}"));
+                    self.debug_console_push(warning);
                 }
             }
             Err(e) => self.debug_error(format!("Failed to start debugger: {e}")),
