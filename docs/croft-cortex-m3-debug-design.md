@@ -198,7 +198,7 @@ croft-cortex-m3-debug = { path = "crates/croft-cortex-m3-debug", optional = true
 | `allowMonitor` | false | 仅开放人为执行的命令入口。项目配置不能自动执行任何命令 |
 | `faultRead` | `onDemand` | 可选 `onFault`，仅在已知 Fault 上下文、访问宽度可靠时读取固定 SCB 白名单 |
 | `detachMode` | `protocol` | 停机清理后发 D。`closeOnly` 仅关闭已清理的连接。两种模式的 CPU 行为都由 Server 决定 |
-| `memoryRegions` | `[0, 0x28100000)` | [start, start+length) 区间；start/length 支持十进制、`0x`/`0X` 十六进制、数字中 `_` 分隔（解析时直接去除，如 `0x2000_0000`、`1_024`）及大小写不敏感的 `k/K/KB/M/MB/G/GB/B` 二进制单位（1K=1024）。未指定时为 0 到 `0x28000000 + 1MB` 的 ram/executable 区间。类型 flash、ram、mmio、deny。范围不允许重叠 |
+| `memoryRegions` | `[0, 0x28100000)` | [start, start+length) 区间；start/length 支持十进制、`0x`/`0X` 十六进制、数字中 `_` 分隔（解析时直接去除，如 `0x2000_0000`、`1_024`）及大小写不敏感的 `k/K/KB/M/MB/G/GB/B` 二进制单位（1K=1024）。未指定时为 0 到 `0x28000000 + 1MB` 的 ram/executable 区间（TCP 与 J-Link USB 后端共用）。类型 flash、ram、mmio、deny。范围不允许重叠 |
 | `registerProfile` | 空 | Server 缺 XML 时可显式选择已验证的内建布局名，不允许按包长猜测 |
 | `maxFrames / maxStepInstructions` | 64 / 4096 | 上限 256 / 65536，配合时间、读取和递归预算 |
 

@@ -274,37 +274,30 @@ sequenceDiagram
 5. 当前 `output.stop("entry")` 对两种停机采用同一理由。建议 USB 纯连接停机报告 pause 并写明当前 PC；加载后停入口才报告 entry。保留 TCP 原行为并用回放固定事件顺序。
 6. 用户关闭窗口或 stdin EOF 时也执行有限时间的 close。若物理拔出，停止所有后续访问，发错误和一次 terminated，清空历史帧与变量句柄。
 
-### 3.2 连接默认值是首个必须修改的地方
+### 3.2 连接默认值与 TCP 保持一致
 
-上传版 `session.rs:457` 在读取 target 前已将 loadOnAttach 缺省设为 true。只把 `Client::connect` 改成分支会使 USB 自动发现一台设备后立刻下发 ELF。正确做法是先解析 transport，再决定缺省值。
+芯片与固件内存布局不随传输后端变化，USB 与 TCP 共用同一组缺省值：
 
-```rust
-// 伪代码。bool_field 必须拒绝非布尔值，不能把错误类型等同于缺省。
-let spec = TargetSpec::parse(args)?;
-let usb = matches!(&spec, TargetSpec::JlinkUsb { .. });
-let load = bool_field(args, "loadOnAttach")?.unwrap_or(!usb);
-let stop = bool_field(args, "stopAtEntry")?.unwrap_or(true);
-let write_ram = writes_enabled()
-    && bool_field(args, "allowMemoryWrite")?.unwrap_or(!usb);
-ensure!(!load || write_ram, "RAM download not authorized");
-let run_after_config = load && !stop;
-```
+- `loadOnAttach` 缺省 `true`：attach 时把 ELF 加载段写入 `memoryRegions` 中标记为 ram 的区间，并设置 SP/PC；显式 `"loadOnAttach": false` 时只读连接，不下载、不修改 PC/SP。
+- `allowMemoryWrite` 缺省允许（仅显式 `false` 拒绝）；`CROFT_M3_ALLOW_WRITES=0` 全局禁写。
+- `stopAtEntry` 缺省 `true`：加载完成后停在入口；显式 `false` 时在客户端 `configurationDone` 后继续运行。
+- `memoryRegions` 缺省 `[0, 0x28100000)`（ram + executable）；显式配置覆盖默认区间，与后端无关。
+- `swdSpeedKhz` 缺省 1000；`allowRegisterWrite`、`allowSoftwareBreakpoints` 缺省 `false`。
 
-当前环境开关 `CROFT_M3_ALLOW_WRITES=0` 明确禁写，未设置时 `writes_enabled()` 返回 true。USB 的默认限制须在会话策略再落实一次。`allowRegisterWrite` 和 `allowSoftwareBreakpoints` 分别授权。禁止将授权的 RAM 下载扩展为任意外设写入。调试控制需要的 DHCSR、DCRSR、FPB、DWT 访问通过内部窄接口处理。
+`loadOnAttach` 还要求 `allowMemoryWrite != false` 且 `writes_enabled()`（未设置 `CROFT_M3_ALLOW_WRITES=0`）。`allowRegisterWrite` 和 `allowSoftwareBreakpoints` 分别授权，禁止将授权的 RAM 下载扩展为任意外设写入。调试控制需要的 DHCSR、DCRSR、FPB、DWT 访问通过内部窄接口处理。
 
 | 情况 | 加载 ELF 段 | 写 SP、PC | 配置完成后 |
 |---|---|---|---|
-| 旧 TCP，两项缺省 | 是，沿用原权限 | 有有效向量才写 SP，写入口 PC | 停在入口 |
-| USB，load 缺省 | 否 | 否 | 当前现场停机 |
-| USB，load=false，stop=false | 否 | 否 | 不自动继续 |
-| USB，load=true，写未授权 | 拒绝 | 否 | 连接前失败 |
-| USB，load=true，写授权，stop 缺省 | 是 | 按加载规则 | 停在入口 |
-| USB，load=true，写授权，stop=false | 是 | 按加载规则 | 先安装断点，再继续 |
+| 缺省（TCP 或 USB） | 是，沿用原权限 | 有有效向量才写 SP，写入口 PC | 停在入口 |
+| loadOnAttach=false | 否 | 否 | 当前现场停机 |
+| loadOnAttach=false，stopAtEntry=false | 否 | 否 | 不自动继续 |
+| loadOnAttach=true，allowMemoryWrite=false | 拒绝 | 否 | 连接前失败 |
+| loadOnAttach=true，stopAtEntry=false | 是 | 按加载规则 | 先安装断点，再继续 |
 
 ### 3.3 RAM 加载与现场保护
 
 - `image.rs:132–173` 已读取段地址、内存长度和文件字节，检查总大小、溢出和段重叠。初始 SP 来自首段的前 8 字节，要求复位向量有 Thumb 位且与 ELF 入口忽略 bit0 后一致。保留这个判断。缺少可靠 SP 时，加载路径明确告知 SP 保持不变；若计划自动运行而不能证明 SP 有效，USB 拒绝自动运行并停机。
-- `session.rs:73–80` 旧默认把 `[0,0x28100000)` 都当作可执行 RAM，其中包含 N20 的 SFC 映射及寄存器。USB 禁止沿用该宽泛默认值。使用显式 memoryRegions，或由已核验的板型注入区域。缺失时最多提供寄存器和受限核诊断，拒绝下载、补丁与任意内存读取。
+- `session.rs:73–80` 默认把 `[0,0x28100000)` 当作可执行 RAM，其中包含 N20 的 SFC 映射及寄存器。该默认区间对 TCP 与 USB 一视同仁；需要精确边界时用显式 `memoryRegions` 覆盖，或由已核验的板型注入区域。
 - `load_image` 必须在首笔写前完成全段、SP、入口、目标身份及区域检查。入口必须落在可执行指令边界。只按已有约定写文件数据，BSS 的初始化归属不能因换后端改变。保持 CPU 停机，分块写入并执行完成屏障。
 - TCP 原有每段首尾至多 16 字节抽检可保留。USB 首发建议全量分块回读，出现中间块不一致时报告偏移和范围。只在全部目标段通过后设置执行上下文。核验 PC、SP、xPSR.T、异常模式和指令取址条件。不能在 Handler 模式随意更改 PC 伪装从复位开始执行。
 - 写入 RT-Thread 镜像不等于完成系统复位。VTOR、时钟、外设、看门狗和 DMA 可能残留。若需要复位后下载，另定义板级 reset-and-halt 配置和验收过程，普通 attach 不发 nRESET 或 SYSRESETREQ。
@@ -493,14 +486,13 @@ IN           xx 01 00
 
 ### 8.1 建议命令
 
-以下新特性和枚举子命令属于待实施接口。工作区需通过 `jlink-usb` 转发 crate 特性。已有测试需要匹配的夹具、Python 和 QEMU。
+以下新特性和枚举子命令属于待实施接口。Croft 与 `croft-cortex-m3-debug` 默认特性已包含 `cortex-m3-debug` 与 `jlink-usb`；TCP-only 构建用 `--no-default-features --features cortex-m3-debug`。已有测试需要匹配的夹具、Python 和 QEMU。
 
 ```bash
 cargo test --locked -p croft-cortex-m3-debug
-cargo test --locked -p croft-cortex-m3-debug --features jlink-usb
 cargo test --locked -p croft-software-lang dap
-cargo build --locked --bin croft --features cortex-m3-debug,jlink-usb
-cargo build --locked -p croft-cortex-m3-debug --features jlink-usb
+cargo build --locked --bin croft
+cargo build --locked -p croft-cortex-m3-debug
 ./target/debug/croft-cortex-m3-debug --list-jlink --json
 
 T=crates/croft-cortex-m3-debug/tests

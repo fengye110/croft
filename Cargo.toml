@@ -296,7 +296,7 @@ tree-sitter-cpp = "0.23.4"
 tree-sitter-c = "0.24.2"
 
 [features]
-default = ["cortex-m3-debug"]
+default = ["cortex-m3-debug", "jlink-usb"]
 cortex-m3-debug = ["dep:croft-cortex-m3-debug", "dep:ssi-flash-gdb-download"]
 jlink-usb = ["croft-cortex-m3-debug?/jlink-usb", "ssi-flash-gdb-download?/jlink-usb"]
 

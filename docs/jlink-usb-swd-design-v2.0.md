@@ -38,8 +38,8 @@
 
 **比 USB 协议更早要处理的三项风险**
 
-1. 两个 ARM 入口均默认下载 ELF。新增 USB 自动探测若直接继承默认值，多探针误选可能马上写 RAM。USB 新配置默认纯连接，显式下载另设模板。TCP 旧配置默认值保持不动。
-2. 原生默认区域 `[0,0x28100000)` 全被标为可执行 RAM，覆盖 N20 SFC 寄存器及映射区的一部分。USB 写路径必须先绑定可信板级范围。不要把这个默认范围照搬到 USB。
+1. 两个 ARM 入口均默认下载 ELF。USB 与 TCP 缺省保持统一（`loadOnAttach=true`、`stopAtEntry=true`、`allowMemoryWrite` 默认允许），多探针时自动探测不猜设备（唯一探针才连接），纯连接模板显式配置 `loadOnAttach=false`。
+2. 原生默认区域 `[0,0x28100000)` 全被标为可执行 RAM，覆盖 N20 SFC 寄存器及映射区的一部分。内存布局与传输后端无关，USB 与 TCP 共用同一默认区间，需要精确边界时用显式 `memoryRegions` 覆盖。
 3. 当前 stub 等待代码接受任意 RSP 停止并读 r0，且部分错误被折算成“无加速”。须先补全停止归因和恢复契约，再把执行器接到 USB。
 
 ### 1.2 原方案问题清单
@@ -104,7 +104,7 @@ flowchart TD
 | `ssi.rs`、`uart.rs`、`sfc.rs`、`ram_loader.rs` | 区分 DR 窗口、UART 窗口、SFC 映射、普通 RAM 的访问效果 |
 | `croft-software-lang/src/dap/configs/resolve.rs`、`src/app/debugger/launch.rs` | 识别调试字段、选择 UI、任务调度。若目标分支已有 WriteFlash，仅扩展其白名单和运行器 |
 
-建议特性链为 Croft `jlink-usb` → M3 crate `jlink-usb` → Linux 专用依赖；SSI 的同名特性转发到 M3。TCP-only 构建继续可用。CLI 的 `cli` 特性和 USB 特性分开，Croft 直调库不需要拉入 Clap。构建未启用 USB 时明确提示缺少特性，绝不回退 TCP。
+特性链为 Croft `jlink-usb` → M3 crate `jlink-usb` → Linux 专用依赖；SSI 的同名特性转发到 M3。Croft 默认特性启用 `cortex-m3-debug` 与 `jlink-usb`。TCP-only 构建用 `--no-default-features --features cortex-m3-debug` 继续可用。CLI 的 `cli` 特性和 USB 特性分开，Croft 直调库不需要拉入 Clap。构建未启用 USB 时明确提示缺少特性，绝不回退 TCP。
 
 ### 2.3 目标接口契约
 
@@ -244,7 +244,7 @@ USB 允许只给 `jlinkSerial` 或 `jlinkIndex`，隐式选择 USB。也允许�
 | 入口 | 用户当前源码行为 | 迁移策略 |
 |---|---|---|
 | 原生 Cortex-M3 TCP | `loadOnAttach` 缺省 true，`stopAtEntry` 缺省 true；只有加载且不要求停入口，才在 configurationDone 后继续 | TCP 缺省不变。保留 `tests/load.py`，示例明确 false 以保护现场 |
-| 原生 Cortex-M3 USB | 新增 | 默认 `loadOnAttach=false`，单台自动发现也不自动写镜像。显式 true 时要求 `allowMemoryWrite=true`、写门禁通过和已核验区域。停入口默认 true |
+| 原生 Cortex-M3 USB | 新增 | 与 TCP 相同缺省：`loadOnAttach=true`、`stopAtEntry=true`、`allowMemoryWrite` 默认允许；`memoryRegions` 共用默认区间。纯连接显式配置 `loadOnAttach=false`。多台探针仍需明确选择 |
 | ARM GDB/MI | ARM 默认下载，优先读取 stopOnEntry，其次 stopAtEntry。通过 GDB 下载，超时 60 秒，按需要设置 SP/PC | 仍由 GNU GDB 连接远端。不要把 jlink 字段传给 MI。UI 缺省时不能擅自生成 stopOnEntry=false |
 | SSI | 无需 ELF。以 NOR 操作计划和 Loader 授权决定写入 | 不套用 DAP 的 loadOnAttach，绝不把 bin 当作 ELF 入口运行 |
 
@@ -602,7 +602,7 @@ impl FlashTarget {
 | 烧录、解锁、设置保护、relock | 下载任务权限、身份核验和范围授权 | 写门禁失败时必须在连接前拒绝 |
 | 系统复位、驱动 nRESET | 独立复位策略和板级接线确认 | 普通 attach、失败重试均不得隐式复位 |
 
-**实际门禁**：本次上传的 `session.rs:270` 用 `std::env::var("CROFT_M3_ALLOW_WRITES").as_deref() != Ok("0")`。未设置时默认允许，显式 0 才禁写。`lib.rs:20` 公开同一判定。`session.rs:710` 在 allowMemoryWrite 没有显式 false 且环境允许时开放普通 RAM 写，寄存器写仍需显式 true。早期包的默认禁写行为不可作为新分支事实。建议保持 TCP 与 SSI 已有语义，USB 纯连接默认关闭普通 RAM 写，下载模板明确开启。需严格管控的工位在进程环境显式设 0。GDB/MI 的 ARM 下载代码未见相同门禁，不能把这个变量当成跨适配器的全局保障。若要统一，另在应用层实现带测试的策略。`download.rs:383` 的原检查依赖 prepare 已保证 dump 与写任务互斥；通用库入口仍要复验，尤其防止调用方手工构造相互矛盾的计划。允许读取 Flash 内容不表示目标完全无写入。若要求不改变 CPU 或任何外设状态，应拒绝需要主动初始化的下载器操作。
+**实际门禁**：本次上传的 `session.rs:270` 用 `std::env::var("CROFT_M3_ALLOW_WRITES").as_deref() != Ok("0")`。未设置时默认允许，显式 0 才禁写。`lib.rs:20` 公开同一判定。`session.rs:710` 在 allowMemoryWrite 没有显式 false 且环境允许时开放普通 RAM 写，寄存器写仍需显式 true。早期包的默认禁写行为不可作为新分支事实。保持 TCP 与 SSI 已有语义，USB 共用同一策略（`allowMemoryWrite` 缺省允许、显式 false 关闭；`loadOnAttach`、`stopAtEntry` 默认同 TCP）。需严格管控的工位在进程环境显式设 0。GDB/MI 的 ARM 下载代码未见相同门禁，不能把这个变量当成跨适配器的全局保障。若要统一，另在应用层实现带测试的策略。`download.rs:383` 的原检查依赖 prepare 已保证 dump 与写任务互斥；通用库入口仍要复验，尤其防止调用方手工构造相互矛盾的计划。允许读取 Flash 内容不表示目标完全无写入。若要求不改变 CPU 或任何外设状态，应拒绝需要主动初始化的下载器操作。
 
 ## 8. 作业状态、失败语义与可观测性
 
@@ -683,7 +683,7 @@ DAP 初始化失败返回失败响应并关闭会话，不发送虚假的成功�
 | ID | 场景与注入 | 通过条件 |
 |---|---|---|
 | CFG-01 | 无参数、显式旧 TCP、USB 自动、index=0/1、SN、速度单独出现、TCP+USB | SSI 默认 TCP 不变；USB 不触发 DNS；冲突先于设备访问失败 |
-| CFG-02 | loadOnAttach 缺省/true/false，stopAtEntry true/false，写开关缺省/0/1 | 旧 TCP 默认加载，USB 缺省不下载，禁止写时无 RAM 下发 |
+| CFG-02 | loadOnAttach 缺省/true/false，stopAtEntry true/false，写开关缺省/0/1 | TCP 与 USB 缺省均加载，禁止写时无 RAM 下发 |
 | USB-01 | VID 1366，PID 0106、1008、1059，双 IN、双 OUT、多个候选 | 错误设备不 claim，端点顺序互换不影响识别 |
 | USB-02 | 0、1、2 台，重复 SN、全零、无权限、路径变化、拔出再插入 | 自动模式不误连；index 1 只作用于第二台；快照过期拒绝 |
 | USB-03 | 一进程用 SN、另一进程用 index 打开同一台；另开不同台 | 前者互斥，后者可并行，进程异常退出后锁可回收 |

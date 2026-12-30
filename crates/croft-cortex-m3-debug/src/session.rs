@@ -79,6 +79,24 @@ fn default_regions() -> Vec<Region> {
         exec: true,
     }]
 }
+/// DAP attach 的布尔选项缺省值：不区分传输后端，TCP 与 J-Link USB 共用。
+fn attach_bool(a: &Value, key: &str) -> Result<bool> {
+    match a.get(key) {
+        None => Ok(true),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => bail!("{key} must be a boolean"),
+    }
+}
+
+/// 解析内存区域图：缺省区间同样不区分传输后端。
+fn memory_region_map(a: &Value) -> Result<Vec<Region>> {
+    if a["memoryRegions"].is_null() {
+        Ok(default_regions())
+    } else {
+        regions(&a["memoryRegions"])
+    }
+}
+
 fn regions(a: &Value) -> Result<Vec<Region>> {
     let mut out = vec![];
     for r in a.as_array().context("expected memoryRegions array")? {
@@ -512,22 +530,8 @@ impl Session {
     pub fn attach(a: &Value, logs: &mut Vec<String>) -> Result<Self> {
         let usb_spec = target::TargetSpec::parse_dap_usb(a)?;
         let direct_usb = usb_spec.is_some();
-        let load_on_attach = match a.get("loadOnAttach") {
-            None => !direct_usb,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => bail!("loadOnAttach must be a boolean"),
-        };
-        let stop_at_entry = match a.get("stopAtEntry") {
-            None => true,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => bail!("stopAtEntry must be a boolean"),
-        };
-        if direct_usb && (load_on_attach || a["breakpointMode"] == "softwareRam") {
-            ensure!(
-                a["memoryRegions"].is_array() && a["allowMemoryWrite"] == true,
-                "USB loadOnAttach / softwareRam 需要显式配置 memoryRegions 且 allowMemoryWrite=true"
-            );
-        }
+        let load_on_attach = attach_bool(a, "loadOnAttach")?;
+        let stop_at_entry = attach_bool(a, "stopAtEntry")?;
         if load_on_attach {
             ensure!(
                 writes_enabled(),
@@ -647,15 +651,7 @@ impl Session {
             img.data.len(),
             img.ehabi.len()
         ));
-        let map = if a["memoryRegions"].is_null() {
-            if direct_usb {
-                Vec::new()
-            } else {
-                default_regions()
-            }
-        } else {
-            regions(&a["memoryRegions"])?
-        };
+        let map = memory_region_map(a)?;
         logs.push(format!(
             "[m3] memory regions: {}",
             map.iter()
@@ -810,11 +806,7 @@ impl Session {
                 1
             },
             monitor: a["allowMonitor"] == true,
-            write_ram: (if direct_usb {
-                a["allowMemoryWrite"] == true && a["memoryRegions"].is_array()
-            } else {
-                a["allowMemoryWrite"] != false
-            }) && writes_enabled(),
+            write_ram: a["allowMemoryWrite"] != false && writes_enabled(),
             write_regs: a["allowRegisterWrite"] == true,
             max_steps: a["maxStepInstructions"]
                 .as_u64()
@@ -1347,4 +1339,32 @@ fn memory_length_units_and_default_regions() {
     assert_eq!(default[0].end, 0x2800_0000u64 + (1 << 20));
     assert_eq!(default[0].end, 0x2810_0000);
     assert!(default[0].ram && default[0].exec);
+}
+
+#[test]
+fn usb_and_tcp_share_attach_defaults() {
+    for a in [
+        json!({}),
+        json!({"target": "127.0.0.1:2331"}),
+        json!({"jlink": true}),
+        json!({"jlinkIndex": 0}),
+        json!({"jlinkSerial": "004294967295"}),
+    ] {
+        assert!(attach_bool(&a, "loadOnAttach").unwrap(), "{a}");
+        assert!(attach_bool(&a, "stopAtEntry").unwrap(), "{a}");
+        let map = memory_region_map(&a).unwrap();
+        assert_eq!(map.len(), 1, "{a}");
+        assert_eq!(map[0].start, 0);
+        assert_eq!(map[0].end, 0x2810_0000);
+        assert!(map[0].ram && map[0].exec);
+        assert_ne!(a["allowMemoryWrite"], json!(false), "{a}");
+    }
+    assert!(!attach_bool(&json!({"loadOnAttach": false}), "loadOnAttach").unwrap());
+    assert!(attach_bool(&json!({"stopAtEntry": "yes"}), "stopAtEntry").is_err());
+    let explicit = memory_region_map(&json!({
+        "memoryRegions": [{"kind": "ram", "start": "0x20000000", "length": "508KB"}]
+    }))
+    .unwrap();
+    assert_eq!(explicit.len(), 1);
+    assert_eq!(explicit[0].start, 0x2000_0000);
 }
