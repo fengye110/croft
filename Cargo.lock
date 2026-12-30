@@ -551,6 +551,7 @@ dependencies = [
  "base64 0.22.1",
  "gimli",
  "hex",
+ "libc",
  "object",
  "roxmltree 0.20.0",
  "serde_json",
@@ -3325,6 +3326,7 @@ dependencies = [
  "clap",
  "croft-cortex-m3-debug",
  "libc",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 

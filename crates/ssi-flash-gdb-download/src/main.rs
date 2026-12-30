@@ -1,4 +1,4 @@
-//! `ssi-flash-gdb-download` 独立命令行工具入口。
+//! `ssi-flash-gdb-download` 独立命令行工具入口（支持 GDB RSP / TCP 与 J-Link USB SWD）。
 
 use std::{
     path::PathBuf,
@@ -8,9 +8,9 @@ use std::{
 
 use clap::Parser;
 use ssi_flash_gdb_download::{
-    BusWidthMode, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadError, DownloadRequest,
-    FlashController, LockRequest, ProgressStage, download, parse_aligned_base, parse_size_or_addr,
-    parse_ssi_base,
+    BusWidthMode, ConnectionInput, DEFAULT_CHIP, DownloadError, DownloadOptions, FlashController,
+    LockRequest, ProgressStage, TargetDownloadRequest, download_target, enumerate_jlink_probes,
+    parse_aligned_base, parse_size_or_addr, parse_ssi_base,
 };
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -23,9 +23,17 @@ extern "C" fn handle_sigint(_sig: libc::c_int) {
 #[command(
     name = "ssi-flash-gdb-download",
     version,
-    about = "通过 GDB RSP 直控目标芯片 SSI/SFC 控制器烧录与管理 SPI NOR Flash 写保护（首版支持 N20）"
+    about = "直控目标芯片 SSI/SFC 控制器烧录、导出与管理 SPI NOR Flash（支持 J-Link USB SWD 与 GDB RSP）"
 )]
 struct Cli {
+    /// 仅枚举本机 SEGGER J-Link USB 探针（不初始化目标、不停止 CPU、不要求 --bin）
+    #[arg(long = "list-jlink", default_value_t = false)]
+    list_jlink: bool,
+
+    /// 与 --list-jlink 配合以纯 JSON 格式输出到 stdout
+    #[arg(long = "json", default_value_t = false)]
+    json: bool,
+
     /// 原始二进制镜像文件路径（若仅执行 --dump-flash / --unlock / --lock-size 可省略）
     #[arg(long = "bin")]
     bin: Option<PathBuf>,
@@ -35,20 +43,20 @@ struct Cli {
     dump_flash: Option<PathBuf>,
 
     /// 目标 Flash 起始字节地址（支持十进制、0x 十六进制及 B/byte/K/KB/M/MB 单位），默认 0
-    #[arg(long = "flash-addr", default_value = "0")]
-    flash_addr: String,
+    #[arg(long = "flash-addr")]
+    flash_addr: Option<String>,
 
     /// BIN 文件起始字节偏移，默认 0
-    #[arg(long = "bin-offset", default_value = "0")]
-    bin_offset: String,
+    #[arg(long = "bin-offset")]
+    bin_offset: Option<String>,
 
     /// 读写字节数（烧录模式省略时写至文件末尾；--dump-flash 模式省略或为 0 时读至整片 Flash 末尾）
     #[arg(long = "size")]
     size: Option<String>,
 
     /// 目标芯片型号（决定 eSRAM/SYSCTL/SSI/SFC 基址及复位配置），默认 n20
-    #[arg(long = "chip", default_value = DEFAULT_CHIP)]
-    chip: String,
+    #[arg(long = "chip")]
+    chip: Option<String>,
 
     /// 烧录或操作 SFC 控制器控制的 Flash（默认走 SSI 控制器）
     #[arg(long = "sfc", default_value_t = false)]
@@ -102,14 +110,151 @@ struct Cli {
     #[arg(long = "sfc-mem-base")]
     sfc_mem_base: Option<String>,
 
-    /// GDB Server TCP 地址（IPv4 或主机名:端口），默认 127.0.0.1:2331
-    #[arg(long = "gdb-server", default_value = DEFAULT_GDB_SERVER)]
-    gdb_server: String,
+    /// GDB Server TCP 地址（IPv4 或主机名:端口；未指定任何连接参数时默认 127.0.0.1:2331）
+    #[arg(long = "gdb-server")]
+    gdb_server: Option<String>,
+
+    /// 通过本机 J-Link USB SWD 直连（自动探测：仅在唯一探针时连接，多台报错不盲选）
+    #[arg(long = "jlink", default_value_t = false)]
+    jlink: bool,
+
+    /// 按本次枚举的 0-based 序号选择 J-Link USB 探针（例如第 2 台传 1）
+    #[arg(long = "jlink-index")]
+    jlink_index: Option<usize>,
+
+    /// 按原始序列号字符串精确选择 J-Link USB 探针（保留前导零）
+    #[arg(long = "jlink-serial")]
+    jlink_serial: Option<String>,
+
+    /// 按 Linux USB 物理端口路径精确选择 J-Link USB 探针（例如 1-2.4）
+    #[arg(long = "jlink-port")]
+    jlink_port: Option<String>,
+
+    /// J-Link USB SWD 时钟频率（kHz，范围 100..=50000，默认 1000）
+    #[arg(long = "swd-speed", alias = "swd-speed-khz")]
+    swd_speed: Option<u32>,
+
+    /// 可选显式指定 SWD AHB-AP 编号（省略时自动扫描 AP 0..=7 查找唯一 Cortex-M3）
+    #[arg(long = "swd-ap")]
+    swd_ap: Option<u8>,
+
+    /// 选中 J-Link 后的一致性断言：核验序列号必须严格匹配（不参与选择）
+    #[arg(long = "expect-jlink-serial")]
+    expect_jlink_serial: Option<String>,
+
+    /// 选中 J-Link 后的一致性断言：核验本次快照 ID 必须严格匹配（不参与选择）
+    #[arg(long = "expect-snapshot")]
+    expect_snapshot: Option<String>,
+}
+
+fn has_non_list_options(cli: &Cli) -> bool {
+    cli.bin.is_some()
+        || cli.dump_flash.is_some()
+        || cli.flash_addr.is_some()
+        || cli.bin_offset.is_some()
+        || cli.size.is_some()
+        || cli.chip.is_some()
+        || cli.sfc
+        || cli.line4
+        || cli.line2
+        || cli.line1
+        || cli.fixed_25mhz
+        || cli.uart
+        || cli.unlock
+        || cli.lock_size.is_some()
+        || cli.lock_offset.is_some()
+        || cli.relock
+        || cli.ssi_base.is_some()
+        || cli.sfc_reg_base.is_some()
+        || cli.sfc_mem_base.is_some()
+        || cli.gdb_server.is_some()
+        || cli.jlink
+        || cli.jlink_index.is_some()
+        || cli.jlink_serial.is_some()
+        || cli.jlink_port.is_some()
+        || cli.swd_speed.is_some()
+        || cli.swd_ap.is_some()
+        || cli.expect_jlink_serial.is_some()
+        || cli.expect_snapshot.is_some()
+}
+
+fn run_list_jlink(as_json: bool) -> Result<(), DownloadError> {
+    let snapshot = enumerate_jlink_probes().map_err(|e| DownloadError::Hardware {
+        stage: "list-jlink",
+        addr: None,
+        message: e.to_string(),
+    })?;
+
+    if as_json {
+        let json_str = serde_json::to_string_pretty(&snapshot.to_json_value()).map_err(|e| {
+            DownloadError::Hardware {
+                stage: "list-jlink",
+                addr: None,
+                message: format!("序列化 J-Link 列表 JSON 失败: {e}"),
+            }
+        })?;
+        println!("{json_str}");
+        return Ok(());
+    }
+
+    if snapshot.devices.is_empty() {
+        println!(
+            "未发现 SEGGER J-Link USB 探针 (snapshotId={})",
+            snapshot.snapshot_id
+        );
+        return Ok(());
+    }
+
+    println!(
+        "发现 {} 台 SEGGER J-Link USB 探针 (snapshotId={}):",
+        snapshot.devices.len(),
+        snapshot.snapshot_id
+    );
+    for dev in &snapshot.devices {
+        println!("  {}", dev.display_line());
+    }
+    Ok(())
 }
 
 fn run(cli: Cli) -> Result<(), DownloadError> {
-    let flash_addr = parse_size_or_addr(&cli.flash_addr)?;
-    let bin_offset = parse_size_or_addr(&cli.bin_offset)?;
+    if cli.list_jlink {
+        if has_non_list_options(&cli) {
+            return Err(DownloadError::InvalidArg(
+                "--list-jlink 仅用于枚举本机 J-Link 探针（可配合 --json），不能与烧录、导出、写保护、控制器或连接参数混用"
+                    .into(),
+            ));
+        }
+        return run_list_jlink(cli.json);
+    }
+
+    if cli.json {
+        return Err(DownloadError::InvalidArg(
+            "--json 当前仅支持与 --list-jlink 配合使用".into(),
+        ));
+    }
+
+    // 先校验连接参数互斥与规范化，再处理业务参数（不触碰任何硬件）
+    let connection = ConnectionInput {
+        gdb_server: cli.gdb_server,
+        jlink: cli.jlink,
+        jlink_index: cli.jlink_index,
+        jlink_serial: cli.jlink_serial,
+        jlink_port: cli.jlink_port,
+        swd_speed_khz: cli.swd_speed,
+        swd_ap: cli.swd_ap,
+        expect_jlink_serial: cli.expect_jlink_serial,
+        expect_snapshot: cli.expect_snapshot,
+    }
+    .normalize()?;
+
+    let flash_addr = match cli.flash_addr.as_deref() {
+        Some(s) => parse_size_or_addr(s)?,
+        None => 0,
+    };
+    let bin_offset = match cli.bin_offset.as_deref() {
+        Some(s) => parse_size_or_addr(s)?,
+        None => 0,
+    };
     let size = cli
         .size
         .as_deref()
@@ -171,24 +316,26 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
         BusWidthMode::Auto
     };
 
-    let req = DownloadRequest {
-        bin_path: cli.bin,
-        dump_path: cli.dump_flash,
-        flash_addr,
-        bin_offset,
-        size,
-        chip: cli.chip,
-        controller,
-        bus_width,
-        fixed_apb_25mhz: cli.fixed_25mhz,
-        enable_uart: cli.uart,
-        ssi_base,
-        sfc_reg_base,
-        sfc_mem_base,
-        unlock: cli.unlock,
-        lock,
-        relock: cli.relock,
-        gdb_server: cli.gdb_server,
+    let req = TargetDownloadRequest {
+        connection,
+        options: DownloadOptions {
+            bin_path: cli.bin,
+            dump_path: cli.dump_flash,
+            flash_addr,
+            bin_offset,
+            size,
+            chip: cli.chip.unwrap_or_else(|| DEFAULT_CHIP.to_string()),
+            controller,
+            bus_width,
+            fixed_apb_25mhz: cli.fixed_25mhz,
+            enable_uart: cli.uart,
+            ssi_base,
+            sfc_reg_base,
+            sfc_mem_base,
+            unlock: cli.unlock,
+            lock,
+            relock: cli.relock,
+        },
     };
 
     let plan = req.prepare()?;
@@ -225,23 +372,26 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
     } else {
         String::new()
     };
+    let target_desc = plan.connection.describe();
+    let target_label = if plan.connection.is_usb() {
+        "target"
+    } else {
+        "server"
+    };
     match plan.controller {
         FlashController::Ssi => println!(
-            "准备执行: mode=ssi {write_desc}{prot_desc}, chip={} ssi={:#010x}{uart_desc} server={}",
-            plan.chip.name,
-            plan.chip.ssi_base,
-            plan.gdb_server.as_socket_str()
+            "准备执行: mode=ssi {write_desc}{prot_desc}, chip={} ssi={:#010x}{uart_desc} {target_label}={target_desc}",
+            plan.chip.name, plan.chip.ssi_base
         ),
         FlashController::Sfc => println!(
-            "准备执行: mode=sfc {write_desc}{prot_desc}, chip={} sfc_reg={:#010x} sfc_mem={:#010x}{uart_desc} server={}",
+            "准备执行: mode=sfc {write_desc}{prot_desc}, chip={} sfc_reg={:#010x} sfc_mem={:#010x}{uart_desc} {target_label}={target_desc}",
             plan.chip.name,
             plan.chip.sfc_reg_base.unwrap_or(0),
-            plan.chip.sfc_mem_base.unwrap_or(0),
-            plan.gdb_server.as_socket_str()
+            plan.chip.sfc_mem_base.unwrap_or(0)
         ),
     }
 
-    let report = download(
+    let report = download_target(
         plan,
         |ev| match ev.stage {
             ProgressStage::Connecting
@@ -258,7 +408,6 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
                 println!("[{}/{}B] {}", ev.verified_bytes, ev.total_bytes, ev.message);
             }
             ProgressStage::DumpFlash => {
-                // 64 KiB 大块（<=256 块，涵盖整片 16 MiB）每块实时打印速率；超 256 块时每 16 块节流避免刷屏
                 let should_print = ev.sector_index == 0
                     || ev.total_sectors <= 256
                     || ev.sector_index == ev.total_sectors

@@ -810,6 +810,19 @@ struct Session {
 }
 impl Session {
     fn start(a: &Value, attached: bool) -> Result<Self> {
+        ensure!(
+            [
+                "jlink",
+                "jlinkIndex",
+                "jlinkSerial",
+                "jlinkPort",
+                "swdSpeedKhz",
+                "swdAp",
+            ]
+            .iter()
+            .all(|k| a.get(*k).is_none()),
+            "J-Link USB requires type=cortex-m3; GNU GDB remote requires target=host:port"
+        );
         let arm = match strv(&a["type"])? {
             "arm-none-eabi-gdb" => true,
             "gdb" | "x86_64-gdb" => false,
@@ -3276,5 +3289,20 @@ done
         let err =
             drain_channel(&data, Duration::from_secs(5), |_| bail!("write failed")).unwrap_err();
         assert!(err.to_string().contains("write failed"));
+    }
+
+    #[test]
+    fn usb_not_forwarded_to_gnu_gdb() {
+        for ty in ["arm-none-eabi-gdb", "gdb", "x86_64-gdb"] {
+            for field in ["jlink", "jlinkIndex", "jlinkSerial", "jlinkPort", "swdSpeedKhz", "swdAp"] {
+                let mut cfg = serde_json::json!({"type": ty, "target": "localhost:3333"});
+                cfg[field] = serde_json::json!(0);
+                let err = Session::start(&cfg, true).err().unwrap();
+                assert!(
+                    err.to_string().contains("type=cortex-m3"),
+                    "expected cortex-m3 hint for {ty}/{field}, got {err}"
+                );
+            }
+        }
     }
 }

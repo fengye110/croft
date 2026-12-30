@@ -10,7 +10,8 @@ use super::*;
 use base64::Engine;
 use gimli::{CfaRule, Register, RegisterRule, UnwindSection};
 use image::Image;
-use rsp::{Client, Regs};
+use link::Client;
+use rsp::Regs;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -125,6 +126,35 @@ fn load_image(c: &mut Client, img: &Image, map: &[Region], logs: &mut Vec<String
             end
         );
     }
+    if c.is_usb() {
+        let pc = img.entry & !1;
+        let size = img
+            .code
+            .get(&pc)
+            .context("USB entry is not a Thumb instruction boundary")?
+            .len() as u64;
+        ensure!(
+            map.iter()
+                .any(|r| r.ram && r.exec && pc >= r.start && u64::from(pc) + size <= r.end)
+                && img.load.iter().any(|s| pc >= s.addr
+                    && u64::from(pc) + size <= u64::from(s.addr) + s.data.len() as u64),
+            "entry outside loaded executable RAM"
+        );
+        if let Some(sp) = img.initial_sp {
+            ensure!(
+                sp % 4 == 0
+                    && map
+                        .iter()
+                        .any(|r| r.ram && sp > r.start && u64::from(sp) <= r.end),
+                "bad initial SP {sp:#x}"
+            );
+        }
+        let psr = c.read_reg("xpsr")?;
+        ensure!(
+            psr & 0x0100_01ff == 0x0100_0000 && psr & 0x0600_fc00 == 0,
+            "RAM download needs Thumb Thread mode outside IT block (xPSR={psr:#010x})"
+        );
+    }
     let total_data: usize = img.load.iter().map(|s| s.data.len()).sum();
     logs.push(format!(
         "[load] writing {} segment(s), {} bytes into target RAM",
@@ -154,6 +184,20 @@ fn load_image(c: &mut Client, img: &Image, map: &[Region], logs: &mut Vec<String
     for segment in &img.load {
         let data = &segment.data;
         if data.is_empty() {
+            continue;
+        }
+        if c.is_usb() {
+            // USB 首发执行 1 KiB 分块全量回读验证
+            for (i, chunk) in data.chunks(1024).enumerate() {
+                let addr = segment
+                    .addr
+                    .checked_add((i * 1024).try_into()?)
+                    .context("verify overflow")?;
+                let got = c.mem(addr, chunk.len())?;
+                if let Some(j) = chunk.iter().zip(got).position(|(x, y)| *x != y) {
+                    bail!("USB RAM verify mismatch at {:#010x}", addr + j as u32);
+                }
+            }
             continue;
         }
         let n = data.len().min(16);
@@ -321,9 +365,12 @@ impl Session {
         );
         Ok((p, n as u32))
     }
+    fn temp_type(&self) -> u8 {
+        if self.c.is_usb() { self.bp_type } else { 1 }
+    }
     fn release_temp(&mut self) -> Result<()> {
         if let Some((addr, k)) = self.temp {
-            self.c.ok(&format!("z1,{addr:x},{k}"))?;
+            self.c.point(false, self.temp_type(), addr, k.into())?;
             self.temp = None
         }
         Ok(())
@@ -333,7 +380,7 @@ impl Session {
     fn resume(&mut self, step: bool) -> Result<()> {
         let pc = self.pc();
         if let Some(&(addr, kind)) = self.installed.iter().find(|v| v.0 == pc) {
-            self.c.ok(&format!("z{},{addr:x},{kind}", self.bp_type))?;
+            self.c.point(false, self.bp_type, addr, kind.into())?;
             self.suspended = Some((addr, kind, !step));
             self.step_end
                 .get_or_insert(Instant::now() + Duration::from_secs(5));
@@ -376,7 +423,15 @@ impl Session {
             } else {
                 2
             };
-            match self.c.ok(&format!("Z1,{addr:x},{kind}")) {
+            if self.temp_type() == 0
+                && !self
+                    .map
+                    .iter()
+                    .any(|r| r.ram && r.exec && addr >= r.start && u64::from(addr) + 4 <= r.end)
+            {
+                return self.resume(self.step);
+            }
+            match self.c.point(true, self.temp_type(), addr, kind.into()) {
                 Ok(()) => {
                     self.temp = Some((addr, kind));
                     return self.resume(false);
@@ -455,8 +510,10 @@ impl Session {
     }
 
     pub fn attach(a: &Value, logs: &mut Vec<String>) -> Result<Self> {
+        let usb_spec = target::TargetSpec::parse_dap_usb(a)?;
+        let direct_usb = usb_spec.is_some();
         let load_on_attach = match a.get("loadOnAttach") {
-            None => true,
+            None => !direct_usb,
             Some(Value::Bool(value)) => *value,
             Some(_) => bail!("loadOnAttach must be a boolean"),
         };
@@ -465,6 +522,12 @@ impl Session {
             Some(Value::Bool(value)) => *value,
             Some(_) => bail!("stopAtEntry must be a boolean"),
         };
+        if direct_usb && (load_on_attach || a["breakpointMode"] == "softwareRam") {
+            ensure!(
+                a["memoryRegions"].is_array() && a["allowMemoryWrite"] == true,
+                "USB loadOnAttach / softwareRam 需要显式配置 memoryRegions 且 allowMemoryWrite=true"
+            );
+        }
         if load_on_attach {
             ensure!(
                 writes_enabled(),
@@ -505,6 +568,12 @@ impl Session {
                 | "maxStepInstructions"
                 | "program"
                 | "target"
+                | "jlink"
+                | "jlinkSerial"
+                | "jlinkIndex"
+                | "jlinkPort"
+                | "swdSpeedKhz"
+                | "swdAp"
                 | "sourceFileMap"
                 | "memoryRegions"
                 | "registerProfile"
@@ -579,7 +648,11 @@ impl Session {
             img.ehabi.len()
         ));
         let map = if a["memoryRegions"].is_null() {
-            default_regions()
+            if direct_usb {
+                Vec::new()
+            } else {
+                default_regions()
+            }
         } else {
             regions(&a["memoryRegions"])?
         };
@@ -602,29 +675,53 @@ impl Session {
             Ok(n)
         };
         let pause_ms = ms("pauseTimeoutMs", 3000)?;
-        let target = field(a, "target")?;
         let connect_ms = ms("connectTimeoutMs", 5000)?;
         let request_ms = ms("requestTimeoutMs", 2000)?;
-        logs.push(format!(
-            "[gdb] connecting to {target} (timeout {connect_ms} ms)"
-        ));
-        let mut c = Client::connect(target, connect_ms, request_ms).map_err(|e| {
-            logs.push(format!("[gdb] connection to {target} failed: {e:#}"));
-            e
-        })?;
-        let peer = c.peer().to_string();
-        if peer == target.trim() {
-            logs.push(format!("[gdb] connected to {peer}"));
-        } else {
-            logs.push(format!("[gdb] connected to {peer} (target {target})"));
+        if direct_usb && load_on_attach && !stop_at_entry {
+            ensure!(
+                img.initial_sp.is_some(),
+                "USB 自动运行 (stopAtEntry=false) 要求 ELF 包含有效向量表初始 SP"
+            );
         }
-        c.init(a["registerProfile"].as_str()).map_err(|e| {
-            logs.push(format!("[gdb] RSP initialization failed: {e:#}"));
-            e
-        })?;
-        logs.push(String::from(
-            "[gdb] RSP initialized (Cortex-M3 target verified)",
-        ));
+        let mut c = if let Some(spec) = usb_spec {
+            logs.push(format!(
+                "[usb] connecting to {} (timeout {connect_ms} ms)",
+                spec.describe()
+            ));
+            let mut link = Client::connect_usb(&spec, connect_ms, request_ms).map_err(|e| {
+                logs.push(format!("[usb] connection failed: {e:#}"));
+                e
+            })?;
+            logs.push(format!(
+                "[usb] connected {} ({})",
+                link.peer_string(),
+                link.version().unwrap_or_default()
+            ));
+            link
+        } else {
+            let target = field(a, "target")?;
+            logs.push(format!(
+                "[gdb] connecting to {target} (timeout {connect_ms} ms)"
+            ));
+            let mut c = Client::connect(target, connect_ms, request_ms).map_err(|e| {
+                logs.push(format!("[gdb] connection to {target} failed: {e:#}"));
+                e
+            })?;
+            let peer = c.peer_string();
+            if peer == target.trim() {
+                logs.push(format!("[gdb] connected to {peer}"));
+            } else {
+                logs.push(format!("[gdb] connected to {peer} (target {target})"));
+            }
+            c.init(a["registerProfile"].as_str()).map_err(|e| {
+                logs.push(format!("[gdb] RSP initialization failed: {e:#}"));
+                e
+            })?;
+            logs.push(String::from(
+                "[gdb] RSP initialized (Cortex-M3 target verified)",
+            ));
+            c
+        };
         if load_on_attach {
             load_image(&mut c, &img, &map, logs).map_err(|e| {
                 logs.push(format!("[load] failed: {e:#}"));
@@ -645,6 +742,12 @@ impl Session {
             regs.get("sp").copied().unwrap_or(0),
             regs.get("xpsr").copied().unwrap_or(0)
         ));
+        if direct_usb && load_on_attach {
+            ensure!(
+                regs.get("xpsr").copied().unwrap_or(0) & 0x0100_01ff == 0x0100_0000,
+                "unexpected xPSR after USB ELF load"
+            );
+        }
         if load_on_attach {
             let pc = *regs.get("pc").context("missing pc")?;
             if (pc & !1) != (img.entry & !1) {
@@ -707,7 +810,11 @@ impl Session {
                 1
             },
             monitor: a["allowMonitor"] == true,
-            write_ram: a["allowMemoryWrite"] != false && writes_enabled(),
+            write_ram: (if direct_usb {
+                a["allowMemoryWrite"] == true && a["memoryRegions"].is_array()
+            } else {
+                a["allowMemoryWrite"] != false
+            }) && writes_enabled(),
             write_regs: a["allowRegisterWrite"] == true,
             max_steps: a["maxStepInstructions"]
                 .as_u64()
@@ -758,7 +865,11 @@ impl Session {
                     && (!stack || r.ram)),
             "memory denied {a:#x}, check memoryRegions"
         );
-        self.c.mem(a, n)
+        let mut b = self.c.mem(a, n)?;
+        if code {
+            self.c.overlay_code(a, &mut b)?;
+        }
+        Ok(b)
     }
     fn pc(&self) -> u32 {
         self.regs["pc"] & !1
@@ -786,7 +897,7 @@ impl Session {
         for (p, k) in self.installed.clone() {
             if !needed.contains(&p) {
                 self.c
-                    .ok(&format!("z{},{p:x},{k}", self.bp_type))
+                    .point(false, self.bp_type, p, k.into())
                     .with_context(|| format!("breakpoint may remain at {p:#x}"))?;
                 self.installed.remove(&(p, k));
             }
@@ -975,8 +1086,7 @@ impl Session {
                     self.safe_ram(p, b.len()) && b.len() <= 64,
                     "only 1..64 bytes of non-executable RAM"
                 );
-                self.c
-                    .ok(&format!("M{p:x},{:x}:{}", b.len(), hex::encode(&b)))?;
+                self.c.write_dap(p, &b)?;
                 self.invalidate()?;
                 ensure!(self.c.mem(p, b.len())? == b, "RAM readback mismatch");
                 Ok(json!({"bytesWritten":b.len()}))
@@ -1081,7 +1191,7 @@ impl Session {
         let transient = self.temp;
         let mut resume_after = false;
         if let Some((addr, kind, go)) = self.suspended.take() {
-            if let Err(e) = self.c.ok(&format!("Z{},{addr:x},{kind}", self.bp_type)) {
+            if let Err(e) = self.c.point(true, self.bp_type, addr, kind.into()) {
                 self.installed.remove(&(addr, kind));
                 self.release_temp()?;
                 self.notice(&format!(
@@ -1168,19 +1278,21 @@ impl Session {
         self.plan = None;
         self.step_end = None;
         let paused = self.deadline.take().is_some();
-        Ok(Some(if (3..=6).contains(&(self.regs["xpsr"] & 511)) {
-            "exception"
-        } else if breakpoint {
-            "breakpoint"
-        } else if stop.contains("watch:") {
-            "data breakpoint"
-        } else if paused {
-            "pause"
-        } else if self.step {
-            "step"
-        } else {
-            "breakpoint"
-        }))
+        Ok(Some(
+            if stop == "S0b" || (3..=6).contains(&(self.regs["xpsr"] & 511)) {
+                "exception"
+            } else if stop.contains("watch:") {
+                "data breakpoint"
+            } else if breakpoint {
+                "breakpoint"
+            } else if paused {
+                "pause"
+            } else if self.step {
+                "step"
+            } else {
+                "breakpoint"
+            },
+        ))
     }
     pub fn close(&mut self) -> Result<()> {
         if self.running {
@@ -1191,8 +1303,8 @@ impl Session {
         self.clear_watches()?;
         self.rules.clear();
         self.prune()?;
-        if !self.close_only {
-            self.c.ok("D")?
+        if !self.close_only || self.c.is_usb() {
+            self.c.detach()?
         }
         Ok(())
     }

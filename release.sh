@@ -78,6 +78,12 @@ zig_available() {
     || python3 -c 'import ziglang' >/dev/null 2>&1
 }
 
+
+echo "======> ssi-flash-gdb-download === "
+cargo build --locked -p ssi-flash-gdb-download --target $TARGET --release
+echo "$TARGET_DIR/$TARGET/release/ssi-flash-gdb-download"
+echo ""
+
 if command -v cargo-zigbuild >/dev/null 2>&1 && zig_available; then
   echo "==> cargo zigbuild --profile release --locked --bin croft --target $TARGET"
   cargo zigbuild --profile release --locked --bin croft --target "$TARGET"
@@ -121,6 +127,7 @@ fi
 
 BIN="$TARGET_DIR/$TARGET/release/croft"
 [ -x "$BIN" ] || { echo "错误：未找到预期的二进制：$BIN" >&2; exit 1; }
+echo "$BIN"
 
 ARCH_RE=''
 case "$TARGET" in
@@ -168,3 +175,4 @@ if [ -n "$OUTPUT" ]; then
     echo "==> 已复制到 $OUTPUT"
   fi
 fi
+

@@ -3,170 +3,33 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{RecvTimeoutError, sync_channel},
-    },
-    time::{Duration, Instant},
+    sync::mpsc::{RecvTimeoutError, sync_channel},
+    time::Duration,
 };
+pub mod arm;
+pub mod flash_target;
 mod image;
+pub mod jlink;
+mod link;
 mod locals;
 mod rsp;
 mod session;
+pub mod target;
 use session::Session;
+
+pub use arm::RamStubOverlap;
+pub use flash_target::{FlashTarget, RamStubExecResult};
+pub use jlink::enumerate_jlink_probes;
+pub use target::{
+    AccessClass, DEFAULT_SWD_SPEED_KHZ, JlinkAccessStatus, JlinkProbeInfo, JlinkSelector,
+    JlinkSnapshot, LinkHealth, MAX_SWD_SPEED_KHZ, MIN_SWD_SPEED_KHZ, TargetError, TargetErrorCode,
+    TargetPeer, TargetSpec,
+};
 
 /// 当前进程是否允许写入 Cortex-M3 目标内存与外设寄存器。
 /// 与调试会话共享 `CROFT_M3_ALLOW_WRITES=0` 禁写开关。
 pub fn writes_enabled() -> bool {
     session::writes_enabled()
-}
-
-/// 面向 SSI Flash 烧录的最小 RSP 目标访问接口。
-///
-/// 复用现有 `rsp::Client` 的连接、协商、停机检查、CPUID 校验与内存读写能力，
-/// 不加载调试 ELF，也不修改 PC/SP 或发送运行/单步命令。
-pub struct FlashTarget {
-    client: rsp::Client,
-    cpuid: u32,
-}
-
-impl FlashTarget {
-    /// 默认连接超时（毫秒）。
-    pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
-    /// 默认单次 RSP 请求超时（毫秒）。
-    pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 2_000;
-
-    /// 连接已运行的 GDB Server，完成 RSP 协商、停机确认与 Cortex-M3 CPUID 校验。
-    pub fn connect(addr: &str) -> Result<Self> {
-        Self::connect_with_timeouts(
-            addr,
-            Self::DEFAULT_CONNECT_TIMEOUT_MS,
-            Self::DEFAULT_REQUEST_TIMEOUT_MS,
-        )
-    }
-
-    /// 使用自定义连接与单次请求超时连接 GDB Server。
-    pub fn connect_with_timeouts(
-        addr: &str,
-        connect_timeout_ms: u64,
-        request_timeout_ms: u64,
-    ) -> Result<Self> {
-        let mut client = rsp::Client::connect(addr, connect_timeout_ms, request_timeout_ms)
-            .with_context(|| format!("connect GDB server {addr}"))?;
-        // 烧录路径不读写 CPU 核心寄存器，仅验证停机状态与 Cortex-M3 CPUID；
-        // 传入 `m3-lab-v1` 作为无 target.xml 时的寄存器表兜底。
-        client
-            .init(Some("m3-lab-v1"))
-            .context("initialize Cortex-M3 RSP target")?;
-        let cpuid = client.read32(0xe000_ed00).context("read Cortex-M3 CPUID")?;
-        Ok(Self { client, cpuid })
-    }
-
-    /// 实际连上的 GDB Server 对端地址。
-    pub fn peer(&self) -> std::net::SocketAddr {
-        self.client.peer()
-    }
-
-    /// 目标芯片 Cortex-M3 CPUID（`0xE000ED00`）。
-    pub fn cpuid(&self) -> u32 {
-        self.cpuid
-    }
-
-    /// 协商后的 RSP `PacketSize` 上限（字节）。
-    pub fn packet_size(&self) -> usize {
-        self.client.limit()
-    }
-
-    /// 连接是否已断开或进入错误态。
-    pub fn is_lost(&self) -> bool {
-        self.client.lost
-    }
-
-    /// 查询目标当前是否仍处于停机状态。
-    pub fn is_stopped(&mut self) -> Result<bool> {
-        self.client.query_stopped()
-    }
-
-    /// 按 `PacketSize` 分包读取目标内存（单次最多 4096 字节）。
-    pub fn read_mem(&mut self, addr: u32, len: usize) -> Result<Vec<u8>> {
-        self.client.mem(addr, len)
-    }
-
-    /// 按 `PacketSize` 分包写入目标内存。
-    pub fn write_mem(&mut self, addr: u32, data: &[u8]) -> Result<()> {
-        self.client.write_mem(addr, data)
-    }
-
-    /// 读取单个 4 字节对齐的 32 位 MMIO 寄存器（单条 `m<addr>,4` 报文）。
-    pub fn read32(&mut self, addr: u32) -> Result<u32> {
-        self.client.read32(addr)
-    }
-
-    /// 写入单个 4 字节对齐的 32 位 MMIO 寄存器（单条 `M<addr>,4:<hex>` 报文）。
-    pub fn write32(&mut self, addr: u32, val: u32) -> Result<()> {
-        self.client.write32(addr, val)
-    }
-
-    /// 以单条多字节 RSP 报文批量读取连续 32 位小端寄存器（如 `SSI DR0..DR35`）。
-    pub fn read_words_burst(&mut self, addr: u32, count: usize) -> Result<Vec<u32>> {
-        self.client.read_words(addr, count)
-    }
-
-    /// 以单条多字节 RSP 报文（优先二进制 `X`，自动回退 `M`）批量写入连续 32 位小端寄存器。
-    pub fn write_words_burst(&mut self, addr: u32, words: &[u32]) -> Result<()> {
-        self.client.write_words(addr, words)
-    }
-
-    /// 在目标 Cortex-M3 上执行已写入 eSRAM 的位置无关 Thumb-2 辅助例程并等待 `BKPT #0` 停机，返回 `r0`。
-    ///
-    /// - 若远端 GDB Server 拒绝 `P` 写寄存器或 `c` 运行（如只允许内存访问的模拟通道），
-    ///   返回 `Ok(None)` 供上层无缝回退到纯 MMIO 路径；
-    /// - 若超时或用户取消，自动发送 Ctrl-C 中断尝试恢复停机状态后再返回错误。
-    pub fn exec_ram_stub(
-        &mut self,
-        entry_addr: u32,
-        sp: u32,
-        arg_addr: u32,
-        timeout: Duration,
-        cancel: &AtomicBool,
-    ) -> Result<Option<u32>> {
-        // 先试写 r0；若远端明确返回 E01 等拒绝错误，则判定不支持 RAM 执行并平滑回退
-        if let Err(e) = self.client.write_reg("r0", arg_addr) {
-            if !self.client.lost {
-                return Ok(None);
-            }
-            return Err(e);
-        }
-        self.client.write_reg("sp", sp & !7)?;
-        self.client.write_reg("lr", 0xFFFF_FFFF)?;
-        self.client.write_reg("xpsr", 0x0100_0000)?; // Thumb bit T=1, Thread mode
-        self.client.write_reg("pc", entry_addr & !1)?;
-
-        self.client.run(false)?;
-        let deadline = Instant::now() + timeout;
-        let mut interrupted = false;
-        loop {
-            if let Some(reply) = self.client.poll()? {
-                if rsp::stopped(&reply) {
-                    if interrupted {
-                        let pc = self.client.read_reg("pc").ok();
-                        let xpsr = self.client.read_reg("xpsr").ok();
-                        bail!(
-                            "RAM stub execution aborted or timed out (stop={reply}, pc={pc:#x?}, xpsr={xpsr:#x?})"
-                        );
-                    }
-                    let r0 = self.client.read_reg("r0")?;
-                    return Ok(Some(r0));
-                }
-            }
-            if !interrupted && (cancel.load(Ordering::Relaxed) || Instant::now() >= deadline) {
-                let _ = self.client.interrupt();
-                interrupted = true;
-            } else if interrupted && Instant::now() >= deadline + Duration::from_secs(2) {
-                bail!("RAM stub failed to halt after interrupt");
-            }
-        }
-    }
 }
 
 fn read_dap(r: &mut impl BufRead) -> Result<Value> {

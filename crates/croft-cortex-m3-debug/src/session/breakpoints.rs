@@ -147,7 +147,7 @@ impl Session {
         } else {
             2
         };
-        self.c.ok(&format!("Z{},{pc:x},{k}", self.bp_type))?;
+        self.c.point(true, self.bp_type, pc, k.into())?;
         self.installed.insert((pc, k));
         Ok((pc, k))
     }
@@ -455,8 +455,14 @@ impl Session {
                 Err(e) => json!({"verified":false,"message":e.to_string()}),
             });
         }
-        self.dap_watch = keep;
-        self.sync_watches()?;
+        let old = std::mem::replace(&mut self.dap_watch, keep);
+        if let Err(e) = self.sync_watches() {
+            self.dap_watch = old;
+            if !self.c.lost && self.sync_watches().is_err() {
+                self.blocked = true;
+            }
+            return Err(e);
+        }
         Ok(json!({"breakpoints":out}))
     }
     pub(super) fn sync_watches(&mut self) -> Result<()> {
@@ -469,10 +475,12 @@ impl Session {
         let added: Vec<(u8, u32, u32)> =
             wanted.difference(&self.watch).copied().collect::<Vec<_>>();
         for (t, p, n) in removed {
-            self.c.ok(&format!("z{t},{p:x},{n:x}"))?;
+            self.c.point(false, t, p, n)?;
+            self.watch.remove(&(t, p, n));
         }
         for (t, p, n) in added {
-            self.c.ok(&format!("Z{t},{p:x},{n:x}"))?;
+            self.c.point(true, t, p, n)?;
+            self.watch.insert((t, p, n));
         }
         self.watch = wanted;
         Ok(())

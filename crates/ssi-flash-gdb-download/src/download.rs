@@ -4,12 +4,14 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-use croft_cortex_m3_debug::{FlashTarget, writes_enabled};
+use croft_cortex_m3_debug::{
+    FlashTarget, LinkHealth, TargetPeer, TargetSpec, writes_enabled,
+};
 
 use crate::{
     DownloadError,
@@ -17,7 +19,7 @@ use crate::{
     nor::{self, EraseChunk, FlashModel, SECTOR_SIZE},
     protect::{self, LockReport, RelockReport, SavedLockState, StatusRegIo, UnlockReport},
     ram_loader::{RamFlashLoader, ieee_crc32_update},
-    request::{BusWidthMode, DownloadPlan, FlashController, WritePlan},
+    request::{BusWidthMode, DownloadPlan, FlashController, TargetDownloadPlan, WritePlan},
     sfc::SfcController,
     sfdp::SfdpInfo,
     ssi::SsiController,
@@ -292,7 +294,85 @@ pub struct ProgressEvent {
     pub message: String,
 }
 
-/// 烧录成功报告。
+/// 通用双后端烧录/导出成功报告（支持 TCP 与 J-Link USB，不伪造 SocketAddr）。
+#[derive(Debug, Clone)]
+pub struct TargetDownloadReport {
+    pub chip_name: String,
+    pub controller: FlashController,
+    pub configured_target: String,
+    pub peer: TargetPeer,
+    pub cpuid: u32,
+    pub apb_clk_hz: u32,
+    pub ssi_base: u32,
+    pub sfc_reg_base: Option<u32>,
+    pub sfc_mem_base: Option<u32>,
+    pub uart_base: u32,
+    pub tx_fifo_depth: u32,
+    pub rx_fifo_depth: u32,
+    pub jedec_id: u32,
+    pub flash_model: String,
+    pub from_sfdp: bool,
+    pub bus_desc: String,
+    pub flash_capacity: u64,
+    pub flash_addr: u64,
+    pub size: u64,
+    pub sectors_processed: usize,
+    pub dump_path: Option<PathBuf>,
+    /// 从擦除开始到全部写入完成的吞吐率（KB/s，仅烧录模式存在）。
+    pub write_speed_kbs: Option<f64>,
+    pub unlock_report: Option<UnlockReport>,
+    pub lock_report: Option<LockReport>,
+    pub relock_report: Option<RelockReport>,
+    pub elapsed: Duration,
+}
+
+impl TargetDownloadReport {
+    /// 生成烧录或导出完成后的总字节/用时/速率统计行；纯写保护（无数据传输）返回 `None`。
+    pub fn transfer_rate_summary(&self) -> Option<String> {
+        format_transfer_rate_summary(self.size, self.dump_path.is_some(), self.elapsed)
+    }
+
+    /// 转换为旧 TCP 报告（仅当实际对端为 TCP 时成功）。
+    pub fn try_into_tcp_report(self) -> Result<DownloadReport, DownloadError> {
+        let tcp_peer = self.peer.tcp_addr().ok_or_else(|| {
+            DownloadError::Hardware {
+                stage: "report",
+                addr: None,
+                message: "USB 目标报告不能转换为旧 TCP DownloadReport".into(),
+            }
+        })?;
+        Ok(DownloadReport {
+            chip_name: self.chip_name,
+            controller: self.controller,
+            configured_server: self.configured_target,
+            peer: tcp_peer,
+            cpuid: self.cpuid,
+            apb_clk_hz: self.apb_clk_hz,
+            ssi_base: self.ssi_base,
+            sfc_reg_base: self.sfc_reg_base,
+            sfc_mem_base: self.sfc_mem_base,
+            uart_base: self.uart_base,
+            tx_fifo_depth: self.tx_fifo_depth,
+            rx_fifo_depth: self.rx_fifo_depth,
+            jedec_id: self.jedec_id,
+            flash_model: self.flash_model,
+            from_sfdp: self.from_sfdp,
+            bus_desc: self.bus_desc,
+            flash_capacity: self.flash_capacity,
+            flash_addr: self.flash_addr,
+            size: self.size,
+            sectors_processed: self.sectors_processed,
+            dump_path: self.dump_path,
+            write_speed_kbs: self.write_speed_kbs,
+            unlock_report: self.unlock_report,
+            lock_report: self.lock_report,
+            relock_report: self.relock_report,
+            elapsed: self.elapsed,
+        })
+    }
+}
+
+/// 烧录成功报告（旧 TCP 专用结构，保留以兼容现有调用方）。
 #[derive(Debug, Clone)]
 pub struct DownloadReport {
     pub chip_name: String,
@@ -327,32 +407,64 @@ pub struct DownloadReport {
 impl DownloadReport {
     /// 生成烧录或导出完成后的总字节/用时/速率统计行；纯写保护（无数据传输）返回 `None`。
     pub fn transfer_rate_summary(&self) -> Option<String> {
-        if self.size == 0 {
-            return None;
-        }
-        let total_kb = self.size as f64 / 1024.0;
-        let secs = self.elapsed.as_secs_f64();
-        let rate_kbs = total_kb / secs.max(1e-6);
-        let label = if self.dump_path.is_some() {
-            "导出速率"
-        } else {
-            "烧录速率"
-        };
-        Some(format!(
-            "{label}: 总字节 {total_kb:.2} KB，用时 {secs:.2} 秒，速率 {rate_kbs:.2} KB/s"
-        ))
+        format_transfer_rate_summary(self.size, self.dump_path.is_some(), self.elapsed)
     }
 }
 
-/// 只读探测并读取指定 Flash 区间（用于测试前备份与独立回读校验，不擦不写 Flash）。
+fn format_transfer_rate_summary(size: u64, is_dump: bool, elapsed: Duration) -> Option<String> {
+    if size == 0 {
+        return None;
+    }
+    let total_kb = size as f64 / 1024.0;
+    let secs = elapsed.as_secs_f64();
+    let rate_kbs = total_kb / secs.max(1e-6);
+    let label = if is_dump { "导出速率" } else { "烧录速率" };
+    Some(format!(
+        "{label}: 总字节 {total_kb:.2} KB，用时 {secs:.2} 秒，速率 {rate_kbs:.2} KB/s"
+    ))
+}
+
+/// 构造 `--dump-flash` 同目录临时文件路径（写入完成并 sync 后原子 rename 替换目标）。
+fn make_dump_partial_path(out_path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let fname = out_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("flash_dump");
+    let partial_name = format!(".{fname}.{pid}.partial");
+    match out_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(partial_name),
+        _ => PathBuf::from(partial_name),
+    }
+}
+
+/// 只读探测并读取指定 Flash 区间（兼容旧 TCP 入口，使用 SSI 控制器，不擦不写 Flash）。
 pub fn read_flash_region(
     chip: &ChipConfig,
     gdb_server: &str,
     flash_addr: u32,
     len: usize,
 ) -> Result<(FlashModel, Vec<u8>), DownloadError> {
-    let mut target = FlashTarget::connect(gdb_server).map_err(|e| DownloadError::Connect {
+    let spec = TargetSpec::GdbServer {
         addr: gdb_server.to_string(),
+    };
+    read_flash_region_with_target(chip, &spec, flash_addr, len)
+}
+
+/// 只读探测并读取指定 Flash 区间（通用 TCP / J-Link USB 入口，使用 SSI 控制器，不擦不写 Flash）。
+pub fn read_flash_region_with_target(
+    chip: &ChipConfig,
+    spec: &TargetSpec,
+    flash_addr: u32,
+    len: usize,
+) -> Result<(FlashModel, Vec<u8>), DownloadError> {
+    let mut target = FlashTarget::connect_spec(
+        spec,
+        FlashTarget::DEFAULT_CONNECT_TIMEOUT_MS,
+        FlashTarget::DEFAULT_REQUEST_TIMEOUT_MS,
+    )
+    .map_err(|e| DownloadError::Connect {
+        addr: spec.describe(),
         message: format!("{e:#}"),
     })?;
     let apb_clk_hz = chip::init_clocks(&mut target, chip)?;
@@ -368,16 +480,38 @@ pub fn read_flash_region(
     Ok((model, data))
 }
 
-/// 同步执行一次完整的 SSI Flash 烧录任务。
+/// 同步执行一次完整的 SSI / SFC Flash 烧录任务（旧 TCP 兼容入口，内部转发至 `download_target`）。
 pub fn download<F>(
-    mut plan: DownloadPlan,
-    mut on_progress: F,
+    plan: DownloadPlan,
+    on_progress: F,
     cancel: &AtomicBool,
 ) -> Result<DownloadReport, DownloadError>
 where
     F: FnMut(ProgressEvent),
 {
+    let report = download_target(plan.into_target_plan(), on_progress, cancel)?;
+    report.try_into_tcp_report()
+}
+
+/// 同步执行一次完整的双后端（TCP / J-Link USB）SSI / SFC Flash 烧录、导出或写保护任务。
+pub fn download_target<F>(
+    mut plan: TargetDownloadPlan,
+    mut on_progress: F,
+    cancel: &AtomicBool,
+) -> Result<TargetDownloadReport, DownloadError>
+where
+    F: FnMut(ProgressEvent),
+{
     let started_at = Instant::now();
+
+    // 库入口复验：防止调用方手工构造相互矛盾的只读导出与写入计划
+    if plan.dump.is_some()
+        && (plan.write.is_some() || plan.unlock || plan.lock.is_some() || plan.relock)
+    {
+        return Err(DownloadError::InvalidArg(
+            "--dump-flash 为只读导出模式，不能与写入或写保护修改同时执行".into(),
+        ));
+    }
 
     // 仅只读导出（--dump-flash）免受禁写策略阻断；写入与写保护修改均需遵守 writes_enabled()
     if plan.dump.is_none() && !writes_enabled() {
@@ -407,7 +541,8 @@ where
         });
     }
 
-    let configured_server = plan.gdb_server.as_socket_str();
+    let configured_target = plan.connection.describe();
+    let target_spec = plan.connection.to_target_spec();
 
     on_progress(ProgressEvent {
         stage: ProgressStage::Connecting,
@@ -417,14 +552,23 @@ where
         flash_addr: initial_flash_addr,
         verified_bytes: 0,
         total_bytes,
-        message: format!("连接 GDB Server {configured_server} ..."),
+        message: if plan.connection.is_usb() {
+            format!("连接 J-Link USB 目标 {configured_target} ...")
+        } else {
+            format!("连接 GDB Server {configured_target} ...")
+        },
     });
 
-    let mut target = FlashTarget::connect(&configured_server).map_err(|e| DownloadError::Connect {
-        addr: configured_server.clone(),
+    let mut target = FlashTarget::connect_spec(
+        &target_spec,
+        FlashTarget::DEFAULT_CONNECT_TIMEOUT_MS,
+        FlashTarget::DEFAULT_REQUEST_TIMEOUT_MS,
+    )
+    .map_err(|e| DownloadError::Connect {
+        addr: configured_target.clone(),
         message: format!("{e:#}"),
     })?;
-    let peer = target.peer();
+    let peer = target.peer_info().clone();
     let cpuid = target.cpuid();
 
     // 初始化时钟（--25mhz 模式跳过全部 SYSCTL 寄存器访问，APB 固定为 25 MHz）
@@ -631,6 +775,8 @@ where
     let mut lock_report: Option<LockReport> = None;
     let mut relock_report: Option<RelockReport> = None;
     let mut write_speed_kbs: Option<f64> = None;
+    let mut saved_lock: Option<SavedLockState> = None;
+    let mut unlocked_for_relock = false;
     let dump_out_path = plan.dump.as_ref().map(|d| d.out_path.clone());
     let allow_write_qe = plan.dump.is_none() && writes_enabled();
     let bus_width = plan.bus_width;
@@ -639,21 +785,26 @@ where
         None => String::from("ID表"),
     };
 
-    // SSI 模式下自动探测是否可在 eSRAM 部署高速 RAM Flashloader（仅写允许时启用；不支持时自动回退纯 MMIO）
-    let ram_loader: Option<RamFlashLoader> =
-        if plan.controller == FlashController::Ssi && writes_enabled() && (plan.write.is_some() || plan.dump.is_some()) {
-            RamFlashLoader::try_init(&mut target, &plan.chip, cancel)?
+    // SSI 模式下自动探测是否可在 eSRAM 部署高速 RAM Flashloader（仅写允许时启用；明确不支持时回退纯 MMIO）
+    let (ram_loader, accel_tag): (Option<RamFlashLoader>, String) =
+        if plan.controller == FlashController::Ssi
+            && writes_enabled()
+            && (plan.write.is_some() || plan.dump.is_some())
+        {
+            match RamFlashLoader::try_init_classified(&mut target, &plan.chip, cancel)? {
+                crate::ram_loader::LoaderInitOutcome::Ready(loader) => {
+                    (Some(loader), String::from(", RAM加速=开启"))
+                }
+                crate::ram_loader::LoaderInitOutcome::FallbackMmio(reason) => {
+                    (None, format!(", RAM加速=未启用({reason})"))
+                }
+            }
         } else {
-            None
+            (None, String::new())
         };
-    let accel_tag = if ram_loader.is_some() {
-        ", RAM加速=开启"
-    } else {
-        ""
-    };
 
     // 顺序执行：
-    // - 只读模式（--dump-flash）：分块流式读取 Flash 并写入本地文件；
+    // - 只读模式（--dump-flash）：分块流式读取 Flash 并写入同目录临时文件，全部校验完整后原子发布；
     // - 烧录/写保护模式：1) 若 --relock 先记住当前锁快照 -> 2) 无条件 unlock（--unlock 或 --relock）
     //   -> 3) 逐扇区烧录校验（若有 --bin）-> 4) --lock-size 加新锁 或 --relock 恢复原锁
     let loop_result: Result<(), DownloadError> = (|| {
@@ -687,10 +838,11 @@ where
                     message: format!("创建输出目录 \"{}\" 失败: {e}", parent.display()),
                 })?;
             }
-            let file = File::create(&dump.out_path).map_err(|e| DownloadError::Hardware {
+            let partial_path = make_dump_partial_path(&dump.out_path);
+            let file = File::create(&partial_path).map_err(|e| DownloadError::Hardware {
                 stage: "dump-file",
                 addr: None,
-                message: format!("创建输出文件 \"{}\" 失败: {e}", dump.out_path.display()),
+                message: format!("创建临时导出文件 \"{}\" 失败: {e}", partial_path.display()),
             })?;
             let mut writer = BufWriter::new(file);
             let start_addr = dump.flash_addr as u32;
@@ -741,17 +893,44 @@ where
                 chunk_idx += 1;
                 let cur_addr = (dump.flash_addr + done) as u32;
                 let chunk_len = (resolved_dump_size - done).min(dump_chunk_size) as usize;
-                let data = backend.read_data_accel(
+                let data = match backend.read_data_accel(
                     &mut target,
                     ram_loader.as_ref(),
                     cur_addr,
                     chunk_len,
                     cancel,
-                )?;
+                ) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = writer.flush();
+                        return Err(match e {
+                            DownloadError::Cancelled { .. } => DownloadError::Cancelled {
+                                verified_bytes: done,
+                                total_bytes: resolved_dump_size,
+                            },
+                            DownloadError::Hardware {
+                                stage,
+                                addr,
+                                message,
+                            } => DownloadError::Hardware {
+                                stage,
+                                addr,
+                                message: format!(
+                                    "{message}（未完整导出，已保留部分文件 \"{}\"，已完成 {done}/{resolved_dump_size}B）",
+                                    partial_path.display()
+                                ),
+                            },
+                            other => other,
+                        });
+                    }
+                };
                 writer.write_all(&data).map_err(|e| DownloadError::Hardware {
                     stage: "dump-file",
                     addr: Some(cur_addr),
-                    message: format!("写入输出文件 \"{}\" 失败: {e}", dump.out_path.display()),
+                    message: format!(
+                        "写入临时导出文件 \"{}\" 失败（已完成 {done}/{resolved_dump_size}B）: {e}",
+                        partial_path.display()
+                    ),
                 })?;
                 done += chunk_len as u64;
                 verified_bytes = done;
@@ -775,16 +954,48 @@ where
                 });
             }
 
+            if done != resolved_dump_size {
+                let _ = writer.flush();
+                return Err(DownloadError::Hardware {
+                    stage: "dump-file",
+                    addr: None,
+                    message: format!(
+                        "导出字节数校验不符: 期望 {resolved_dump_size}B，实际 {done}B（保留部分文件 \"{}\"）",
+                        partial_path.display()
+                    ),
+                });
+            }
+
             writer.flush().map_err(|e| DownloadError::Hardware {
                 stage: "dump-file",
                 addr: None,
-                message: format!("刷新输出文件 \"{}\" 失败: {e}", dump.out_path.display()),
+                message: format!("刷新临时导出文件 \"{}\" 失败: {e}", partial_path.display()),
+            })?;
+            let inner_file = writer.into_inner().map_err(|e| DownloadError::Hardware {
+                stage: "dump-file",
+                addr: None,
+                message: format!("完成临时导出文件缓冲失败: {}", e.error()),
+            })?;
+            inner_file.sync_all().map_err(|e| DownloadError::Hardware {
+                stage: "dump-file",
+                addr: None,
+                message: format!("同步临时导出文件 \"{}\" 落盘失败: {e}", partial_path.display()),
+            })?;
+            drop(inner_file);
+            fs::rename(&partial_path, &dump.out_path).map_err(|e| DownloadError::Hardware {
+                stage: "dump-file",
+                addr: None,
+                message: format!(
+                    "原子发布导出文件 \"{}\" -> \"{}\" 失败: {e}",
+                    partial_path.display(),
+                    dump.out_path.display()
+                ),
             })?;
             uart.log_read_done(&mut target, "dump", start_addr, total_len, Some("pass"))?;
             return Ok(());
         }
 
-        let saved_lock: Option<SavedLockState> = if plan.relock {
+        if plan.relock {
             let saved = {
                 let mut io = BackendStatusIo {
                     target: &mut target,
@@ -815,10 +1026,8 @@ where
                     }
                 ),
             });
-            Some(saved)
-        } else {
-            None
-        };
+            saved_lock = Some(saved);
+        }
 
         if plan.unlock || plan.relock {
             on_progress(ProgressEvent {
@@ -868,6 +1077,9 @@ where
                 };
                 protect::unlock_flash(&mut io, &model)?
             };
+            if plan.relock {
+                unlocked_for_relock = true;
+            }
             uart.log_unlock_done(&mut target, rep.after_sr1, rep.after_sr2)?;
             on_progress(ProgressEvent {
                 stage: ProgressStage::UnlockFlash,
@@ -934,7 +1146,13 @@ where
                     message: format!("预读首部未对齐扇区 {erase_start:#010x} (4096B) ..."),
                 });
                 uart.log_read_start(&mut target, "pre-read", erase_start, SECTOR_SIZE as usize)?;
-                let data = backend.read_data(&mut target, erase_start, SECTOR_SIZE as usize)?;
+                let data = backend.read_data_accel(
+                    &mut target,
+                    ram_loader.as_ref(),
+                    erase_start,
+                    SECTOR_SIZE as usize,
+                    cancel,
+                )?;
                 uart.log_read_done(
                     &mut target,
                     "pre-read",
@@ -964,8 +1182,13 @@ where
                     last_sector_base,
                     SECTOR_SIZE as usize,
                 )?;
-                let data =
-                    backend.read_data(&mut target, last_sector_base, SECTOR_SIZE as usize)?;
+                let data = backend.read_data_accel(
+                    &mut target,
+                    ram_loader.as_ref(),
+                    last_sector_base,
+                    SECTOR_SIZE as usize,
+                    cancel,
+                )?;
                 uart.log_read_done(
                     &mut target,
                     "pre-read",
@@ -978,7 +1201,47 @@ where
                 None
             };
 
-            // 2. 贪心块擦除整个覆盖区间（按型号/SFDP 能力优先 64 KiB -> 32 KiB -> 4 KiB），擦后不做回读检查
+            // 2. 贪心块擦除整个覆盖区间（按型号/SFDP 能力优先 64 KiB -> 32 KiB -> 4 KiB），擦后不做回读检查；
+            //    USB + RAM 加速模式下，趁每个块发出擦除指令后 Flash 芯片物理擦除的空闲窗口，
+            //    分片将第 1 批镜像预装载到目标 eSRAM 缓冲区（不触碰 Flash/SSI），隐藏首块 SWD 传输耗时。
+            let write_batch_size = if let Some(loader) = &ram_loader {
+                loader.buf_size()
+            } else if plan.controller == FlashController::Sfc {
+                64 * 1024
+            } else {
+                WRITE_BATCH_SIZE
+            };
+            let preload_buf_addr = if matches!(backend, FlashBackend::Ssi(_))
+                && target.is_usb()
+                && ram_loader.is_some()
+            {
+                ram_loader.as_ref().map(|l| l.buf_addrs().0)
+            } else {
+                None
+            };
+            let mut preloaded_first_data: Option<Vec<u8>> = if preload_buf_addr.is_some()
+                && erase_len > 0
+            {
+                let first_len = erase_len.min(write_batch_size);
+                let data = compose_write_region(
+                    write,
+                    erase_start,
+                    last_sector_base,
+                    first_orig.as_deref(),
+                    last_orig.as_deref(),
+                    erase_start,
+                    first_len,
+                )?;
+                if data.iter().all(|&b| b == 0xFF) {
+                    None
+                } else {
+                    Some(data)
+                }
+            } else {
+                None
+            };
+            let mut preload_off = 0usize;
+
             let erase_started_at = Instant::now();
             let erase_chunks = nor::plan_erase_chunks_for_model(&model, erase_start, erase_end)?;
             let total_erase_blocks = erase_chunks.len();
@@ -1006,88 +1269,297 @@ where
                         chunk.cmd
                     ),
                 });
-                backend.erase_block(&mut target, &model, *chunk)?;
+                if let (
+                    FlashBackend::Ssi(ssi),
+                    Some(buf_addr),
+                    Some(first_data),
+                ) = (&mut backend, preload_buf_addr, preloaded_first_data.as_deref())
+                    && preload_off < first_data.len()
+                {
+                    let slice_budget = if chunk.size >= nor::BLOCK_SIZE_64K {
+                        16 * 1024
+                    } else if chunk.size >= nor::BLOCK_SIZE_32K {
+                        12 * 1024
+                    } else {
+                        4 * 1024
+                    };
+                    let slice_len = (first_data.len() - preload_off).min(slice_budget);
+                    let dst_addr = buf_addr.wrapping_add(preload_off as u32);
+                    let slice = &first_data[preload_off..preload_off + slice_len];
+                    nor::erase_block_with_idle_work(&mut target, ssi, &model, *chunk, |t| {
+                        t.write_mem_classed(
+                            dst_addr,
+                            slice,
+                            croft_cortex_m3_debug::AccessClass::Ram,
+                        )
+                        .map_err(|e| DownloadError::Hardware {
+                            stage: "ram-preload",
+                            addr: Some(dst_addr),
+                            message: format!("擦除间隙预装载 eSRAM ({slice_len}B) 失败: {e:#}"),
+                        })
+                    })?;
+                    preload_off += slice_len;
+                } else {
+                    backend.erase_block(&mut target, &model, *chunk)?;
+                }
             }
             uart.log_erase_region_done(&mut target, erase_start, erase_len, total_erase_blocks)?;
+
+            // 若第 1 批尚未在擦除间隙全部写完，补写剩余尾部字节
+            let mut first_batch_already_in_ram = false;
+            if let (Some(buf_addr), Some(first_data)) =
+                (preload_buf_addr, preloaded_first_data.as_deref())
+                && preload_off > 0
+            {
+                if preload_off < first_data.len() {
+                    let dst_addr = buf_addr.wrapping_add(preload_off as u32);
+                    let rem = &first_data[preload_off..];
+                    target
+                        .write_mem_classed(
+                            dst_addr,
+                            rem,
+                            croft_cortex_m3_debug::AccessClass::Ram,
+                        )
+                        .map_err(|e| DownloadError::Hardware {
+                            stage: "ram-preload",
+                            addr: Some(dst_addr),
+                            message: format!("补写首块 eSRAM ({}B) 失败: {e:#}", rem.len()),
+                        })?;
+                }
+                first_batch_already_in_ram = true;
+            }
 
             // 3. 大块流式连续烧录（启用 RAM 加速或 SFC 时每批 64 KiB，纯 MMIO 时每批 16 KiB；
             //    每写一笔实时打印从擦除开始到该笔写完的速率 xx.x KB/s，同时累加整段期望 CRC32）
             uart.log_write_region_start(&mut target, erase_start, erase_len)?;
-            let write_batch_size = if let Some(loader) = &ram_loader {
-                loader.buf_size()
-            } else if plan.controller == FlashController::Sfc {
-                64 * 1024
-            } else {
-                WRITE_BATCH_SIZE
-            };
             let total_write_batches = erase_len.div_ceil(write_batch_size);
             let mut written_payload_bytes = 0u64;
             let mut written_erase_bytes = 0u64;
             let mut expected_crc_acc = 0xFFFF_FFFFu32;
             let mut calibration_sample: Option<(u32, [u8; 16])> = None;
 
-            let mut off = 0usize;
-            let mut batch_idx = 0usize;
-            while off < erase_len {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(DownloadError::Cancelled {
-                        verified_bytes,
+            let use_usb_ping_pong = matches!(backend, FlashBackend::Ssi(_))
+                && target.is_usb()
+                && ram_loader.is_some_and(|l| l.supports_double_buffer())
+                && (total_write_batches > 1 || first_batch_already_in_ram);
+
+            if use_usb_ping_pong {
+                // USB RAM 乒乓双缓冲流水线：目标 CPU 烧写当前缓冲至 Flash 的同时，
+                // 主机通过 AHB-AP 后台并发将下一批数据预写至另一块独立 eSRAM 缓冲。
+                let loader = ram_loader.as_ref().unwrap();
+                let (mut cur_buf, opt_buf2) = loader.buf_addrs();
+                let mut other_buf = opt_buf2.unwrap();
+                let FlashBackend::Ssi(ssi) = &mut backend else {
+                    unreachable!();
+                };
+
+                struct PreparedBatch {
+                    idx: usize,
+                    addr: u32,
+                    len: usize,
+                    data: Vec<u8>,
+                    all_ff: bool,
+                }
+
+                let write_bin_offset = write.bin_offset;
+                let write_flash_addr = write.flash_addr;
+                let write_size = write.size;
+
+                let mut next_off = 0usize;
+                let mut next_idx = 0usize;
+                let mut prepare_next = |expected_crc_acc: &mut u32,
+                                        calibration_sample: &mut Option<(u32, [u8; 16])>|
+                 -> Result<Option<PreparedBatch>, DownloadError> {
+                    if next_off >= erase_len {
+                        return Ok(None);
+                    }
+                    next_idx += 1;
+                    let batch_addr = erase_start + next_off as u32;
+                    let batch_len = (erase_len - next_off).min(write_batch_size);
+                    let batch_data = if next_idx == 1
+                        && let Some(pre) = preloaded_first_data.take()
+                    {
+                        pre
+                    } else {
+                        compose_write_region(
+                            write,
+                            erase_start,
+                            last_sector_base,
+                            first_orig.as_deref(),
+                            last_orig.as_deref(),
+                            batch_addr,
+                            batch_len,
+                        )?
+                    };
+                    *expected_crc_acc = ieee_crc32_update(*expected_crc_acc, &batch_data);
+                    if calibration_sample.is_none() {
+                        *calibration_sample = find_non_trivial_sample(batch_addr, &batch_data);
+                    }
+                    let all_ff = batch_data.iter().all(|&b| b == 0xFF);
+                    next_off += batch_len;
+                    Ok(Some(PreparedBatch {
+                        idx: next_idx,
+                        addr: batch_addr,
+                        len: batch_len,
+                        data: batch_data,
+                        all_ff,
+                    }))
+                };
+
+                let mut report_batch = |batch_idx: usize, batch_addr: u32, batch_len: usize| {
+                    written_erase_bytes += batch_len as u64;
+                    let batch_end = batch_addr as u64 + batch_len as u64;
+                    let bin_end = write_flash_addr + write_size;
+                    let ov_start = (batch_addr as u64).max(write_flash_addr);
+                    let ov_end = batch_end.min(bin_end);
+                    if ov_end > ov_start {
+                        written_payload_bytes += ov_end - ov_start;
+                    }
+                    let elapsed_since_erase = erase_started_at.elapsed().as_secs_f64().max(1e-6);
+                    let speed_kbs = (written_erase_bytes as f64 / 1024.0) / elapsed_since_erase;
+                    write_speed_kbs = Some(speed_kbs);
+                    on_progress(ProgressEvent {
+                        stage: ProgressStage::WriteSector,
+                        sector_index: batch_idx,
+                        total_sectors: total_write_batches,
+                        file_offset: write_bin_offset + written_payload_bytes,
+                        flash_addr: batch_addr as u64,
+                        verified_bytes: written_payload_bytes,
                         total_bytes,
+                        message: format!(
+                            "写入批次 {batch_idx}/{total_write_batches} 完成: {batch_addr:#010x} (+{batch_len}B, 累计 {written_erase_bytes}/{erase_len}B, 速率 {speed_kbs:.1} KB/s [自擦除起 {elapsed_since_erase:.2}s])"
+                        ),
                     });
-                }
-                batch_idx += 1;
-                let batch_addr = erase_start + off as u32;
-                let batch_len = (erase_len - off).min(write_batch_size);
-                let batch_data = compose_write_region(
-                    write,
-                    erase_start,
-                    last_sector_base,
-                    first_orig.as_deref(),
-                    last_orig.as_deref(),
-                    batch_addr,
-                    batch_len,
-                )?;
-                expected_crc_acc = ieee_crc32_update(expected_crc_acc, &batch_data);
+                };
 
-                if calibration_sample.is_none() {
-                    calibration_sample = find_non_trivial_sample(batch_addr, &batch_data);
-                }
-
-                backend.program_region_accel(
-                    &mut target,
-                    ram_loader.as_ref(),
-                    &model,
-                    batch_addr,
-                    &batch_data,
-                    cancel,
-                )?;
-
-                written_erase_bytes += batch_len as u64;
-                let batch_end = batch_addr as u64 + batch_len as u64;
-                let bin_end = write.flash_addr + write.size;
-                let ov_start = (batch_addr as u64).max(write.flash_addr);
-                let ov_end = batch_end.min(bin_end);
-                if ov_end > ov_start {
-                    written_payload_bytes += ov_end - ov_start;
+                // 寻找首个非全 0xFF 批次并确认已装载到 cur_buf（若擦除间隙已完成预装载则零额外写）
+                let mut cur_opt: Option<PreparedBatch> = None;
+                while let Some(b) = prepare_next(&mut expected_crc_acc, &mut calibration_sample)? {
+                    if b.all_ff {
+                        report_batch(b.idx, b.addr, b.len);
+                    } else {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(DownloadError::Cancelled {
+                                verified_bytes,
+                                total_bytes,
+                            });
+                        }
+                        if !(b.idx == 1 && first_batch_already_in_ram) {
+                            loader.write_buf(&mut target, cur_buf, &b.data)?;
+                        }
+                        cur_opt = Some(b);
+                        break;
+                    }
                 }
 
-                let elapsed_since_erase = erase_started_at.elapsed().as_secs_f64().max(1e-6);
-                let speed_kbs = (written_erase_bytes as f64 / 1024.0) / elapsed_since_erase;
-                write_speed_kbs = Some(speed_kbs);
+                while let Some(cur) = cur_opt {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(DownloadError::Cancelled {
+                            verified_bytes,
+                            total_bytes,
+                        });
+                    }
+                    // 提前收集紧邻全 0xFF 批次以及下一个需要写入的非空批次
+                    let mut skipped_after: Vec<(usize, u32, usize)> = Vec::new();
+                    let mut next_opt: Option<PreparedBatch> = None;
+                    while let Some(b) =
+                        prepare_next(&mut expected_crc_acc, &mut calibration_sample)?
+                    {
+                        if b.all_ff {
+                            skipped_after.push((b.idx, b.addr, b.len));
+                        } else {
+                            next_opt = Some(b);
+                            break;
+                        }
+                    }
 
-                on_progress(ProgressEvent {
-                    stage: ProgressStage::WriteSector,
-                    sector_index: batch_idx,
-                    total_sectors: total_write_batches,
-                    file_offset: write.bin_offset + written_payload_bytes,
-                    flash_addr: batch_addr as u64,
-                    verified_bytes: written_payload_bytes,
-                    total_bytes,
-                    message: format!(
-                        "写入批次 {batch_idx}/{total_write_batches} 完成: {batch_addr:#010x} (+{batch_len}B, 累计 {written_erase_bytes}/{erase_len}B, 速率 {speed_kbs:.1} KB/s [自擦除起 {elapsed_since_erase:.2}s])"
-                    ),
-                });
-                off += batch_len;
+                    // 启动目标 CPU 烧写 cur_buf，同时并发将 next 写入 other_buf
+                    let prog_res = loader.program_buf_with_overlap(
+                        &mut target,
+                        ssi,
+                        cur_buf,
+                        cur.addr,
+                        cur.len,
+                        next_opt.as_ref().map(|n| (other_buf, n.data.as_slice())),
+                        cancel,
+                    );
+                    ssi.invalidate_cached_baudr();
+                    prog_res?;
+
+                    report_batch(cur.idx, cur.addr, cur.len);
+                    for (s_idx, s_addr, s_len) in skipped_after {
+                        report_batch(s_idx, s_addr, s_len);
+                    }
+
+                    if next_opt.is_some() {
+                        std::mem::swap(&mut cur_buf, &mut other_buf);
+                    }
+                    cur_opt = next_opt;
+                }
+            } else {
+                let mut off = 0usize;
+                let mut batch_idx = 0usize;
+                while off < erase_len {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(DownloadError::Cancelled {
+                            verified_bytes,
+                            total_bytes,
+                        });
+                    }
+                    batch_idx += 1;
+                    let batch_addr = erase_start + off as u32;
+                    let batch_len = (erase_len - off).min(write_batch_size);
+                    let batch_data = compose_write_region(
+                        write,
+                        erase_start,
+                        last_sector_base,
+                        first_orig.as_deref(),
+                        last_orig.as_deref(),
+                        batch_addr,
+                        batch_len,
+                    )?;
+                    expected_crc_acc = ieee_crc32_update(expected_crc_acc, &batch_data);
+
+                    if calibration_sample.is_none() {
+                        calibration_sample = find_non_trivial_sample(batch_addr, &batch_data);
+                    }
+
+                    backend.program_region_accel(
+                        &mut target,
+                        ram_loader.as_ref(),
+                        &model,
+                        batch_addr,
+                        &batch_data,
+                        cancel,
+                    )?;
+
+                    written_erase_bytes += batch_len as u64;
+                    let batch_end = batch_addr as u64 + batch_len as u64;
+                    let bin_end = write.flash_addr + write.size;
+                    let ov_start = (batch_addr as u64).max(write.flash_addr);
+                    let ov_end = batch_end.min(bin_end);
+                    if ov_end > ov_start {
+                        written_payload_bytes += ov_end - ov_start;
+                    }
+
+                    let elapsed_since_erase = erase_started_at.elapsed().as_secs_f64().max(1e-6);
+                    let speed_kbs = (written_erase_bytes as f64 / 1024.0) / elapsed_since_erase;
+                    write_speed_kbs = Some(speed_kbs);
+
+                    on_progress(ProgressEvent {
+                        stage: ProgressStage::WriteSector,
+                        sector_index: batch_idx,
+                        total_sectors: total_write_batches,
+                        file_offset: write.bin_offset + written_payload_bytes,
+                        flash_addr: batch_addr as u64,
+                        verified_bytes: written_payload_bytes,
+                        total_bytes,
+                        message: format!(
+                            "写入批次 {batch_idx}/{total_write_batches} 完成: {batch_addr:#010x} (+{batch_len}B, 累计 {written_erase_bytes}/{erase_len}B, 速率 {speed_kbs:.1} KB/s [自擦除起 {elapsed_since_erase:.2}s])"
+                        ),
+                    });
+                    off += batch_len;
+                }
             }
             uart.log_write_region_done(&mut target, erase_start, erase_len)?;
 
@@ -1295,7 +1767,7 @@ where
             lock_report = Some(rep);
         }
 
-        if let Some(saved) = saved_lock {
+        if let Some(saved) = saved_lock.as_ref() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(DownloadError::Cancelled {
                     verified_bytes,
@@ -1325,7 +1797,7 @@ where
                     target: &mut target,
                     backend: &mut backend,
                 };
-                protect::restore_lock_state(&mut io, &model, &saved)?
+                protect::restore_lock_state(&mut io, &model, saved)?
             };
             uart.log_relock_done(&mut target, rep.after_sr1, rep.after_sr2)?;
             on_progress(ProgressEvent {
@@ -1351,6 +1823,59 @@ where
 
         Ok(())
     })();
+
+    // 异常/取消退出时的 --relock 写保护统一恢复：
+    // 仅在链路健康且核已停机时尝试恢复原保护位；若链路已失联或恢复失败，记录 ProtectionUnknown 且绝不覆盖主错误。
+    let mut relock_cleanup_warning: Option<String> = None;
+    if loop_result.is_err()
+        && unlocked_for_relock
+        && relock_report.is_none()
+        && let Some(saved) = saved_lock.as_ref()
+        && saved.has_protection()
+    {
+        if target.link_health() == LinkHealth::Healthy && target.is_stopped().unwrap_or(false) {
+            let restore_res = {
+                let mut io = BackendStatusIo {
+                    target: &mut target,
+                    backend: &mut backend,
+                };
+                protect::restore_lock_state(&mut io, &model, saved)
+            };
+            match restore_res {
+                Ok(rep) => {
+                    on_progress(ProgressEvent {
+                        stage: ProgressStage::LockFlash,
+                        sector_index: total_sectors,
+                        total_sectors,
+                        file_offset: initial_file_offset + verified_bytes,
+                        flash_addr: initial_flash_addr,
+                        verified_bytes,
+                        total_bytes,
+                        message: format!(
+                            "异常收尾已恢复原写保护配置: SR1={:#04x}{}",
+                            rep.after_sr1,
+                            rep.after_sr2
+                                .map(|s2| format!(", SR2/CR={s2:#04x}"))
+                                .unwrap_or_default()
+                        ),
+                    });
+                }
+                Err(re) => {
+                    relock_cleanup_warning = Some(format!(
+                        "[ProtectionUnknown] 异常收尾恢复原写保护失败 (目标 SR1={:#04x}, SR2={:?}): {re}",
+                        saved.sr1, saved.sr2
+                    ));
+                }
+            }
+        } else {
+            relock_cleanup_warning = Some(format!(
+                "[ProtectionUnknown] 链路状态 {:?} 或目标未确认停机，无法自动恢复原写保护 (原 SR1={:#04x}, SR2={:?})，请人工核验 Flash 保护位",
+                target.link_health(),
+                saved.sr1,
+                saved.sr2
+            ));
+        }
+    }
 
     // 收尾：无论成功、取消还是失败，只要连接未断，都确认空闲、释放控制器、刷空串口并核实停机
     if !target.is_lost() {
@@ -1385,7 +1910,24 @@ where
         }
     }
 
-    loop_result?;
+    if let Err(err) = loop_result {
+        if let Some(warn) = relock_cleanup_warning {
+            eprintln!("警告: {warn}");
+            return Err(match err {
+                DownloadError::Hardware {
+                    stage,
+                    addr,
+                    message,
+                } => DownloadError::Hardware {
+                    stage,
+                    addr,
+                    message: format!("{message}; {warn}"),
+                },
+                other => other,
+            });
+        }
+        return Err(err);
+    }
 
     let elapsed = started_at.elapsed();
     let bus_desc = backend.read_mode_desc();
@@ -1433,10 +1975,10 @@ where
         ),
     });
 
-    Ok(DownloadReport {
+    Ok(TargetDownloadReport {
         chip_name: plan.chip.name.to_string(),
         controller: plan.controller,
-        configured_server,
+        configured_target,
         peer,
         cpuid,
         apb_clk_hz,

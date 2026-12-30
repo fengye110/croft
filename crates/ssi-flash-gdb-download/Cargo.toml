@@ -15,12 +15,14 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-default = ["cli"]
+default = ["cli", "jlink-usb"]
 cli = ["dep:clap", "dep:libc"]
+jlink-usb = ["croft-cortex-m3-debug/jlink-usb"]
 
 [dependencies]
 croft-cortex-m3-debug = { path = "../croft-cortex-m3-debug" }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+serde_json = { workspace = true }
 clap = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }

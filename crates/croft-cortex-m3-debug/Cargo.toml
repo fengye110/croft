@@ -4,6 +4,10 @@ version="0.2.0"
 edition="2024"
 license="MIT"
 
+[features]
+default = []
+jlink-usb = ["dep:libc"]
+
 [dependencies]
 anyhow="1"
 serde_json="1"
@@ -14,3 +18,4 @@ yaxpeax-arm="0.3"
 yaxpeax-arch="0.3"
 roxmltree="0.20"
 hex="0.4"
+libc={version="0.2",optional=true}

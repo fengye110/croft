@@ -298,6 +298,7 @@ tree-sitter-c = "0.24.2"
 [features]
 default = ["cortex-m3-debug"]
 cortex-m3-debug = ["dep:croft-cortex-m3-debug", "dep:ssi-flash-gdb-download"]
+jlink-usb = ["croft-cortex-m3-debug?/jlink-usb", "ssi-flash-gdb-download?/jlink-usb"]
 
 [dependencies]
 croft-gdb-mi = { path = "crates/croft-gdb-mi", version = "0.1.0" }

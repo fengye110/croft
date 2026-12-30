@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use croft_cortex_m3_debug::FlashTarget;
+use croft_cortex_m3_debug::{AccessClass, FlashTarget};
 
 use crate::{
     DownloadError,
@@ -169,7 +169,7 @@ impl UartController {
             if has_shadow {
                 let words: Vec<u32> = chunk.iter().map(|&b| b as u32).collect();
                 target
-                    .write_words_burst(sthr_addr, &words)
+                    .write_words_classed(sthr_addr, &words, AccessClass::UartShadow)
                     .map_err(|e| Self::err("uart-tx", sthr_addr, format!("批量写 STHR 失败: {e:#}")))?;
             } else {
                 for &b in chunk {

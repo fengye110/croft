@@ -1,4 +1,4 @@
-//! 主机侧 SSI SPI NOR Flash 烧录库（通过 GDB RSP 直控目标芯片外设）。
+//! 主机侧 SSI / SFC SPI NOR Flash 烧录库（支持 GDB RSP / TCP 与 J-Link USB SWD 双后端）。
 
 pub mod chip;
 pub mod download;
@@ -14,7 +14,15 @@ pub mod uart;
 use thiserror::Error;
 
 pub use chip::{ChipConfig, RegBit, lookup_chip};
-pub use download::{DownloadReport, ProgressEvent, ProgressStage, download, read_flash_region};
+pub use croft_cortex_m3_debug::{
+    DEFAULT_SWD_SPEED_KHZ, JlinkAccessStatus, JlinkProbeInfo, JlinkSelector, JlinkSnapshot,
+    MAX_SWD_SPEED_KHZ, MIN_SWD_SPEED_KHZ, TargetError, TargetErrorCode, TargetPeer, TargetSpec,
+    enumerate_jlink_probes,
+};
+pub use download::{
+    DownloadReport, ProgressEvent, ProgressStage, TargetDownloadReport, download, download_target,
+    read_flash_region, read_flash_region_with_target,
+};
 pub use nor::{
     FlashModel, FlashOp, MAX_3BYTE_END_ADDR, PAGE_SIZE, QeMethod, SECTOR_SIZE, lookup_model,
     resolve_model,
@@ -23,8 +31,9 @@ pub use protect::{
     LockReport, LockSelection, ProtectScheme, RelockReport, SavedLockState, UnlockReport, plan_lock,
 };
 pub use request::{
-    BusWidthMode, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadPlan, DownloadRequest, DumpPlan,
-    FlashController, GdbServerAddr, LockRequest, SectorOp, WritePlan, build_sector_ops,
+    BusWidthMode, ConnectionInput, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadOptions, DownloadPlan,
+    DownloadRequest, DumpPlan, FlashController, GdbServerAddr, LockRequest, SectorOp,
+    TargetConnection, TargetDownloadPlan, TargetDownloadRequest, WritePlan, build_sector_ops,
     parse_aligned_base, parse_gdb_server, parse_size_or_addr, parse_ssi_base,
 };
 pub use sfdp::SfdpInfo;
@@ -41,8 +50,8 @@ pub enum DownloadError {
     #[error("已禁止写入目标（CROFT_M3_ALLOW_WRITES=0）")]
     WriteDisabled,
 
-    /// 连接 GDB Server 失败（CLI 退出码 `1`）。
-    #[error("连接 GDB Server {addr} 失败: {message}")]
+    /// 连接目标（GDB Server 或 J-Link USB）失败（CLI 退出码 `1`）。
+    #[error("连接目标 {addr} 失败: {message}")]
     Connect { addr: String, message: String },
 
     /// 硬件/协议操作失败（CLI 退出码 `1`）。

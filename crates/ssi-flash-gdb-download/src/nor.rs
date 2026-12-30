@@ -747,8 +747,24 @@ pub fn erase_block(
     model: &FlashModel,
     chunk: EraseChunk,
 ) -> Result<(), DownloadError> {
+    erase_block_with_idle_work(target, ssi, model, chunk, |_| Ok(()))
+}
+
+/// 擦除单个 Flash 块，并在发出擦除命令后、等待 `WIP=0` 之前执行一段不触碰 Flash/SSI 的空闲工作
+/// （例如趁 Flash 芯片内部物理擦除间隙向目标 eSRAM 预装载首块镜像数据，零额外等待开销）。
+pub fn erase_block_with_idle_work<F>(
+    target: &mut FlashTarget,
+    ssi: &mut SsiController,
+    model: &FlashModel,
+    chunk: EraseChunk,
+    idle_work: F,
+) -> Result<(), DownloadError>
+where
+    F: FnOnce(&mut FlashTarget) -> Result<(), DownloadError>,
+{
     write_enable_checked(target, ssi, chunk.addr, "erase")?;
     ssi.tx_only(target, FREQ_WRITE_HZ, chunk.cmd, Some(chunk.addr), &[])?;
+    idle_work(target)?;
     let timeout_ms = if chunk.size >= BLOCK_SIZE_32K {
         model.erase_timeout_ms.max(10_000)
     } else {

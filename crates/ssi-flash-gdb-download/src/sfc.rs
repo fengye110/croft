@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use croft_cortex_m3_debug::FlashTarget;
+use croft_cortex_m3_debug::{AccessClass, FlashTarget};
 
 use crate::{
     DownloadError,
@@ -321,7 +321,7 @@ impl SfcController {
                 .and_then(|a| a.checked_add(off as u32))
                 .ok_or_else(|| DownloadError::InvalidArg("SFC 映射读地址溢出".into()))?;
             let part = target
-                .read_mem(mem_addr, chunk_len)
+                .read_mem_classed(mem_addr, chunk_len, AccessClass::SfcWindow)
                 .map_err(|e| DownloadError::Hardware {
                     stage: "sfc-read",
                     addr: Some(mem_addr),
@@ -428,7 +428,7 @@ impl SfcController {
                 .checked_add(flash_off)
                 .ok_or_else(|| DownloadError::InvalidArg("SFC 映射写地址溢出".into()))?;
             target
-                .write_mem(mem_addr, &data[off..end])
+                .write_mem_classed(mem_addr, &data[off..end], AccessClass::SfcWindow)
                 .map_err(|e| DownloadError::Hardware {
                     stage: "write",
                     addr: Some(flash_off),
