@@ -3,8 +3,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
-    sync::mpsc::{RecvTimeoutError, sync_channel},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{RecvTimeoutError, sync_channel},
+    },
+    time::{Duration, Instant},
 };
 mod image;
 mod locals;
@@ -102,6 +105,67 @@ impl FlashTarget {
     /// 写入单个 4 字节对齐的 32 位 MMIO 寄存器（单条 `M<addr>,4:<hex>` 报文）。
     pub fn write32(&mut self, addr: u32, val: u32) -> Result<()> {
         self.client.write32(addr, val)
+    }
+
+    /// 以单条多字节 RSP 报文批量读取连续 32 位小端寄存器（如 `SSI DR0..DR35`）。
+    pub fn read_words_burst(&mut self, addr: u32, count: usize) -> Result<Vec<u32>> {
+        self.client.read_words(addr, count)
+    }
+
+    /// 以单条多字节 RSP 报文（优先二进制 `X`，自动回退 `M`）批量写入连续 32 位小端寄存器。
+    pub fn write_words_burst(&mut self, addr: u32, words: &[u32]) -> Result<()> {
+        self.client.write_words(addr, words)
+    }
+
+    /// 在目标 Cortex-M3 上执行已写入 eSRAM 的位置无关 Thumb-2 辅助例程并等待 `BKPT #0` 停机，返回 `r0`。
+    ///
+    /// - 若远端 GDB Server 拒绝 `P` 写寄存器或 `c` 运行（如只允许内存访问的模拟通道），
+    ///   返回 `Ok(None)` 供上层无缝回退到纯 MMIO 路径；
+    /// - 若超时或用户取消，自动发送 Ctrl-C 中断尝试恢复停机状态后再返回错误。
+    pub fn exec_ram_stub(
+        &mut self,
+        entry_addr: u32,
+        sp: u32,
+        arg_addr: u32,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Option<u32>> {
+        // 先试写 r0；若远端明确返回 E01 等拒绝错误，则判定不支持 RAM 执行并平滑回退
+        if let Err(e) = self.client.write_reg("r0", arg_addr) {
+            if !self.client.lost {
+                return Ok(None);
+            }
+            return Err(e);
+        }
+        self.client.write_reg("sp", sp & !7)?;
+        self.client.write_reg("lr", 0xFFFF_FFFF)?;
+        self.client.write_reg("xpsr", 0x0100_0000)?; // Thumb bit T=1, Thread mode
+        self.client.write_reg("pc", entry_addr & !1)?;
+
+        self.client.run(false)?;
+        let deadline = Instant::now() + timeout;
+        let mut interrupted = false;
+        loop {
+            if let Some(reply) = self.client.poll()? {
+                if rsp::stopped(&reply) {
+                    if interrupted {
+                        let pc = self.client.read_reg("pc").ok();
+                        let xpsr = self.client.read_reg("xpsr").ok();
+                        bail!(
+                            "RAM stub execution aborted or timed out (stop={reply}, pc={pc:#x?}, xpsr={xpsr:#x?})"
+                        );
+                    }
+                    let r0 = self.client.read_reg("r0")?;
+                    return Ok(Some(r0));
+                }
+            }
+            if !interrupted && (cancel.load(Ordering::Relaxed) || Instant::now() >= deadline) {
+                let _ = self.client.interrupt();
+                interrupted = true;
+            } else if interrupted && Instant::now() >= deadline + Duration::from_secs(2) {
+                bail!("RAM stub failed to halt after interrupt");
+            }
+        }
     }
 }
 

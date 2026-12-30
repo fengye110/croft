@@ -311,6 +311,11 @@ pub fn resolve(cfg: &DebugConfig, ctx: &SubstCtx) -> Result<ResolvedConfig, Stri
             "size",
             "chip",
             "sfc",
+            "4line",
+            "2line",
+            "1line",
+            "25mhz",
+            "uart",
             "unlock",
             "lock-size",
             "lock-offset",
@@ -713,5 +718,23 @@ mod write_flash_tests {
         let rc_dump = resolve(&dump_cfg, &ctx()).unwrap();
         assert_eq!(rc_dump.extra["dump-flash"], "/work/n20/out.bin");
         assert_eq!(rc_dump.extra["size"], "100k");
+
+        let bus_cfg = parse_launch_json(
+            r#"{"configurations":[{
+                "name":"Bus25M",
+                "type":"write-flash",
+                "request":"launch",
+                "bin":"fw.bin",
+                "2line":true,
+                "25mhz":true,
+                "uart":true
+            }]}"#,
+            ".croft/launch.json",
+        )
+        .remove(0);
+        let rc_bus = resolve(&bus_cfg, &ctx()).unwrap();
+        assert_eq!(rc_bus.extra["2line"], true);
+        assert_eq!(rc_bus.extra["25mhz"], true);
+        assert_eq!(rc_bus.extra["uart"], true);
     }
 }

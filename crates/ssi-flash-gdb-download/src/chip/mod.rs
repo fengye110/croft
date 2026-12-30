@@ -1,7 +1,7 @@
 //! 芯片配置与时钟初始化模块。
 //!
-//! 所有芯片特有的基址（eSRAM、SYSCTL、SSI、UART）及门控/复位位全部收敛在
-//! `ChipConfig` 中，通用驱动模块（`ssi.rs`、`uart.rs`）不写死任何绝对地址。
+//! 所有芯片特有的基址（eSRAM、SYSCTL、SSI、SFC、UART）及门控/复位位全部收敛在
+//! `ChipConfig` 中，通用驱动模块（`ssi.rs`、`sfc.rs`、`uart.rs`）不写死任何绝对地址。
 
 pub mod n20;
 
@@ -40,8 +40,10 @@ impl RegBit {
 /// 芯片时钟初始化策略标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockProfile {
-    /// N20 SYSCTL 25 MHz OSC + PLL0/PLL1 bypass（参考 `spiburn/src/main.c::SystemInit`）。
+    /// N20 SYSCTL 自动切至 PLL1=500MHz -> APB=50MHz（不支持 PLL 时回退 25 MHz OSC）。
     N20Osc25Mhz,
+    /// 无 SYSCTL 模块：跳过所有时钟/门控/复位寄存器访问，APB 固定为 25 MHz（对应 `--25mhz`）。
+    Fixed25MhzNoSysctl,
 }
 
 /// 目标芯片硬件配置（外设基址均参数化，支持多芯片扩展）。
@@ -63,7 +65,7 @@ pub struct ChipConfig {
     pub sfc_mem_base: Option<u32>,
     pub sfc_ahb_clk_gate: Option<RegBit>,
     pub sfc_clk_gate: Option<RegBit>,
-    /// 板端状态串口基址。
+    /// 板端状态串口基址（仅传 `--uart` 时初始化并打印状态）。
     pub uart_base: u32,
     pub uart_clk_gate: Option<RegBit>,
     pub uart_reset: Option<RegBit>,
@@ -87,6 +89,19 @@ impl ChipConfig {
         if let Some(m) = mem_base {
             self.sfc_mem_base = Some(m);
         }
+        self
+    }
+
+    /// `--25mhz` 无 SYSCTL 模式：禁用所有 SYSCTL 时钟修改、门控与复位操作，固定 APB 为 25 MHz。
+    pub fn with_fixed_25mhz_no_sysctl(mut self) -> Self {
+        self.clock_profile = ClockProfile::Fixed25MhzNoSysctl;
+        self.osc_clk_hz = 25_000_000;
+        self.ssi_clk_gate = None;
+        self.ssi_reset = None;
+        self.sfc_ahb_clk_gate = None;
+        self.sfc_clk_gate = None;
+        self.uart_clk_gate = None;
+        self.uart_reset = None;
         self
     }
 
@@ -168,5 +183,6 @@ pub fn pulse_reset(
 pub fn init_clocks(target: &mut FlashTarget, chip: &ChipConfig) -> Result<u32, DownloadError> {
     match chip.clock_profile {
         ClockProfile::N20Osc25Mhz => n20::init_clocks(target, chip),
+        ClockProfile::Fixed25MhzNoSysctl => Ok(25_000_000),
     }
 }

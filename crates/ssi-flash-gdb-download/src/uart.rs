@@ -19,6 +19,8 @@ const UART_FCR_OFF: u32 = 0x08;
 const UART_LCR_OFF: u32 = 0x0C;
 const UART_MCR_OFF: u32 = 0x10;
 const UART_LSR_OFF: u32 = 0x14;
+/// DW_apb_uart Shadow THR 窗口（`STHR0..STHR15`，16 个连续 32 位寄存器，当 `CPR.SHADOW(bit 10)=1` 时可用）
+const UART_STHR_BASE_OFF: u32 = 0x30;
 const UART_DLF_OFF: u32 = 0xC0;
 const UART_CPR_OFF: u32 = 0xF4;
 
@@ -32,6 +34,7 @@ const UART_POLL_TIMEOUT: Duration = Duration::from_millis(500);
 /// DW_apb_uart 控制器句柄（不持有绝对常量，所有访问基于 `self.base`）。
 #[derive(Debug, Clone)]
 pub struct UartController {
+    enabled: bool,
     base: u32,
     baud_rate: u32,
     apb_clk_hz: u32,
@@ -40,6 +43,35 @@ pub struct UartController {
 }
 
 impl UartController {
+    /// 创建一个禁用状态的串口句柄（不传 `--uart` 时使用，零 MMIO 访问，全部日志方法为空操作）。
+    pub const fn disabled(chip: &ChipConfig, apb_clk_hz: u32) -> Self {
+        Self {
+            enabled: false,
+            base: chip.uart_base,
+            baud_rate: chip.uart_baud,
+            apb_clk_hz,
+            tx_fifo_depth: chip.uart_tx_fifo_depth,
+            cpr: 0,
+        }
+    }
+
+    /// 仅当 `enable == true` 时初始化板端串口；否则返回禁用句柄（不访问任何 UART 寄存器）。
+    pub fn init_optional(
+        target: &mut FlashTarget,
+        chip: &ChipConfig,
+        apb_clk_hz: u32,
+        enable: bool,
+    ) -> Result<Self, DownloadError> {
+        if !enable {
+            return Ok(Self::disabled(chip, apb_clk_hz));
+        }
+        Self::init(target, chip, apb_clk_hz)
+    }
+
+    pub const fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// 初始化板端 UART（默认 115200 8N1、使能并复位收发 FIFO）。
     pub fn init(
         target: &mut FlashTarget,
@@ -98,6 +130,7 @@ impl UartController {
         Self::w32(target, base, UART_MCR_OFF, 0x00, "MCR")?;
 
         Ok(Self {
+            enabled: true,
             base,
             baud_rate,
             apb_clk_hz,
@@ -122,14 +155,26 @@ impl UartController {
         self.cpr
     }
 
-    /// 将字节流输出到串口。每次等待 `LSR.THRE` 空闲后写入不超过 FIFO 深度的块，
-    /// 兼顾不丢字节与减少 RSP 往返次数。
+    /// 将字节流输出到串口。若硬件支持 `CPR.SHADOW(bit 10)=1`，利用 `STHR0..STHR15`
+    /// 单条多字节 RSP 报文一次推送最多 16 字节，否则退回逐字节写 `THR`。
     pub fn write_bytes(&self, target: &mut FlashTarget, data: &[u8]) -> Result<(), DownloadError> {
+        if !self.enabled || data.is_empty() {
+            return Ok(());
+        }
         let burst = self.tx_fifo_depth.clamp(1, 16);
+        let has_shadow = (self.cpr & (1 << 10)) != 0;
+        let sthr_addr = self.base.wrapping_add(UART_STHR_BASE_OFF);
         for chunk in data.chunks(burst) {
             self.wait_lsr_bit(target, LSR_THRE, "THRE")?;
-            for &b in chunk {
-                Self::w32(target, self.base, UART_THR_DLL_OFF, b as u32, "THR")?;
+            if has_shadow {
+                let words: Vec<u32> = chunk.iter().map(|&b| b as u32).collect();
+                target
+                    .write_words_burst(sthr_addr, &words)
+                    .map_err(|e| Self::err("uart-tx", sthr_addr, format!("批量写 STHR 失败: {e:#}")))?;
+            } else {
+                for &b in chunk {
+                    Self::w32(target, self.base, UART_THR_DLL_OFF, b as u32, "THR")?;
+                }
             }
         }
         Ok(())
@@ -137,6 +182,9 @@ impl UartController {
 
     /// 输出一行以 `\r\n` 结尾的串口状态日志。
     pub fn write_line(&self, target: &mut FlashTarget, line: &str) -> Result<(), DownloadError> {
+        if !self.enabled {
+            return Ok(());
+        }
         let mut buf = Vec::with_capacity(line.len() + 2);
         buf.extend_from_slice(line.as_bytes());
         buf.extend_from_slice(b"\r\n");
@@ -145,6 +193,9 @@ impl UartController {
 
     /// 等待发送移位寄存器与 TX FIFO 完全刷空（`LSR.TEMT`）。
     pub fn flush(&self, target: &mut FlashTarget) -> Result<(), DownloadError> {
+        if !self.enabled {
+            return Ok(());
+        }
         self.wait_lsr_bit(target, LSR_TEMT, "TEMT")
     }
 
@@ -288,6 +339,48 @@ impl UartController {
         let line = format!(
             "[ssi-flash] write done addr={addr:#010x} size={size} sector={sector_idx}/{total_sectors}"
         );
+        self.write_line(target, &line)
+    }
+
+    pub fn log_erase_region_start(
+        &self,
+        target: &mut FlashTarget,
+        addr: u32,
+        size: usize,
+        blocks: usize,
+    ) -> Result<(), DownloadError> {
+        let line = format!("[ssi-flash] erase start addr={addr:#010x} size={size} blocks={blocks}");
+        self.write_line(target, &line)
+    }
+
+    pub fn log_erase_region_done(
+        &self,
+        target: &mut FlashTarget,
+        addr: u32,
+        size: usize,
+        blocks: usize,
+    ) -> Result<(), DownloadError> {
+        let line = format!("[ssi-flash] erase done addr={addr:#010x} size={size} blocks={blocks}");
+        self.write_line(target, &line)
+    }
+
+    pub fn log_write_region_start(
+        &self,
+        target: &mut FlashTarget,
+        addr: u32,
+        size: usize,
+    ) -> Result<(), DownloadError> {
+        let line = format!("[ssi-flash] write start addr={addr:#010x} size={size}");
+        self.write_line(target, &line)
+    }
+
+    pub fn log_write_region_done(
+        &self,
+        target: &mut FlashTarget,
+        addr: u32,
+        size: usize,
+    ) -> Result<(), DownloadError> {
+        let line = format!("[ssi-flash] write done addr={addr:#010x} size={size}");
         self.write_line(target, &line)
     }
 

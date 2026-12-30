@@ -45,6 +45,27 @@ impl std::fmt::Display for FlashController {
     }
 }
 
+/// SPI 总线线宽选择策略（默认 `Auto`：自动按 4 线 -> 2 线 -> 1 线探测降级；也可强制指定）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BusWidthMode {
+    #[default]
+    Auto,
+    Quad4Line,
+    Dual2Line,
+    Single1Line,
+}
+
+impl std::fmt::Display for BusWidthMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Quad4Line => f.write_str("4line"),
+            Self::Dual2Line => f.write_str("2line"),
+            Self::Single1Line => f.write_str("1line"),
+        }
+    }
+}
+
 /// 写保护加锁区间请求（`--lock-offset` 默认 `0`，`--lock-size` 必须大于 `0`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockRequest {
@@ -65,6 +86,12 @@ pub struct DownloadRequest {
     pub chip: String,
     /// 目标 Flash 控制器类型（默认 SSI，传 `--sfc` 时为 SFC）。
     pub controller: FlashController,
+    /// 总线线宽模式（默认 Auto：4线 -> 2线 -> 1线；可强制 `--4line` / `--2line` / `--1line`）。
+    pub bus_width: BusWidthMode,
+    /// `--25mhz`：目标无 SYSCTL 模块、无法修改时钟，固定 APB 为 25 MHz 并跳过全部 SYSCTL 寄存器访问。
+    pub fixed_apb_25mhz: bool,
+    /// `--uart`：显式启用板端串口初始化与状态输出（默认关闭，不访问 UART 寄存器）。
+    pub enable_uart: bool,
     /// 可选显式覆盖芯片默认的 SSI 基址（仅 SSI 模式有效，须非零且 4 字节对齐）。
     pub ssi_base: Option<u32>,
     /// 可选显式覆盖芯片默认的 SFC 寄存器基址（仅 SFC 模式有效，须非零且 4 字节对齐）。
@@ -143,6 +170,9 @@ impl DownloadRequest {
         }
 
         let mut chip = lookup_chip(&self.chip)?;
+        if self.fixed_apb_25mhz {
+            chip = chip.with_fixed_25mhz_no_sysctl();
+        }
         match self.controller {
             FlashController::Ssi => {
                 if self.sfc_reg_base.is_some() || self.sfc_mem_base.is_some() {
@@ -349,6 +379,9 @@ impl DownloadRequest {
             dump,
             chip,
             controller: self.controller,
+            bus_width: self.bus_width,
+            fixed_apb_25mhz: self.fixed_apb_25mhz,
+            enable_uart: self.enable_uart,
             unlock: self.unlock,
             lock: self.lock,
             relock: self.relock,
@@ -410,6 +443,9 @@ pub struct DownloadPlan {
     pub dump: Option<DumpPlan>,
     pub chip: ChipConfig,
     pub controller: FlashController,
+    pub bus_width: BusWidthMode,
+    pub fixed_apb_25mhz: bool,
+    pub enable_uart: bool,
     pub unlock: bool,
     pub lock: Option<LockRequest>,
     pub relock: bool,
@@ -738,6 +774,9 @@ mod tests {
             size: Some(16),
             chip: "n20".into(),
             controller: FlashController::Sfc,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: Some(0x3000_6000),
             sfc_reg_base: None,
             sfc_mem_base: None,
@@ -757,6 +796,9 @@ mod tests {
             size: Some(16),
             chip: "n20".into(),
             controller: FlashController::Ssi,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: Some(0x1004_1000),
             sfc_mem_base: None,
@@ -776,6 +818,9 @@ mod tests {
             size: Some(32),
             chip: "n20".into(),
             controller: FlashController::Sfc,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: Some(0x1005_0000),
             sfc_mem_base: Some(0x2A00_0000),
@@ -806,6 +851,9 @@ mod tests {
             size: None,
             chip: "n20".into(),
             controller: FlashController::Ssi,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: None,
             sfc_mem_base: None,
@@ -825,6 +873,9 @@ mod tests {
             size: Some(16),
             chip: "n20".into(),
             controller: FlashController::Ssi,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: None,
             sfc_mem_base: None,
@@ -847,6 +898,9 @@ mod tests {
             size: Some(16),
             chip: "n20".into(),
             controller: FlashController::Ssi,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: None,
             sfc_mem_base: None,
@@ -868,6 +922,9 @@ mod tests {
             size: Some(16),
             chip: "n20".into(),
             controller: FlashController::Sfc,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: None,
             sfc_mem_base: None,
@@ -893,6 +950,9 @@ mod tests {
             size: None,
             chip: "n20".into(),
             controller: FlashController::Ssi,
+            bus_width: BusWidthMode::Auto,
+            fixed_apb_25mhz: false,
+            enable_uart: false,
             ssi_base: None,
             sfc_reg_base: None,
             sfc_mem_base: None,

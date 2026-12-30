@@ -11,16 +11,20 @@ use croft_cortex_m3_debug::FlashTarget;
 use crate::{
     DownloadError,
     chip::{ChipConfig, ensure_clk_gate_on},
-    nor::{self, FlashModel, PAGE_SIZE, SECTOR_SIZE},
+    nor::{self, BLOCK_SIZE_32K, EraseChunk, FlashModel, PAGE_SIZE, SECTOR_SIZE},
+    request::BusWidthMode,
+    sfdp::{self, CMD_READ_SFDP, SfdpInfo},
 };
 
-// SFC 控制寄存器相对 `sfc_reg_base` 的偏移（来自 `spiburn/src/sfc.c`）
+// SFC 控制寄存器相对 `sfc_reg_base` 的偏移（来自 `spiburn/src/sfc.c` 与 `drv_sfc.c`）
 const SFC_REG_START_OFF: u32 = 0x000;
 const SFC_REG_DATA_OFF: u32 = 0x004;
 const SFC_REG_CMD_OFF: u32 = 0x008;
 const SFC_REG_ADDR_OFF: u32 = 0x00C;
 const SFC_CTRL1_OFF: u32 = 0x010;
 const SFC_CTRL2_OFF: u32 = 0x014;
+const SFC_MEM_CMD_OFF: u32 = 0x020;
+const SFC_MEMRD_OFF: u32 = 0x024;
 const SFC_CACHE_OFF: u32 = 0x030;
 
 // 标准 SPI NOR 命令
@@ -28,10 +32,12 @@ const CMD_WRITE_STATUS: u8 = 0x01;
 const CMD_WRITE_DISABLE: u8 = 0x04;
 const CMD_READ_STATUS1: u8 = 0x05;
 const CMD_WRITE_ENABLE: u8 = 0x06;
+const CMD_FAST_READ_1LINE: u8 = 0x0B;
 const CMD_READ_CONFIG: u8 = 0x15;
 const CMD_SECTOR_ERASE_4K: u8 = 0x20;
 const CMD_WRITE_STATUS2: u8 = 0x31;
 const CMD_READ_STATUS2: u8 = 0x35;
+const CMD_FAST_READ_QUAD_OUT: u8 = 0x6B;
 const CMD_READ_JEDEC_ID: u8 = 0x9F;
 
 const SR1_WIP: u8 = 1 << 0;
@@ -51,6 +57,11 @@ const fn addr_bytes(bytes: u32) -> u32 {
 }
 
 #[inline]
+const fn addr_dummy_bytes(bytes: u32) -> u32 {
+    (bytes * 8) << 24
+}
+
+#[inline]
 const fn rx_bytes(bytes: u32) -> u32 {
     (bytes * 8) << 8
 }
@@ -65,10 +76,12 @@ const fn tx_bytes(bytes: u32) -> u32 {
 pub struct SfcController {
     reg_base: u32,
     mem_base: u32,
+    bus_lines: u8,
+    read_cmd: u8,
 }
 
 impl SfcController {
-    /// 初始化 SFC 控制器：打开时钟门控并关闭 SFC Cache（保留芯片上电配好的 MEM_CMD/MEMRD）。
+    /// 初始化 SFC 控制器：打开时钟门控并关闭 SFC Cache（总线宽度由 `negotiate_bus_width` 协商）。
     pub fn init(target: &mut FlashTarget, chip: &ChipConfig) -> Result<Self, DownloadError> {
         let reg_base = chip.sfc_reg_base.ok_or_else(|| {
             DownloadError::InvalidArg(format!("芯片 {} 未配置 sfc_reg_base", chip.name))
@@ -87,7 +100,118 @@ impl SfcController {
         // 关闭 SFC 缓存，确保通过 `sfc_mem_base` 读回校验直达 Flash 而不是命中旧缓存。
         Self::w32(target, reg_base, SFC_CACHE_OFF, 0, "SFC_CACHE")?;
 
-        Ok(Self { reg_base, mem_base })
+        Ok(Self {
+            reg_base,
+            mem_base,
+            bus_lines: 1,
+            read_cmd: CMD_FAST_READ_1LINE,
+        })
+    }
+
+    /// 按 `BusWidthMode` 协商 SFC 读总线宽度：Auto 自动尝试 4 线 (`0x6B`) -> 2 线 (`0x3B`) -> 1 线 (`0x0B`)；
+    /// 强制模式（`--4line`/`--2line`）若硬件校验不一致则直接报错。
+    pub fn negotiate_bus_width(
+        &mut self,
+        target: &mut FlashTarget,
+        model: &FlashModel,
+        mode: BusWidthMode,
+        quad_qe_ready: bool,
+    ) -> Result<(), DownloadError> {
+        let set_mem_read = |t: &mut FlashTarget, cmd: u8, lines: u8| -> Result<(), DownloadError> {
+            let line_bits = match lines {
+                4 => 1u32 << 18, // rd-data-quad
+                2 => 1u32 << 19, // rd-data-dual
+                _ => 0,
+            };
+            Self::w32(
+                t,
+                self.reg_base,
+                SFC_MEM_CMD_OFF,
+                (8u32 << 24) | ((cmd as u32) << 8) | 0x02,
+                "SFC_MEM_CMD",
+            )?;
+            Self::w32(
+                t,
+                self.reg_base,
+                SFC_MEMRD_OFF,
+                line_bits | (8u32 << 12) | 24 | (1u32 << 21),
+                "SFC_MEMRD",
+            )
+        };
+
+        // 先切 1-line 0x0B 读取前 16 字节作为基准
+        set_mem_read(target, CMD_FAST_READ_1LINE, 1)?;
+        if mode == BusWidthMode::Single1Line {
+            self.bus_lines = 1;
+            self.read_cmd = CMD_FAST_READ_1LINE;
+            return Ok(());
+        }
+        let ref_1line = target.read_mem(self.mem_base, 16).ok();
+        let has_entropy = ref_1line
+            .as_ref()
+            .is_some_and(|b| b.len() == 16 && b.iter().any(|&x| x != b[0]));
+
+        // 1) 尝试 4 线 0x6B（仅在有非平凡样本且校验一致时才启用，防止未接 IO2/IO3 误判）
+        if matches!(mode, BusWidthMode::Auto | BusWidthMode::Quad4Line) {
+            if model.read_4line.is_some() && quad_qe_ready {
+                let cmd4 = model.read_4line.map_or(CMD_FAST_READ_QUAD_OUT, |o| o.opcode);
+                set_mem_read(target, cmd4, 4)?;
+                let got4 = target.read_mem(self.mem_base, 16).ok();
+                let ok4 = match (&ref_1line, &got4) {
+                    (Some(r1), Some(r4)) if has_entropy => r1 == r4,
+                    (Some(r1), Some(r4)) if mode == BusWidthMode::Quad4Line => r1 == r4,
+                    _ => false,
+                };
+                if ok4 {
+                    self.bus_lines = 4;
+                    self.read_cmd = cmd4;
+                    return Ok(());
+                }
+            }
+            if mode == BusWidthMode::Quad4Line {
+                set_mem_read(target, CMD_FAST_READ_1LINE, 1)?;
+                return Err(DownloadError::Hardware {
+                    stage: "bus-width",
+                    addr: Some(self.reg_base),
+                    message: format!(
+                        "SFC 强制 --4line 校验失败: {} 4 线读与 1 线基准不一致（请检查 IO2/IO3 连线与 QE 位）",
+                        model.name
+                    ),
+                });
+            }
+        }
+
+        // 2) 尝试 2 线 0x3B
+        if matches!(mode, BusWidthMode::Auto | BusWidthMode::Dual2Line) {
+            if let Some(op2) = model.read_2line {
+                set_mem_read(target, op2.opcode, 2)?;
+                let got2 = target.read_mem(self.mem_base, 16).ok();
+                if let (Some(r1), Some(r2)) = (&ref_1line, &got2)
+                    && r1 == r2
+                {
+                    self.bus_lines = 2;
+                    self.read_cmd = op2.opcode;
+                    return Ok(());
+                }
+            }
+            if mode == BusWidthMode::Dual2Line {
+                set_mem_read(target, CMD_FAST_READ_1LINE, 1)?;
+                return Err(DownloadError::Hardware {
+                    stage: "bus-width",
+                    addr: Some(self.reg_base),
+                    message: format!(
+                        "SFC 强制 --2line 校验失败: {} 2 线读与 1 线基准不一致",
+                        model.name
+                    ),
+                });
+            }
+        }
+
+        // 3) 回退 1 线 0x0B
+        set_mem_read(target, CMD_FAST_READ_1LINE, 1)?;
+        self.bus_lines = 1;
+        self.read_cmd = CMD_FAST_READ_1LINE;
+        Ok(())
     }
 
     pub const fn reg_base(&self) -> u32 {
@@ -98,8 +222,72 @@ impl SfcController {
         self.mem_base
     }
 
-    /// 探测 SFC 挂载的 Flash JEDEC ID（只读，不擅自修改写保护状态）。
-    pub fn probe(&self, target: &mut FlashTarget) -> Result<FlashModel, DownloadError> {
+    pub const fn bus_lines(&self) -> u8 {
+        self.bus_lines
+    }
+
+    pub fn mode_desc(&self) -> String {
+        format!("{}-line(rd={:#04x})", self.bus_lines, self.read_cmd)
+    }
+
+    /// 通过 SFC 命令寄存器读取任意偏移的 4 字节 SFDP 数据（`0x5A + 3B addr + 1B dummy`）。
+    fn read_sfdp_bytes(
+        &self,
+        target: &mut FlashTarget,
+        addr: u32,
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(len);
+        let mut off = 0usize;
+        while off < len {
+            let n = (len - off).min(4) as u32;
+            Self::w32(target, self.reg_base, SFC_REG_DATA_OFF, 0, "SFC_REG_DATA").ok()?;
+            Self::w32(
+                target,
+                self.reg_base,
+                SFC_CTRL1_OFF,
+                cmd_bytes(1) | addr_bytes(3) | addr_dummy_bytes(1),
+                "SFC_CTRL1",
+            )
+            .ok()?;
+            Self::w32(
+                target,
+                self.reg_base,
+                SFC_CTRL2_OFF,
+                rx_bytes(n) | tx_bytes(0),
+                "SFC_CTRL2",
+            )
+            .ok()?;
+            Self::w32(
+                target,
+                self.reg_base,
+                SFC_REG_ADDR_OFF,
+                (addr + off as u32) << 8,
+                "SFC_REG_ADDR",
+            )
+            .ok()?;
+            self.send_cmd(target, CMD_READ_SFDP, Some(addr + off as u32)).ok()?;
+            let raw = Self::r32(target, self.reg_base, SFC_REG_DATA_OFF, "SFC_REG_DATA").ok()?;
+            // SFC_REG_DATA 大端移入：最高有效字节先到，按 n 字节从高位到低位提取
+            for i in 0..n {
+                let shift = (n - 1 - i) * 8;
+                out.push(((raw >> shift) & 0xFF) as u8);
+            }
+            off += n as usize;
+        }
+        Some(out)
+    }
+
+    pub fn read_sfdp(&self, target: &mut FlashTarget) -> Option<SfdpInfo> {
+        let hdr_vec = self.read_sfdp_bytes(target, 0, 16)?;
+        let hdr: [u8; 16] = hdr_vec.try_into().ok()?;
+        let (major, minor, ptp, dwords) = sfdp::parse_sfdp_header(&hdr)?;
+        let bfpt = self.read_sfdp_bytes(target, ptp, dwords * 4)?;
+        sfdp::parse_sfdp_bfpt(&hdr, major, minor, &bfpt)
+    }
+
+    /// 探测 SFC 挂载的 Flash JEDEC ID 与 SFDP，结合静态表识别型号（只读，不擅自修改写保护状态）。
+    pub fn probe(&self, target: &mut FlashTarget) -> Result<(FlashModel, Option<SfdpInfo>), DownloadError> {
         let raw_id = self.reg_read(target, CMD_READ_JEDEC_ID, 3)?;
         let jedec_id = raw_id & 0x00FF_FFFF;
         let mfr = ((jedec_id >> 16) & 0xFF) as u8;
@@ -111,16 +299,12 @@ impl SfcController {
             });
         }
 
-        nor::lookup_model(jedec_id).ok_or_else(|| DownloadError::Hardware {
-            stage: "sfc-probe",
-            addr: Some(self.reg_base),
-            message: format!(
-                "未识别的 SFC Flash 型号: JEDEC ID={jedec_id:#08x}，拒绝继续操作"
-            ),
-        })
+        let sfdp_info = self.read_sfdp(target);
+        let model = nor::resolve_model(jedec_id, sfdp_info.as_ref())?;
+        Ok((model, sfdp_info))
     }
 
-    /// 通过 `sfc_mem_base + start_addr` 直接读取 Flash 数据（每次最多 4096 字节）。
+    /// 通过 `sfc_mem_base + start_addr` 直接读取 Flash 数据（每次最多 64 KiB，由 RSP 按 4 KiB 分包）。
     pub fn read_data(
         &self,
         target: &mut FlashTarget,
@@ -130,7 +314,7 @@ impl SfcController {
         let mut out = Vec::with_capacity(len);
         let mut off = 0usize;
         while off < len {
-            let chunk_len = (len - off).min(SECTOR_SIZE as usize);
+            let chunk_len = (len - off).min(65_536);
             let mem_addr = self
                 .mem_base
                 .checked_add(start_addr)
@@ -149,19 +333,14 @@ impl SfcController {
         Ok(out)
     }
 
-    /// 擦除单个 4 KiB 扇区：发写使能（核对 WEL）+ 0x20 命令 + 轮询 WIP 清零。
-    pub fn erase_sector_4k(
+    /// 按 `EraseChunk` 擦除单个块（4 KiB `0x20` / 32 KiB `0x52` / 64 KiB `0xD8`）。
+    pub fn erase_block(
         &self,
         target: &mut FlashTarget,
         model: &FlashModel,
-        sector_base: u32,
+        chunk: EraseChunk,
     ) -> Result<(), DownloadError> {
-        if !sector_base.is_multiple_of(SECTOR_SIZE as u32) {
-            return Err(DownloadError::InvalidArg(format!(
-                "SFC 扇区擦除地址未按 4 KiB 对齐: {sector_base:#010x}"
-            )));
-        }
-        self.write_enable_checked(target, sector_base, "erase")?;
+        self.write_enable_checked(target, chunk.addr, "erase")?;
         Self::w32(
             target,
             self.reg_base,
@@ -174,19 +353,98 @@ impl SfcController {
             target,
             self.reg_base,
             SFC_REG_ADDR_OFF,
-            sector_base << 8,
+            chunk.addr << 8,
             "SFC_REG_ADDR",
         )?;
-        self.send_cmd(target, CMD_SECTOR_ERASE_4K, Some(sector_base))?;
+        self.send_cmd(target, chunk.cmd, Some(chunk.addr))?;
+        let timeout_ms = if chunk.size >= BLOCK_SIZE_32K {
+            model.erase_timeout_ms.max(10_000)
+        } else {
+            model.erase_timeout_ms
+        };
         self.wait_wip_clear(
             target,
-            Duration::from_millis(model.erase_timeout_ms),
+            Duration::from_millis(timeout_ms),
             "erase",
-            Some(sector_base),
+            Some(chunk.addr),
         )
     }
 
-    /// 将 4096 字节按 256 字节页直接写入 `sfc_mem_base + sector_base`，每页写后等待 WIP 清零。
+    /// 擦除单个 4 KiB 扇区：发写使能（核对 WEL）+ 0x20 命令 + 轮询 WIP 清零。
+    pub fn erase_sector_4k(
+        &self,
+        target: &mut FlashTarget,
+        model: &FlashModel,
+        sector_base: u32,
+    ) -> Result<(), DownloadError> {
+        if !sector_base.is_multiple_of(SECTOR_SIZE as u32) {
+            return Err(DownloadError::InvalidArg(format!(
+                "SFC 扇区擦除地址未按 4 KiB 对齐: {sector_base:#010x}"
+            )));
+        }
+        self.erase_block(
+            target,
+            model,
+            EraseChunk {
+                addr: sector_base,
+                size: SECTOR_SIZE as u32,
+                cmd: CMD_SECTOR_ERASE_4K,
+            },
+        )
+    }
+
+    /// 连续高速写入任意长度已擦除区间：跳过全 `0xFF` 页，按 4 KiB 大块通过二进制 RSP `X` 报文
+    /// 直接写入 `sfc_mem_base`（参考 `drv_sfc.c::sfc_fal_write`，每大块末尾等待一次 WIP）。
+    pub fn program_region(
+        &self,
+        target: &mut FlashTarget,
+        model: &FlashModel,
+        start_addr: u32,
+        data: &[u8],
+    ) -> Result<(), DownloadError> {
+        let page_timeout = Duration::from_millis(model.page_prog_timeout_ms);
+        let page_sz = PAGE_SIZE as usize;
+        let mut off = 0usize;
+
+        while off < data.len() {
+            // 跳过连续全 0xFF 页（擦除后已为 0xFF）
+            let page_end = (off + page_sz).min(data.len());
+            if data[off..page_end].iter().all(|&b| b == 0xFF) {
+                off = page_end;
+                continue;
+            }
+            // 合并最多 4 KiB 连续非全 FF 数据为一次大块写入
+            let mut end = page_end;
+            while end < data.len() && (end - off) < SECTOR_SIZE as usize {
+                let next_end = (end + page_sz).min(data.len());
+                if data[end..next_end].iter().all(|&b| b == 0xFF) {
+                    break;
+                }
+                end = next_end;
+            }
+            let flash_off = start_addr + off as u32;
+            let mem_addr = self
+                .mem_base
+                .checked_add(flash_off)
+                .ok_or_else(|| DownloadError::InvalidArg("SFC 映射写地址溢出".into()))?;
+            target
+                .write_mem(mem_addr, &data[off..end])
+                .map_err(|e| DownloadError::Hardware {
+                    stage: "write",
+                    addr: Some(flash_off),
+                    message: format!(
+                        "直接写入 SFC 映射内存 {mem_addr:#010x} ({}B) 失败: {e:#}",
+                        end - off
+                    ),
+                })?;
+            self.wait_wip_clear(target, page_timeout, "write", Some(flash_off))?;
+            off = end;
+        }
+        let _ = self.reg_write(target, CMD_WRITE_DISABLE, &[]);
+        Ok(())
+    }
+
+    /// 将 4096 字节写入单个扇区（委托给大块通道）。
     pub fn program_sector_4k(
         &self,
         target: &mut FlashTarget,
@@ -200,29 +458,7 @@ impl SfcController {
                 data.len()
             )));
         }
-        let page_timeout = Duration::from_millis(model.page_prog_timeout_ms);
-        let page_sz = PAGE_SIZE as usize;
-
-        for (page_idx, page_slice) in data.chunks(page_sz).enumerate() {
-            let flash_off = sector_base + (page_idx * page_sz) as u32;
-            let mem_addr = self
-                .mem_base
-                .checked_add(flash_off)
-                .ok_or_else(|| DownloadError::InvalidArg("SFC 映射写地址溢出".into()))?;
-            target
-                .write_mem(mem_addr, page_slice)
-                .map_err(|e| DownloadError::Hardware {
-                    stage: "write",
-                    addr: Some(flash_off),
-                    message: format!(
-                        "直接写入 SFC 映射内存 {mem_addr:#010x} ({}B) 失败: {e:#}",
-                        page_slice.len()
-                    ),
-                })?;
-            self.wait_wip_clear(target, page_timeout, "write", Some(flash_off))?;
-        }
-        let _ = self.reg_write(target, CMD_WRITE_DISABLE, &[]);
-        Ok(())
+        self.program_region(target, model, sector_base, data)
     }
 
     /// 任务收尾：等待 Flash 空闲、发送 Write Disable 并确保 SFC Cache 关闭。

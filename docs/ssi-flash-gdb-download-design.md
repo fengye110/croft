@@ -4,7 +4,7 @@
 
 在主机上提供独立的 Linux ELF 工具 `ssi-flash-gdb-download` 和 Rust 库 `ssi_flash_gdb_download`。Croft 从 `launch.json` 启动一次 `write-flash` 任务，直接调用同一套库。两种入口都通过现有 `croft-cortex-m3-debug` 连接已运行的 GDB Server，将原始 `.bin` 文件的指定区间写到目标芯片的 SSI SPI NOR Flash（首版内置 `n20` 芯片配置）。
 
-**核心约定：** 每次处理一个 **4 KiB（4096 字节）Flash 扇区**，固定复用所选芯片配置中 `esram_base` 开始的 4 KiB eSRAM（N20 为 `0x20000000`）。整扇区直接写入 BIN 数据；不足整扇区时，先把原扇区读入 eSRAM，再覆盖指定字节。随后擦除、写回并校验整个扇区，成功后进入下一轮。Cortex-M3 全程停机，所有操作由主机 `ssi-flash-gdb-download` 通过 GDB 远程串行协议（RSP）读写内存和外设寄存器完成，不使用 DMA。**所有外设基址（SSI、SFC 寄存器/映射内存、UART、SYSCTL、eSRAM）均由芯片配置提供，驱动层不写死任何绝对地址**；默认烧录到 SSI 控制器，传入 `--sfc`（或 JSON `"sfc": true`）时烧录到 SFC 控制器控制的 Flash（通过内存映射基址直接读写，写前经 SFC 命令寄存器发送写使能与 4 KiB 擦除指令）。烧录前按参考 `main.c` 完成时钟初始化并初始化板端 UART，在 Flash 读取、擦除、写入的启动与完成节点均通过串口输出状态（含地址、大小与结果）。
+**核心约定：** 支持跨多扇区大块流式烧录（不局限于单次 4 KiB）：仅首尾未按 4 KiB 对齐时预读保留原扇区字节，随后按 `64 KiB (0xD8)` / `32 KiB (0x52)` / `4 KiB (0x20)` 贪心块擦除覆盖区间（**擦除后不做全 `0xFF` 回读检查**），再分 64 KiB 批次高速连续烧录（自动跳过全 `0xFF` 页），**全部烧录完成后一次性连续读回整个写入区间逐字节校验**。Cortex-M3 全程停机，所有操作由主机 `ssi-flash-gdb-download` 通过 GDB RSP 多字节批量报文（`m` 4 KiB 读、优先二进制 `X` 写自动回退 `M`、`SSI DR0..DR35` / `UART STHR0..STHR15` 连续字窗口）完成，不使用 DMA。**所有外设基址（SSI、SFC 寄存器/映射内存、UART、SYSCTL、eSRAM）均由芯片配置提供，驱动层不写死任何绝对地址**；N20 时钟自动切至 `PLL1=500 MHz -> APB=50 MHz`（不支持 PLL 的环境自动回退 `25 MHz OSC`）；SSI 与 SFC 均自动探测并启用两线高速读 `0x3B`（SSI 使用 `DFS_32=31` 32-bit 帧 + 自动校准 `RX_SAMPLE_DLY`，不支持时无缝回退单线 `0x03`/`0x0B`），SSI 写使用 `12.5 MHz + 32-bit 帧 + DR0..DR30` 批量传输。烧录前初始化板端 UART（支持 `STHR` 16B 单包批量发送），在启动、探测、擦除、写入、统一校验与完成节点输出串口状态。
 
 ## 1. 使用方式
 
@@ -48,7 +48,10 @@ ssi-flash-gdb-download --relock --bin a.bin --flash-addr=0x10000 --chip=n20 --gd
 # 读取 Flash 内容到文件（--size=0 或省略时从 --flash-addr 读至整片 Flash 末尾；支持 SSI 与 --sfc）
 ssi-flash-gdb-download --dump-flash=dump.bin --flash-addr=0x10000 --size=100k --chip=n20 --gdb-server="192.169.3.10:2331"
 ssi-flash-gdb-download --dump-flash=full_flash.bin --chip=n20 --gdb-server="192.169.3.10:2331"
-ssi-flash-gdb-download --sfc --dump-flash=sfc_full.bin --size=0 --chip=n20 --gdb-server="192.169.3.10:2331"
+# 强制指定总线线宽（覆盖自动 4->2->1 线探测）或无 SYSCTL 的固定 25MHz APB 模式
+ssi-flash-gdb-download --4line --bin a.bin --flash-addr=0x10000 --gdb-server="192.169.3.10:2331"
+ssi-flash-gdb-download --2line --25mhz --bin a.bin --flash-addr=0x10000 --gdb-server="192.169.3.10:2331"
+ssi-flash-gdb-download --1line --sfc --bin a.bin --flash-addr=0x10000 --gdb-server="192.169.3.10:2331"
 ```
 
 ### Croft 集成
@@ -90,7 +93,9 @@ ssi-flash-gdb-download --sfc --dump-flash=sfc_full.bin --size=0 --chip=n20 --gdb
 | `--lock-offset` | `lock-offset` | 可选，保护起始偏移，默认 `0`（仅与 `--lock-size` 配合使用；未传 `--lock-size` 而指定非零 `--lock-offset` 时报错）。 |
 | `--relock` | `relock` | 可选布尔开关，默认 `false`。须与 `--bin` 一起使用，且与 `--lock-size`/`--lock-offset` 互斥。先读取并记住当前状态寄存器的写保护配置，再无条件解除写保护，完成烧录与校验后按原配置重新加锁并回读核验（烧录失败或取消时不重新加锁）。 |
 | `--chip` | `chip` | 可选，默认 `n20`；目前内置 `n20`。芯片配置定义 eSRAM 起始地址/容量、SYSCTL 基址与时钟方案、SSI 基址与门控/复位位、SFC 寄存器/映射内存基址与门控位、UART 基址与门控/复位位/波特率，不同芯片各自维护配置，不硬编码。 |
-| `--sfc` | `sfc` | 可选布尔开关，默认 `false`（走 SSI 控制器）。置 `true` / 传入 `--sfc` 时烧录到 SFC 控制器控制的 Flash：通过 SFC 命令寄存器探测 JEDEC ID、关闭写保护（若开启）并发送 4 KiB 擦除指令，通过 SFC 映射内存基址（N20 为 `0x28000000`）直接读写 Flash 数据。 |
+| `--sfc` | `sfc` | 可选布尔开关，默认 `false`（走 SSI 控制器）。置 `true` / 传入 `--sfc` 时烧录到 SFC 控制器控制的 Flash：通过 SFC 命令寄存器探测 JEDEC ID/SFDP、管理写保护并发送块擦除指令，通过 SFC 映射内存基址（N20 为 `0x28000000`）直接读写 Flash 数据。 |
+| `--4line` / `--2line` / `--1line` | `4line` / `2line` / `1line` | 可选互斥布尔开关。默认省略时自动按 **4 线 (`0x6B`/`0x32`) -> 2 线 (`0x3B`/`0xA2`或`0x02`) -> 1 线 (`0x03`/`0x02`)** 分级探测并动态扫描 `RX_SAMPLE_DLY` 最佳通过窗口中值；显式指定时强制按该线宽运行（若硬件不支持则报错退出）。 |
+| `--25mhz` | `25mhz` | 可选布尔开关，默认 `false`。表示目标无 SYSCTL 模块、无法修改时钟：跳过全部 SYSCTL 时钟/门控/复位寄存器访问，固定 `APB = 25 MHz`。 |
 | `--ssi-base` | `ssi-base` | 可选，仅 SSI 模式有效；省略时使用所选 `--chip` 的默认 `ssi_base`（`n20` 为 `0x30006000`）。支持无符号 32 位十六进制或十进制地址，连接前校验非零且 4 字节对齐。与 `--sfc` 同时指定时报错。 |
 | `--sfc-reg-base` | `sfc-reg-base` | 可选，仅 `--sfc` 模式有效；省略时使用所选 `--chip` 的默认 `sfc_reg_base`（`n20` 为 `0x10041000`），非零且 4 字节对齐。 |
 | `--sfc-mem-base` | `sfc-mem-base` | 可选，仅 `--sfc` 模式有效；省略时使用所选 `--chip` 的默认 `sfc_mem_base`（`n20` 为 `0x28000000`），非零且 4 字节对齐。 |
@@ -382,6 +387,15 @@ patch_addr    = esram_base + sector_offset
 - **`--relock`（记原锁 → 解锁 → 烧录 → 原配置重锁）**：必须与 `--bin` 搭配，且与 `--lock-size`/`--lock-offset` 互斥。在解除写保护前先读取并保存当前 `SR1` 与 `SR2`/`CR`，随后无条件清除写保护执行逐扇区烧录与校验；全部校验通过后将保存的原保护位原样写回并回读核验一致（若烧录失败或用户取消，不重新加锁）。
 - **`--lock-size` / `--lock-offset`（自动求最小覆盖保护区）**：按已探测 `FlashModel` 对应的保护编码方案（如 Winbond W25Q 的 `SEC(bit6)/TB(bit5)/BP2..0/CMP`、GigaDevice GD25Q/GD25WQ 的 `BP4=TB(bit6)/BP3=SEC(bit5)/BP2..0/CMP`、Macronix 的 `BP3..0/TB`、Micron/ISSI 的 `BP3..0/TB`），枚举全部合法硬件保护组合并计算各组合覆盖的精确物理区间 `[start, end)`，在所有完全覆盖 `[lock_offset, lock_offset + lock_size)` 的候选中选取实际锁定字节数最小者（相等时优先 `CMP=0` 与 Bottom 保护），写入状态寄存器并回读确认。例如支持 4 KiB 粒度的型号请求 `5K @ 0` 时自动锁 `2 × 4 KiB = 8 KiB`，请求 `10K @ 0` 时自动锁 `4 × 4 KiB = 16 KiB`；仅支持 64 KiB 粒度的型号请求 `10K @ 0` 时自动锁 `64 KiB`。
 - 串口输出：`[ssi-flash] relock save ...`、`[ssi-flash] unlock start/done ...`、`[ssi-flash] lock start/done ...` 与 `[ssi-flash] relock start/done ...`。
+
+### 3.9 可选串口开关（`--uart`）与内嵌 Cortex-M3 RAM Flashloader 加速
+
+- **`--uart`（默认关闭）**：为减少 MMIO 往返耗时并避免干扰目标已有串口配置，默认不初始化板端 UART、不输出串口状态；仅在显式传入 `--uart`（或 Croft `launch.json` 设置 `"uart": true`）时初始化 UART 并打印全流程日志。
+- **内嵌位置无关 Cortex-M3 RAM Flashloader（`ram_loader.rs` + `stub/flash_stub.c`）**：
+  - 将编译好的 1280 字节纯位置无关 Thumb-2 机器码内嵌到 Rust 二进制中（零外部工具或 ELF 文件依赖），部署在 `esram_base + esram_size - 4096`，数据缓冲区 `esram_base` 一次搬运 64 KiB（配合 RSP 二进制 `X` 最高 14 KiB/包写、`m` 最高 8 KiB/包读）。
+  - 支持 `OP_NOP`（毫秒级探测）、`OP_PROGRAM`（目标 CPU 本地高速 4/2/1 线页编程 + 全 `0xFF` 页跳过）、`OP_READ_TO_RAM`（`--dump-flash` 64 KiB 极速导出）与 `OP_VERIFY_CRC32`（本地全速读回并计算 IEEE 802.3 CRC32，仅不符时回退逐块定位差异字节）。
+  - 所有操作均透传参数化 `ssi_base` 及主机协商好的线宽/频率/`RX_SAMPLE_DLY`；若远端不支持 `P`/`c` 执行或处于只读策略（`CROFT_M3_ALLOW_WRITES=0`），自动透明回退到纯主机侧 MMIO 模式。
+  - 烧录与 `--dump-flash` 完成后均统一输出汇总行：`烧录速率/导出速率: 总字节 xx.xx KB，用时 xx.xx 秒，速率 xx.xx KB/s`。
 
 ## 4. 逐扇区烧录与故障处理
 

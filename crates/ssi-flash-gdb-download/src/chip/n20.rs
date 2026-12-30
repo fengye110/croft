@@ -16,6 +16,8 @@ const CLK_GATE1_OFF: u32 = 0x28;
 const OSC_TO_PLL_OFF: u32 = 0x2C;
 const PLL_RESET_OFF: u32 = 0x30;
 const DEV_RESET1_OFF: u32 = 0x34;
+const PLL_SLIP_OFF: u32 = 0xA0;
+const PLL_SW_ACK_OFF: u32 = 0xA4;
 
 // `OSC_TO_PLL`（+0x2C）时钟域选择位：0 = 25 MHz OSC，1 = PLL
 const PLL_AXI_BIT: u32 = 0;
@@ -23,11 +25,15 @@ const PLL_APB_BIT: u32 = 1;
 const PLL_AHB_BIT: u32 = 2;
 const PLL_SFC_BIT: u32 = 4;
 
-// `PLL_RESET_REG`（+0x30）与 `PLL*_SEL_REG` 位定义
+// `PLL_RESET_REG`（+0x30）、`PLL*_SEL_REG`、`PLL_SLIP`（+0xA0）、`PLL_SW_ACK`（+0xA4）位定义
 const PLL0_RESET_BIT: u32 = 14;
 const PLL1_RESET_BIT: u32 = 15;
 const PLL_BYPASS_BIT: u32 = 8;
 const PLL_SEL_SHIFT: u32 = 10;
+const PLL_SLIP_BOTH_MASK: u32 = 0xF;
+const APB_DIV_DONE_BIT: u32 = 3;
+const PLL_500MHZ_SELECTOR: u32 = 4;
+const APB_50MHZ_DIV_VAL: u32 = 9; // 500 MHz / (9 + 1) = 50 MHz
 
 /// N20 预定义 PLL 选择表（单位 MHz，与 `pll.c::sysctl_pll_selector_tbl` 一致）。
 const PLL_SELECTOR_MHZ: [u32; 5] = [25, 350, 375, 450, 500];
@@ -52,7 +58,7 @@ pub fn config() -> ChipConfig {
         sfc_ahb_clk_gate: Some(RegBit::new(CLK_GATE0_OFF, 5)),
         sfc_clk_gate: Some(RegBit::new(CLK_GATE1_OFF, 15)),
         // 核实自 `hw_regs.h`、`uart_dev.h` 与 `drv_uart.c`：
-        // UART0 = 0x30002000，门控 +0x24 bit 8，复位 +0x34 bit 3。
+        // UART0 = 0x30002000，门控 +0x24 bit 8，复位 +0x34 bit 3（仅 `--uart` 时启用）。
         uart_base: 0x3000_2000,
         uart_clk_gate: Some(RegBit::new(CLK_GATE0_OFF, 8)),
         uart_reset: Some(RegBit::new(DEV_RESET1_OFF, 3)),
@@ -61,23 +67,24 @@ pub fn config() -> ChipConfig {
     }
 }
 
-/// 按 `spiburn/src/main.c::SystemInit` 初始化 N20 时钟：
-/// - `rt_hw_pll_set(25, 25)`
-/// - `rt_hw_ahb_clk_set(25)`
-/// - `rt_hw_apb_clk_set(25)`
-/// - `rt_hw_axi_clk_set(25)`
-/// - `rt_hw_sfc_clk_set(25 * 1024)`
-///
-/// 因主机直控不执行 `startup_gcc.S`，必须先将 AXI/APB/AHB/SFC 切至 25 MHz OSC，
-/// 再复位 PLL0/PLL1 并置位 `PLL_BYPASS`，避免目标原本走 PLL 时总线失锁。
+/// 初始化 N20 时钟：先安全将 AXI/APB/AHB/SFC 切至 25 MHz OSC，
+/// 再按官方 `board.c` + `rtconfig.h`（`BSP_PLL1_MHZ=500`, `BSP_APB_MHZ=50`）将 PLL0/PLL1 锁定到 500 MHz
+/// 并将 APB 切至 50 MHz（使 SSI 最高读时钟可达 25 MHz、写时钟可达 12.5 MHz）；
+/// 若目标环境未实现 PLL 锁定则自动回退到 25 MHz OSC bypass 模式。
 pub fn init_clocks(target: &mut FlashTarget, chip: &ChipConfig) -> Result<u32, DownloadError> {
+    use std::time::{Duration, Instant};
+
     let base = chip.sysctl_base;
     let osc_to_pll_addr = base.wrapping_add(OSC_TO_PLL_OFF);
     let pll_reset_addr = base.wrapping_add(PLL_RESET_OFF);
     let pll0_sel_addr = base.wrapping_add(PLL0_SEL_OFF);
     let pll1_sel_addr = base.wrapping_add(PLL1_SEL_OFF);
+    let apb_div_addr = base.wrapping_add(APB_DIV_OFF);
+    let pll_slip_addr = base.wrapping_add(PLL_SLIP_OFF);
+    let pll_ack_addr = base.wrapping_add(PLL_SW_ACK_OFF);
 
-    // 1. 先切 AXI(0)、APB(1)、AHB(2)、SFC(4) 至 25 MHz OSC（高 16 位为写掩码，低 16 位写 0）。
+    // 1. 先切 AXI(0)、APB(1)、AHB(2)、SFC(4) 至 25 MHz OSC（高 16 位为写掩码，低 16 位写 0），
+    //    防止目标原本走 PLL 时复位 PLL 导致总线失锁。
     let osc_domains_mask =
         (1u32 << PLL_AXI_BIT) | (1u32 << PLL_APB_BIT) | (1u32 << PLL_AHB_BIT) | (1u32 << PLL_SFC_BIT);
     target
@@ -88,90 +95,161 @@ pub fn init_clocks(target: &mut FlashTarget, chip: &ChipConfig) -> Result<u32, D
             message: format!("切换时钟域至 25MHz OSC ({osc_to_pll_addr:#010x}) 失败: {e:#}"),
         })?;
 
-    // 2. 对应 `rt_hw_pll_set(25, 25)`：拉低 PLL0/PLL1 复位，并开启两路 PLL_BYPASS。
+    // 2. 尝试将 PLL0/PLL1 锁定到 500 MHz，并将 APB 切到 50 MHz（500 / 10）
     let pll_rst_mask = (1u32 << PLL0_RESET_BIT) | (1u32 << PLL1_RESET_BIT);
     target
         .write32(pll_reset_addr, pll_rst_mask << 16)
         .map_err(|e| DownloadError::Hardware {
             stage: "clock",
             addr: None,
-            message: format!("写 PLL_RESET_REG ({pll_reset_addr:#010x}) 失败: {e:#}"),
+            message: format!("拉低 PLL_RESET ({pll_reset_addr:#010x}) 失败: {e:#}"),
         })?;
 
-    let bypass_val = (1u32 << (16 + PLL_BYPASS_BIT)) | (1u32 << PLL_BYPASS_BIT);
+    let pll500_val = 0xFFFF_0000 | (PLL_500MHZ_SELECTOR << PLL_SEL_SHIFT);
     target
-        .write32(pll0_sel_addr, bypass_val)
+        .write32(pll0_sel_addr, pll500_val)
         .map_err(|e| DownloadError::Hardware {
             stage: "clock",
             addr: None,
-            message: format!("写 PLL0_SEL_REG ({pll0_sel_addr:#010x}) 失败: {e:#}"),
+            message: format!("配置 PLL0=500MHz ({pll0_sel_addr:#010x}) 失败: {e:#}"),
         })?;
     target
-        .write32(pll1_sel_addr, bypass_val)
+        .write32(pll1_sel_addr, pll500_val)
         .map_err(|e| DownloadError::Hardware {
             stage: "clock",
             addr: None,
-            message: format!("写 PLL1_SEL_REG ({pll1_sel_addr:#010x}) 失败: {e:#}"),
+            message: format!("配置 PLL1=500MHz ({pll1_sel_addr:#010x}) 失败: {e:#}"),
+        })?;
+    // 释放 PLL0/PLL1 复位，等待锁定
+    target
+        .write32(pll_reset_addr, (pll_rst_mask << 16) | pll_rst_mask)
+        .map_err(|e| DownloadError::Hardware {
+            stage: "clock",
+            addr: None,
+            message: format!("释放 PLL_RESET ({pll_reset_addr:#010x}) 失败: {e:#}"),
         })?;
 
-    // 3. 回读校验时钟源与 PLL_BYPASS。
-    let osc_reg = target
-        .read32(osc_to_pll_addr)
-        .map_err(|e| DownloadError::Hardware {
-            stage: "clock",
-            addr: None,
-            message: format!("读回 OSC_TO_PLL ({osc_to_pll_addr:#010x}) 失败: {e:#}"),
-        })?;
-    if (osc_reg & osc_domains_mask) != 0 {
-        return Err(DownloadError::Hardware {
-            stage: "clock",
-            addr: None,
-            message: format!(
-                "OSC_TO_PLL ({osc_to_pll_addr:#010x}) 切 25MHz OSC 校验失败: reg={osc_reg:#010x}, 期望低位掩码 {osc_domains_mask:#x} 为 0"
-            ),
-        });
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut pll_locked = false;
+    while Instant::now() < deadline {
+        let slip = target
+            .read32(pll_slip_addr)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("读取 PLL_SLIP ({pll_slip_addr:#010x}) 失败: {e:#}"),
+            })?;
+        if (slip & PLL_SLIP_BOTH_MASK) == 0 {
+            pll_locked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 
-    let pll0_reg = target
-        .read32(pll0_sel_addr)
-        .map_err(|e| DownloadError::Hardware {
-            stage: "clock",
-            addr: None,
-            message: format!("读回 PLL0_SEL_REG ({pll0_sel_addr:#010x}) 失败: {e:#}"),
-        })?;
-    let pll1_reg = target
-        .read32(pll1_sel_addr)
-        .map_err(|e| DownloadError::Hardware {
-            stage: "clock",
-            addr: None,
-            message: format!("读回 PLL1_SEL_REG ({pll1_sel_addr:#010x}) 失败: {e:#}"),
-        })?;
-    if (pll0_reg & (1u32 << PLL_BYPASS_BIT)) == 0 || (pll1_reg & (1u32 << PLL_BYPASS_BIT)) == 0 {
-        return Err(DownloadError::Hardware {
-            stage: "clock",
-            addr: None,
-            message: format!(
-                "PLL bypass 校验失败: PLL0_SEL={pll0_reg:#010x}, PLL1_SEL={pll1_reg:#010x}"
-            ),
-        });
+    let mut switched_50m = false;
+    if pll_locked {
+        let cur_div = target
+            .read32(apb_div_addr)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("读取 APB_DIV ({apb_div_addr:#010x}) 失败: {e:#}"),
+            })?
+            & 0x3F;
+        let mut apb_div_ready = cur_div == APB_50MHZ_DIV_VAL;
+        if !apb_div_ready {
+            target
+                .write32(apb_div_addr, (0x3Fu32 << 16) | APB_50MHZ_DIV_VAL)
+                .map_err(|e| DownloadError::Hardware {
+                    stage: "clock",
+                    addr: None,
+                    message: format!("配置 APB_DIV=10 ({apb_div_addr:#010x}) 失败: {e:#}"),
+                })?;
+            let ack_deadline = Instant::now() + Duration::from_millis(20);
+            while Instant::now() < ack_deadline {
+                let ack = target
+                    .read32(pll_ack_addr)
+                    .map_err(|e| DownloadError::Hardware {
+                        stage: "clock",
+                        addr: None,
+                        message: format!("读取 PLL_SW_ACK ({pll_ack_addr:#010x}) 失败: {e:#}"),
+                    })?;
+                if (ack & (1u32 << APB_DIV_DONE_BIT)) != 0 {
+                    apb_div_ready = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // 若分频寄存器已更新到位，也放行切换
+            if !apb_div_ready
+                && (target.read32(apb_div_addr).unwrap_or(0) & 0x3F) == APB_50MHZ_DIV_VAL
+            {
+                apb_div_ready = true;
+            }
+        }
+        if apb_div_ready {
+            target
+                .write32(osc_to_pll_addr, (1u32 << (16 + PLL_APB_BIT)) | (1u32 << PLL_APB_BIT))
+                .map_err(|e| DownloadError::Hardware {
+                    stage: "clock",
+                    addr: None,
+                    message: format!("切换 APB 至 PLL ({osc_to_pll_addr:#010x}) 失败: {e:#}"),
+                })?;
+            switched_50m = true;
+        }
     }
 
+    if !switched_50m {
+        // 回退至 25 MHz OSC bypass 模式
+        target
+            .write32(osc_to_pll_addr, osc_domains_mask << 16)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("回退 25MHz OSC 失败: {e:#}"),
+            })?;
+        target
+            .write32(pll_reset_addr, pll_rst_mask << 16)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("回退 PLL_RESET 失败: {e:#}"),
+            })?;
+        let bypass_val = (1u32 << (16 + PLL_BYPASS_BIT)) | (1u32 << PLL_BYPASS_BIT);
+        target
+            .write32(pll0_sel_addr, bypass_val)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("回退 PLL0_BYPASS 失败: {e:#}"),
+            })?;
+        target
+            .write32(pll1_sel_addr, bypass_val)
+            .map_err(|e| DownloadError::Hardware {
+                stage: "clock",
+                addr: None,
+                message: format!("回退 PLL1_BYPASS 失败: {e:#}"),
+            })?;
+    }
+
+    // 3. 回读核验实际 APB 时钟（50 MHz 或回退 25 MHz）
     let apb_clk_hz = read_apb_clk_hz(target, chip)?;
-    if apb_clk_hz != chip.osc_clk_hz {
+    let expected_hz = if switched_50m {
+        50_000_000
+    } else {
+        chip.osc_clk_hz
+    };
+    if apb_clk_hz != expected_hz {
         return Err(DownloadError::Hardware {
             stage: "clock",
             addr: None,
             message: format!(
-                "核验 APB 时钟失败: 实测 {apb_clk_hz} Hz，期望 {} Hz",
-                chip.osc_clk_hz
+                "核验 APB 时钟失败: 实测 {apb_clk_hz} Hz，期望 {expected_hz} Hz"
             ),
         });
     }
 
-    // 4. 确保 UART 与 SSI 时钟门控打开。
-    if let Some(gate) = chip.uart_clk_gate {
-        ensure_clk_gate_on(target, base, gate, "UART")?;
-    }
+    // 4. 确保 SSI 时钟门控打开。
     if let Some(gate) = chip.ssi_clk_gate {
         ensure_clk_gate_on(target, base, gate, "SSI")?;
     }

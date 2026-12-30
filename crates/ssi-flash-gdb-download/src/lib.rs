@@ -4,8 +4,10 @@ pub mod chip;
 pub mod download;
 pub mod nor;
 pub mod protect;
+pub mod ram_loader;
 pub mod request;
 pub mod sfc;
+pub mod sfdp;
 pub mod ssi;
 pub mod uart;
 
@@ -13,15 +15,20 @@ use thiserror::Error;
 
 pub use chip::{ChipConfig, RegBit, lookup_chip};
 pub use download::{DownloadReport, ProgressEvent, ProgressStage, download, read_flash_region};
-pub use nor::{FlashModel, MAX_3BYTE_END_ADDR, PAGE_SIZE, SECTOR_SIZE, lookup_model};
+pub use nor::{
+    FlashModel, FlashOp, MAX_3BYTE_END_ADDR, PAGE_SIZE, QeMethod, SECTOR_SIZE, lookup_model,
+    resolve_model,
+};
 pub use protect::{
     LockReport, LockSelection, ProtectScheme, RelockReport, SavedLockState, UnlockReport, plan_lock,
 };
 pub use request::{
-    DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadPlan, DownloadRequest, DumpPlan, FlashController,
-    GdbServerAddr, LockRequest, SectorOp, WritePlan, build_sector_ops, parse_aligned_base,
-    parse_gdb_server, parse_size_or_addr, parse_ssi_base,
+    BusWidthMode, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadPlan, DownloadRequest, DumpPlan,
+    FlashController, GdbServerAddr, LockRequest, SectorOp, WritePlan, build_sector_ops,
+    parse_aligned_base, parse_gdb_server, parse_size_or_addr, parse_ssi_base,
 };
+pub use sfdp::SfdpInfo;
+pub use ssi::ControllerTiming;
 
 /// 烧录流程统一错误类型（同时用于确定 CLI 退出码）。
 #[derive(Debug, Error)]

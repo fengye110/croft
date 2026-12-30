@@ -65,8 +65,8 @@ impl App {
         #[cfg(feature = "cortex-m3-debug")]
         {
             use ssi_flash_gdb_download::{
-                DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadRequest, FlashController, LockRequest,
-                parse_aligned_base, parse_size_or_addr,
+                BusWidthMode, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadRequest, FlashController,
+                LockRequest, parse_aligned_base, parse_size_or_addr,
             };
 
             if let Some(active) = &self.debug.flash_job {
@@ -150,11 +150,67 @@ impl App {
                     return;
                 }
             };
-            let sfc = match rc.extra.get("sfc") {
-                None | Some(serde_json::Value::Null) => false,
-                Some(serde_json::Value::Bool(b)) => *b,
-                Some(_) => {
-                    self.debug_error(format!("config \"{name}\": 字段 \"sfc\" 必须为布尔值"));
+            let parse_bool_field = |key: &str| -> Result<bool, String> {
+                match rc.extra.get(key) {
+                    None | Some(serde_json::Value::Null) => Ok(false),
+                    Some(serde_json::Value::Bool(b)) => Ok(*b),
+                    Some(_) => Err(format!("字段 \"{key}\" 必须为布尔值")),
+                }
+            };
+            let sfc = match parse_bool_field("sfc") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
+                    return;
+                }
+            };
+            let line4 = match parse_bool_field("4line") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
+                    return;
+                }
+            };
+            let line2 = match parse_bool_field("2line") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
+                    return;
+                }
+            };
+            let line1 = match parse_bool_field("1line") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
+                    return;
+                }
+            };
+            if u8::from(line4) + u8::from(line2) + u8::from(line1) > 1 {
+                self.debug_error(format!(
+                    "config \"{name}\": \"4line\" / \"2line\" / \"1line\" 互斥，最多只能开启一个"
+                ));
+                return;
+            }
+            let bus_width = if line4 {
+                BusWidthMode::Quad4Line
+            } else if line2 {
+                BusWidthMode::Dual2Line
+            } else if line1 {
+                BusWidthMode::Single1Line
+            } else {
+                BusWidthMode::Auto
+            };
+            let fixed_apb_25mhz = match parse_bool_field("25mhz") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
+                    return;
+                }
+            };
+            let enable_uart = match parse_bool_field("uart") {
+                Ok(b) => b,
+                Err(e) => {
+                    self.debug_error(format!("config \"{name}\": {e}"));
                     return;
                 }
             };
@@ -261,6 +317,9 @@ impl App {
                 } else {
                     FlashController::Ssi
                 },
+                bus_width,
+                fixed_apb_25mhz,
+                enable_uart,
                 ssi_base,
                 sfc_reg_base,
                 sfc_mem_base,
@@ -395,7 +454,7 @@ impl App {
                             | ProgressStage::Finished => {
                                 let should_log = ev.stage != ProgressStage::DumpFlash
                                     || ev.sector_index == 0
-                                    || ev.total_sectors <= 16
+                                    || ev.total_sectors <= 256
                                     || ev.sector_index == ev.total_sectors
                                     || ev.sector_index.is_multiple_of(16);
                                 if should_log {
@@ -442,22 +501,38 @@ impl App {
                             ),
                         };
                         self.debug_console_push(line);
+                        if let Some(summary) = report.transfer_rate_summary() {
+                            self.debug_console_push(format!("[write-flash] {summary}"));
+                        }
+                        let rate_kbs = if report.size > 0 {
+                            (report.size as f64 / 1024.0) / report.elapsed.as_secs_f64().max(1e-6)
+                        } else {
+                            0.0
+                        };
                         if let Some(dump_path) = &report.dump_path {
                             self.run_debug.feedback = Some(format!("Dumped {name}"));
                             self.run_debug.feedback_is_error = false;
                             self.status = format!(
-                                "Dumped {name} -> {}: {}B ({:.2}s)",
+                                "Dumped {name} -> {}: {:.2} KB，用时 {:.2} 秒，速率 {:.2} KB/s",
                                 dump_path.display(),
-                                report.size,
-                                report.elapsed.as_secs_f64()
+                                report.size as f64 / 1024.0,
+                                report.elapsed.as_secs_f64(),
+                                rate_kbs
+                            );
+                        } else if report.size > 0 {
+                            self.run_debug.feedback = Some(format!("Flashed {name}"));
+                            self.run_debug.feedback_is_error = false;
+                            self.status = format!(
+                                "Flashed {name}: {:.2} KB，用时 {:.2} 秒，速率 {:.2} KB/s",
+                                report.size as f64 / 1024.0,
+                                report.elapsed.as_secs_f64(),
+                                rate_kbs
                             );
                         } else {
                             self.run_debug.feedback = Some(format!("Flashed {name}"));
                             self.run_debug.feedback_is_error = false;
                             self.status = format!(
-                                "Flashed {name}: {}B ({} 扇区, {:.2}s)",
-                                report.size,
-                                report.sectors_processed,
+                                "Flashed {name}: 写保护操作完成 ({:.2}s)",
                                 report.elapsed.as_secs_f64()
                             );
                         }

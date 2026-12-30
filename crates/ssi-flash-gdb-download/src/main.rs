@@ -8,8 +8,9 @@ use std::{
 
 use clap::Parser;
 use ssi_flash_gdb_download::{
-    DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadError, DownloadRequest, FlashController, LockRequest,
-    ProgressStage, download, parse_aligned_base, parse_size_or_addr, parse_ssi_base,
+    BusWidthMode, DEFAULT_CHIP, DEFAULT_GDB_SERVER, DownloadError, DownloadRequest,
+    FlashController, LockRequest, ProgressStage, download, parse_aligned_base, parse_size_or_addr,
+    parse_ssi_base,
 };
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -45,13 +46,33 @@ struct Cli {
     #[arg(long = "size")]
     size: Option<String>,
 
-    /// 目标芯片型号（决定 eSRAM/SYSCTL/SSI/SFC/UART 基址及复位配置），默认 n20
+    /// 目标芯片型号（决定 eSRAM/SYSCTL/SSI/SFC 基址及复位配置），默认 n20
     #[arg(long = "chip", default_value = DEFAULT_CHIP)]
     chip: String,
 
     /// 烧录或操作 SFC 控制器控制的 Flash（默认走 SSI 控制器）
     #[arg(long = "sfc", default_value_t = false)]
     sfc: bool,
+
+    /// 强制使用 4 线模式（Quad SPI，覆盖自动 4->2->1 线探测；互斥于 --2line / --1line）
+    #[arg(long = "4line", default_value_t = false)]
+    line4: bool,
+
+    /// 强制使用 2 线模式（Dual SPI，覆盖自动 4->2->1 线探测；互斥于 --4line / --1line）
+    #[arg(long = "2line", default_value_t = false)]
+    line2: bool,
+
+    /// 强制使用 1 线模式（Standard SPI，覆盖自动 4->2->1 线探测；互斥于 --4line / --2line）
+    #[arg(long = "1line", default_value_t = false)]
+    line1: bool,
+
+    /// 无 SYSCTL 模块模式：不读写任何 SYSCTL 时钟/门控/复位寄存器，固定 APB 为 25 MHz
+    #[arg(long = "25mhz", default_value_t = false)]
+    fixed_25mhz: bool,
+
+    /// 启用板端串口初始化与状态输出（默认关闭，仅追加 --uart 时初始化 UART 并打印状态）
+    #[arg(long = "uart", default_value_t = false)]
+    uart: bool,
 
     /// 无条件移除目标 Flash 写保护（可独立使用；与 --bin 同用时在擦写前执行）
     #[arg(long = "unlock", default_value_t = false)]
@@ -134,6 +155,22 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
         FlashController::Ssi
     };
 
+    let line_flags = u8::from(cli.line4) + u8::from(cli.line2) + u8::from(cli.line1);
+    if line_flags > 1 {
+        return Err(DownloadError::InvalidArg(
+            "--4line / --2line / --1line 互斥，最多只能指定其中一个".into(),
+        ));
+    }
+    let bus_width = if cli.line4 {
+        BusWidthMode::Quad4Line
+    } else if cli.line2 {
+        BusWidthMode::Dual2Line
+    } else if cli.line1 {
+        BusWidthMode::Single1Line
+    } else {
+        BusWidthMode::Auto
+    };
+
     let req = DownloadRequest {
         bin_path: cli.bin,
         dump_path: cli.dump_flash,
@@ -142,6 +179,9 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
         size,
         chip: cli.chip,
         controller,
+        bus_width,
+        fixed_apb_25mhz: cli.fixed_25mhz,
+        enable_uart: cli.uart,
         ssi_base,
         sfc_reg_base,
         sfc_mem_base,
@@ -180,20 +220,23 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
             .map(|l| format!(" lock={:#x}+{}B", l.offset, l.size))
             .unwrap_or_default()
     );
+    let uart_desc = if plan.enable_uart {
+        format!(" uart={:#010x}", plan.chip.uart_base)
+    } else {
+        String::new()
+    };
     match plan.controller {
         FlashController::Ssi => println!(
-            "准备执行: mode=ssi {write_desc}{prot_desc}, chip={} ssi={:#010x} uart={:#010x} server={}",
+            "准备执行: mode=ssi {write_desc}{prot_desc}, chip={} ssi={:#010x}{uart_desc} server={}",
             plan.chip.name,
             plan.chip.ssi_base,
-            plan.chip.uart_base,
             plan.gdb_server.as_socket_str()
         ),
         FlashController::Sfc => println!(
-            "准备执行: mode=sfc {write_desc}{prot_desc}, chip={} sfc_reg={:#010x} sfc_mem={:#010x} uart={:#010x} server={}",
+            "准备执行: mode=sfc {write_desc}{prot_desc}, chip={} sfc_reg={:#010x} sfc_mem={:#010x}{uart_desc} server={}",
             plan.chip.name,
             plan.chip.sfc_reg_base.unwrap_or(0),
             plan.chip.sfc_mem_base.unwrap_or(0),
-            plan.chip.uart_base,
             plan.gdb_server.as_socket_str()
         ),
     }
@@ -215,9 +258,9 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
                 println!("[{}/{}B] {}", ev.verified_bytes, ev.total_bytes, ev.message);
             }
             ProgressStage::DumpFlash => {
-                // 大镜像导出时节流打印（首条/末条/小任务每块/大任务每 16 块），避免刷屏
+                // 64 KiB 大块（<=256 块，涵盖整片 16 MiB）每块实时打印速率；超 256 块时每 16 块节流避免刷屏
                 let should_print = ev.sector_index == 0
-                    || ev.total_sectors <= 16
+                    || ev.total_sectors <= 256
                     || ev.sector_index == ev.total_sectors
                     || ev.sector_index.is_multiple_of(16);
                 if should_print {
@@ -285,14 +328,19 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
         .as_ref()
         .map(|p| format!(" dump={}", p.display()))
         .unwrap_or_default();
+    let speed_tail = report
+        .write_speed_kbs
+        .map(|s| format!(" write_speed={s:.1}KB/s"))
+        .unwrap_or_default();
 
     match report.controller {
         FlashController::Ssi => println!(
-            "成功: mode=ssi chip={} peer={} cpuid={:#010x} apb={}MHz ssi={:#010x} fifo={}/{} flash={}({:#08x}, {}B) range={:#010x}+{}B sectors={}{dump_tail}{unlock_tail}{lock_tail}{relock_tail} elapsed={:.2}s",
+            "成功: mode=ssi chip={} peer={} cpuid={:#010x} apb={}MHz bus={} ssi={:#010x} fifo={}/{} flash={}({:#08x}, {}B) range={:#010x}+{}B sectors={}{speed_tail}{dump_tail}{unlock_tail}{lock_tail}{relock_tail} elapsed={:.2}s",
             report.chip_name,
             report.peer,
             report.cpuid,
             report.apb_clk_hz / 1_000_000,
+            report.bus_desc,
             report.ssi_base,
             report.tx_fifo_depth,
             report.rx_fifo_depth,
@@ -305,11 +353,12 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
             report.elapsed.as_secs_f64()
         ),
         FlashController::Sfc => println!(
-            "成功: mode=sfc chip={} peer={} cpuid={:#010x} apb={}MHz sfc_reg={:#010x} sfc_mem={:#010x} flash={}({:#08x}, {}B) range={:#010x}+{}B sectors={}{dump_tail}{unlock_tail}{lock_tail}{relock_tail} elapsed={:.2}s",
+            "成功: mode=sfc chip={} peer={} cpuid={:#010x} apb={}MHz bus={} sfc_reg={:#010x} sfc_mem={:#010x} flash={}({:#08x}, {}B) range={:#010x}+{}B sectors={}{speed_tail}{dump_tail}{unlock_tail}{lock_tail}{relock_tail} elapsed={:.2}s",
             report.chip_name,
             report.peer,
             report.cpuid,
             report.apb_clk_hz / 1_000_000,
+            report.bus_desc,
             report.sfc_reg_base.unwrap_or(0),
             report.sfc_mem_base.unwrap_or(0),
             report.flash_model,
@@ -320,6 +369,9 @@ fn run(cli: Cli) -> Result<(), DownloadError> {
             report.sectors_processed,
             report.elapsed.as_secs_f64()
         ),
+    }
+    if let Some(summary) = report.transfer_rate_summary() {
+        println!("{summary}");
     }
     Ok(())
 }

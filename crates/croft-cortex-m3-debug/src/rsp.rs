@@ -39,6 +39,7 @@ pub struct Client {
     deadline: Instant,
     layout: Vec<(u32, String, usize)>,
     limit: usize,
+    binary_write: bool,
 }
 impl Client {
     /// 实际连上的 GDB Server 地址，日志里用它显示解析后的 IP 与端口。
@@ -88,6 +89,47 @@ impl Client {
         self.ok(&cmd)
     }
 
+    /// 以单条多字节 `m<addr>,<4*count>` 报文批量读取连续 32 位小端字（如 `SSI DR0..DR35`）。
+    pub fn read_words(&mut self, addr: u32, count: usize) -> Result<Vec<u32>> {
+        ensure!(addr % 4 == 0, "unaligned read_words address: {addr:#010x}");
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let byte_len = count.checked_mul(4).context("read_words overflow")?;
+        let cmd = format!("m{addr:x},{byte_len:x}");
+        ensure!(
+            cmd.len() <= self.limit && byte_len * 2 <= self.limit,
+            "RSP PacketSize ({}) too small for read_words({addr:#010x}, {count})",
+            self.limit
+        );
+        let reply = self.query(&cmd)?;
+        let bytes = hex::decode(&reply)
+            .with_context(|| format!("invalid hex in read_words({addr:#010x}, {count})"))?;
+        ensure!(
+            bytes.len() == byte_len,
+            "short read_words({addr:#010x}): expected {byte_len} bytes, got {}",
+            bytes.len()
+        );
+        Ok(bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect())
+    }
+
+    /// 以单条多字节 `X`（二进制）或回退 `M`（十六进制）报文批量写入连续 32 位小端字
+    /// （如 `SSI DR0..DR30`、`UART STHR0..STHR15`）。
+    pub fn write_words(&mut self, addr: u32, words: &[u32]) -> Result<()> {
+        ensure!(addr % 4 == 0, "unaligned write_words address: {addr:#010x}");
+        if words.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for &w in words {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        self.write_single_packet(addr, &bytes)
+    }
+
     pub fn write_reg(&mut self, key: &str, value: u32) -> Result<()> {
         let idx = self
             .layout
@@ -96,6 +138,29 @@ impl Client {
             .context("no such register")?
             .0;
         self.ok(&format!("P{idx:x}={}", hex::encode(value.to_le_bytes())))
+    }
+
+    /// 读取单个 32 位寄存器（优先 `p<idx>` 单包读取，远端不支持时自动回退到 `g`）。
+    pub fn read_reg(&mut self, key: &str) -> Result<u32> {
+        let idx = self
+            .layout
+            .iter()
+            .find(|r| r.1 == key && r.2 == 4)
+            .context("no such register")?
+            .0;
+        let reply = self.query(&format!("p{idx:x}"))?;
+        if reply.len() == 8
+            && reply.is_ascii()
+            && !reply.contains(['x', 'X'])
+            && let Ok(bytes) = hex::decode(&reply)
+            && bytes.len() == 4
+        {
+            return Ok(u32::from_le_bytes(bytes.try_into().unwrap()));
+        }
+        let all = self.regs()?;
+        all.get(key)
+            .copied()
+            .with_context(|| format!("register {key} unavailable"))
     }
 
     pub fn connect(host: &str, connect: u64, timeout: u64) -> Result<Self> {
@@ -120,6 +185,7 @@ impl Client {
             deadline: Instant::now(),
             layout: vec![],
             limit: 256,
+            binary_write: true,
         })
     }
     fn write(&mut self, d: &[u8]) -> Result<()> {
@@ -140,12 +206,16 @@ impl Client {
         self.io.read_exact(&mut b)?;
         Ok(b[0])
     }
-    fn send(&mut self, s: &str) -> Result<()> {
+    fn send_raw(&mut self, s: &[u8]) -> Result<()> {
         ensure!(s.len() <= self.limit, "packet too large");
         self.deadline = Instant::now() + self.timeout;
-        let f = format!("{}{s}#{:02x}", '$', checksum(s.as_bytes()));
+        let mut frame = Vec::with_capacity(s.len() + 4);
+        frame.push(b'$');
+        frame.extend_from_slice(s);
+        let tail = format!("#{:02x}", checksum(s));
+        frame.extend_from_slice(tail.as_bytes());
         for _ in 0..3 {
-            self.write(f.as_bytes())?;
+            self.write(&frame)?;
             if !self.ack {
                 return Ok(());
             }
@@ -156,6 +226,9 @@ impl Client {
             }
         }
         bail!("repeated NAK")
+    }
+    fn send(&mut self, s: &str) -> Result<()> {
+        self.send_raw(s.as_bytes())
     }
     fn response(&mut self) -> Result<String> {
         for _ in 0..128 {
@@ -205,8 +278,11 @@ impl Client {
             .collect())
     }
     pub fn query(&mut self, s: &str) -> Result<String> {
+        self.query_raw(s.as_bytes())
+    }
+    fn query_raw(&mut self, s: &[u8]) -> Result<String> {
         let r = self
-            .send(s)
+            .send_raw(s)
             .and_then(|_| self.response())
             .inspect_err(|_| self.lost = true)?;
         ensure!(
@@ -214,6 +290,39 @@ impl Client {
             "remote error {r}"
         );
         Ok(r)
+    }
+    fn write_single_packet(&mut self, addr: u32, data: &[u8]) -> Result<()> {
+        if self.binary_write {
+            let mut pkt = format!("X{addr:x},{:x}:", data.len()).into_bytes();
+            for &b in data {
+                if matches!(b, b'#' | b'$' | b'*' | b'}') {
+                    pkt.push(b'}');
+                    pkt.push(b ^ 0x20);
+                } else {
+                    pkt.push(b);
+                }
+            }
+            if pkt.len() <= self.limit {
+                let r = self.query_raw(&pkt)?;
+                if r == "OK" {
+                    return Ok(());
+                }
+                if r.is_empty() {
+                    // 远端不支持二进制 X 写包，自动降级为十六进制 M 写包并记住
+                    self.binary_write = false;
+                } else {
+                    bail!("remote rejected X write: {r}");
+                }
+            }
+        }
+        let cmd = format!("M{addr:x},{:x}:{}", data.len(), hex::encode(data));
+        ensure!(
+            cmd.len() <= self.limit,
+            "RSP PacketSize ({}) too small for single write at {addr:#010x} ({}B)",
+            self.limit,
+            data.len()
+        );
+        self.ok(&cmd)
     }
     pub fn ok(&mut self, s: &str) -> Result<()> {
         ensure!(self.query(s)? == "OK", "remote rejected operation");
@@ -254,10 +363,11 @@ impl Client {
         self.response().map(Some)
     }
     pub fn mem(&mut self, mut addr: u32, n: usize) -> Result<Vec<u8>> {
-        ensure!(n <= 4096 && addr as u64 + n as u64 <= 1 << 32, "range");
-        let mut b = vec![];
+        ensure!(n <= (1 << 20) && addr as u64 + n as u64 <= 1 << 32, "range");
+        let mut b = Vec::with_capacity(n);
+        let max_chunk = (self.limit.saturating_sub(16) / 2).clamp(1, 8192);
         while b.len() < n {
-            let len = (n - b.len()).min((self.limit / 2).clamp(1, 512));
+            let len = (n - b.len()).min(max_chunk);
             let part = hex::decode(self.query(&format!("m{addr:x},{len:x}"))?)?;
             ensure!(part.len() == len, "short memory read");
             b.extend(part);
@@ -272,11 +382,57 @@ impl Client {
         );
         let mut off = 0;
         while off < data.len() {
-            // `M<addr>,<len>:<hex>` 的整个 payload 必须不超过 PacketSize。
+            if self.binary_write {
+                // 按实际转义后长度尽可能填满单条 X 报文（上限 14 KiB，在 J-Link 16 KiB PacketSize 下提速 3.5x）
+                let budget = self.limit.saturating_sub(28);
+                let max_raw = (data.len() - off).min(14 * 1024);
+                let mut esc_used = 0usize;
+                let mut take = 0usize;
+                while take < max_raw {
+                    let b = data[off + take];
+                    let cost = if matches!(b, b'#' | b'$' | b'*' | b'}') {
+                        2
+                    } else {
+                        1
+                    };
+                    if esc_used + cost > budget {
+                        break;
+                    }
+                    esc_used += cost;
+                    take += 1;
+                }
+                if take > 0 {
+                    let chunk = &data[off..off + take];
+                    let mut pkt = Vec::with_capacity(24 + esc_used);
+                    pkt.extend_from_slice(format!("X{addr:x},{take:x}:").as_bytes());
+                    for &b in chunk {
+                        if matches!(b, b'#' | b'$' | b'*' | b'}') {
+                            pkt.push(b'}');
+                            pkt.push(b ^ 0x20);
+                        } else {
+                            pkt.push(b);
+                        }
+                    }
+                    let r = self.query_raw(&pkt)?;
+                    if r == "OK" {
+                        addr = addr
+                            .checked_add(take as u32)
+                            .context("write range overflow")?;
+                        off += take;
+                        continue;
+                    }
+                    if r.is_empty() {
+                        // 远端不支持二进制 X 写包，降级为十六进制 M 并继续写同一段数据
+                        self.binary_write = false;
+                    } else {
+                        bail!("remote rejected X write: {r}");
+                    }
+                }
+            }
             let max = (self.limit.saturating_sub(24) / 2).clamp(1, 4096);
             let len = (data.len() - off).min(max);
             let chunk = &data[off..off + len];
-            self.ok(&format!("M{addr:x},{len:x}:{}", hex::encode(chunk)))?;
+            self.write_single_packet(addr, chunk)?;
             addr = addr
                 .checked_add(len as u32)
                 .context("write range overflow")?;
